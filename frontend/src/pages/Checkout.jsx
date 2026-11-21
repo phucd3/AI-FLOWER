@@ -1,0 +1,661 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, ShieldCheck, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
+import { api } from '../services/api'
+import { useStore } from '../context/StoreContext'
+import AddressField from '../components/AddressField'
+import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
+
+const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
+
+async function checkoutIdempotencyKey(body, attemptRef) {
+  const fingerprint = JSON.stringify(body)
+  try {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
+    const fingerprintHash = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
+    const saved = JSON.parse(sessionStorage.getItem('ai_flower_checkout_attempt') || 'null')
+    if (saved?.fingerprintHash === fingerprintHash) {
+      attemptRef.current = { fingerprintHash, key: saved.key }
+      return saved.key
+    }
+    const key = crypto.randomUUID()
+    const attempt = { fingerprintHash, key }
+    attemptRef.current = attempt
+    sessionStorage.setItem('ai_flower_checkout_attempt', JSON.stringify(attempt))
+    return key
+  } catch {
+    if (attemptRef.current?.fingerprint === fingerprint) return attemptRef.current.key
+    const key = crypto.randomUUID()
+    attemptRef.current = { fingerprint, key }
+    return key
+  }
+}
+
+const dateStr = d => {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export default function Checkout() {
+  const { cart, user, refreshCart } = useStore()
+  const location = useLocation()
+  const [voucherCode, setVoucherCode] = useState(location.state?.voucherCode || '')
+  const [voucherPreview, setVoucherPreview] = useState(null)
+  const nav = useNavigate()
+  const checkoutAttempt = useRef(null)
+
+  const [searchParams] = useSearchParams()
+  const itemsParam = searchParams.get('items') || ''
+  const selectedIdSet = useMemo(() => itemsParam ? new Set(itemsParam.split(',').filter(Boolean).map(Number)) : null, [itemsParam])
+  const checkoutCart = useMemo(() => selectedIdSet ? cart.filter(x => selectedIdSet.has(Number(x.cartId))) : cart, [cart, selectedIdSet])
+  const checkoutIds = useMemo(() => checkoutCart.map(x => x.cartId), [checkoutCart])
+  const checkoutSubtotal = useMemo(() => checkoutCart.reduce((s, x) => s + (x.lineTotal ?? (x.price * x.quantity)), 0), [checkoutCart])
+
+  const [name, setName] = useState(user?.full_name || '')
+  const [phone, setPhone] = useState('')
+  const [addresses, setAddresses] = useState([])
+  const [addressId, setAddressId] = useState('')
+  const [address, setAddress] = useState('')
+  const [city, setCity] = useState('')
+  const [district, setDistrict] = useState('')
+  const [deliveryDate, setDeliveryDate] = useState(dateStr(new Date()))
+  const [slot, setSlot] = useState('17:00-18:00')
+  const [method, setMethod] = useState('WALLET')
+  const [note, setNote] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [deliveryType, setDeliveryType] = useState('EXPRESS')
+  const [latitude, setLatitude] = useState('')
+  const [longitude, setLongitude] = useState('')
+  const [quote, setQuote] = useState(null)
+  const [quoteError, setQuoteError] = useState('')
+  const [quoteAttempt, setQuoteAttempt] = useState(0)
+  const [slotInfo, setSlotInfo] = useState(null)
+  const [loadingSlots, setLoadingSlots] = useState(false)
+  const [mapCoords, setMapCoords] = useState(null)
+  const [locations, setLocations] = useState({})
+  const [locating, setLocating] = useState(false)
+  const [wallet, setWallet] = useState(null)
+
+  useEffect(() => {
+    if (user) {
+      api.getMyWallet().then(setWallet).catch(() => {})
+    }
+  }, [user])
+
+  useEffect(() => { loadVietnamLocations().then(setLocations) }, [])
+
+  const earliest = useMemo(() =>
+    checkoutCart.reduce((max, x) => Math.max(max, x.selectedVariant?.minimum_preorder_days || 0, x.selectedVariant?.preparation_time_days || 0), 0),
+    [checkoutCart]
+  )
+
+  useEffect(() => {
+    let live = true
+    if (!user) return
+    api.addresses().then(list => {
+      if (live) {
+        setAddresses(list)
+        const preferred = list.find(x => x.is_default) || list[0]
+        if (preferred) {
+          setAddressId(String(preferred.id))
+          setName(preferred.recipient_name)
+          setPhone(preferred.recipient_phone)
+          setAddress(preferred.address)
+          setCity(preferred.city || '')
+          setDistrict(preferred.district || '')
+          setNote(preferred.note || '')
+          setLatitude(preferred.latitude ?? '')
+          setLongitude(preferred.longitude ?? '')
+        }
+      }
+    }).catch(() => {})
+    return () => { live = false }
+  }, [user])
+
+  useEffect(() => {
+    let live = true
+    if (!user || !checkoutCart.length) return
+    setLoadingSlots(true)
+    api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType)
+      .then(x => { if (live) setSlotInfo(x) })
+      .catch(() => { if (live) setSlotInfo(null) })
+      .finally(() => { if (live) setLoadingSlots(false) })
+    return () => { live = false }
+  }, [deliveryDate, deliveryType, user, checkoutCart.length, itemsParam])
+
+  const deliveryParams = useMemo(() => ({
+    delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
+    shipping_city: city, shipping_district: district,
+    ...(addressId ? { address_id: addressId } : {}),
+    ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}),
+    ...(itemsParam ? { cart_item_ids: itemsParam } : {})
+  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam])
+  const cartKey = checkoutCart.map(x => [x.cartId, x.quantity, x.lineTotal].join(':')).join(',')
+  useEffect(() => {
+    let live = true
+    setQuote(null)
+    setQuoteError('')
+    if (!user || !cartKey) return
+    api.deliveryQuote(deliveryParams)
+      .then(x => { if (live) setQuote(x) })
+      .catch(err => { if (live) setQuoteError(err.message) })
+    return () => { live = false }
+  }, [deliveryParams, user, cartKey, quoteAttempt])
+
+  const code = voucherCode.trim()
+  const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
+  const currentPreview = voucherPreview?.key === previewKey ? voucherPreview : null
+  const voucher = currentPreview?.result
+  useEffect(() => {
+    if (!code || !quote?.eligible || !cartKey || !user) return
+    let live = true
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.validateVoucher(code, deliveryParams)
+        if (live) setVoucherPreview({ key: previewKey, result })
+      } catch (err) {
+        if (live) setVoucherPreview({ key: previewKey, error: err.message })
+      }
+    }, 250)
+    return () => { live = false; clearTimeout(timer) }
+  }, [code, deliveryParams, quote, cartKey, user, previewKey])
+
+  useEffect(() => {
+    const current = slotInfo?.slots?.find(x => x.slot === slot)
+    if (current && !current.available) {
+      const currentIndex = slotInfo.slots.findIndex(x => x.slot === slot)
+      const next = slotInfo.slots.filter(x => x.available).sort((a, b) =>
+        Math.abs(slotInfo.slots.indexOf(a) - currentIndex) - Math.abs(slotInfo.slots.indexOf(b) - currentIndex)
+      )[0]
+      if (next) setSlot(next.slot)
+    }
+  }, [slotInfo, slot])
+
+  useEffect(() => {
+    if (!city) { setMapCoords(null); return }
+    const controller = new AbortController()
+    setLocating(true)
+    const timer = setTimeout(() => {
+      geocodeAddress({ address, district, city }, { signal: controller.signal }).then(coords => {
+        setMapCoords(coords)
+        if (!addressId && (coords?.precision === 'address' || coords?.source === 'SIMULATED')) {
+          setLatitude(coords.lat)
+          setLongitude(coords.lon)
+        }
+      }).catch(err => {
+        if (err?.name !== 'AbortError') setMapCoords(null)
+      }).finally(() => setLocating(false))
+    }, 700)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [address, district, city, addressId])
+
+  const onPickAddress = resolved => {
+    setAddress(resolved.address || '')
+    const districtOptions = locations[resolved.city || city] || []
+    if (resolved.city && cities.includes(resolved.city)) setCity(resolved.city)
+    if (resolved.district && districtOptions.includes(resolved.district)) setDistrict(resolved.district)
+    if (resolved.coords) {
+      setMapCoords(resolved.coords)
+      if (resolved.coords.precision === 'address') {
+        setLatitude(resolved.coords.lat)
+        setLongitude(resolved.coords.lon)
+      }
+    }
+  }
+
+  const deliveryFee = quote?.eligible && quote.fee != null ? Number(quote.fee) : null
+  const d = new Date()
+  d.setDate(d.getDate() + earliest)
+  const minDate = dateStr(d)
+
+  const selectAddress = id => {
+    const selected = addresses.find(x => String(x.id) === String(id))
+    setAddressId(String(id))
+    if (selected) {
+      setName(selected.recipient_name)
+      setPhone(selected.recipient_phone)
+      setAddress(selected.address)
+      setCity(selected.city || '')
+      setDistrict(selected.district || '')
+      setNote(selected.note || '')
+      setLatitude(selected.latitude ?? '')
+      setLongitude(selected.longitude ?? '')
+    }
+  }
+
+  const finalTotal = Math.max(0, checkoutSubtotal + (deliveryFee || 0) - (voucher?.discount_amount || 0))
+  const isWalletInsufficient = method === 'WALLET' && wallet && Number(wallet.balance) < finalTotal
+
+  const placeOrder = async () => {
+    if (!name || !phone || !address) {
+      setMessage('Vui lòng nhập đủ họ tên, số điện thoại và địa chỉ.')
+      return
+    }
+    if (deliveryDate < minDate) {
+      setMessage(`Ngày giao sớm nhất là ${minDate}.`)
+      return
+    }
+    if (!quote?.eligible || deliveryFee == null) {
+      setMessage('Chưa có báo phí giao cho địa chỉ và khung giờ đã chọn.')
+      return
+    }
+    if (code && !voucher) {
+      setMessage(currentPreview?.error || 'Vui lòng kiểm tra mã ưu đãi hoặc xóa mã để tiếp tục.')
+      return
+    }
+    if (isWalletInsufficient) {
+      setMessage('Số dư Ví AI-FLOWER không đủ để thanh toán. Vui lòng nạp thêm tiền vào ví.')
+      return
+    }
+
+    setBusy(true)
+    setMessage('')
+    const body = {
+      address_id: addressId ? Number(addressId) : undefined,
+      recipient_name: name,
+      recipient_phone: phone,
+      shipping_address: address,
+      shipping_city: city,
+      shipping_district: district,
+      requested_delivery_date: deliveryDate,
+      requested_time_slot: slot,
+      delivery_type: deliveryType,
+      latitude: latitude === '' ? undefined : Number(latitude),
+      longitude: longitude === '' ? undefined : Number(longitude),
+      payment_method: method,
+      delivery_note: note,
+      voucher_code: voucher?.code,
+      cart_item_ids: checkoutIds
+    }
+
+    try {
+      const idempotencyKey = await checkoutIdempotencyKey(body, checkoutAttempt)
+      const order = await api.checkout({
+        ...body,
+        delivery_quote_token: quote.delivery_quote_token || undefined,
+        expected_total: quote.delivery_quote_token ? finalTotal.toFixed(2) : undefined
+      }, idempotencyKey)
+      sessionStorage.removeItem('ai_flower_checkout_attempt')
+      checkoutAttempt.current = null
+      await refreshCart()
+      if (!addressId) {
+        try {
+          const saved = await api.createAddress({
+            recipient_name: name,
+            recipient_phone: phone,
+            address,
+            city,
+            district,
+            note,
+            latitude: latitude === '' ? null : Number(latitude),
+            longitude: longitude === '' ? null : Number(longitude),
+            is_default: addresses.length === 0
+          })
+          setAddresses(x => [saved, ...x])
+        } catch {}
+      }
+      nav(`/orders/${order.id}`)
+    } catch (e) {
+      if (['DELIVERY_QUOTE_CHANGED', 'CHECKOUT_TOTAL_CHANGED'].includes(e.message)) {
+        setQuote(null)
+        setQuoteAttempt(value => value + 1)
+        setMessage('Báo phí đã hết hạn hoặc thay đổi. Vui lòng kiểm tra phí mới trước khi đặt lại.')
+      } else {
+        setMessage(e.message)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!user) return (
+    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <div style={{ maxWidth: 480, margin: '80px auto', padding: '0 24px', textAlign: 'center' }}>
+        <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)' }}>Bạn cần đăng nhập</h2>
+        <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>Hãy đăng nhập để lưu giỏ hàng và tạo đơn.</p>
+        <Link className="primary" to="/login">Đăng nhập</Link>
+      </div>
+    </main>
+  )
+
+  if (!checkoutCart.length) return (
+    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <div style={{ maxWidth: 1100, margin: '40px auto', padding: '0 24px' }}>
+        <span style={{ fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700 }}>CHECKOUT</span>
+        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', color: 'var(--c-botanical)', margin: '4px 0 24px' }}>Đặt hàng & thanh toán</h1>
+        <div style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', padding: '60px 24px', textAlign: 'center' }}>
+          <div style={{ fontSize: 48, marginBottom: 12 }}>🧺</div>
+          <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', marginBottom: 8 }}>Không có sản phẩm nào để thanh toán</h2>
+          <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>{cart.length ? 'Các sản phẩm bạn chọn không còn trong giỏ hàng.' : 'Giỏ hàng của bạn đang trống.'}</p>
+          <Link className="primary" to="/cart">Quay lại giỏ hàng</Link>
+        </div>
+      </div>
+    </main>
+  )
+
+  return (
+    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <div style={{ maxWidth: 1100, margin: '0 auto', padding: '40px 24px' }}>
+
+        {/* Top Header */}
+        <div style={{ marginBottom: 28 }}>
+          <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>CHECKOUT</span>
+          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.8rem, 3.5vw, 2.5rem)', color: 'var(--c-botanical)', margin: 0 }}>
+            Đặt hàng & thanh toán
+          </h1>
+          <p style={{ color: 'var(--c-muted)', fontSize: '0.9rem', marginTop: 4 }}>
+            Hệ thống tự động kiểm tra tồn kho, ngày đặt trước và phí vận chuyển theo cự ly thực tế.
+          </p>
+        </div>
+
+        {/* 2-Column layout */}
+        <div className="customerSplitLayout">
+
+          {/* Form column */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+
+            {/* Recipient card */}
+            <section style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+                <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <MapPin size={18} />
+                </div>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Thông tin nhận hàng</h2>
+                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Địa chỉ giao hoa và người liên hệ</small>
+                </div>
+              </div>
+
+              {/* Saved addresses selector if any */}
+              {addresses.length > 0 && (
+                <div style={{ marginBottom: 18 }}>
+                  <label htmlFor="checkout-address-book" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Sổ địa chỉ đã lưu</label>
+                  <select id="checkout-address-book" value={addressId} onChange={e => selectAddress(e.target.value)}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)' }}>
+                    <option value="">+ Nhập địa chỉ mới</option>
+                    {addresses.map(a => (
+                      <option key={a.id} value={a.id}>{a.recipient_name} · {a.recipient_phone} ({a.address}, {a.city})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="checkoutFields">
+                <div>
+                  <label htmlFor="checkout-recipient" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
+                  <input id="checkout-recipient" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                </div>
+                <div>
+                  <label htmlFor="checkout-phone" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
+                  <input id="checkout-phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                </div>
+
+                <div className="checkoutWideField">
+                  <AddressField
+                    value={address}
+                    onChange={val => { setAddress(val); setAddressId(''); setLatitude(''); setLongitude('') }}
+                    district={district}
+                    city={city}
+                    onPick={onPickAddress}
+                    placeholder="Nhập số nhà hoặc tên đường, ví dụ 12 Trần Duy Hưng"
+                    hint={import.meta.env?.MODE === 'demo' ? 'Nhập địa chỉ tổng hợp; vị trí dùng tọa độ thành phố mô phỏng.' : 'Chọn gợi ý để bản đồ ghim đúng vị trí giao hàng.'}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="checkout-city" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Tỉnh / Thành phố *</label>
+                  <select id="checkout-city" value={city} onChange={e => { setCity(e.target.value); setDistrict(''); setAddressId(''); setLatitude(''); setLongitude('') }}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
+                    <option value="">Chọn tỉnh / thành phố</option>
+                    {cities.map(item => <option key={item}>{item}</option>)}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="checkout-district" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Quận / Huyện</label>
+                  <select id="checkout-district" value={district} disabled={!city} onChange={e => { setDistrict(e.target.value); setAddressId(''); setLatitude(''); setLongitude('') }}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
+                    <option value="">Chọn quận / huyện</option>
+                    {(locations[city] || []).map(item => <option key={item}>{item}</option>)}
+                  </select>
+                </div>
+
+                {city && (
+                  <div className="checkoutWideField" style={{ background: 'var(--c-canvas)', borderRadius: 12, padding: 14, border: '1px solid var(--c-border)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <b style={{ fontSize: '0.82rem', color: 'var(--c-text)' }}>Vị trí khu vực giao hàng</b>
+                      {locating ? <span style={{ fontSize: '0.75rem', color: 'var(--c-muted)' }}>Đang định vị...</span> :
+                        mapCoords && <span style={{ fontSize: '0.75rem', color: '#276749', fontWeight: 600 }}>✓ {mapCoords.precision === 'city' ? 'Ở mức thành phố' : mapCoords.precision === 'district' ? 'Ở mức quận/huyện' : 'Đã ghim chính xác'}</span>}
+                    </div>
+                    <small style={{ fontSize: '0.75rem', color: 'var(--c-muted)' }}>
+                      {mapCoords ? mapCoords.displayName : `Đang hiển thị khu vực ${city}.`}
+                    </small>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Delivery scheduling card */}
+            <section style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+                <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Truck size={18} />
+                </div>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Thời gian & Phương thức giao</h2>
+                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Chọn lịch nhận hoa phù hợp</small>
+                </div>
+              </div>
+
+              <div className="checkoutFields">
+                <div>
+                  <label htmlFor="checkout-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
+                  <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => setDeliveryDate(e.target.value)}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                  <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
+                </div>
+
+                <div>
+                  <label htmlFor="checkout-slot" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Khung giờ giao (1 tiếng)</label>
+                  <select id="checkout-slot" value={slot} onChange={e => setSlot(e.target.value)}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
+                    {(slotInfo?.slots || []).map(info => (
+                      <option key={info.slot} value={info.slot} disabled={!info.available}>
+                        {info.slot}{!info.available ? ' · ĐẦY' : ''}{info.available ? ` · còn ${info.remaining_capacity}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>
+                    {loadingSlots ? 'Đang kiểm tra công suất...' : 'Hệ thống tự động cân đối tải.'}
+                  </small>
+                </div>
+
+                <div className="checkoutWideField">
+                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 8 }}>Gói dịch vụ vận chuyển</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    {['STANDARD', 'EXPRESS'].map(code => (
+                      <label key={code} style={{
+                        padding: '14px', borderRadius: 12, border: `2px solid ${deliveryType === code ? 'var(--c-primary)' : 'var(--c-border)'}`,
+                        background: deliveryType === code ? 'var(--c-primary-light)' : 'var(--c-canvas)',
+                        cursor: 'pointer', display: 'flex', gap: 10, alignItems: 'flex-start'
+                      }}>
+                        <input type="radio" name="deliveryType" aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
+                        <span>
+                          <b style={{ display:'block', fontSize: '0.88rem', color: 'var(--c-text)' }}>{deliveryMethodLabel(code)}</b>
+                          {code === 'STANDARD' && <small>Đơn có thể được ghép chuyến. Mục tiêu giao trong 2 giờ. Phí mỗi kiện bằng 60% phí giao nhanh cùng quãng đường.</small>}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="checkoutWideField">
+                  <label htmlFor="checkout-note" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Lời nhắn gửi kèm / Ghi chú giao hàng</label>
+                  <textarea id="checkout-note" value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="Ví dụ: Gọi trước khi giao, để hoa tại quầy lễ tân tầng 1..."
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                </div>
+              </div>
+            </section>
+
+            {/* Payment methods card */}
+            <section style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+                <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <CreditCard size={18} />
+                </div>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Phương thức thanh toán</h2>
+                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Thanh toán tức thì bằng ví hoặc tiền mặt khi nhận hàng</small>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {[
+                  {
+                    id: 'WALLET',
+                    title: `Ví điện tử AI-FLOWER`,
+                    badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
+                    desc: 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
+                    icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
+                    warn: isWalletInsufficient ? 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.' : null
+                  },
+                  {
+                    id: 'COD',
+                    title: 'Thanh toán tiền mặt khi nhận hoa (COD)',
+                    desc: 'Trả tiền hoa và phí giao hàng cho tài xế một lần khi nhận hoa.',
+                    icon: <Truck size={18} style={{ color: 'var(--c-sage)' }} />
+                  },
+                ].map(opt => (
+                  <label key={opt.id} style={{
+                    padding: '16px 20px', borderRadius: 14,
+                    border: `2px solid ${method === opt.id ? 'var(--c-primary)' : 'var(--c-border)'}`,
+                    background: method === opt.id ? 'var(--c-primary-light)' : 'var(--c-canvas)',
+                    cursor: 'pointer', display: 'flex', gap: 14, alignItems: 'flex-start', transition: 'all 0.2s'
+                  }}>
+                    <input type="radio" name="payMethod" checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {opt.icon}
+                        <b style={{ fontSize: '0.92rem', color: 'var(--c-text)' }}>{opt.title}</b>
+                        {opt.badge && (
+                          <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: 12, background: isWalletInsufficient ? '#fee2e2' : 'var(--c-primary-glow)', color: isWalletInsufficient ? '#991b1b' : 'var(--c-primary)', fontWeight: 700 }}>
+                            {opt.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: 'var(--c-muted)', lineHeight: 1.4 }}>{opt.desc}</p>
+                      {opt.warn && (
+                        <div style={{ marginTop: 6, color: '#c53030', fontSize: '0.78rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <AlertCircle size={13} /> {opt.warn}
+                          <Link to="/wallet" style={{ color: 'var(--c-primary)', textDecoration: 'underline', marginLeft: 6 }}>Nạp tiền ngay</Link>
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              {message && (
+                <div style={{ padding: '12px 16px', background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 10, color: '#c53030', fontSize: '0.88rem', marginTop: 16 }}>
+                  {message}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Sticky Summary Column */}
+          <aside className="customerSummary" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-hover)', overflow: 'hidden' }}>
+            <div style={{ background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', padding: '20px 24px' }}>
+              <span style={{ fontSize: '0.68rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.7)', fontWeight: 700 }}>TÓM TẮT ĐƠN HÀNG</span>
+              <h3 style={{ margin: '2px 0 0', color: '#fff', fontSize: '1.15rem', fontFamily: 'var(--font-display)' }}>Chi tiết thanh toán</h3>
+            </div>
+
+            <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Product items mini list */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 180, overflowY: 'auto' }}>
+                {checkoutCart.map(x => (
+                  <div key={x.cartId} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+                    <span style={{ color: 'var(--c-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 200 }}>
+                      {x.name} <small style={{ color: 'var(--c-muted)' }}>×{x.quantity}</small>
+                    </span>
+                    <b style={{ color: 'var(--c-text)' }}>{money(x.lineTotal)}</b>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--c-border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <span>Phương thức giao: <b>{deliveryMethodLabel(deliveryType)}</b></span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem' }}>
+                  <span style={{ color: 'var(--c-muted)' }}>Tạm tính ({checkoutCart.length} món)</span>
+                  <b style={{ color: 'var(--c-text)' }}>{money(checkoutSubtotal)}</b>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem' }}>
+                  <span style={{ color: 'var(--c-muted)' }}>Phí vận chuyển</span>
+                  <b style={{ color: deliveryFee == null ? 'var(--c-muted)' : 'var(--c-text)' }}>
+                    {deliveryFee == null ? (quote || quoteError ? 'Chưa có báo giá' : 'Đang tính…') : money(deliveryFee)}
+                  </b>
+                </div>
+
+                <label>Mã ưu đãi
+                  <input value={voucherCode} onChange={e => setVoucherCode(e.target.value)} />
+                </label>
+                {code && !voucher && <small role="status">{currentPreview?.error || (quote?.eligible
+                  ? 'Đang kiểm tra mã ưu đãi…' : 'Mã sẽ được kiểm tra khi có báo giá giao hàng.')}</small>}
+                {voucher && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', color: '#276749' }}>
+                    <span>Giảm giá voucher ({voucher.code})</span>
+                    <b>-{money(voucher.discount_amount)}</b>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ borderTop: '2px solid var(--c-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                <span style={{ fontWeight: 700, color: 'var(--c-text)' }}>Tổng thanh toán</span>
+                <strong style={{ fontSize: '1.35rem', color: 'var(--c-primary)', fontWeight: 800 }}>
+                  {deliveryFee == null ? 'Chưa thể tính' : money(finalTotal)}
+                </strong>
+              </div>
+
+              {(quoteError || (quote && !quote.eligible)) && <div role="status" className="settingsNotice">
+                <span>{quoteError || (quote?.reason === 'DESTINATION_UNVERIFIED'
+                  ? 'Hãy chọn địa chỉ đã được xác minh. Bạn có thể lưu địa chỉ trong phần tài khoản và liên hệ hỗ trợ để xác minh.'
+                  : quote?.reason === 'PICKUP_UNVERIFIED'
+                    ? 'Điểm lấy hàng của shop đang chờ xác minh.'
+                    : 'Chưa thể báo phí giao cho địa chỉ và khung giờ đã chọn.')}</span>
+                <button type="button" className="secondary smallBtn" onClick={() => setQuoteAttempt(x => x + 1)}>Tính lại phí giao</button>
+              </div>}
+              <button
+                disabled={busy || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
+                onClick={placeOrder}
+                style={{
+                  width: '100%', padding: '16px', borderRadius: 12, border: 'none',
+                  background: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'var(--c-border)' : 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)',
+                  color: '#fff', fontWeight: 800, fontSize: '1rem',
+                  cursor: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'not-allowed' : 'pointer',
+                  boxShadow: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'none' : '0 8px 24px var(--c-primary-glow)',
+                  transition: 'all 0.2s', marginTop: 6
+                }}>
+                {busy ? 'Đang khởi tạo đơn...' : `Xác nhận đặt hàng (${checkoutCart.length} món)`}
+              </button>
+
+              <Link to="/cart" style={{ textAlign: 'center', fontSize: '0.85rem', color: 'var(--c-muted)', textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                <ArrowLeft size={14} /> Quay lại giỏ hàng
+              </Link>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: '0.75rem', color: 'var(--c-muted)', marginTop: 4 }}>
+                <ShieldCheck size={14} style={{ color: 'var(--c-sage)' }} /> Cam kết hoa tươi và giao hàng an tâm
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </main>
+  )
+}

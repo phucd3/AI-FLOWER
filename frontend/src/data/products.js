@@ -1,0 +1,18 @@
+export const products = [
+  { id: 1, name: 'Bó Hồng Đỏ Romance', shop: 'Bloom House', sellerId: 1, price: 450000, rating: 4.9, reviews: 128, category: 'Tình yêu', color: 'Đỏ', emoji: '🌹', description: 'Hồng đỏ bó tròn, phong cách lãng mạn, phù hợp tặng người yêu.', variants: [{name:'10 bông',price:250000},{name:'20 bông',price:450000},{name:'30 bông',price:650000}], options:[{name:'Thiệp',price:20000},{name:'Chocolate',price:100000}] },
+  { id: 2, name: 'Bó Hướng Dương Sunshine', shop: 'Nắng Flower', sellerId: 2, price: 390000, rating: 4.8, reviews: 96, category: 'Sinh nhật', color: 'Vàng', emoji: '🌻', description: 'Tươi sáng và tích cực, phù hợp sinh nhật, tốt nghiệp và chúc mừng.', variants:[{name:'Nhỏ',price:300000},{name:'Vừa',price:390000},{name:'Lớn',price:520000}], options:[{name:'Thiệp',price:20000},{name:'Gấu bông',price:120000}] },
+  { id: 3, name: 'Tulip Pastel Premium', shop: 'Lala Flowers', sellerId: 3, price: 520000, rating: 4.9, reviews: 84, category: 'Cao cấp', color: 'Pastel', emoji: '🌷', description: 'Tulip pastel nhập khẩu, tối giản và hiện đại.', variants:[{name:'S',price:420000},{name:'M',price:520000},{name:'L',price:720000}], options:[{name:'Thiệp',price:20000}] },
+  { id: 4, name: 'Baby Trắng Sweet', shop: 'Mộc Flower', sellerId: 4, price: 320000, rating: 4.7, reviews: 73, category: 'Tối giản', color: 'Trắng', emoji: '🌼', description: 'Baby trắng nhẹ nhàng, phù hợp làm quà và trang trí.', variants:[{name:'Nhỏ',price:250000},{name:'Vừa',price:320000},{name:'Lớn',price:450000}], options:[{name:'Thiệp',price:20000}] },
+  { id: 5, name: 'Combo Hoa + Chocolate', shop: 'Bloom House', sellerId: 1, price: 590000, rating: 4.9, reviews: 142, category: 'Combo', color: 'Đỏ', emoji: '💐', description: 'Bó hoa phối màu kèm chocolate, quà tặng tiện lợi.', variants:[{name:'Tiêu chuẩn',price:590000},{name:'Premium',price:790000}], options:[{name:'Thiệp',price:20000},{name:'Gấu bông',price:120000}] },
+  { id: 6, name: 'Giỏ Hoa Khai Trương', shop: 'An Garden', sellerId: 5, price: 850000, rating: 4.8, reviews: 61, category: 'Khai trương', color: 'Nhiều màu', emoji: '🪻', description: 'Giỏ hoa nổi bật cho khai trương và chúc mừng.', variants:[{name:'Tiêu chuẩn',price:850000},{name:'Cao cấp',price:1250000}], options:[{name:'Băng rôn',price:50000}] },
+  { id: 7, name: 'Bó Cẩm Tú Cầu Xanh', shop: 'Mộc Flower', sellerId: 4, price: 480000, rating: 4.8, reviews: 55, category: 'Sinh nhật', color: 'Xanh', emoji: '💠', description: 'Cẩm tú cầu xanh thanh lịch, hợp phong cách nhẹ nhàng.', variants:[{name:'S',price:380000},{name:'M',price:480000},{name:'L',price:650000}], options:[{name:'Thiệp',price:20000}] },
+  { id: 8, name: 'Bó Hoa Cưới Ivory', shop: 'An Garden', sellerId: 5, price: 1200000, rating: 4.9, reviews: 32, category: 'Cưới', color: 'Trắng', emoji: '🤍', description: 'Thiết kế hoa cưới thanh lịch, nhận đặt theo yêu cầu.', variants:[{name:'Tiêu chuẩn',price:1200000},{name:'Premium',price:1800000}], options:[{name:'Ruy băng',price:30000}] },
+]
+
+export const sellers = [
+  {id:1,name:'Bloom House',rating:4.9,orders:1820,location:'Cầu Giấy, Hà Nội',description:'Chuyên hoa tình yêu và quà tặng.'},
+  {id:2,name:'Nắng Flower',rating:4.8,orders:1240,location:'Đống Đa, Hà Nội',description:'Hoa sinh nhật và hoa chúc mừng.'},
+  {id:3,name:'Lala Flowers',rating:4.9,orders:980,location:'Ba Đình, Hà Nội',description:'Hoa nhập khẩu và phân khúc cao cấp.'},
+  {id:4,name:'Mộc Flower',rating:4.7,orders:760,location:'Thanh Xuân, Hà Nội',description:'Phong cách tối giản, nhẹ nhàng.'},
+  {id:5,name:'An Garden',rating:4.8,orders:610,location:'Hai Bà Trưng, Hà Nội',description:'Khai trương, sự kiện và hoa cưới.'},
+]

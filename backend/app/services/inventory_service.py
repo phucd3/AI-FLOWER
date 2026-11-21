@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+
+from app.models import AvailabilityCalendar, Delivery, DeliverySlot, InventoryBatch, ProductVariant, Shop
+
+
+class InventoryReservationError(Exception):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        self.message = message
+
+
+def consume_stock(variant: Any, quantity: int) -> Any:
+    if quantity <= 0:
+        raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
+    if not getattr(variant, "is_active", True):
+        raise InventoryReservationError("VARIANT_UNAVAILABLE", "Biến thể sản phẩm hiện không còn được bán")
+    if getattr(variant, "stock_quantity", 0) < quantity:
+        raise InventoryReservationError("OUT_OF_STOCK", f"Không đủ tồn kho cho biến thể {getattr(variant, 'id', 'unknown')}")
+    variant.stock_quantity -= quantity
+    return variant
+
+
+def sellable_stock(variant, on_date: date):
+    batches = getattr(variant, "inventory_batches", ())
+    if batches:
+        return sum(batch.available_quantity for batch in batches
+                   if batch.status == "ACTIVE" and batch.expires_at >= on_date)
+    return variant.stock_quantity
+
+
+def reserve_variant_stock(db, variant_id: int, quantity: int, required_date: date | None = None, *, allocation=None):
+    if db is None:
+        raise InventoryReservationError(
+            "DB_REQUIRED",
+            "Database session là bắt buộc để kiểm tra tồn kho.",
+        )
+
+    variant = db.execute(
+        select(ProductVariant)
+        .where(ProductVariant.id == variant_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if not variant:
+        raise InventoryReservationError("VARIANT_NOT_FOUND", "Biến thể không tồn tại")
+    if not variant.is_active:
+        raise InventoryReservationError("VARIANT_UNAVAILABLE", "Biến thể sản phẩm hiện không còn được bán")
+    if quantity <= 0:
+        raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
+    if variant.availability_type == "PRE_ORDER":
+        if allocation is not None:
+            allocation.update(source="PRE_ORDER", stock_quantity=0)
+        return variant
+    if db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant_id)) or 0:
+        lots = []
+        reserve_variant_batches(db, variant, quantity, required_date=required_date, lots=lots)
+        if allocation is not None:
+            allocation.update(source="BATCH", stock_quantity=quantity, lots=lots)
+    else:
+        consume_stock(variant, quantity)
+        # The next cart line can reload this same locked row with autoflush disabled.
+        if allocation is not None:
+            allocation.update(source="VARIANT", stock_quantity=quantity)
+    db.flush()
+    return variant
+
+
+def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required_date: date | None = None, *, lots=None):
+    if quantity <= 0:
+        raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
+    earliest_usable_date = required_date or date.today()
+    batches = db.scalars(
+        select(InventoryBatch)
+        .where(
+            InventoryBatch.variant_id == variant.id,
+            InventoryBatch.status == "ACTIVE",
+            InventoryBatch.expires_at >= earliest_usable_date,
+            InventoryBatch.available_quantity > 0,
+        )
+        .order_by(InventoryBatch.expires_at.asc(), InventoryBatch.received_at.asc(), InventoryBatch.id.asc())
+        .with_for_update()
+    ).all()
+    remaining = quantity
+    for batch in batches:
+        taken = min(batch.available_quantity, remaining)
+        batch.available_quantity -= taken
+        if lots is not None and taken:
+            lots.append({"batch_id": batch.id, "quantity": taken})
+        remaining -= taken
+        if batch.available_quantity == 0:
+            batch.status = "DEPLETED"
+        if remaining == 0:
+            return batches
+    raise InventoryReservationError(
+        "OUT_OF_STOCK",
+        f"Không đủ tồn kho theo lô cho biến thể {variant.id}",
+    )
+
+
+def reserve_variant_capacity(db, variant_id: int, delivery_date: date, quantity: int = 1):
+    if db is None:
+        raise InventoryReservationError(
+            "DB_REQUIRED",
+            "Database session là bắt buộc để kiểm tra capacity.",
+        )
+    if quantity <= 0:
+        raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
+
+    calendar = db.execute(
+        select(AvailabilityCalendar)
+        .where(
+            AvailabilityCalendar.variant_id == variant_id,
+            AvailabilityCalendar.available_date == delivery_date,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if not calendar:
+        return None
+    if calendar.is_closed or calendar.capacity - calendar.reserved_quantity < quantity:
+        raise InventoryReservationError("CAPACITY_EXCEEDED", "Capacity của ngày giao hàng đã đầy")
+    calendar.reserved_quantity += quantity
+    return calendar
+
+
+def reserve_delivery_slot_capacity(db, shop_id: int, delivery_date: date, slot: str, quantity: int = 1, delivery_type: str = "STANDARD"):
+    if db is None:
+        raise InventoryReservationError(
+            "DB_REQUIRED",
+            "Database session là bắt buộc để kiểm tra khả năng giao hàng.",
+        )
+
+    shop = db.execute(
+        select(Shop).where(Shop.id == shop_id).with_for_update()
+    ).scalar_one_or_none()
+    if not shop:
+        raise InventoryReservationError("SHOP_NOT_FOUND", "Shop không tồn tại")
+
+    configured = db.execute(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot).with_for_update()).scalar_one_or_none()
+    # Legacy/fake sessions used by callers that only expose Shop have no slot
+    # rows; production PostgreSQL always has seeded rows for active shops.
+    legacy_session = configured is not None and not isinstance(configured, DeliverySlot)
+    if legacy_session:
+        configured = None
+    if configured is None and not legacy_session:
+        raise InventoryReservationError("SLOT_UNAVAILABLE", "Khung giờ này không được cấu hình hoặc đã tắt cho shop")
+    if configured is not None and not configured.is_active:
+        raise InventoryReservationError("SLOT_UNAVAILABLE", "Khung giờ này không được cấu hình hoặc đã tắt cho shop")
+
+    capacity = int((configured.capacity if configured else None) or getattr(shop, "hourly_delivery_capacity", 5) or 5)
+    reserved = db.scalar(
+        select(func.count(Delivery.id))
+        .where(
+            Delivery.shop_id == shop.id,
+            Delivery.delivery_date == delivery_date,
+            Delivery.time_slot == slot,
+            Delivery.status.notin_(["CANCELLED", "DELIVERED"]),
+        )
+    ) or 0
+
+    if reserved + quantity > capacity:
+        raise InventoryReservationError(
+            "SLOT_FULL",
+            f"Khung giờ {slot} đã đầy. Còn lại {max(capacity - reserved, 0)} chỗ.",
+        )
+    if delivery_type == "EXPRESS":
+        express_reserved = db.scalar(select(func.count(Delivery.id)).where(
+            Delivery.shop_id == shop.id, Delivery.delivery_date == delivery_date,
+            Delivery.delivery_type == "EXPRESS", Delivery.status.notin_(["CANCELLED", "DELIVERED"])
+        )) or 0
+        if express_reserved + quantity > int(getattr(shop, "express_capacity", 5) or 5):
+            raise InventoryReservationError("SLOT_FULL", "Đã đạt công suất giao Express của shop")
+    return {"shop_id": shop.id, "reserved": reserved + quantity, "capacity": capacity}
+
+
+def reconciliation_error():
+    return InventoryReservationError("STOCK_RECONCILIATION_REQUIRED", "Cần đối soát nguồn tồn kho trước khi hủy đơn.")
+
+
+def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
+    """Return only stock actually reserved by this line."""
+    if db is None or quantity <= 0:
+        return
+    variant = db.scalar(select(ProductVariant).where(ProductVariant.id == variant_id).with_for_update())
+    if not variant:
+        raise reconciliation_error()
+    if allocation is None:
+        # Older orders recorded neither the lot nor the reservation source.
+        if variant.availability_type == "PRE_ORDER":
+            return
+        batches = db.scalars(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id)
+                             .order_by(InventoryBatch.id).with_for_update()).all()
+        if len(batches) > 1:
+            raise reconciliation_error()
+        if not batches:
+            variant.stock_quantity += quantity
+            return
+        lots = [{"batch_id": batches[0].id, "quantity": quantity}]
+    else:
+        source = allocation.get("source")
+        reserved = allocation.get("stock_quantity")
+        if source == "PRE_ORDER" and reserved == 0:
+            return
+        if reserved != quantity:
+            raise reconciliation_error()
+        if source == "VARIANT":
+            variant.stock_quantity += quantity
+            return
+        if source != "BATCH":
+            raise reconciliation_error()
+        lots = allocation.get("lots")
+    if not isinstance(lots, list) or not lots:
+        raise reconciliation_error()
+    amounts = {}
+    for lot in lots:
+        if not isinstance(lot, dict):
+            raise reconciliation_error()
+        batch_id, amount = lot.get("batch_id"), lot.get("quantity")
+        if type(batch_id) is not int or batch_id in amounts or type(amount) is not int or amount <= 0:
+            raise reconciliation_error()
+        amounts[batch_id] = amount
+    if sum(amounts.values()) != quantity:
+        raise reconciliation_error()
+    batches = db.scalars(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id,
+                         InventoryBatch.id.in_(amounts)).order_by(InventoryBatch.id).with_for_update()).all()
+    if len(batches) != len(amounts):
+        raise reconciliation_error()
+    for batch in batches:
+        room = batch.quantity - batch.available_quantity - (batch.wasted_quantity or 0)
+        if room < amounts[batch.id] or batch.status not in {"ACTIVE", "DEPLETED", "EXPIRED", "WASTED"}:
+            raise reconciliation_error()
+    for batch in batches:
+        amount = amounts[batch.id]
+        if batch.expires_at < date.today() or batch.status in {"EXPIRED", "WASTED"}:
+            batch.wasted_quantity = (batch.wasted_quantity or 0) + amount
+        else:
+            batch.available_quantity += amount
+            if batch.status == "DEPLETED":
+                batch.status = "ACTIVE"
+
+
+def release_variant_capacity(db, variant_id: int, delivery_date: date, quantity: int = 1):
+    """Rollback reserved availability calendar capacity for a variant."""
+    if db is None or quantity <= 0:
+        return
+    calendar = db.execute(
+        select(AvailabilityCalendar)
+        .where(
+            AvailabilityCalendar.variant_id == variant_id,
+            AvailabilityCalendar.available_date == delivery_date,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if calendar:
+        calendar.reserved_quantity = max(0, calendar.reserved_quantity - quantity)
+
+
+def release_item_reservation(db, item, delivery_date):
+    allocation = item.inventory_reservation
+    if allocation is not None and not isinstance(allocation, dict):
+        raise reconciliation_error()
+    if allocation is not None and allocation.get("released"):
+        return
+    release_variant_stock(db, item.variant_id, item.quantity, allocation)
+    if allocation is None:
+        if delivery_date:
+            release_variant_capacity(db, item.variant_id, delivery_date, item.quantity)
+        return
+    if "calendar_id" not in allocation:
+        raise reconciliation_error()
+    if allocation["calendar_id"] is not None:
+        calendar = db.scalar(select(AvailabilityCalendar).where(
+            AvailabilityCalendar.id == allocation["calendar_id"], AvailabilityCalendar.variant_id == item.variant_id,
+            AvailabilityCalendar.available_date == delivery_date).with_for_update())
+        if calendar is None or calendar.reserved_quantity < item.quantity:
+            raise reconciliation_error()
+        calendar.reserved_quantity -= item.quantity
+    item.inventory_reservation = {**allocation, "released": True}
+
+
+def release_order_reservations(db, order, previously_cancelled_shops=()) -> None:
+    """Release inventory and calendar reservations for all items of an order."""
+    if not order or not getattr(order, "items", None):
+        return
+    delivery_date = getattr(order, "requested_delivery_date", None)
+    for item in order.items:
+        if item.shop_id in previously_cancelled_shops:
+            continue
+        release_item_reservation(db, item, delivery_date)
+

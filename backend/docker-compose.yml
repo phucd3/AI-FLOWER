@@ -1,0 +1,62 @@
+services:
+  db:
+    # Same PostgreSQL 16 data format; adds the pgvector extension without changing the named data volume.
+    image: pgvector/pgvector:0.8.7-pg16-trixie
+    container_name: flower-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: flower_marketplace
+      POSTGRES_USER: flower
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - flower_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flower -d flower_marketplace"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  api:
+    build: .
+    container_name: flower-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required}"
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
+      DELIVERY_OTP_SECRET: "${DELIVERY_OTP_SECRET:?DELIVERY_OTP_SECRET is required}"
+      DELIVERY_OTP_LEGACY_SECRET: "${DELIVERY_OTP_LEGACY_SECRET:?DELIVERY_OTP_LEGACY_SECRET is required}"
+      JWT_EXPIRE_MINUTES: 1440
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      OTP_EXPIRE_MINUTES: ${OTP_EXPIRE_MINUTES:-10}
+      OTP_RESEND_SECONDS: ${OTP_RESEND_SECONDS:-60}
+      AI_EMBEDDING_URL: ${AI_EMBEDDING_URL:-}
+      AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
+      AI_EMBEDDING_VERSION: ${AI_EMBEDDING_VERSION:-}
+      AI_EMBEDDING_TIMEOUT_SECONDS: ${AI_EMBEDDING_TIMEOUT_SECONDS:-5}
+      AI_EMBEDDING_DIMENSIONS: ${AI_EMBEDDING_DIMENSIONS:-1536}
+      AI_EMBEDDING_CANDIDATE_LIMIT: ${AI_EMBEDDING_CANDIDATE_LIMIT:-100}
+    volumes:
+      # Mount the source so edits under backend/app apply without a rebuild
+      # (this is what made the AI endpoints 404 while the code on disk was fine).
+      - ./app:/app/app
+      - ./seed.py:/app/seed.py
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  flower_pgdata:

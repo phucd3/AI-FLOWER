@@ -1,0 +1,6 @@
+"""Delivery lifecycle phases shared by runtime and the read-only audit."""
+
+TERMINAL_JOB_STATUSES = frozenset({"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"})
+NOT_PICKED_UP = ("CREATED", "SEARCHING_DRIVER", "DRIVER_ASSIGNED", "DRIVER_ACCEPTED",
+                 "DRIVER_TO_SHOP", "ARRIVED_AT_SHOP")
+LEGACY_ATTESTATION = "LEGACY_ROUTING_ATTESTED"

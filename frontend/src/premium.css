@@ -1,0 +1,1813 @@
+/* =================================================================
+   AI-FLOWER – PREMIUM DESIGN SYSTEM v2.0
+   "Modern Botanical Luxury & AI" – Full visual upgrade layer
+   Loads AFTER styles.css, overrides only cosmetic properties.
+   All existing CSS class names and layout logic are preserved.
+================================================================= */
+
+/* ───────────────────────────────────────────────────────────────
+   1. DESIGN TOKENS (Custom Properties)
+─────────────────────────────────────────────────────────────────*/
+:root {
+  /* Brand */
+  --c-primary:          #9D5C65;
+  --c-primary-dark:     #864A53;
+  --c-primary-deeper:   #6E3840;
+  --c-primary-light:    #FBF0EF;
+  --c-primary-glow:     rgba(157, 92, 101, 0.20);
+  --c-primary-ring:     rgba(157, 92, 101, 0.30);
+
+  /* Botanical */
+  --c-botanical:        #1E392A;
+  --c-sage:             #52796F;
+  --c-sage-light:       #E4EDE8;
+  --c-leaf:             #EBF5EE;
+
+  /* Warm neutrals */
+  --c-canvas:           #FAF8F5;
+  --c-surface:          #FFFFFF;
+  --c-surface-warm:     #FDF8F4;
+  --c-surface-subtle:   #F5EFEB;
+  --c-border:           #EBE3DA;
+  --c-border-focus:     #C9959B;
+  --c-border-card:      #EDE5DC;
+
+  /* Typography */
+  --c-title:            #231F20;
+  --c-body:             #4F4642;
+  --c-muted:            #8E827A;
+  --c-link:             #9D5C65;
+
+  /* Status */
+  --c-success:          #2E7D52;
+  --c-success-bg:       #EAF7EF;
+  --c-warning:          #B26A00;
+  --c-warning-bg:       #FFF8E6;
+  --c-info:             #2B6CB0;
+  --c-info-bg:          #EBF4FC;
+  --c-danger:           #C0392B;
+  --c-danger-bg:        #FDF2F1;
+
+  /* Fonts */
+  --font-display:       'Playfair Display', 'Georgia', serif;
+  --font-body:          'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+
+  /* Radius */
+  --r-sm:  8px;
+  --r-md:  12px;
+  --r-lg:  18px;
+  --r-xl:  24px;
+  --r-2xl: 32px;
+  --r-pill: 999px;
+
+  /* Shadows */
+  --shadow-card:  0 4px 16px rgba(50,35,25,.05), 0 1px 3px rgba(50,35,25,.03);
+  --shadow-hover: 0 16px 40px rgba(75,45,35,.10), 0 4px 10px rgba(75,45,35,.04);
+  --shadow-glass: 0 24px 60px rgba(45,25,15,.14);
+  --shadow-btn:   0 6px 18px var(--c-primary-glow);
+
+  /* Transitions */
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --t-fast: 0.15s ease;
+  --t-mid:  0.28s var(--ease-spring);
+  --t-slow: 0.45s var(--ease-spring);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   2. GLOBAL BASE RESET & TYPOGRAPHY
+─────────────────────────────────────────────────────────────────*/
+:root {
+  font-family: var(--font-body);
+  color: var(--c-body);
+  background: var(--c-canvas);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background: var(--c-canvas);
+}
+
+/* Headings → Playfair Display */
+h1, h2 {
+  font-family: var(--font-display);
+  color: var(--c-title);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+h3, h4, h5, h6 {
+  font-family: var(--font-body);
+  font-weight: 700;
+  color: var(--c-title);
+}
+
+p {
+  color: var(--c-body);
+  line-height: 1.65;
+}
+
+a { color: var(--c-link); }
+
+/* Reduced-motion safety */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ───────────────────────────────────────────────────────────────
+   3. KEYFRAME ANIMATIONS
+─────────────────────────────────────────────────────────────────*/
+@keyframes flowerRise {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.94); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+@keyframes glowPulse {
+  0%, 100% { box-shadow: 0 0 0 0 var(--c-primary-ring); }
+  50%       { box-shadow: 0 0 0 8px transparent; }
+}
+
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position:  200% 0; }
+}
+
+@keyframes float3d {
+  0%, 100% { transform: translateY(0) rotate(-1.5deg) scale(1); }
+  50%       { transform: translateY(-12px) rotate(1.5deg) scale(1.03); }
+}
+
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes tabUnderline {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+/* ───────────────────────────────────────────────────────────────
+   4. HEADER / NAVIGATION
+─────────────────────────────────────────────────────────────────*/
+header {
+  height: 70px;
+  background: rgba(250, 248, 245, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--c-border);
+  box-shadow: 0 2px 20px rgba(50,35,25,.04);
+  transition: background var(--t-mid), box-shadow var(--t-mid), height var(--t-mid);
+}
+
+header.isScrolled {
+  height: 62px;
+  background: rgba(250, 248, 245, 0.97);
+  box-shadow: 0 4px 30px rgba(50,35,25,.08);
+}
+
+/* Brand */
+.brand b {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  letter-spacing: -0.03em;
+}
+
+.brand small {
+  color: var(--c-primary);
+  font-size: 9px;
+  letter-spacing: 2.5px;
+  font-weight: 600;
+}
+
+.brand > span {
+  font-size: 26px;
+  display: flex;
+  align-items: center;
+  filter: drop-shadow(0 2px 6px rgba(157,92,101,.25));
+  transition: transform var(--t-slow);
+}
+
+.brand:hover > span {
+  transform: rotate(-6deg) scale(1.1);
+}
+
+/* Nav links */
+nav a, .mainNav a {
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-muted);
+  padding: 24px 0;
+  position: relative;
+  border-bottom: 2px solid transparent;
+  transition: color var(--t-fast), border-color var(--t-fast);
+}
+
+nav a::after, .mainNav a::after {
+  content: '';
+  position: absolute;
+  bottom: -2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--c-primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.25s var(--ease-spring);
+  border-radius: 1px;
+}
+
+nav a:hover::after, .mainNav a:hover::after,
+nav a.active::after, .mainNav a.active::after {
+  transform: scaleX(1);
+}
+
+nav a:hover, .mainNav a:hover,
+nav a.active, .mainNav a.active {
+  color: var(--c-primary);
+  border-bottom-color: transparent;
+}
+
+/* Action buttons in header */
+.actions button, .cartAction, .messageAction, .profileTrigger {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  display: grid;
+  place-items: center;
+  position: relative;
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast);
+}
+
+.actions button:hover, .cartAction:hover, .messageAction:hover, .profileTrigger:hover {
+  background: var(--c-primary-light);
+  border-color: var(--c-border-focus);
+  color: var(--c-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px var(--c-primary-glow);
+}
+
+.actions i {
+  background: var(--c-primary);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  right: -4px;
+  top: -4px;
+  animation: glowPulse 2s ease-in-out infinite;
+}
+
+/* Profile dropdown */
+.profileDropdown {
+  border-radius: var(--r-lg);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-glass);
+  animation: slideDown 0.2s var(--ease-spring);
+  overflow: hidden;
+}
+
+.profileDropdown a, .profileDropdown button {
+  font-size: 13px;
+  color: var(--c-body);
+  font-weight: 500;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.profileDropdown a:hover, .profileDropdown button:hover {
+  background: var(--c-primary-light);
+  color: var(--c-primary);
+}
+
+/* Mobile drawer */
+.mobileDrawer {
+  background: var(--c-surface);
+  border-right: 1px solid var(--c-border);
+  box-shadow: 24px 0 60px rgba(50,35,25,.12);
+}
+
+.drawerLink {
+  font-weight: 600;
+  color: var(--c-body);
+  font-size: 15px;
+  padding: 14px 20px;
+  border-radius: var(--r-md);
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.drawerLink:hover, .drawerLink.isActive {
+  background: var(--c-primary-light);
+  color: var(--c-primary);
+}
+
+/* Menu toggle */
+.menuToggle {
+  border-radius: var(--r-md);
+  border: 1px solid var(--c-border) !important;
+  background: var(--c-surface) !important;
+  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+}
+
+.menuToggle:hover {
+  background: var(--c-primary-light) !important;
+  border-color: var(--c-border-focus) !important;
+  color: var(--c-primary) !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   5. HERO SECTION
+─────────────────────────────────────────────────────────────────*/
+.hero {
+  position: relative;
+  overflow: hidden;
+  padding: 80px 6% 90px;
+  background: linear-gradient(135deg, var(--c-canvas) 0%, #F7EDE9 50%, #F0EAE5 100%);
+}
+
+.hero::before {
+  content: '';
+  position: absolute;
+  width: 500px;
+  height: 500px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(157,92,101,.12) 0%, transparent 70%);
+  right: -100px;
+  top: -150px;
+  pointer-events: none;
+}
+
+.hero::after {
+  content: '';
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(82,121,111,.08) 0%, transparent 70%);
+  left: 10%;
+  bottom: -80px;
+  pointer-events: none;
+}
+
+.heroText {
+  animation: flowerRise 0.6s var(--ease-spring) both;
+}
+
+.hero h1, .pageHeader h1, .aiPage h1 {
+  font-family: var(--font-display);
+  font-size: 60px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+
+.hero h1 em {
+  font-style: italic;
+  color: var(--c-primary);
+  font-weight: 600;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--c-primary);
+  background: var(--c-primary-light);
+  padding: 5px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid rgba(157,92,101,.15);
+}
+
+/* Search bar in Hero */
+.premiumSearch {
+  background: rgba(255,253,250,.96) !important;
+  border: 1.5px solid var(--c-border-card) !important;
+  border-radius: var(--r-xl) !important;
+  box-shadow: 0 8px 32px rgba(112,67,48,.08), inset 0 1px rgba(255,255,255,.8) !important;
+  transition: box-shadow var(--t-mid), border-color var(--t-mid), transform var(--t-mid) !important;
+  padding: 6px 8px !important;
+}
+
+.premiumSearch.isFocused {
+  border-color: var(--c-border-focus) !important;
+  box-shadow: 0 16px 44px var(--c-primary-glow), 0 0 0 4px var(--c-primary-ring) !important;
+  transform: translateY(-2px) !important;
+}
+
+.premiumSearch button:last-child {
+  background: var(--c-primary) !important;
+  color: #fff !important;
+  border-radius: var(--r-lg) !important;
+  padding: 11px 20px !important;
+  font-weight: 700 !important;
+  font-size: 13px !important;
+  transition: background var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast) !important;
+}
+
+.premiumSearch button:last-child:hover {
+  background: var(--c-primary-dark) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: var(--shadow-btn) !important;
+}
+
+/* Category chips */
+.chips button {
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: 12px;
+  border: 1.5px solid var(--c-border) !important;
+  border-radius: var(--r-pill) !important;
+  background: var(--c-surface) !important;
+  color: var(--c-body) !important;
+  padding: 8px 16px !important;
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast);
+}
+
+.chips button:hover {
+  background: var(--c-primary-light) !important;
+  border-color: var(--c-primary) !important;
+  color: var(--c-primary) !important;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px var(--c-primary-glow);
+}
+
+/* Hero Visual blob */
+.heroVisual {
+  animation: flowerRise 0.75s 0.1s var(--ease-spring) both;
+}
+
+.blob {
+  font-size: 120px;
+  filter: drop-shadow(0 20px 40px rgba(157,92,101,.2));
+  animation: float3d 6s ease-in-out infinite;
+}
+
+.floating {
+  background: rgba(255,255,255,.92);
+  border: 1px solid var(--c-border);
+  backdrop-filter: blur(8px);
+  border-radius: var(--r-lg);
+  padding: 10px 16px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  box-shadow: 0 8px 24px rgba(50,35,25,.08);
+  transition: transform var(--t-slow);
+}
+
+.floating:hover { transform: translateY(-4px) !important; }
+
+/* Trust badges */
+.heroTrust span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-sage);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   6. FEATURE GRID (Homepage)
+─────────────────────────────────────────────────────────────────*/
+.featureGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  padding: 60px 6%;
+  max-width: 1280px;
+  margin: auto;
+}
+
+.featureGrid > div {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 28px;
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-mid), box-shadow var(--t-mid), border-color var(--t-mid);
+}
+
+.featureGrid > div:hover {
+  transform: translateY(-6px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--c-border-focus);
+}
+
+.featureGrid .featureIcon {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-md);
+  background: var(--c-primary-light);
+  color: var(--c-primary);
+  display: grid;
+  place-items: center;
+  margin-bottom: 16px;
+  font-size: 22px;
+  transition: background var(--t-fast), transform var(--t-mid);
+}
+
+.featureGrid > div:hover .featureIcon {
+  background: var(--c-primary);
+  color: #fff;
+  transform: scale(1.1) rotate(-3deg);
+}
+
+.featureGrid h3 {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  margin: 0 0 8px;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   7. PRODUCT CARDS
+─────────────────────────────────────────────────────────────────*/
+.card, .dataCard {
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  background: var(--c-surface);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-mid), box-shadow var(--t-mid), border-color var(--t-mid);
+}
+
+.card:hover {
+  transform: translateY(-6px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--c-border-card);
+}
+
+/* Product photo container */
+.photo {
+  height: 240px;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  background: linear-gradient(135deg, #F5EDE8 0%, #EEE5DD 100%);
+  overflow: hidden;
+  position: relative;
+}
+
+.productImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.5s var(--ease-spring);
+}
+
+.card:hover .productImage {
+  transform: scale(1.06);
+}
+
+.flower {
+  font-size: 90px;
+  transition: transform var(--t-slow);
+}
+
+.card:hover .flower {
+  transform: scale(1.1) rotate(5deg);
+}
+
+/* Category tag on card */
+.tag {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  background: rgba(255,255,255,.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  padding: 4px 10px;
+  letter-spacing: 0.5px;
+  box-shadow: 0 2px 8px rgba(50,35,25,.06);
+}
+
+/* Card body */
+.cardBody {
+  padding: 18px 20px 20px;
+}
+
+.cardBody .shop {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-primary);
+  letter-spacing: 0.3px;
+  margin-bottom: 6px;
+}
+
+.cardBody h3 {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--c-title);
+  line-height: 1.35;
+  margin: 0 0 6px;
+}
+
+.cardBody p {
+  font-size: 12px;
+  color: var(--c-muted);
+  line-height: 1.55;
+  margin: 0 0 10px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rating {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--c-muted);
+  margin-bottom: 14px;
+}
+
+.rating svg {
+  color: #F59E0B;
+}
+
+.cardBottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardBottom strong {
+  font-family: var(--font-body);
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--c-botanical);
+  letter-spacing: -0.02em;
+}
+
+.cardHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-primary);
+  background: var(--c-primary-light);
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid rgba(157,92,101,.12);
+  transition: background var(--t-fast), transform var(--t-fast);
+}
+
+.cardHint:hover, .card:hover .cardHint {
+  background: var(--c-primary);
+  color: #fff;
+  transform: translateX(2px);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   8. BUTTONS
+─────────────────────────────────────────────────────────────────*/
+.primary {
+  background: linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%) !important;
+  color: #fff !important;
+  border-radius: var(--r-lg) !important;
+  padding: 13px 22px !important;
+  font-weight: 700 !important;
+  font-size: 14px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  border: none !important;
+  box-shadow: 0 4px 16px var(--c-primary-glow);
+  transition: transform var(--t-fast), box-shadow var(--t-fast), background var(--t-fast) !important;
+  position: relative;
+  overflow: hidden;
+}
+
+.primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, transparent, rgba(255,255,255,.1), transparent);
+  transform: translateX(-100%);
+  transition: transform 0.5s ease;
+}
+
+.primary:hover::after {
+  transform: translateX(100%);
+}
+
+.primary:hover {
+  transform: translateY(-2px) !important;
+  box-shadow: 0 8px 28px var(--c-primary-glow) !important;
+  background: linear-gradient(135deg, var(--c-primary-dark) 0%, var(--c-primary-deeper) 100%) !important;
+}
+
+.primary:active {
+  transform: scale(0.97) translateY(0) !important;
+}
+
+.primary:disabled {
+  opacity: 0.55 !important;
+  cursor: not-allowed !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+/* Ghost button */
+.ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px solid var(--c-border) !important;
+  background: var(--c-surface) !important;
+  color: var(--c-body) !important;
+  border-radius: var(--r-lg) !important;
+  padding: 10px 16px !important;
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast) !important;
+}
+
+.ghost:hover {
+  background: var(--c-primary-light) !important;
+  border-color: var(--c-primary) !important;
+  color: var(--c-primary) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 4px 12px var(--c-primary-glow) !important;
+}
+
+/* Focus rings */
+button:focus-visible, a:focus-visible,
+input:focus-visible, select:focus-visible {
+  outline: 3px solid var(--c-primary-ring) !important;
+  outline-offset: 3px !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   9. SECTION & PAGE HEADERS
+─────────────────────────────────────────────────────────────────*/
+.sectionRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+
+.sectionRow h2 {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  margin: 6px 0 0;
+}
+
+.textLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--c-primary);
+  padding: 8px 16px;
+  border: 1.5px solid var(--c-primary-light);
+  border-radius: var(--r-pill);
+  background: var(--c-primary-light);
+  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+}
+
+.textLink:hover {
+  background: var(--c-primary);
+  color: #fff;
+  border-color: var(--c-primary);
+  transform: translateX(3px);
+}
+
+.pageHeader {
+  text-align: center;
+  margin-bottom: 44px;
+  animation: flowerRise 0.5s var(--ease-spring) both;
+}
+
+.pageHeader h1 {
+  font-size: 44px;
+  margin: 10px 0 14px;
+}
+
+.pageHeader p {
+  font-size: 15px;
+  color: var(--c-muted);
+  max-width: 540px;
+  margin: 0 auto;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   10. SELLER STRIP (Homepage CTA Band)
+─────────────────────────────────────────────────────────────────*/
+.sellerStrip {
+  background: linear-gradient(135deg, var(--c-botanical) 0%, #2D5040 100%);
+  border-radius: var(--r-2xl);
+  margin: 0 5% 70px;
+  padding: 56px 7%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 40px;
+  position: relative;
+  overflow: hidden;
+}
+
+.sellerStrip::before {
+  content: '🌿';
+  position: absolute;
+  font-size: 120px;
+  right: 60px;
+  top: -20px;
+  opacity: 0.08;
+  pointer-events: none;
+}
+
+.sellerStrip h2 {
+  color: #fff;
+  font-size: 36px;
+  font-family: var(--font-display);
+  margin: 8px 0 12px;
+}
+
+.sellerStrip .eyebrow {
+  color: rgba(255,255,255,.7);
+  background: rgba(255,255,255,.12);
+  border-color: rgba(255,255,255,.2);
+  font-size: 10px;
+}
+
+.sellerStrip p {
+  color: rgba(255,255,255,.75);
+  font-size: 15px;
+}
+
+.sellerStrip a, .sellerStrip > a {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+  color: var(--c-botanical);
+  border-radius: var(--r-lg);
+  padding: 14px 24px;
+  font-weight: 800;
+  font-size: 14px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.12);
+  transition: transform var(--t-mid), box-shadow var(--t-mid);
+}
+
+.sellerStrip a:hover {
+  transform: translateY(-3px) scale(1.02);
+  box-shadow: 0 16px 40px rgba(0,0,0,.18);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   11. FOOTER
+─────────────────────────────────────────────────────────────────*/
+footer {
+  border-top: 1px solid var(--c-border);
+  background: var(--c-surface-warm);
+  padding: 36px 6%;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   12. AUTH PAGES (Login / Register)
+─────────────────────────────────────────────────────────────────*/
+.authShell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--c-canvas);
+}
+
+.authPanel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 60px 7%;
+  animation: flowerRise 0.6s var(--ease-spring) both;
+}
+
+.authSide {
+  background: linear-gradient(145deg, var(--c-botanical) 0%, #2D5040 60%, #1A3022 100%);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 50px;
+}
+
+.authCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 36px;
+  box-shadow: var(--shadow-card);
+  animation: scaleIn 0.4s var(--ease-spring) both;
+}
+
+.authCard.isShaking {
+  animation: shake 0.55s ease both;
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-6px); }
+  30% { transform: translateX(5px); }
+  45% { transform: translateX(-4px); }
+  60% { transform: translateX(3px); }
+  75% { transform: translateX(-2px); }
+}
+
+.authHead h1 {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  margin: 10px 0 8px;
+}
+
+.authHead p {
+  font-size: 13px;
+  color: var(--c-muted);
+  margin: 0;
+}
+
+/* Auth form fields */
+.authField {
+  margin-bottom: 16px;
+}
+
+.authField label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-body);
+  display: block;
+  margin-bottom: 7px;
+}
+
+.authField .fieldWrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-md);
+  padding: 0 14px;
+  background: var(--c-surface);
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.authField .fieldWrap:focus-within {
+  border-color: var(--c-border-focus);
+  box-shadow: 0 0 0 4px var(--c-primary-ring);
+}
+
+.authField input {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  flex: 1;
+  padding: 12px 0;
+  font-size: 14px;
+  color: var(--c-title);
+  background: transparent;
+}
+
+/* Auth notice */
+.authNotice {
+  background: var(--c-danger-bg);
+  color: var(--c-danger);
+  border: 1px solid rgba(192,57,43,.2);
+  border-radius: var(--r-md);
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 14px;
+}
+
+/* Auth tabs */
+.authTabs {
+  display: flex;
+  gap: 4px;
+  background: var(--c-surface-subtle);
+  border-radius: var(--r-lg);
+  padding: 5px;
+  margin-bottom: 24px;
+}
+
+.authTabs a {
+  flex: 1;
+  text-align: center;
+  padding: 10px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-muted);
+  transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.authTabs a.active, .authTabs a[aria-current] {
+  background: var(--c-surface);
+  color: var(--c-primary);
+  box-shadow: 0 2px 10px rgba(50,35,25,.06);
+}
+
+/* Demo accounts panel */
+.demoAccounts {
+  margin-top: 20px;
+  padding: 16px;
+  background: var(--c-surface-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+}
+
+.demoAccounts h4 {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-muted);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin: 0 0 10px;
+}
+
+.demoBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--c-body);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
+}
+
+.demoBtn:hover {
+  background: var(--c-primary-light);
+  border-color: var(--c-border-focus);
+  color: var(--c-primary);
+  transform: translateX(3px);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   13. FORMS & INPUTS
+─────────────────────────────────────────────────────────────────*/
+.formCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  padding: 28px;
+}
+
+.formGrid label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-body);
+  letter-spacing: 0.2px;
+}
+
+.formGrid input,
+.formGrid select,
+.formGrid textarea,
+.savedAddress select,
+.formCard select {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  font-size: 14px;
+  font-family: var(--font-body);
+  color: var(--c-title);
+  background: var(--c-surface);
+  outline: none;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.formGrid input:focus,
+.formGrid select:focus,
+.formGrid textarea:focus,
+.savedAddress select:focus,
+.formCard select:focus {
+  border-color: var(--c-border-focus);
+  box-shadow: 0 0 0 4px var(--c-primary-ring);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   14. WALLET PAGE
+─────────────────────────────────────────────────────────────────*/
+/* Wallet balance card glass effect */
+.page.walletPage > .dataCard:first-child,
+.walletBalanceCard {
+  background: linear-gradient(135deg, var(--c-botanical) 0%, #2D5040 100%);
+  color: #fff;
+  border: none;
+  border-radius: var(--r-2xl);
+  box-shadow: 0 20px 50px rgba(30,57,42,.25);
+  position: relative;
+  overflow: hidden;
+}
+
+/* Wallet transaction badge */
+.dataRow {
+  border-bottom: 1px solid var(--c-border);
+  padding: 16px 0;
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  gap: 12px;
+  align-items: center;
+  animation: flowerRise 0.3s var(--ease-spring) both;
+}
+
+.dataRow:last-child { border-bottom: none; }
+
+/* ───────────────────────────────────────────────────────────────
+   15. BACK-OFFICE SHELLS (Seller / Admin / Driver)
+─────────────────────────────────────────────────────────────────*/
+.backOfficeShell {
+  background: var(--c-canvas);
+  min-height: 100vh;
+}
+
+.backOfficeTopbar {
+  background: rgba(250,248,245,.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--c-border);
+  box-shadow: 0 2px 20px rgba(50,35,25,.04);
+}
+
+.sellerShell .backOfficeTopbar {
+  background: rgba(255,250,248,.96) !important;
+}
+
+.adminShell .backOfficeTopbar {
+  background: rgba(248,250,255,.96) !important;
+  border-bottom-color: #DDE8F5;
+}
+
+.driverShell .backOfficeTopbar {
+  background: rgba(248,252,250,.96) !important;
+  border-bottom-color: var(--c-sage-light);
+}
+
+/* Back-office brand titles */
+.backOfficeTopbar .brand b {
+  font-size: 17px;
+}
+
+.backOfficeTopbar .brand small {
+  font-size: 9px;
+}
+
+/* Nav links in back-office */
+.backOfficeNav a {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-muted);
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  transition: background var(--t-fast), color var(--t-fast);
+  white-space: nowrap;
+}
+
+.backOfficeNav a:hover,
+.backOfficeNav a.active {
+  background: var(--c-primary-light);
+  color: var(--c-primary);
+}
+
+/* Admin nav — blue tone */
+.adminShell .backOfficeNav a:hover,
+.adminShell .backOfficeNav a.active {
+  background: #EBF4FC;
+  color: var(--c-info);
+}
+
+/* Back-office action buttons */
+.backOfficeActions button {
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-md);
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--c-primary);
+  background: var(--c-surface);
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast);
+}
+
+.backOfficeActions button:hover {
+  background: var(--c-primary-light);
+  border-color: var(--c-primary);
+  transform: translateY(-1px);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   16. SELLER DASHBOARD
+─────────────────────────────────────────────────────────────────*/
+.sellerDashboard .pageHeader {
+  background: linear-gradient(135deg, var(--c-surface) 0%, #FFF8F4 100%);
+  border: 1px solid #F0E2DC;
+  border-radius: var(--r-2xl);
+  box-shadow: 0 12px 36px rgba(100,65,45,.06);
+}
+
+.sellerDashboard .pageHeader h1 {
+  font-family: var(--font-display);
+  font-size: 44px;
+  color: var(--c-botanical);
+}
+
+.sellerTabs {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  padding: 5px;
+}
+
+.sellerTabs button {
+  border-radius: var(--r-md) !important;
+  font-weight: 600;
+  color: var(--c-muted);
+  transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.sellerTabs button.active {
+  background: var(--c-primary-light) !important;
+  color: var(--c-primary) !important;
+  box-shadow: 0 4px 14px var(--c-primary-glow) !important;
+}
+
+/* Stats cards */
+.sellerDashboard .stats > div,
+.stats > div {
+  background: var(--c-surface) !important;
+  border: 1px solid var(--c-border) !important;
+  border-radius: var(--r-xl) !important;
+  box-shadow: var(--shadow-card) !important;
+  transition: transform var(--t-mid), box-shadow var(--t-mid) !important;
+}
+
+.sellerDashboard .stats > div:hover,
+.stats > div:hover {
+  transform: translateY(-4px) !important;
+  box-shadow: var(--shadow-hover) !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   17. ADMIN DASHBOARD
+─────────────────────────────────────────────────────────────────*/
+.adminShell .dataCard {
+  border-radius: var(--r-xl);
+  border: 1px solid #E8EEF8;
+  box-shadow: 0 4px 20px rgba(43,108,176,.04);
+  animation: flowerRise 0.4s var(--ease-spring) both;
+}
+
+.adminShell .primary {
+  background: linear-gradient(135deg, #2B6CB0 0%, #1A4A82 100%) !important;
+}
+
+.adminShell .primary:hover {
+  box-shadow: 0 8px 28px rgba(43,108,176,.3) !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   18. DRIVER DASHBOARD
+─────────────────────────────────────────────────────────────────*/
+.driverShell .dataCard {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--c-sage-light);
+  box-shadow: 0 4px 20px rgba(82,121,111,.05);
+}
+
+.driverShell .primary {
+  background: linear-gradient(135deg, var(--c-sage) 0%, #3D6659 100%) !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   19. ORDER CARDS
+─────────────────────────────────────────────────────────────────*/
+.orderCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-mid), box-shadow var(--t-mid), border-color var(--t-mid);
+}
+
+.orderCard:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--c-border-card);
+}
+
+.orderCardHead {
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+}
+
+/* Order status badges */
+.orderStatus {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.orderStatus:not(.cancelled) {
+  background: var(--c-info-bg);
+  color: var(--c-info);
+}
+
+.orderStatus.cancelled {
+  background: var(--c-surface-subtle);
+  color: var(--c-muted);
+}
+
+/* Order tabs */
+.orderTabs button.active {
+  color: var(--c-primary);
+  border-bottom-color: var(--c-primary);
+  font-weight: 700;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   20. AI CHAT
+─────────────────────────────────────────────────────────────────*/
+.chatPanel {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--c-border);
+  box-shadow: 0 20px 50px rgba(80,54,40,.12);
+  overflow: hidden;
+}
+
+.chatHead {
+  background: linear-gradient(90deg, var(--c-surface) 0%, #FFF8F4 100%);
+  border-bottom: 1px solid var(--c-border);
+}
+
+.aiAvatar {
+  background: var(--c-primary-light);
+  color: var(--c-primary);
+  border-radius: var(--r-pill);
+  box-shadow: 0 4px 12px var(--c-primary-glow);
+}
+
+.chatBody {
+  background: linear-gradient(180deg, #FDFAF8 0%, #FAF7F4 100%);
+}
+
+.msg > div {
+  font-family: var(--font-body);
+  line-height: 1.65;
+  font-size: 14px;
+  border-radius: var(--r-lg);
+  box-shadow: 0 2px 8px rgba(80,54,40,.04);
+}
+
+.msg.ai > div {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-top-left-radius: 4px;
+}
+
+.msg.user > div {
+  background: linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%);
+  border-top-right-radius: 4px;
+  box-shadow: 0 4px 16px var(--c-primary-glow);
+}
+
+.chatInput {
+  border-radius: var(--r-xl);
+  border: 1.5px solid var(--c-border);
+  margin: 0 14px;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+  background: var(--c-surface);
+}
+
+.chatInput:focus-within {
+  border-color: var(--c-border-focus);
+  box-shadow: 0 0 0 4px var(--c-primary-ring);
+}
+
+.chatInput .send {
+  background: var(--c-primary);
+  border-radius: var(--r-md);
+  transition: background var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast);
+}
+
+.chatInput .send:hover {
+  background: var(--c-primary-dark);
+  transform: scale(1.1);
+  box-shadow: 0 4px 12px var(--c-primary-glow);
+}
+
+/* Quick suggestion chips */
+.quick button {
+  background: var(--c-surface);
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-pill);
+  padding: 7px 14px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-body);
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast);
+}
+
+.quick button:hover {
+  background: var(--c-primary-light);
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+  transform: translateY(-2px);
+}
+
+/* AI fab button */
+.aiFab {
+  background: linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%);
+  box-shadow: 0 8px 28px var(--c-primary-glow);
+  border-radius: var(--r-pill);
+  font-weight: 700;
+  transition: transform var(--t-mid), box-shadow var(--t-mid);
+}
+
+.aiFab:hover {
+  transform: translateY(-3px) scale(1.05);
+  box-shadow: 0 16px 40px var(--c-primary-glow);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   21. SEARCH PAGE
+─────────────────────────────────────────────────────────────────*/
+.searchPage .search {
+  border-radius: var(--r-xl) !important;
+}
+
+.filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+
+.filters button {
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-pill);
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-muted);
+  background: var(--c-surface);
+  transition: background var(--t-fast), border-color var(--t-fast),
+              color var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast);
+}
+
+.filters button:hover, .filters button.selected {
+  background: var(--c-primary-light);
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+  box-shadow: 0 4px 12px var(--c-primary-glow);
+}
+
+.filters button.selected {
+  font-weight: 700;
+}
+
+/* Filter panel */
+.filterPanel {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 20px;
+  box-shadow: var(--shadow-card);
+  animation: slideDown 0.2s var(--ease-spring) both;
+}
+
+/* Result grid staggered animation */
+.resultReveal {
+  animation: flowerRise 0.4s var(--delay, 0ms) var(--ease-spring) both;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   22. NOTICES & ALERTS
+─────────────────────────────────────────────────────────────────*/
+.notice {
+  border-radius: var(--r-lg);
+  padding: 14px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--c-warning-bg);
+  color: var(--c-warning);
+  border: 1px solid rgba(178,106,0,.15);
+}
+
+.notice.error {
+  background: var(--c-danger-bg) !important;
+  color: var(--c-danger) !important;
+  border-color: rgba(192,57,43,.2) !important;
+}
+
+.notice.success {
+  background: var(--c-success-bg) !important;
+  color: var(--c-success) !important;
+  border-color: rgba(46,125,82,.2) !important;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   23. EMPTY STATES
+─────────────────────────────────────────────────────────────────*/
+.empty {
+  text-align: center;
+  padding: 80px 20px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-2xl);
+  animation: flowerRise 0.5s var(--ease-spring) both;
+}
+
+.empty > div:first-child {
+  font-size: 56px;
+  margin-bottom: 16px;
+  animation: float3d 4s ease-in-out infinite;
+}
+
+.empty h3 {
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: var(--c-botanical);
+  margin-bottom: 10px;
+}
+
+.empty p {
+  color: var(--c-muted);
+  font-size: 14px;
+  max-width: 380px;
+  margin: 0 auto 24px;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   24. BACK-OFFICE TOPBAR – ADMIN brand tones
+─────────────────────────────────────────────────────────────────*/
+.adminShell .backOfficeTopbar .brand b { color: var(--c-info); }
+.adminShell .backOfficeTopbar .brand small { color: var(--c-info); }
+.adminShell .backOfficeActions button { color: var(--c-info); }
+.adminShell .backOfficeActions button:hover {
+  background: #EBF4FC;
+  border-color: #BEE3F8;
+}
+
+/* Driver shell tones */
+.driverShell .backOfficeTopbar .brand b { color: var(--c-sage); }
+.driverShell .backOfficeTopbar .brand small { color: var(--c-sage); }
+.driverShell .backOfficeActions button { color: var(--c-sage); }
+.driverShell .backOfficeActions button:hover {
+  background: var(--c-leaf);
+  border-color: var(--c-sage-light);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   25. SKELETON LOADING
+─────────────────────────────────────────────────────────────────*/
+.skeletonLine {
+  display: block;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, #F0EAE5 25%, #F8F3EF 50%, #F0EAE5 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease infinite;
+  margin-bottom: 10px;
+}
+
+.skeletonLine.isShort { width: 55%; }
+
+.appLoading {
+  padding: 40px;
+  text-align: center;
+}
+
+/* ───────────────────────────────────────────────────────────────
+   26. TOAST NOTIFICATIONS
+─────────────────────────────────────────────────────────────────*/
+.toastHost {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 999;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  padding: 14px 18px;
+  box-shadow: var(--shadow-glass);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--c-body);
+  animation: slideDown 0.3s var(--ease-spring) both;
+  min-width: 260px;
+  max-width: 380px;
+}
+
+.toast.success { border-left: 4px solid var(--c-success); }
+.toast.error   { border-left: 4px solid var(--c-danger); }
+.toast.info    { border-left: 4px solid var(--c-info); }
+
+/* ───────────────────────────────────────────────────────────────
+   27. BACK-TO-TOP BUTTON
+─────────────────────────────────────────────────────────────────*/
+.backToTop {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-pill);
+  background: var(--c-botanical);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 8px 24px rgba(30,57,42,.2);
+  transition: transform var(--t-mid), box-shadow var(--t-mid), opacity var(--t-mid);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 90;
+}
+
+.backToTop.isVisible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.backToTop:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 16px 40px rgba(30,57,42,.25);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   28. RESPONSIVE ADJUSTMENTS
+─────────────────────────────────────────────────────────────────*/
+@media (max-width: 1050px) {
+  .featureGrid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .hero h1, .pageHeader h1, .aiPage h1 {
+    font-size: 40px;
+  }
+
+  .featureGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .sellerStrip {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 40px 6%;
+  }
+
+  .sellerStrip h2 {
+    font-size: 28px;
+  }
+}
+
+@media (max-width: 600px) {
+  .hero {
+    padding: 50px 5% 60px;
+  }
+
+  .hero h1 {
+    font-size: 36px;
+  }
+
+  .authShell {
+    grid-template-columns: 1fr;
+  }
+
+  .authSide {
+    display: none;
+  }
+
+  .authCard {
+    margin: 20px;
+    padding: 24px;
+  }
+}
+
+/* ───────────────────────────────────────────────────────────────
+   29. PROFILE PAGE
+─────────────────────────────────────────────────────────────────*/
+.profileCards div {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-mid), box-shadow var(--t-mid);
+}
+
+.profileCards div:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-hover);
+}
+
+/* ───────────────────────────────────────────────────────────────
+   30. CHECKOUT PAGE
+─────────────────────────────────────────────────────────────────*/
+.deliveryHint {
+  background: var(--c-leaf);
+  border-color: var(--c-sage-light);
+  border-radius: var(--r-lg);
+}
+
+.deliveryBox {
+  background: var(--c-surface-subtle);
+  border-radius: var(--r-lg);
+}
+
+.deliveryBox b {
+  color: var(--c-primary);
+}
+
+/* Fulfillment box */
+.fulfillmentBox {
+  background: linear-gradient(135deg, var(--c-surface) 0%, #FFF8F4 100%);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.fulfillmentBox h3 {
+  font-family: var(--font-display);
+  color: var(--c-botanical);
+}
+
+.fulfillmentGrid input,
+.fulfillmentGrid select {
+  border: 1.5px solid var(--c-border);
+  border-radius: var(--r-md);
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.fulfillmentGrid input:focus,
+.fulfillmentGrid select:focus {
+  border-color: var(--c-border-focus);
+  box-shadow: 0 0 0 4px var(--c-primary-ring);
+  outline: none;
+}

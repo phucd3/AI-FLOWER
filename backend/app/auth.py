@@ -1,0 +1,55 @@
+from datetime import datetime, timedelta, timezone
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+import jwt
+from passlib.context import CryptContext
+from sqlalchemy.orm import Session
+from app.config import settings
+from app.database import get_db
+from app.models import User
+
+pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+
+def hash_password(password: str) -> str:
+    return pwd.hash(password)
+
+def verify_password(password: str, hashed: str) -> bool:
+    return pwd.verify(password, hashed)
+
+def create_token(user: User) -> str:
+    exp = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
+    claims = {"sub": str(user.id), "role": user.role, "exp": exp}
+    if user.session_version:
+        claims["sv"] = user.session_version
+    return jwt.encode(claims, settings.jwt_secret.get_secret_value(), algorithm="HS256")
+
+
+def _session_from_token(token: str):
+    """Decode a JWT and accept only the string subject format issued by this app."""
+    try:
+        payload = jwt.decode(token, settings.jwt_secret.get_secret_value(), algorithms=["HS256"],
+                             options={"require": ["exp", "sub"]})
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid token")
+        subject = payload.get("sub")
+        if not isinstance(subject, str) or not subject.isascii() or not subject.isdecimal():
+            raise ValueError("Invalid token")
+        user_id = int(subject)
+        # User.id is mapped as a SQL integer primary key.
+        if user_id < 1 or user_id > 2_147_483_647:
+            raise ValueError("Invalid token")
+        return user_id, payload.get("sv")
+    except (jwt.InvalidTokenError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid token") from exc
+
+
+def current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)) -> User:
+    try:
+        user_id, version = _session_from_token(token)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    user = db.get(User, user_id)
+    if not user or user.status != "ACTIVE" or user.session_version != version:
+        raise HTTPException(status_code=401, detail="User unavailable")
+    return user
