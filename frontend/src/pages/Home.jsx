@@ -179,7 +179,7 @@ export default function Home() {
             <p>Hiện chưa có sản phẩm để hiển thị. Vui lòng quay lại sau.</p>
           </div>
         ) : (
-          <div className="grid">
+          <div className="grid marketplaceProductGrid">
             {products.slice(0, 6).map(p => <ProductCard p={p} key={p.id} />)}
           </div>
         )}

@@ -6,7 +6,13 @@
 http://:{$PORT:8080} {
 	root * /srv
 	encode zstd gzip
-	header X-Content-Type-Options nosniff
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'"
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy strict-origin-when-cross-origin
+	}
 
 	handle /frontend-health {
 		respond "ok" 200
@@ -24,7 +30,13 @@ http://:{$PORT:8080} {
 		file_server
 	}
 
+	@static path_regexp static \.(?i:css|js|mjs|map|json|webmanifest|png|jpe?g|gif|svg|webp|avif|ico|woff2?)$
+	handle @static {
+		file_server
+	}
+
 	handle {
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

@@ -222,7 +222,7 @@ export default function Register() {
         <span className="authStepTrack" aria-hidden="true"><i /></span>
         <span className={`authStep${step === 'otp' ? ' isActive' : ''}`}><i>2</i>Xác thực OTP</span>
       </div>
-      <div className="authStepBody" key={step}>
+      <div className={step === "otp" ? "authStepBody authOtpStep" : "authStepBody"} key={step}>
         {step === 'form' ? <form className="authForm" onSubmit={submit}>
           <AuthField
             label="Họ và tên"

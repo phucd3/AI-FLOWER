@@ -118,12 +118,34 @@ def memory_db():
 
 
 class TestDeliveryApi:
+    def test_checkout_preview_default_slots_do_not_write_or_reopen_closed_slots(self, memory_db):
+        shop = memory_db.get(Shop, 1)
+        shop.opening_time, shop.closing_time = "08:00", "21:00"
+        slot = "17:00-18:00"
+        day = date.today() + timedelta(days=1)
+
+        assert memory_db.query(DeliverySlot).count() == 0
+        assert routes._shop_slot_state(shop, day, slot, memory_db)[3] == "slot_not_configured"
+        assert routes._shop_slot_state(
+            shop, day, slot, memory_db, allow_bootstrap_defaults=True
+        )[0] is True
+        assert memory_db.query(DeliverySlot).count() == 0
+
+        memory_db.add(DeliverySlot(shop_id=shop.id, time_slot=slot, is_active=False))
+        memory_db.flush()
+        assert routes._shop_slot_state(
+            shop, day, slot, memory_db, allow_bootstrap_defaults=True
+        )[0] is False
+
     def test_admin_standard_assignment_replans_route_and_keeps_confirmation_clock(self, memory_db, monkeypatch):
         class Provider:
             def route_distance_km(self, *_coordinates):
                 return Decimal("1")
 
+        from app.services import driver_service
+
         now = datetime(2026, 11, 21, 8, 0)
+        monkeypatch.setattr(driver_service, "_utcnow", lambda: now)
         admin = memory_db.get(User, 99)
         shop = memory_db.get(Shop, 1)
         shop.latitude, shop.longitude = Decimal("10"), Decimal("106")

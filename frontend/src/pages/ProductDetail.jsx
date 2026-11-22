@@ -6,6 +6,7 @@ import { useStore } from '../context/StoreContext'
 import ProductCard from '../components/ProductCard'
 import { api } from '../services/api'
 import { reviewRating } from '../services/reviewRating'
+import { buildProductGallery } from '../utils/productGallery'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
 
@@ -29,12 +30,13 @@ function ProductDetails({ id }) {
   const nav = useNavigate()
   const { products, addToCart, loading, user } = useStore()
   const product = products.find(item => item.id === Number(id))
-  const [variant, setVariant] = useState(null)
+  const [variantId, setVariantId] = useState(null)
+  const variant = product?.variants?.find(item => item.id === variantId) || product?.variants?.[0]
   const [options, setOptions] = useState([])
   const [quantity, setQuantity] = useState(1)
-  const [activeMedia, setActiveMedia] = useState(0)
-  const [variantGalleryActive, setVariantGalleryActive] = useState(false)
-  const [selectedVariantImageUrl, setSelectedVariantImageUrl] = useState(null)
+  const [mediaKey, setMediaKey] = useState(null)
+  const swipeStart = useRef(null)
+  const swiped = useRef(false)
   const [zoomedMedia, setZoomedMedia] = useState(null)
   const [failedImages, setFailedImages] = useState({})
   const zoomDialog = useRef(null)
@@ -49,26 +51,6 @@ function ProductDetails({ id }) {
   const [reviewSummary, setReviewSummary] = useState(null)
 
   useEffect(() => { window.scrollTo({ top: 0, left: 0, behavior: 'auto' }) }, [id])
-
-  useEffect(() => {
-    if (product?.variants?.length && variant?.id == null) {
-      const firstVariant = product.variants[0]
-      setVariant(firstVariant)
-      const hasVideos = (product.video_urls || []).length > 0
-      if (!hasVideos && firstVariant.image_urls?.length) {
-        setVariantGalleryActive(true)
-        setSelectedVariantImageUrl(firstVariant.image_urls?.[0] || null)
-      } else {
-        setVariantGalleryActive(false)
-        setSelectedVariantImageUrl(null)
-      }
-    }
-  }, [product, variant?.id])
-
-  useEffect(() => {
-    setZoomedMedia(null)
-    if (!variantGalleryActive) setSelectedVariantImageUrl(null)
-  }, [variant?.id, variantGalleryActive])
 
   useEffect(() => {
     const dialog = zoomDialog.current
@@ -113,17 +95,7 @@ function ProductDetails({ id }) {
     </main>
   )
 
-  const price = Number(variant?.price || product.base_price || 0)
-  const uniqueMedia = values => [...new Set(values.filter(Boolean))]
-  const mediaKey = value => {
-    try {
-      const parsed = new URL(value, window.location.origin)
-      return decodeURIComponent(parsed.pathname).replace(/\/+$/, '').toLowerCase()
-    } catch {
-      return String(value || '').split('?')[0].toLowerCase()
-    }
-  }
-  const sameMedia = (left, right) => mediaKey(left) === mediaKey(right)
+  const price = Number(variant?.price ?? product.base_price ?? 0)
   const toggleVideoMute = event => {
     event?.stopPropagation()
     if (mainVideoRef.current) {
@@ -134,33 +106,29 @@ function ProductDetails({ id }) {
     } else { setIsVideoMuted(prev => !prev) }
   }
 
-  const variantAllImages = (product.variants || []).flatMap(v => v.image_urls || [])
-  const productImages = uniqueMedia([product.image_url, ...(product.image_urls || []), ...variantAllImages])
-  const variantImages = uniqueMedia(variant?.image_urls || [])
-  const videos = uniqueMedia(product.video_urls || [])
-  const galleryMedia = [...videos.map(url => ({ type: 'video', url })), ...productImages.map(url => ({ type: 'image', url }))]
-  const fallbackMedia = galleryMedia.length ? galleryMedia : [{ type: 'emoji', url: product.emoji }]
-  const selectedVariantImage = variantGalleryActive && variantImages.length
-    ? (selectedVariantImageUrl && variantImages.some(url => sameMedia(url, selectedVariantImageUrl)) ? selectedVariantImageUrl : variantImages[0])
-    : null
-  const activeItem = fallbackMedia[activeMedia] || fallbackMedia[0]
-  const mainItem = (variantGalleryActive && selectedVariantImage && (!activeItem || activeItem.type === 'image'))
-    ? { type: 'image', url: selectedVariantImage }
-    : activeItem
-  const imageVariantMap = fallbackMedia.reduce((map, item, index) => {
-    if (item.type !== 'image') return map
-    const byUrl = product.variants.find(candidate => (candidate.image_urls || []).some(url => sameMedia(url, item.url)))
-    map[index] = byUrl || null
-    return map
-  }, {})
+  const { entries: gallery, byVariant } = buildProductGallery(product, window.location.origin)
+  const activeMedia = Math.max(0, gallery.findIndex(item => item.key === mediaKey))
+  const mainItem = gallery[activeMedia]
+  const selectMedia = key => { setMediaKey(key); setZoomedMedia(null) }
+  const handleSwipe = event => {
+    const start = swipeStart.current
+    swipeStart.current = null
+    if (!start || event.pointerType !== 'touch' || mainItem.type === 'video') return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return
+    swiped.current = true
+    const target = gallery[activeMedia + (dx < 0 ? 1 : -1)]
+    if (target) selectMedia(target.key)
+  }
   const reviews = reviewsList?.length ?? Number(product.reviews || 0)
   const rating = reviewsList == null ? reviewRating(product)
     : reviews ? reviewsList.reduce((sum, review) => sum + review.rating, 0) / reviews : null
   const addProduct = async () => {
-    try { for (let i = 0; i < quantity; i++) await addToCart(product, variant, options) }
-    catch (error) { alert(error.message) }
+    try { await addToCart(product, variant, options, quantity); return true }
+    catch (error) { alert(error.message); return false }
   }
-  const buyNow = async () => { await addProduct(); if (user) nav('/cart') }
+  const buyNow = async () => { if (await addProduct() && user) nav('/cart') }
 
   const btnBase = { border: 'none', borderRadius: 12, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, transition: 'all 0.2s var(--ease-spring)', fontSize: '0.95rem' }
 
@@ -182,7 +150,20 @@ function ProductDetails({ id }) {
 
         {/* Media */}
         <div>
-          <div style={{ position: 'relative', borderRadius: 'var(--r-xl)', overflow: 'hidden', background: 'var(--c-surface)', boxShadow: 'var(--shadow-hover)', marginBottom: 12, aspectRatio: '4/3' }}>
+          <div className="productGalleryView"
+            onPointerDown={event => {
+              swiped.current = false
+              if (event.pointerType === 'touch') swipeStart.current = { x: event.clientX, y: event.clientY }
+            }}
+            onClickCapture={event => {
+              if (swiped.current && event.detail > 0) {
+                event.preventDefault()
+                event.stopPropagation()
+                swiped.current = false
+              }
+            }}
+            onPointerUp={handleSwipe} onPointerCancel={() => { swipeStart.current = null }}
+            style={{ position: 'relative', borderRadius: 'var(--r-xl)', overflow: 'hidden', background: 'var(--c-surface)', boxShadow: 'var(--shadow-hover)', marginBottom: 12, aspectRatio: '4/3' }}>
             {mainItem.type === 'image' && !failedImages[mainItem.url] && (
               <button type="button" onClick={() => setZoomedMedia({ type: 'image', url: mainItem.url })} aria-label="Phóng to"
                 style={{ display: 'block', width: '100%', height: '100%', background: 'none', border: 'none', cursor: 'zoom-in', padding: 0 }}>
@@ -215,19 +196,11 @@ function ProductDetails({ id }) {
 
           {/* Thumbnails */}
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
-            {fallbackMedia.map((item, index) => {
-              const isActive = (!selectedVariantImage && activeMedia === index) ||
-                (selectedVariantImage && item.type === 'image' && sameMedia(item.url, selectedVariantImage))
+            {gallery.map((item, index) => {
+              const isActive = activeMedia === index
               return (
-                <button key={`${item.type}-${item.url}-${index}`} type="button"
-                  onClick={() => {
-                    setActiveMedia(index)
-                    if (item.type === 'image') {
-                      const mv = imageVariantMap[index]
-                      if (mv) { setVariant(mv); setVariantGalleryActive(true); setSelectedVariantImageUrl(item.url) }
-                      else { setVariantGalleryActive(false); setSelectedVariantImageUrl(null) }
-                    } else { setVariantGalleryActive(false); setSelectedVariantImageUrl(null) }
-                  }}
+                <button key={item.key} type="button" aria-pressed={isActive}
+                  onClick={() => selectMedia(item.key)}
                   aria-label={item.type === 'video' ? 'Xem video' : `Xem ảnh ${index + 1}`}
                   style={{ flex: '0 0 72px', height: 72, borderRadius: 10, overflow: 'hidden', border: `2px solid ${isActive ? 'var(--c-primary)' : 'transparent'}`, cursor: 'pointer', background: 'var(--c-surface)', padding: 0, position: 'relative', boxShadow: isActive ? '0 0 0 3px var(--c-primary-glow)' : 'var(--shadow-card)', transition: 'all 0.2s' }}>
                   {item.type === 'image' && (failedImages[item.url]
@@ -244,7 +217,7 @@ function ProductDetails({ id }) {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: '0.78rem', color: 'var(--c-muted)' }}>
             <ShieldCheck size={13} style={{ color: 'var(--c-sage)' }} />
-            {variantGalleryActive && variant?.name ? `Ảnh mẫu "${variant.name}" từ người bán` : 'Toàn bộ hình ảnh và video sản phẩm từ người bán'}
+            Toàn bộ hình ảnh và video sản phẩm từ người bán
           </div>
         </div>
 
@@ -287,18 +260,13 @@ function ProductDetails({ id }) {
               Chọn mẫu <small style={{ fontWeight: 400, color: 'var(--c-muted)', fontSize: '0.8rem' }}>{variant ? variant.name : 'Chưa chọn'}</small>
             </h3>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {product.variants.map(item => {
-                const sel = variant?.id === item.id || variant?.name === item.name
+              {(product.variants || []).map(item => {
+                const sel = variant?.id === item.id
                 return (
                   <button key={item.id || item.name}
                     onClick={() => {
-                      const next = variant?.id === item.id ? null : item
-                      const nextImage = next?.image_urls?.[0] || null
-                      setVariant(next); setVariantGalleryActive(Boolean(nextImage)); setSelectedVariantImageUrl(nextImage)
-                      if (nextImage) {
-                        const idx = fallbackMedia.findIndex(m => m.type === 'image' && sameMedia(m.url, nextImage))
-                        if (idx !== -1) setActiveMedia(idx)
-                      }
+                      setVariantId(item.id)
+                      selectMedia(byVariant.get(item.id) || gallery[0].key)
                     }}
                     style={{ padding: '8px 16px', borderRadius: 'var(--r-pill)', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, transition: 'all 0.2s', border: `2px solid ${sel ? 'var(--c-primary)' : 'var(--c-border)'}`, background: sel ? 'var(--c-primary)' : 'var(--c-surface)', color: sel ? '#fff' : 'var(--c-text)' }}>
                     {item.name}
@@ -455,7 +423,7 @@ function ProductDetails({ id }) {
             </div>
             <Link to="/search" style={{ color: 'var(--c-primary)', fontWeight: 600, textDecoration: 'none' }}>Xem thêm →</Link>
           </div>
-          <div className="grid">{related.map(item => <ProductCard p={item} key={item.id} />)}</div>
+          <div className="grid marketplaceProductGrid">{related.map(item => <ProductCard p={item} key={item.id} />)}</div>
         </section>
       )}
 

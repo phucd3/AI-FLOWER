@@ -233,7 +233,7 @@ export default function Layout({ children }) {
     </aside>
 
     <div className="routeView" key={location.pathname}>{children}</div>
-    {location.pathname !== '/ai' && <AIChat />}
+    {!['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
     {showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 
     <footer className="siteFooter">

@@ -1831,6 +1831,7 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         shop = Shop(seller_id=seller.id, name=payload.name, status="ACTIVE"); db.add(shop)
         db.flush()
         _ensure_shop_code(shop, db)
+        _ensure_shop_delivery_slots(db, shop)
     # Only overwrite the keys the client actually sent — partial updates
     # (e.g. saving just the storefront decoration) must never wipe other fields.
     location_changed = bool({"latitude", "longitude"} & payload.model_fields_set)
@@ -3673,21 +3674,21 @@ def _ensure_shop_delivery_slots(db, shop):
     db.add_all(DeliverySlot(shop_id=shop.id, time_slot=slot, is_active=True) for slot in DEFAULT_DELIVERY_SLOTS)
     db.flush()
 
-def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD"):
+def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False):
     try:
         normalize_slot(slot)
     except DeliveryValidationError:
         return False, 0, shop.hourly_delivery_capacity or 5, "invalid_slot"
     configured = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot))
     has_configuration = db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) > 0
-    # Removed DEFAULT_DELIVERY_SLOTS fallback: shops must configure their own slots
-    if not configured and not has_configuration:
-        # No slots configured for this shop — mark as not configured
-        configured_active = False
-        configured_capacity = None
+    # Checkout already materializes defaults for shops without any configuration.
+    # Preview those defaults without writing, while respecting explicit closures.
+    if configured:
+        configured_active = configured.is_active
+        configured_capacity = configured.capacity
     else:
-        configured_active = bool(configured and configured.is_active)
-        configured_capacity = configured.capacity if configured else None
+        configured_active = allow_bootstrap_defaults and not has_configuration and slot in DEFAULT_DELIVERY_SLOTS
+        configured_capacity = None
     if not configured_active:
         return False, 0, configured_capacity or shop.hourly_delivery_capacity or 5, "slot_not_configured"
     try:
@@ -3731,11 +3732,11 @@ def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delive
     available_slots = sorted({row.time_slot for shop in shops for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()} | {slot for shop in shops if not db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) for slot in DEFAULT_DELIVERY_SLOTS}, key=lambda value: _slot_minutes(value)[0])
     result=[]
     for slot in available_slots:
-        states=[_shop_slot_state(shop,delivery_date,slot,db,delivery_type) for shop in shops]
+        states = [_shop_slot_state(shop, delivery_date, slot, db, delivery_type, allow_bootstrap_defaults=True) for shop in shops]
         available=all(x[0] for x in states) if states else True
         remaining=min((x[2]-x[1] for x in states), default=0)
         result.append({"slot":slot,"available":available,"remaining_capacity":remaining,"shops":[{"shop_id":shop.id,"shop_name":shop.name,"available":st[0],"reserved":st[1],"capacity":st[2],"reason":st[3]} for shop,st in zip(shops,states)]})
-    return {"delivery_date":delivery_date,"slots":result}
+    return {"delivery_date": delivery_date, "slots": result, "server_time": datetime.now(timezone.utc)}
 
 @router.get("/admin/routing-locations/{kind}/{subject_id}")
 def admin_routing_location(kind: Literal["shop", "customer-address"], subject_id: int,
@@ -3924,7 +3925,9 @@ def delivery_quote(
             reason = reason or "EXPRESS_DISABLED"
         elif requested_type == "FAST" and not shop.fast_enabled:
             reason = reason or "FAST_DISABLED"
-        available, reserved, capacity, slot_reason = _shop_slot_state(shop, delivery_date, time_slot, db, requested_type)
+        available, reserved, capacity, slot_reason = _shop_slot_state(
+            shop, delivery_date, time_slot, db, requested_type, allow_bootstrap_defaults=True
+        )
         if not available and reason is None:
             reason = slot_reason or "CAPACITY_FULL"
         tariff_quote = None

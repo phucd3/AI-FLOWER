@@ -5,10 +5,16 @@ import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { businessDate, checkoutErrorMessage, deliverySlotStatus } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
+import { toast } from '../utils/toast'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
+
+function newCheckoutKey() {
+  return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+}
 
 async function checkoutIdempotencyKey(body, attemptRef) {
   const fingerprint = JSON.stringify(body)
@@ -20,24 +26,17 @@ async function checkoutIdempotencyKey(body, attemptRef) {
       attemptRef.current = { fingerprintHash, key: saved.key }
       return saved.key
     }
-    const key = crypto.randomUUID()
+    const key = newCheckoutKey()
     const attempt = { fingerprintHash, key }
     attemptRef.current = attempt
     sessionStorage.setItem('ai_flower_checkout_attempt', JSON.stringify(attempt))
     return key
   } catch {
     if (attemptRef.current?.fingerprint === fingerprint) return attemptRef.current.key
-    const key = crypto.randomUUID()
+    const key = newCheckoutKey()
     attemptRef.current = { fingerprint, key }
     return key
   }
-}
-
-const dateStr = d => {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
 }
 
 export default function Checkout() {
@@ -47,6 +46,7 @@ export default function Checkout() {
   const [voucherPreview, setVoucherPreview] = useState(null)
   const nav = useNavigate()
   const checkoutAttempt = useRef(null)
+  const submitting = useRef(false)
 
   const [searchParams] = useSearchParams()
   const itemsParam = searchParams.get('items') || ''
@@ -62,7 +62,7 @@ export default function Checkout() {
   const [address, setAddress] = useState('')
   const [city, setCity] = useState('')
   const [district, setDistrict] = useState('')
-  const [deliveryDate, setDeliveryDate] = useState(dateStr(new Date()))
+  const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
   const [slot, setSlot] = useState('17:00-18:00')
   const [method, setMethod] = useState('WALLET')
   const [note, setNote] = useState('')
@@ -71,10 +71,14 @@ export default function Checkout() {
   const [deliveryType, setDeliveryType] = useState('EXPRESS')
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
-  const [quote, setQuote] = useState(null)
+  const [quoteSnapshot, setQuote] = useState(null)
   const [quoteError, setQuoteError] = useState('')
   const [quoteAttempt, setQuoteAttempt] = useState(0)
-  const [slotInfo, setSlotInfo] = useState(null)
+  const [slotSnapshot, setSlotSnapshot] = useState(null)
+  const [slotError, setSlotError] = useState(false)
+  const [slotAttempt, retrySlots] = useState(0)
+  const [clock, setClock] = useState(() => Date.now())
+  const [clockOffset, setClockOffset] = useState(0)
   const [loadingSlots, setLoadingSlots] = useState(false)
   const [mapCoords, setMapCoords] = useState(null)
   const [locations, setLocations] = useState({})
@@ -88,7 +92,7 @@ export default function Checkout() {
     if (!user?.id) return
     api.payosAvailability().then(result => {
       if (active) setPayosAvailable(result?.available === true)
-    }).catch(() => {})
+    }).catch(() => { if (active) setPayosAvailable(false) })
     return () => { active = false }
   }, [user?.id])
 
@@ -129,15 +133,37 @@ export default function Checkout() {
   }, [user])
 
   useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 15000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, checkoutIds])
+  useEffect(() => {
     let live = true
-    if (!user || !checkoutCart.length) return
+    if (!user || !deliveryDate || !checkoutCart.length) return
     setLoadingSlots(true)
+    setSlotError(false)
+    setSlotSnapshot(null)
     api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType)
-      .then(x => { if (live) setSlotInfo(x) })
-      .catch(() => { if (live) setSlotInfo(null) })
+      .then(data => {
+        if (!live) return
+        const serverTime = Date.parse(data.server_time)
+        if (Number.isFinite(serverTime)) setClockOffset(serverTime - Date.now())
+        setSlotSnapshot({ key: slotKey, slots: data.slots })
+      })
+      .catch(() => { if (live) setSlotError(true) })
       .finally(() => { if (live) setLoadingSlots(false) })
     return () => { live = false }
-  }, [deliveryDate, deliveryType, user, checkoutCart.length, itemsParam])
+  }, [slotKey, slotAttempt])
+
+  const now = clock + clockOffset
+  const slots = useMemo(() => slotSnapshot?.key === slotKey
+    ? (slotSnapshot.slots || []).map(info => ({ ...info, status: deliverySlotStatus(info, deliveryDate, now) })) : [],
+    [slotSnapshot, slotKey, deliveryDate, now])
+  const slotAvailable = !loadingSlots && slots.some(info => info.slot === slot && info.status === 'available')
+  const minDate = businessDate(now, earliest)
+  useEffect(() => {
+    if (deliveryDate && deliveryDate < minDate) setDeliveryDate(minDate)
+  }, [deliveryDate, minDate])
 
   const deliveryParams = useMemo(() => ({
     delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
@@ -147,16 +173,18 @@ export default function Checkout() {
     ...(itemsParam ? { cart_item_ids: itemsParam } : {})
   }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam])
   const cartKey = checkoutCart.map(x => [x.cartId, x.quantity, x.lineTotal].join(':')).join(',')
+  const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAttempt])
+  const quote = quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
     let live = true
     setQuote(null)
     setQuoteError('')
-    if (!user || !cartKey) return
+    if (!user || !cartKey || !slotAvailable) return
     api.deliveryQuote(deliveryParams)
-      .then(x => { if (live) setQuote(x) })
-      .catch(err => { if (live) setQuoteError(err.message) })
+      .then(value => { if (live) setQuote({ key: quoteKey, value }) })
+      .catch(err => { if (live) setQuoteError(checkoutErrorMessage(err)) })
     return () => { live = false }
-  }, [deliveryParams, user, cartKey, quoteAttempt])
+  }, [quoteKey, slotAvailable])
 
   const code = voucherCode.trim()
   const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
@@ -170,22 +198,16 @@ export default function Checkout() {
         const result = await api.validateVoucher(code, deliveryParams)
         if (live) setVoucherPreview({ key: previewKey, result })
       } catch (err) {
-        if (live) setVoucherPreview({ key: previewKey, error: err.message })
+        if (live) setVoucherPreview({ key: previewKey, error: checkoutErrorMessage(err) })
       }
     }, 250)
     return () => { live = false; clearTimeout(timer) }
   }, [code, deliveryParams, quote, cartKey, user, previewKey])
 
   useEffect(() => {
-    const current = slotInfo?.slots?.find(x => x.slot === slot)
-    if (current && !current.available) {
-      const currentIndex = slotInfo.slots.findIndex(x => x.slot === slot)
-      const next = slotInfo.slots.filter(x => x.available).sort((a, b) =>
-        Math.abs(slotInfo.slots.indexOf(a) - currentIndex) - Math.abs(slotInfo.slots.indexOf(b) - currentIndex)
-      )[0]
-      if (next) setSlot(next.slot)
-    }
-  }, [slotInfo, slot])
+    if (!slots.length || slots.some(info => info.slot === slot && info.status === 'available')) return
+    setSlot(slots.find(info => info.status === 'available')?.slot || '')
+  }, [slots, slot])
 
   useEffect(() => {
     if (!city) { setMapCoords(null); return }
@@ -193,26 +215,31 @@ export default function Checkout() {
     setLocating(true)
     const timer = setTimeout(() => {
       geocodeAddress({ address, district, city }, { signal: controller.signal }).then(coords => {
+        if (controller.signal.aborted) return
         setMapCoords(coords)
-        if (!addressId && (coords?.precision === 'address' || coords?.source === 'SIMULATED')) {
+        if (!addressId && coords?.precision === 'address' && coords?.source !== 'SIMULATED') {
           setLatitude(coords.lat)
           setLongitude(coords.lon)
         }
       }).catch(err => {
         if (err?.name !== 'AbortError') setMapCoords(null)
-      }).finally(() => setLocating(false))
+      }).finally(() => { if (!controller.signal.aborted) setLocating(false) })
     }, 700)
     return () => { clearTimeout(timer); controller.abort() }
   }, [address, district, city, addressId])
 
   const onPickAddress = resolved => {
+    setAddressId('')
+    setLatitude('')
+    setLongitude('')
+    setMapCoords(null)
     setAddress(resolved.address || '')
     const districtOptions = locations[resolved.city || city] || []
     if (resolved.city && cities.includes(resolved.city)) setCity(resolved.city)
     if (resolved.district && districtOptions.includes(resolved.district)) setDistrict(resolved.district)
     if (resolved.coords) {
       setMapCoords(resolved.coords)
-      if (resolved.coords.precision === 'address') {
+      if (resolved.coords.precision === 'address' && resolved.coords.source !== 'SIMULATED') {
         setLatitude(resolved.coords.lat)
         setLongitude(resolved.coords.lon)
       }
@@ -220,9 +247,6 @@ export default function Checkout() {
   }
 
   const deliveryFee = quote?.eligible && quote.fee != null ? Number(quote.fee) : null
-  const d = new Date()
-  d.setDate(d.getDate() + earliest)
-  const minDate = dateStr(d)
 
   const selectAddress = id => {
     const selected = addresses.find(x => String(x.id) === String(id))
@@ -243,6 +267,11 @@ export default function Checkout() {
   const isWalletInsufficient = method === 'WALLET' && wallet && Number(wallet.balance) < finalTotal
 
   const placeOrder = async () => {
+    if (submitting.current) return
+    if (!slotAvailable || (method === 'PAYOS' && !payosAvailable)) {
+      setMessage('Vui lòng chọn khung giờ và phương thức thanh toán đang khả dụng.')
+      return
+    }
     if (!name || !phone || !address) {
       setMessage('Vui lòng nhập đủ họ tên, số điện thoại và địa chỉ.')
       return
@@ -264,6 +293,7 @@ export default function Checkout() {
       return
     }
 
+    submitting.current = true
     setBusy(true)
     setMessage('')
     const body = {
@@ -291,7 +321,7 @@ export default function Checkout() {
         delivery_quote_token: quote.delivery_quote_token || undefined,
         expected_total: quote.delivery_quote_token ? finalTotal.toFixed(2) : undefined
       }, idempotencyKey)
-      sessionStorage.removeItem('ai_flower_checkout_attempt')
+      try { sessionStorage.removeItem('ai_flower_checkout_attempt') } catch { /* Some embedded browsers disable sessionStorage. */ }
       checkoutAttempt.current = null
       await refreshCart()
       if (!addressId) {
@@ -308,7 +338,7 @@ export default function Checkout() {
             is_default: addresses.length === 0
           })
           setAddresses(x => [saved, ...x])
-        } catch {}
+        } catch { toast.info('Đã đặt đơn. Địa chỉ này chưa được lưu vào sổ địa chỉ.') }
       }
       nav(method === 'PAYOS' ? `/orders/${order.id}/payment` : `/orders/${order.id}`)
     } catch (e) {
@@ -317,9 +347,10 @@ export default function Checkout() {
         setQuoteAttempt(value => value + 1)
         setMessage('Báo phí đã hết hạn hoặc thay đổi. Vui lòng kiểm tra phí mới trước khi đặt lại.')
       } else {
-        setMessage(e.message)
+        setMessage(checkoutErrorMessage(e))
       }
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
@@ -475,22 +506,25 @@ export default function Checkout() {
 
                 <div>
                   <label htmlFor="checkout-slot" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Khung giờ giao (1 tiếng)</label>
-                  <select id="checkout-slot" value={slot} onChange={e => setSlot(e.target.value)}
+                  <select id="checkout-slot" disabled={loadingSlots || !slots.length} value={slot} onChange={e => setSlot(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
-                    {(slotInfo?.slots || []).map(info => (
-                      <option key={info.slot} value={info.slot} disabled={!info.available}>
-                        {info.slot}{!info.available ? ' · ĐẦY' : ''}{info.available ? ` · còn ${info.remaining_capacity}` : ''}
+                    {!slot && <option value="">Chọn khung giờ</option>}
+                    {slots.map(info => (
+                      <option key={info.slot} value={info.slot} disabled={info.status !== 'available'}>
+                        {info.slot}{info.status === 'available' ? ' · còn ' + info.remaining_capacity
+                          : info.status === 'past' ? ' · Đã qua' : info.status === 'full' ? ' · Đầy' : ' · Không khả dụng'}
                       </option>
                     ))}
                   </select>
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>
-                    {loadingSlots ? 'Đang kiểm tra công suất...' : 'Hệ thống tự động cân đối tải.'}
+                    {loadingSlots ? 'Đang kiểm tra khung giờ…' : slotError ? 'Chưa tải được lịch giao.' : slotAvailable ? 'Giờ Việt Nam (UTC+7).' : 'Hãy chọn ngày có khung giờ khả dụng.'}
                   </small>
                 </div>
 
+                {slotError && <button type="button" className="secondary smallBtn" onClick={() => retrySlots(value => value + 1)}>Tải lại lịch giao</button>}
                 <div className="checkoutWideField">
                   <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 8 }}>Gói dịch vụ vận chuyển</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div className="checkoutDeliveryMethods">
                     {['STANDARD', 'EXPRESS'].map(code => (
                       <label key={code} style={{
                         padding: '14px', borderRadius: 12, border: `2px solid ${deliveryType === code ? 'var(--c-primary)' : 'var(--c-border)'}`,
@@ -544,6 +578,8 @@ export default function Checkout() {
                     icon: <Truck size={18} style={{ color: 'var(--c-sage)' }} />
                   },
                   { id: 'PAYOS', title: 'Chuyển khoản VietQR qua payOS', desc: 'Quét mã QR dành riêng cho đơn hàng trên trang payOS.', disabled: !payosAvailable },
+                  { id: 'MOMO', title: 'Ví MoMo', disabled: true },
+                  { id: 'CARD', title: 'Thẻ ngân hàng', disabled: true },
                 ].map(opt => (
                   <label key={opt.id} style={{
                     padding: '16px 20px', borderRadius: 14,
@@ -645,8 +681,10 @@ export default function Checkout() {
                     : 'Chưa thể báo phí giao cho địa chỉ và khung giờ đã chọn.')}</span>
                 <button type="button" className="secondary smallBtn" onClick={() => setQuoteAttempt(x => x + 1)}>Tính lại phí giao</button>
               </div>}
+              {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
+              {slotAvailable && !quote?.eligible && !quoteError && <p role="status">Cần báo giá giao hàng hợp lệ trước khi đặt đơn.</p>}
               <button
-                disabled={busy || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
+                disabled={busy || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
                 onClick={placeOrder}
                 style={{
                   width: '100%', padding: '16px', borderRadius: 12, border: 'none',

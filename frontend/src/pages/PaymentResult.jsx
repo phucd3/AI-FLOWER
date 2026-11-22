@@ -26,7 +26,7 @@ export default function PaymentResult() {
     let active = true
     const orderId = encodeURIComponent(id)
     api.order(orderId).then(async order => {
-      const payos = order.payment?.method === 'PAYOS' ? await api.payosStatus(orderId).catch(() => null) : null
+      const payos = order.payment?.method === 'PAYOS' ? await api.payosStatus(orderId).catch(() => ({ status: 'UNKNOWN', can_create: false })) : null
       if (active) setResult({ id, revision, order, payos })
     }).catch(error => {
       if (active) setResult({ id, revision, unavailable: [401, 403, 404].includes(error.status) })

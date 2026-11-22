@@ -185,7 +185,7 @@ export default function SearchPage() {
           <p>Đang tải sản phẩm...</p>
         </div>
       ) : list.length ? (
-        <div className="grid resultGrid">
+        <div className="grid resultGrid marketplaceProductGrid">
           {list.map((p, index) => (
             <div
               className="resultReveal"

@@ -164,6 +164,7 @@ function ConfirmDialog({ open, title, message, confirmLabel, confirming = false,
 
 
 function ShopForm({ shop, onSaved }) {
+  const creating = !shop
   const [form, setForm] = useState(shop || {})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -183,26 +184,32 @@ function ShopForm({ shop, onSaved }) {
     const timer = window.setTimeout(async () => {
       try {
         const coords = await geocodeAddress({ address: form.address, district: form.district, city: form.city }, { signal: controller.signal, localOnly: false })
-        setMapCoords(coords)
+        if (!controller.signal.aborted) setMapCoords(coords)
       } catch (err) {
         if (err?.name !== 'AbortError') setMapCoords(null)
       } finally {
-        setLocating(false)
+        if (!controller.signal.aborted) setLocating(false)
       }
     }, 800)
     return () => { window.clearTimeout(timer); controller.abort() }
   }, [form.address, form.district, form.city])
 
-  const setField = (key, value) => { setSaved(false); setForm(current => ({ ...current, [key]: value })) }
+  const setField = (key, value) => {
+    setSaved(false)
+    if (['address', 'city', 'district'].includes(key)) setMapCoords(null)
+    setForm(current => ['address', 'city', 'district'].includes(key)
+      ? { ...current, [key]: value, latitude: '', longitude: '' }
+      : { ...current, [key]: value })
+  }
 
   const onPickAddress = resolved => {
     setSaved(false)
     setForm(current => {
-      const next = { ...current, address: resolved.address || current.address }
+      const next = { ...current, address: resolved.address || current.address, latitude: '', longitude: '' }
       if (resolved.city && cities.includes(resolved.city)) next.city = resolved.city
       const districtOptions = locations[next.city] || []
       if (resolved.district && districtOptions.includes(resolved.district)) next.district = resolved.district
-      if (resolved.coords) {
+      if (resolved.coords?.precision === 'address' && resolved.coords.source !== 'SIMULATED') {
         next.latitude = resolved.coords.lat
         next.longitude = resolved.coords.lon
       }
@@ -219,8 +226,8 @@ function ShopForm({ shop, onSaved }) {
         name: form.name, address: form.address, city: form.city, district: form.district,
         description: form.description, service_area: form.service_area,
         opening_time: form.opening_time, closing_time: form.closing_time,
-        latitude: form.latitude === '' || form.latitude == null ? (mapCoords?.lat ?? null) : Number(form.latitude),
-        longitude: form.longitude === '' || form.longitude == null ? (mapCoords?.lon ?? null) : Number(form.longitude),
+        latitude: form.latitude === '' || form.latitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lat : null) : Number(form.latitude),
+        longitude: form.longitude === '' || form.longitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lon : null) : Number(form.longitude),
         delivery_radius_km: form.delivery_radius_km === '' || form.delivery_radius_km == null ? null : Number(form.delivery_radius_km),
         hourly_delivery_capacity: Number(form.hourly_delivery_capacity || 5),
         express_enabled: form.express_enabled ?? true,
@@ -240,7 +247,7 @@ function ShopForm({ shop, onSaved }) {
 
   const [lat, lon] = mapCoords ? [mapCoords.lat, mapCoords.lon] : (cityCenters[form.city] || vietnamCenter)
   return <form className="dataCard sellerForm" onSubmit={save}>
-    <SectionHeading eyebrow="THÔNG TIN SHOP" title="Hồ sơ cửa hàng" text="Thông tin này dùng để tìm shop và kiểm tra khả năng giao hàng. Phí giao do hệ thống cấu hình." icon={<Store size={22} />} />
+    <SectionHeading eyebrow="THÔNG TIN SHOP" title={creating ? 'Khởi tạo cửa hàng' : 'Hồ sơ cửa hàng'} text="Thông tin này dùng để tìm shop và kiểm tra khả năng giao hàng. Phí giao do hệ thống cấu hình." icon={<Store size={22} />} />
     {error && <div className="formError">{error}</div>}
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop.</div>}
     <div className="formGrid">
@@ -278,14 +285,14 @@ function ShopForm({ shop, onSaved }) {
       <label>Công suất giao / giờ<input type="number" min="1" max="500" value={form.hourly_delivery_capacity ?? 5} onChange={e => setField('hourly_delivery_capacity', e.target.value)} /><small>Ví dụ 5 = tối đa 5 đơn/khung 1 giờ.</small></label>
       <label>Giờ mở cửa<input value={form.opening_time || ''} onChange={e => setField('opening_time', e.target.value)} placeholder="08:00" /></label>
       <label>Giờ đóng cửa<input value={form.closing_time || ''} onChange={e => setField('closing_time', e.target.value)} placeholder="21:00" /></label>
-      <label><span><input type="checkbox" checked={form.scheduled_enabled ?? true} onChange={e => setField('scheduled_enabled', e.target.checked)} /> Giao tiêu chuẩn</span></label>
-      <label><span><input type="checkbox" checked={form.express_enabled ?? true} onChange={e => setField('express_enabled', e.target.checked)} /> Giao nhanh</span></label>
+      <label className="shopDeliveryToggle"><input type="checkbox" checked={form.scheduled_enabled ?? true} onChange={e => setField('scheduled_enabled', e.target.checked)} /><span>Giao tiêu chuẩn</span></label>
+      <label className="shopDeliveryToggle"><input type="checkbox" checked={form.express_enabled ?? true} onChange={e => setField('express_enabled', e.target.checked)} /><span>Giao nhanh</span></label>
       <label>Bán kính giao nhanh (km)<input type="number" min="0" step="0.5" value={form.express_radius_km ?? ''} onChange={e => setField('express_radius_km', e.target.value)} placeholder="Dùng bán kính mặc định nếu để trống" /></label>
       <label>Công suất giao nhanh<input type="number" min="1" max="500" value={form.express_capacity ?? 5} onChange={e => setField('express_capacity', e.target.value)} /></label>
     </div>
     <div className="deliveryCompact"><div><b>Lịch giao hàng</b><small>Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.</small></div><span className="settingsStatus">Tự động</span></div>
     <label className="fullField">Mô tả shop<textarea rows="3" value={form.description || ''} onChange={e => setField('description', e.target.value)} placeholder="Shop chuyên hoa tươi, hoa sinh nhật..." /></label>
-    <button className="primary saveBtn" disabled={saving}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : 'Lưu thông tin shop'}</button>
+    <button className="primary saveBtn" disabled={saving}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
   </form>
 }
 
@@ -1400,6 +1407,7 @@ export default function SellerDashboard() {
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = searchParams.get('tab') || 'overview'
   const [shop, setShop] = useState(null)
+  const [needsShop, setNeedsShop] = useState(false)
   const [products, setProducts] = useState([])
   const [orders, setOrders] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1411,13 +1419,21 @@ export default function SellerDashboard() {
   const load = useCallback(() => {
     if (loadInFlight.current) return loadInFlight.current
     setLoading(true); setError('')
-    const request = Promise.all([api.sellerShop(), api.sellerProducts(), api.sellerOrders()])
-      .then(([sellerShop, sellerProducts, sellerOrders]) => {
-        if (!Array.isArray(sellerOrders)) throw new Error('Danh sách đơn hàng trả về không hợp lệ.')
-        setShop(sellerShop); setProducts(sellerProducts); setOrders(sellerOrders); setLoaded(true)
-      })
-      .catch(err => { setError(err.message) })
-      .finally(() => { setLoading(false); loadInFlight.current = null })
+    const request = api.sellerShop().then(async sellerShop => {
+      if (!sellerShop?.id) throw new Error('Hồ sơ cửa hàng không hợp lệ.')
+      setShop(sellerShop)
+      setNeedsShop(false)
+      const [sellerProducts, sellerOrders] = await Promise.all([api.sellerProducts(), api.sellerOrders()])
+      if (!Array.isArray(sellerProducts) || !Array.isArray(sellerOrders)) throw new Error('Dữ liệu cửa hàng không hợp lệ.')
+      setProducts(sellerProducts); setOrders(sellerOrders); setLoaded(true)
+    }).catch(err => {
+      if (err.status === 404 && ['Shop chưa được tạo', 'Không tìm thấy shop thuộc tài khoản của bạn'].includes(err.message)) {
+        setShop(null); setNeedsShop(true); setLoaded(false)
+        return
+      }
+      setError(err.status === 401 ? 'Phiên đăng nhập đã hết hạn.' : err.status === 403
+        ? 'Tài khoản không có quyền truy cập cửa hàng.' : 'Chưa tải được dữ liệu cửa hàng.')
+    }).finally(() => { setLoading(false); loadInFlight.current = null })
     loadInFlight.current = request
     return request
   }, [])
@@ -1451,8 +1467,9 @@ export default function SellerDashboard() {
     <div className="sellerTabBar" role="tablist" aria-label="Quản lý shop">
       {TABS.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}</button>)}
     </div>
-    {error && <div className="formError sellerPageError" role="alert"><span>Chưa tải được dữ liệu của shop.</span><button type="button" className="secondary smallBtn" onClick={load}>Thử lại</button></div>}
-    {tab === 'overview' && <>
+    {error && <div className="formError sellerPageError" role="alert"><span>{error}</span><button type="button" className="secondary smallBtn" onClick={load}>Thử lại</button></div>}
+    {needsShop && tab !== 'shop' && tab !== 'settings' && <section className="dataCard"><h2>Tạo cửa hàng để bắt đầu</h2><button type="button" className="primary" onClick={() => setTab('shop')}>Khởi tạo cửa hàng</button></section>}
+    {tab === 'overview' && !needsShop && <>
       <div className="sellerStatsGrid">
         <StatCard icon={<Wallet size={17} />} label="Doanh thu (thực nhận)" value={metrics ? compactMoney(metrics.revenue) : '—'} hint={metrics ? money(metrics.revenue) : ''} tone="good" />
         <StatCard icon={<ShoppingBag size={17} />} label="Đơn hàng" value={orderCount ?? '—'} hint={activeOrders == null ? 'Chưa tải được dữ liệu' : activeOrders ? `${activeOrders} đang xử lý` : 'Không có đơn chờ'} tone="default" />
@@ -1478,7 +1495,10 @@ export default function SellerDashboard() {
         </div>
       </div>
     </>}
-    {tab === 'shop' && <><ShopForm shop={shop} onSaved={setShop} /><ShopDecorEditor shop={shop} products={products} onSaved={setShop} /></>}
+    {tab === 'shop' && (shop || needsShop
+      ? <><ShopForm shop={shop} onSaved={savedShop => { setShop(savedShop); setNeedsShop(false); load() }} />
+        {shop && <ShopDecorEditor shop={shop} products={products} onSaved={setShop} />}</>
+      : loading && <div className="sellerLoading" role="status">Đang tải hồ sơ cửa hàng…</div>)}
     {tab === 'settings' && <SellerSettings user={user} />}
     {tab === 'products' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải sản phẩm...</div>
@@ -1486,6 +1506,6 @@ export default function SellerDashboard() {
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
       : loaded && <InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />)}
-    {tab === 'orders' && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} />}
+    {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} />}
   </main>
 }

@@ -70,6 +70,11 @@ export default function OtpInput({ value = '', onChange, length = 6, disabled = 
     const pasted = onlyDigits(event.clipboardData?.getData('text') || '')
     if (!pasted) return
     event.preventDefault()
+    if (pasted.length >= length) {
+      emit(pasted.slice(0, length).split(''))
+      focusCell(length - 1)
+      return
+    }
     const next = digits.slice()
     pasted.split('').forEach((char, offset) => {
       if (index + offset < length) next[index + offset] = char
@@ -83,11 +88,10 @@ export default function OtpInput({ value = '', onChange, length = 6, disabled = 
       key={index}
       ref={element => { refs.current[index] = element }}
       className={`otpCell${digits[index] ? ' isFilled' : ''}${active === index ? ' isActive' : ''}`}
-      style={{ animationDelay: `${index * 0.05}s` }}
       type="text"
       inputMode="numeric"
-      autoComplete="one-time-code"
-      maxLength={1}
+      autoComplete={index === 0 ? "one-time-code" : "off"}
+      maxLength={index === 0 ? length : 1}
       value={digits[index]}
       disabled={disabled}
       aria-label={`Chữ số thứ ${index + 1}`}

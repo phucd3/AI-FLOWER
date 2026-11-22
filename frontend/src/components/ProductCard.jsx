@@ -2,6 +2,7 @@ import { Star, ShoppingBag, Zap } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import { useStore } from '../context/StoreContext'
+import { toast } from '../utils/toast'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
 
@@ -11,9 +12,10 @@ export default function ProductCard({ p }) {
   const [failedImage, setFailedImage] = useState(null)
   const price = Number(p.variants?.[0]?.price ?? p.base_price ?? 0)
 
-  const handleAddToCart = () => {
+  const handleAddToCart = async () => {
     if (addToCart && p.variants?.[0]) {
-      addToCart(p, p.variants[0], [], 1)
+      try { await addToCart(p, p.variants[0], [], 1) }
+      catch (error) { toast.info(error.message || 'Chưa thể thêm sản phẩm vào giỏ.') }
     } else {
       nav(`/product/${p.id}`)
     }
@@ -56,7 +58,7 @@ export default function ProductCard({ p }) {
       <div className="cardBody">
         <div className="shop">{p.shop}</div>
         <h3><Link className="productCardLink" to={`/product/${p.id}`} aria-label={`Xem chi tiết ${p.name}`}>{p.name}</Link></h3>
-        <p>{p.description}</p>
+        <p className="marketplaceCardDescription">{p.description}</p>
 
         {/* Rating */}
         <div className="rating">
@@ -85,7 +87,7 @@ export default function ProductCard({ p }) {
             }}
           >
             <ShoppingBag size={12} />
-            Thêm vào giỏ
+            <span>Thêm vào giỏ</span>
           </button>
         </div>
       </div>

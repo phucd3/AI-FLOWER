@@ -1768,3 +1768,16 @@ img.productImage { transition: transform .5s var(--ease); }
   .backOfficeTopbar .backOfficeActions > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .backOfficeTopbar .backOfficeActions button { min-height: 40px; padding-inline: 8px; }
 }
+
+.authOtpStep, .otpGroup .otpCell, .otpGroup.isInvalid .otpCell {
+  animation: none;
+}
+.otpGroup .otpCell { min-width: 0; }
+.otpGroup .otpCell:focus-visible { outline: 2px solid #874450; outline-offset: 2px; }
+@media (max-width: 767px) {
+  .featureGrid { grid-template-columns: minmax(0, 1fr); }
+  .featureGrid > div { min-width: 0; min-height: auto; }
+  .aiFab { right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); min-height: 44px; }
+  .chatOverlay { right: 12px; bottom: calc(68px + env(safe-area-inset-bottom, 0px)); }
+  .chatOverlay .chatBody { max-height: 45vh; max-height: 45dvh; }
+}

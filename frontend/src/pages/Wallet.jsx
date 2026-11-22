@@ -107,7 +107,7 @@ export default function Wallet() {
           <a className="ghost" href="#wallet-history"><History size={16} /> Lịch sử giao dịch</a>
           <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
-            <Plus size={18} /> {demoTopup ? 'Nạp tiền demo' : 'Nạp tiền'}
+            <Plus size={18} /> {demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
           </button>
           </div>
         </div>
@@ -288,7 +288,7 @@ export default function Wallet() {
                   style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
                 <small style={{ color: 'var(--c-muted)', fontSize: '0.75rem', marginTop: 4, display: 'block' }}>* Chức năng nạp tiền mô phỏng phục vụ báo cáo và demo. Số dư được ghi nhận ngay lập tức.</small>
               </div> : <div className="walletTopupPreview">
-                <strong>Nạp tiền trực tuyến chưa khả dụng.</strong>
+                <strong>Nạp tiền trực tuyến đang được phát triển.</strong>
                 <dl>
                   <div><dt>Phương thức</dt><dd>Chưa có cổng thanh toán</dd></div>
                   <div><dt>Số tiền nạp</dt><dd>{validAmount ? money(amount) : '—'}</dd></div>

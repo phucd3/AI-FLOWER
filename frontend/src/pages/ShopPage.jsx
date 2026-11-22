@@ -113,13 +113,13 @@ export default function ShopPage() {
 
     {featured.length > 0 && <section className="shopSection">
       <div className="sectionHeading"><div><h2><Pin size={16} /> Sản phẩm nổi bật</h2><span>Được shop ghim ở trang chủ</span></div></div>
-      <div className="grid">{featured.map(p => <ProductCard p={p} key={p.id} />)}</div>
+      <div className="grid marketplaceProductGrid">{featured.map(p => <ProductCard p={p} key={p.id} />)}</div>
     </section>}
 
     <section className="shopSection" id="shop-products">
       <div className="sectionHeading"><div><h2>Tất cả sản phẩm</h2><span>{products.length} sản phẩm đang bán</span></div></div>
       {rest.length > 0
-        ? <div className="grid">{rest.map(p => <ProductCard p={p} key={p.id} />)}</div>
+        ? <div className="grid marketplaceProductGrid">{rest.map(p => <ProductCard p={p} key={p.id} />)}</div>
         : featured.length === 0 && <div className="empty"><div>💐</div><h2>Shop chưa đăng sản phẩm</h2><p>Quay lại sau nhé!</p></div>}
     </section>
 

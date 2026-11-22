@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services import driver_service
 from app.services.driver_service import (_assign_locked_driver, plan_standard_route,
                                          _finalize_delivery, STANDARD_ROUTE_BUFFER_MINUTES, STANDARD_MAX_PARCELS)
 
@@ -151,8 +152,9 @@ def test_delivery_completion_records_actual_time_and_sla_breach_atomically():
     assert {event.event_type for event in db.rows if hasattr(event, "event_type")} >= {"DELIVERED", "SLA_BREACHED"}
 
 
-def test_locked_assignment_allows_third_parcel_and_records_whole_route_eta():
+def test_locked_assignment_allows_third_parcel_and_records_whole_route_eta(monkeypatch):
     now = datetime(2026, 11, 21, 8, 0)
+    monkeypatch.setattr(driver_service, "_utcnow", lambda: now)
     existing = [parcel(1, now), parcel(2, now)]
     candidate = parcel(3, now, "SEARCHING_DRIVER")
     candidate.driver_id = None

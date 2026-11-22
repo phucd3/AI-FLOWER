@@ -2558,3 +2558,28 @@ button.iconBtn.danger:hover { background: var(--c-danger-bg); }
 .editorCategoryField small { display: block; margin-top: 4px; color: var(--c-muted); }
 .editorCategoryField small[role=alert] { color: var(--c-danger); }
 .editorCategoryField button { margin-top: 8px; }
+
+.sellerForm .formGrid > * { min-width: 0; }
+.sellerForm label.shopDeliveryToggle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 44px;
+}
+.sellerForm .shopDeliveryToggle input[type=checkbox] {
+  flex: 0 0 20px;
+  appearance: auto;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--c-botanical, #2d5245);
+}
+.sellerForm .shopDeliveryToggle span { min-width: 0; }
+@media (max-width: 767px) {
+  .sellerForm .formGrid { grid-template-columns: minmax(0, 1fr); }
+  .sellerForm :is(input:not([type=checkbox]), select, textarea) { font-size: 16px; }
+}
