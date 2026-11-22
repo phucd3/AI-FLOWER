@@ -151,8 +151,8 @@ export default function Messages() {
           option_summary: selectedOpts.map(o => o.name).join(', ') || null,
           emoji: p.emoji || '🌸',
         })
-      } catch (err) {
-        console.warn('Failed to load pinned product:', err)
+      } catch {
+        // A missing pinned product does not stop the conversation from loading.
       }
     }
     loadPinned()
@@ -318,8 +318,8 @@ export default function Messages() {
               option_ids: pinnedProduct.option_ids || []
             })
             setMessages(prev => prev.some(x => x.id === pm.id) ? prev : [...prev, pm])
-          } catch (shareErr) {
-            console.warn('Auto share pinned product error:', shareErr)
+          } catch {
+            // Continue sending the message if the optional product share fails.
           }
         }
       }

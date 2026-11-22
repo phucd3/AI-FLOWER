@@ -91,6 +91,7 @@ export default function OtpInput({ value = '', onChange, length = 6, disabled = 
       value={digits[index]}
       disabled={disabled}
       aria-label={`Chữ số thứ ${index + 1}`}
+      aria-invalid={invalid}
       onChange={event => handleChange(index, event.target.value)}
       onKeyDown={event => handleKeyDown(index, event)}
       onPaste={event => handlePaste(index, event)}

@@ -4,6 +4,7 @@ import { ArrowUp, LogOut, Menu, MessageCircle, Search, ShieldCheck, ShoppingBag,
 import { useStore } from '../context/StoreContext'
 import { useNotifications } from '../hooks/useNotifications'
 import { useDropdown } from '../hooks/useDropdown'
+import { maskEmail } from '../utils/privacy'
 import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
@@ -98,7 +99,7 @@ export default function Layout({ children }) {
     profileMenu.close()
     setMenuOpen(false)
     logout()
-    nav('/')
+    nav('/login', { replace: true })
   }
 
   if (isBackOffice) {
@@ -115,7 +116,7 @@ export default function Layout({ children }) {
           <Link className={location.pathname.startsWith('/messages') ? 'active' : ''} to="/messages">Hộp thư</Link>
         </nav>}
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label="Điều hướng tài xế"><Link to="/driver">Bảng điều khiển</Link></nav>}
-        <div className="backOfficeActions"><span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut}><LogOut size={15}/> Đăng xuất</button></div>
+        <div className="backOfficeActions"><span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
       <div className="backOfficeContent">{children}</div>
     </div>
@@ -171,7 +172,7 @@ export default function Layout({ children }) {
             {user.role === 'CUSTOMER' && <Link to="/wallet" role="menuitem" onClick={() => profileMenu.close()}>Ví AI-FLOWER</Link>}
             {roleLink && <Link to={roleLink.to} role="menuitem" onClick={() => profileMenu.close()}>{roleLink.icon} {roleLink.label}</Link>}
             <Link to="/messages" role="menuitem" onClick={() => profileMenu.close()}>Tin nhắn</Link>
-            <button type="button" role="menuitem" onClick={signOut}><LogOut size={15} /> Đăng xuất</button>
+            <button type="button" role="menuitem" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15} /> Đăng xuất</button>
           </div>}
         </div>
         <button
@@ -216,12 +217,12 @@ export default function Layout({ children }) {
       {user ? <div className="drawerUser">
         <div className="drawerUserCard">
           <span className="drawerUserAvatar" aria-hidden="true">{(user.full_name || 'U').trim().charAt(0).toUpperCase()}</span>
-          <div><b>{user.full_name}</b><small>{user.email}</small></div>
+          <div><b>{user.full_name}</b><small>{maskEmail(user.email)}</small></div>
         </div>
         <Link className="drawerAction" to="/profile">Tài khoản của tôi</Link>
         {user.role === 'CUSTOMER' && <Link className="drawerAction" to="/settings">Cài đặt tài khoản</Link>}
         <Link className="drawerAction" to="/profile?tab=orders">Đơn mua</Link>
-        <button type="button" className="drawerAction isDanger" onClick={signOut}><LogOut size={15} /> Đăng xuất</button>
+        <button type="button" className="drawerAction isDanger" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15} /> Đăng xuất</button>
       </div> : <div className="drawerUser">
         <Link className="drawerPrimary" to="/login">Đăng nhập</Link>
         <Link className="drawerAction" to="/register">Tạo tài khoản mới</Link>

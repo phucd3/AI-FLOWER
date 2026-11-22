@@ -298,6 +298,18 @@ nav a.active, .mainNav a.active {
   color: var(--c-primary);
 }
 
+.actions .profileDropdown button {
+  display: flex;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 0;
+}
+.actions .profileDropdown button svg { flex: none; }
+.actions .profileDropdown button:hover { transform: none; box-shadow: none; }
+
 /* Mobile drawer */
 .mobileDrawer {
   background: var(--c-surface);

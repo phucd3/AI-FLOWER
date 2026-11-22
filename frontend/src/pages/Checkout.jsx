@@ -5,6 +5,7 @@ import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { maskPhone } from '../utils/privacy'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
@@ -378,7 +379,7 @@ export default function Checkout() {
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)' }}>
                     <option value="">+ Nhập địa chỉ mới</option>
                     {addresses.map(a => (
-                      <option key={a.id} value={a.id}>{a.recipient_name} · {a.recipient_phone} ({a.address}, {a.city})</option>
+                      <option key={a.id} value={a.id}>{a.recipient_name} · {maskPhone(a.recipient_phone)} ({a.address}, {a.city})</option>
                     ))}
                   </select>
                 </div>

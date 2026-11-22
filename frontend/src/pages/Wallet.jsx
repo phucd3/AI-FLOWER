@@ -3,10 +3,18 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, X, Zap } from 'lucide-react';
 import { api } from '../services/api';
 import { useStore } from '../context/StoreContext';
+import { maskEmail } from '../utils/privacy';
 
 function money(n) { return Number(n || 0).toLocaleString('vi-VN') + ' đ'; }
 
 const TX_LABEL = { TOPUP: '+ NẠP TIỀN', REFUND: '+ HOÀN TIỀN', PAYMENT: '- THANH TOÁN' };
+const TX_STATUS = {
+  PENDING: 'Đang chờ', SUCCESS: 'Thành công', COMPLETED: 'Thành công',
+  FAILED: 'Thất bại', CANCELLED: 'Đã hủy', EXPIRED: 'Đã hết hạn',
+};
+const QUICK_AMOUNTS = [50000, 100000, 200000, 500000];
+const MIN_TOPUP = 10000;
+const MAX_TOPUP = 5000000;
 const TX_COLOR = {
   TOPUP: { bg: '#f0fff4', color: '#276749', badgeBg: '#c6f6d5', badgeColor: '#22543d' },
   REFUND: { bg: '#ebf8ff', color: '#2b6cb0', badgeBg: '#bee3f8', badgeColor: '#2b6cb0' },
@@ -21,11 +29,15 @@ export default function Wallet() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showTopup, setShowTopup] = useState(false);
-  const [topupAmount, setTopupAmount] = useState('500000');
+  const [topupAmount, setTopupAmount] = useState('100000');
   const [topupNote, setTopupNote] = useState('Nạp tiền vào ví (Demo)');
   const [busy, setBusy] = useState(false);
   const pendingTopup = useRef(null);
+  const submittingTopup = useRef(false);
   const topupDialog = useRef(null);
+  const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo') && wallet?.demo_topup_enabled === true;
+  const amount = Number(topupAmount);
+  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && amount >= MIN_TOPUP && amount <= MAX_TOPUP;
 
   useEffect(() => {
     if (showTopup && topupDialog.current && !topupDialog.current.open) topupDialog.current.showModal();
@@ -35,8 +47,6 @@ export default function Wallet() {
     topupDialog.current?.close();
     setShowTopup(false);
   };
-  const quickAmounts = [100000, 200000, 500000, 1000000, 2000000, 5000000];
-
   const loadData = async () => {
     try {
       setLoading(true);
@@ -50,24 +60,23 @@ export default function Wallet() {
 
   const handleTopup = async (e) => {
     e.preventDefault();
-    if (busy) return;
-    const num = Number(topupAmount);
-    if (!num || num <= 0) { setError('Số tiền nạp phải lớn hơn 0'); return; }
+    if (!demoTopup || submittingTopup.current || !validAmount) return;
+    submittingTopup.current = true;
     try {
       setBusy(true); setError(''); setSuccess('');
       const description = topupNote || 'Nạp tiền vào ví (Demo)';
-      if (pendingTopup.current?.amount !== num || pendingTopup.current?.description !== description || pendingTopup.current?.userId !== user.id) {
+      if (pendingTopup.current?.amount !== amount || pendingTopup.current?.description !== description || pendingTopup.current?.userId !== user.id) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         const key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-        pendingTopup.current = { amount: num, description, userId: user.id, key };
+        pendingTopup.current = { amount, description, userId: user.id, key };
       }
-      await api.topupWallet({ amount: num, description, idempotency_key: pendingTopup.current.key });
+      await api.topupWallet({ amount, description, idempotency_key: pendingTopup.current.key });
       pendingTopup.current = null;
-      setSuccess(`Nạp thành công ${money(num)} vào ví!`);
+      setSuccess(`Đã nạp ${money(amount)} vào ví demo.`);
       closeTopup();
       await loadData();
     } catch (err) { setError(err.message || 'Nạp tiền thất bại'); }
-    finally { setBusy(false); }
+    finally { submittingTopup.current = false; setBusy(false); }
   };
 
   if (!user) {
@@ -94,10 +103,13 @@ export default function Wallet() {
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2rem, 4vw, 2.8rem)', color: 'var(--c-botanical)', margin: 0 }}>Ví AI-FLOWER</h1>
             <p style={{ color: 'var(--c-muted)', marginTop: 6 }}>Thanh toán tức thì và nhận hoàn tiền tự động khi hủy đơn hàng.</p>
           </div>
-          {wallet?.demo_topup_enabled && <button onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
+          <div className="walletHeadingActions">
+          <a className="ghost" href="#wallet-history"><History size={16} /> Lịch sử giao dịch</a>
+          <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
-            <Plus size={18} /> Nạp tiền vào ví
-          </button>}
+            <Plus size={18} /> {demoTopup ? 'Nạp tiền demo' : 'Nạp tiền'}
+          </button>
+          </div>
         </div>
 
         {/* Alerts */}
@@ -135,7 +147,7 @@ export default function Wallet() {
                 </div>
                 <div>
                   <div style={{ color: '#fff', fontWeight: 600, fontSize: '0.88rem' }}>{user.full_name}</div>
-                  <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: '0.78rem' }}>{user.email}</div>
+                  <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: '0.78rem' }}>{maskEmail(user.email)}</div>
                 </div>
               </div>
             </div>
@@ -160,7 +172,7 @@ export default function Wallet() {
         </div>
 
         {/* Transaction History */}
-        <section style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', overflow: 'hidden' }}>
+        <section id="wallet-history" className="walletHistory" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', overflow: 'hidden' }}>
           <div style={{ padding: '24px 28px', borderBottom: '1px solid var(--c-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <span style={{ display: 'block', fontSize: '0.68rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 2 }}>LỊCH SỬ</span>
@@ -180,7 +192,6 @@ export default function Wallet() {
             <div style={{ padding: '64px 24px', textAlign: 'center' }}>
               <CreditCard size={48} style={{ color: 'var(--c-border)', marginBottom: 16 }} />
               <p style={{ color: 'var(--c-muted)', fontSize: '1rem' }}>Chưa có giao dịch nào trong ví.</p>
-              <p style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Hãy nạp tiền để bắt đầu mua sắm!</p>
             </div>
           ) : (
             <div className="walletTableScroll" role="region" tabIndex={0} aria-label="Lịch sử giao dịch ví">
@@ -219,7 +230,7 @@ export default function Wallet() {
                           {money(tx.balance_after)}
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'center' }}>
-                          <span style={{ color: '#38a169', fontWeight: 700, fontSize: '0.78rem' }}>✓ {tx.status}</span>
+                          <span style={{ fontWeight: 700, fontSize: '0.78rem' }}>{TX_STATUS[tx.status] || tx.status}</span>
                         </td>
                       </tr>
                     );
@@ -250,11 +261,11 @@ export default function Wallet() {
               <div className="walletTopupBody">
               {/* Quick amounts */}
               <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 10, color: 'var(--c-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Chọn nhanh số tiền nạp</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 20 }}>
-                {quickAmounts.map(amt => {
-                  const sel = Number(topupAmount) === amt;
+              <div className="walletTopupAmounts">
+                {QUICK_AMOUNTS.map(amt => {
+                  const sel = amount === amt;
                   return (
-                    <button key={amt} type="button" onClick={() => setTopupAmount(String(amt))}
+                    <button key={amt} type="button" aria-pressed={sel} disabled={busy} onClick={() => setTopupAmount(String(amt))}
                       style={{ padding: '10px 8px', borderRadius: 10, border: `2px solid ${sel ? 'var(--c-primary)' : 'var(--c-border)'}`, background: sel ? 'var(--c-primary-light)' : 'var(--c-canvas)', color: sel ? 'var(--c-primary)' : 'var(--c-text)', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', transition: 'all 0.15s' }}>
                       {money(amt)}
                     </button>
@@ -265,17 +276,26 @@ export default function Wallet() {
               {/* Custom amount */}
               <div style={{ marginBottom: 16 }}>
                 <label htmlFor="wallet-topup-amount" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Số tiền nạp tùy chỉnh (VNĐ)</label>
-                <input id="wallet-topup-amount" type="number" min="10000" step="10000" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
+                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={MIN_TOPUP} max={MAX_TOPUP} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
                   style={{ width: '100%', padding: '12px 16px', borderRadius: 10, border: '2px solid var(--c-border)', fontSize: '1.1rem', fontWeight: 700, color: 'var(--c-text)', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
+                <small id="wallet-topup-range">Nhập số nguyên từ {money(MIN_TOPUP)} đến {money(MAX_TOPUP)}.</small>
               </div>
 
               {/* Note */}
-              <div style={{ marginBottom: 24 }}>
+              {demoTopup ? <div style={{ marginBottom: 24 }}>
                 <label htmlFor="wallet-topup-note" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Ghi chú</label>
                 <input id="wallet-topup-note" type="text" value={topupNote} onChange={e => setTopupNote(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
                 <small style={{ color: 'var(--c-muted)', fontSize: '0.75rem', marginTop: 4, display: 'block' }}>* Chức năng nạp tiền mô phỏng phục vụ báo cáo và demo. Số dư được ghi nhận ngay lập tức.</small>
-              </div>
+              </div> : <div className="walletTopupPreview">
+                <strong>Nạp tiền trực tuyến chưa khả dụng.</strong>
+                <dl>
+                  <div><dt>Phương thức</dt><dd>Chưa có cổng thanh toán</dd></div>
+                  <div><dt>Số tiền nạp</dt><dd>{validAmount ? money(amount) : '—'}</dd></div>
+                  <div><dt>Phí và tổng thanh toán</dt><dd>Chưa xác định</dd></div>
+                  <div><dt>Trạng thái</dt><dd>Chưa tạo giao dịch</dd></div>
+                </dl>
+              </div>}
 
               {/* Error in modal */}
               {error && <div role="alert" style={{ padding: '10px 14px', background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 8, color: '#c53030', fontSize: '0.85rem', marginBottom: 16 }}>{error}</div>}
@@ -286,9 +306,9 @@ export default function Wallet() {
                   style={{ flex: 1, padding: '13px', borderRadius: 10, border: '2px solid var(--c-border)', background: '#fff', color: 'var(--c-text)', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem' }}>
                   Hủy
                 </button>
-                <button type="submit" disabled={busy}
+                <button type="submit" disabled={busy || !validAmount || !demoTopup}
                   style={{ flex: 2, padding: '13px', borderRadius: 10, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', fontSize: '0.9rem', opacity: busy ? 0.7 : 1, boxShadow: '0 4px 16px rgba(30,57,42,0.25)' }}>
-                  {busy ? 'Đang xử lý...' : `Nạp ${money(Number(topupAmount))}`}
+                  {busy ? 'Đang xử lý...' : demoTopup ? `Nạp ${money(amount)}` : 'Tiếp tục thanh toán'}
                 </button>
               </div>
             </form>

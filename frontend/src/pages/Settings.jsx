@@ -105,7 +105,7 @@ export default function Settings() {
   const signOut = () => {
     if (dirty && !window.confirm('Bạn có thay đổi chưa lưu. Đăng xuất và bỏ các thay đổi này?')) return
     logout()
-    navigate('/', { replace: true })
+    navigate('/login', { replace: true })
   }
 
   return <main className="page settingsPage">
@@ -166,6 +166,6 @@ export default function Settings() {
       </form>}
     </section>
 
-    <section className="settingsSignout"><div><b>Phiên đăng nhập</b><span>Đăng xuất khỏi FlowerAI trên thiết bị này.</span></div><button className="ghostDanger" type="button" onClick={signOut}><LogOut size={15}/> Đăng xuất</button></section>
+    <section className="settingsSignout"><div><b>Phiên đăng nhập</b><span>Đăng xuất và kết thúc các phiên hiện tại của tài khoản.</span></div><button className="ghostDanger" type="button" onClick={signOut}><LogOut size={15}/> Đăng xuất</button></section>
   </main>
 }

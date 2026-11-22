@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, BadgeCheck, Check, CheckCircle2, Loader2, Lock, Mail, ShieldCheck, ShoppingBag, Sparkles, Store, UserRound, XCircle } from 'lucide-react'
 import AuthShell from '../components/AuthShell'
@@ -42,21 +42,32 @@ export default function Register() {
   })
   const [step, setStep] = useState('form')
   const [otp, setOtp] = useState('')
+  const [otpLocked, setOtpLocked] = useState(false)
   const [resendSeconds, setResendSeconds] = useState(0)
+  const [resendDeadline, setResendDeadline] = useState(0)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [saving, setSaving] = useState(false)
   const [readingDemoOtp, setReadingDemoOtp] = useState(false)
   const [shaking, setShaking] = useState(false)
+  const requestInProgress = useRef(false)
+  const busy = saving || readingDemoOtp
   const set = (key, value) => setForm(current => ({ ...current, [key]: value }))
 
   useEffect(() => {
-    if (!resendSeconds) return undefined
+    if (!resendDeadline) return undefined
     const timer = window.setInterval(() => {
-      setResendSeconds(seconds => Math.max(seconds - 1, 0))
+      const remaining = Math.max(0, Math.ceil((resendDeadline - Date.now()) / 1000))
+      setResendSeconds(remaining)
+      if (remaining === 0) setResendDeadline(0)
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [resendSeconds])
+  }, [resendDeadline])
+
+  const startResendCooldown = () => {
+    setResendDeadline(Date.now() + RESEND_SECONDS * 1000)
+    setResendSeconds(RESEND_SECONDS)
+  }
 
   const fail = message => {
     setError(message)
@@ -66,11 +77,28 @@ export default function Register() {
 
   const showOtpStep = () => {
     setStep('otp')
-    setResendSeconds(RESEND_SECONDS)
+    setOtp('')
+    setOtpLocked(false)
+    startResendCooldown()
+  }
+
+  const beginRequest = () => {
+    if (requestInProgress.current) return false
+    requestInProgress.current = true
+    return true
+  }
+
+  const editRegistration = () => {
+    if (requestInProgress.current) return
+    setStep('form')
+    setOtp('')
+    setError('')
+    setInfo('')
   }
 
   const submit = async event => {
     event.preventDefault()
+    if (requestInProgress.current) return
     setError('')
     setInfo('')
     if (form.password !== form.confirm_password) {
@@ -81,6 +109,7 @@ export default function Register() {
       fail('Vui lòng nhập tên doanh nghiệp hoặc tên shop.')
       return
     }
+    if (!beginRequest()) return
     setSaving(true)
     try {
       await api.register({
@@ -94,61 +123,84 @@ export default function Register() {
     } catch (registrationError) {
       if (registrationError.message === 'Email already exists') {
         try {
-          await api.resendVerification(form.email.trim())
-          setInfo('Email này đã có tài khoản nhưng chưa xác thực. FlowerAI vừa gửi lại mã OTP mới.')
+          const result = await api.resendVerification(form.email.trim())
           showOtpStep()
+          setInfo(result.message)
         } catch (resendError) {
+          if (resendError.status === 429) showOtpStep()
           fail(authMessage(resendError))
         }
       } else {
         fail(authMessage(registrationError))
       }
     } finally {
+      requestInProgress.current = false
       setSaving(false)
     }
   }
 
   const verify = async rawCode => {
+    if (requestInProgress.current || otpLocked) return
     const code = String(rawCode ?? otp).replace(/\D/g, '')
     if (code.length !== 6) {
       fail('Vui lòng nhập đủ 6 chữ số của mã OTP.')
       return
     }
+    if (!beginRequest()) return
     setError('')
+    setInfo('')
     setSaving(true)
     try {
-      await api.verifyEmail(form.email.trim(), code)
+      try {
+        await api.verifyEmail(form.email.trim(), code)
+      } catch (verificationError) {
+        setOtp('')
+        if (verificationError.status === 429) setOtpLocked(true)
+        fail(authMessage(verificationError))
+        return
+      }
       const signedIn = await login(form.email.trim(), form.password)
       navigate(signedIn.role === 'SELLER' ? '/seller' : '/', { replace: true })
-    } catch (verificationError) {
-      fail(authMessage(verificationError))
+    } catch {
+      navigate('/login', { replace: true })
     } finally {
+      requestInProgress.current = false
       setSaving(false)
     }
   }
 
   const resend = async () => {
+    if (resendSeconds > 0 || !beginRequest()) return
     setError('')
+    setInfo('')
     setSaving(true)
     try {
-      await api.resendVerification(form.email.trim())
+      const result = await api.resendVerification(form.email.trim())
       setOtp('')
-      setResendSeconds(RESEND_SECONDS)
+      setOtpLocked(false)
+      startResendCooldown()
+      setInfo(result.message)
     } catch (resendError) {
+      if (resendError.status === 429) startResendCooldown()
       fail(authMessage(resendError))
     } finally {
+      requestInProgress.current = false
       setSaving(false)
     }
   }
 
   const readLocalDemoOtp = async () => {
+    if (otpLocked || !beginRequest()) return
     setError(''); setReadingDemoOtp(true)
     try {
       const result = await api.demoOtp(form.email.trim())
       setOtp(result.code)
       setInfo('Mã OTP ngẫu nhiên được đọc từ mail sink cục bộ của demo. Mã vẫn cần xác minh và chỉ dùng một lần.')
     } catch (demoOtpError) { fail(authMessage(demoOtpError)) }
-    finally { setReadingDemoOtp(false) }
+    finally {
+      requestInProgress.current = false
+      setReadingDemoOtp(false)
+    }
   }
 
   return <AuthShell
@@ -256,30 +308,31 @@ export default function Register() {
           <div className="authChip">
             <Mail size={13} />
             <span>Mã đã gửi tới <b>{form.email}</b></span>
-            <button type="button" onClick={() => { setStep('form'); setOtp(''); setError(''); setInfo('') }}>Đổi</button>
+            <button type="button" disabled={busy} onClick={editRegistration}>Đổi</button>
           </div>
           <OtpInput
             value={otp}
             onChange={setOtp}
-            disabled={saving}
+            disabled={busy || otpLocked}
+            autoFocus={!busy && !otpLocked}
             invalid={Boolean(error)}
-            onComplete={code => { if (!saving) verify(code) }}
+            onComplete={verify}
           />
-          {import.meta.env.MODE === 'demo' && <button type="button" className="authLink demoOtpButton" disabled={saving || readingDemoOtp} onClick={readLocalDemoOtp}>{readingDemoOtp ? 'Đang đọc mail sink cục bộ…' : 'Đọc OTP từ mail sink demo cục bộ'}</button>}
-          {info && <div className="authNotice isInfo">{info}</div>}
-          {error && <div className="authNotice">{error}</div>}
+          {import.meta.env.MODE === 'demo' && <button type="button" className="authLink demoOtpButton" disabled={busy || otpLocked} onClick={readLocalDemoOtp}>{readingDemoOtp ? 'Đang đọc mail sink cục bộ…' : 'Đọc OTP từ mail sink demo cục bộ'}</button>}
+          {info && <div className="authNotice isInfo" role="status">{info}</div>}
+          {error && <div className="authNotice" role="alert">{error}</div>}
           <div className="otpMeta">
             <span className="otpCountdown">
               <span className="otpRing" style={{ '--pct': `${Math.round((resendSeconds / RESEND_SECONDS) * 100)}%` }} aria-hidden="true"><span>{resendSeconds}</span></span>
               {resendSeconds > 0 ? 'Có thể gửi lại mã sau' : 'Chưa nhận được mã?'}
             </span>
-            <button type="button" className="authLink" disabled={resendSeconds > 0 || saving} onClick={resend}>Gửi lại mã OTP</button>
+            <button type="button" className="authLink" disabled={resendSeconds > 0 || busy} onClick={resend}>Gửi lại mã OTP</button>
           </div>
-          <button className="authSubmit" disabled={saving}>
+          <button className="authSubmit" disabled={busy || otpLocked}>
             {saving ? <Loader2 size={16} className="authSpin" /> : <ShieldCheck size={16} />}
             <span>{saving ? 'Đang xác thực...' : 'Xác thực email'}</span>
           </button>
-          <button type="button" className="authGhost" disabled={saving} onClick={() => { setStep('form'); setOtp(''); setError(''); setInfo('') }}>
+          <button type="button" className="authGhost" disabled={busy} onClick={editRegistration}>
             <ArrowLeft size={14} /> Quay lại thông tin đăng ký
           </button>
         </form>}

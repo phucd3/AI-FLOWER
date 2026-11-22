@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { api } from '../services/api'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import { driverCashStep } from '../utils/codHandoff'
 import AdvanceReturn from '../components/AdvanceReturn'
@@ -516,7 +517,7 @@ function JobCard({ job, showActions = false, onAction, busy, setBusy, setError }
           <User size={14} />
           <div className="jobCardText">
             <small>Người nhận</small>
-            <span>{job.delivery?.recipient_name || '—'} · {job.delivery?.recipient_phone || ''}</span>
+            <span>{job.delivery?.recipient_name || '—'} · {maskPhone(job.delivery?.recipient_phone)}</span>
           </div>
         </div>
         <div className="jobCardRow">

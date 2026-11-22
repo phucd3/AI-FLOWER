@@ -7,6 +7,7 @@ import DeliveryReceipt, { ReceiptQueue } from '../components/DeliveryReceipt'
 import { deliveryPhotoPhaseLabel } from '../utils/deliveryPhotoPhase'
 import '../premium-admin.css'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { maskEmail, maskPhone } from '../utils/privacy'
 
 const money = n => n == null ? '—' : `${Number(n).toLocaleString('vi-VN')}đ`
 const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
@@ -556,7 +557,7 @@ export default function AdminDashboard() {
                                 <option value="">-- Chọn tài xế điều phối --</option>
                                 {drivers.map(d => (
                                   <option key={d.id} value={d.id}>
-                                    {d.full_name} ({d.phone}) - {d.status}
+                                    {d.full_name} ({maskPhone(d.phone)}) - {d.status}
                                   </option>
                                 ))}
                               </select>
@@ -721,7 +722,7 @@ export default function AdminDashboard() {
                         <td style={{ fontWeight: 700 }}>#{driver.id}</td>
                         <td>
                           <b style={{ display: 'block', color: 'var(--c-text)' }}>{driver.full_name}</b>
-                          <small style={{ color: 'var(--c-muted)' }}>{driver.phone}</small>
+                          <small style={{ color: 'var(--c-muted)' }}>{maskPhone(driver.phone)}</small>
                         </td>
                         <td>
                           <div>{driver.vehicle_type || 'Xe máy'}</div>
@@ -776,7 +777,7 @@ export default function AdminDashboard() {
                           <td style={{ fontWeight: 700 }}>#{w.id}</td>
                           <td>
                             <b style={{ display: 'block' }}>{w.user_name}</b>
-                            <small style={{ color: 'var(--c-muted)' }}>{w.user_email}</small>
+                            <small style={{ color: 'var(--c-muted)' }}>{maskEmail(w.user_email)}</small>
                           </td>
                           <td className="center">
                             <span className="badge badge-neutral">{w.user_role}</span>
@@ -941,7 +942,7 @@ export default function AdminDashboard() {
                         <tr key={u.id}>
                           <td style={{ fontWeight: 700 }}>#{u.id}</td>
                           <td style={{ fontWeight: 600 }}>{u.full_name}</td>
-                          <td style={{ color: 'var(--c-muted)' }}>{u.email}</td>
+                          <td style={{ color: 'var(--c-muted)' }}>{maskEmail(u.email)}</td>
                           <td className="center">
                             <span className={`badge ${u.role === 'ADMIN' ? 'badge-danger' : u.role === 'SELLER' ? 'badge-warning' : u.role === 'DRIVER' ? 'badge-purple' : 'badge-success'}`}>
                               {u.role}

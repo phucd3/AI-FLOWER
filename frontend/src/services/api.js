@@ -14,7 +14,7 @@ async function request(path, options = {}) {
   const token = localStorage.getItem('flowerai_token')
   const headers = options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...(options.headers || {})}
   if (token) headers.Authorization = `Bearer ${token}`
-  const res = await fetch(`${API_BASE}${path}`, {...options, headers})
+  const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...(token ? { cache: 'no-store' } : {})})
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/auth/login') && token && localStorage.getItem('flowerai_token') === token) {
@@ -56,6 +56,7 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 
 export const api = {
   login: (email,password) => request('/auth/login', {method:'POST',body:JSON.stringify({username:email,password})}),
+  logout: () => request('/auth/logout', { method: 'POST' }),
   me: () => request('/auth/me'),
   updateProfile: body => request('/auth/me',{method:'PUT',body:JSON.stringify(body)}),
   async changePassword(body) {
@@ -211,6 +212,8 @@ export const api = {
   markConversationRead: conversationId => request(`/conversations/${conversationId}/read`,{method:'POST'}),
 }
 
-export function setToken(token){localStorage.setItem('flowerai_token',token)}
-export function clearToken(){localStorage.removeItem('flowerai_token')}
+export const TOKEN_KEY = 'flowerai_token'
+export function getToken(){return localStorage.getItem(TOKEN_KEY)}
+export function setToken(token){localStorage.setItem(TOKEN_KEY,token)}
+export function clearToken(){localStorage.removeItem(TOKEN_KEY)}
 export { API_BASE }

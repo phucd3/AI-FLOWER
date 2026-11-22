@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body
 from fastapi.responses import FileResponse
 from pydantic import EmailStr
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, func, not_, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import SQLAlchemyError
 from app.auth import current_user, create_token, hash_password, verify_password
@@ -1741,6 +1741,22 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
 
 @router.get("/auth/me", response_model=UserOut)
 def me(user: User = Depends(current_user)): return user
+
+
+@router.post("/auth/logout", status_code=204, response_class=Response)
+def logout(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    result = db.execute(
+        update(User).where(
+            User.id == user.id,
+            User.status == "ACTIVE",
+            User.session_version == user.session_version,
+        ).values(session_version=uuid4().hex)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(401, "Phiên đã hết hiệu lực.")
+    db.commit()
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 @router.put("/auth/me", response_model=UserOut)
 def update_profile(payload: ProfileUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):

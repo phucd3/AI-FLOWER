@@ -10,7 +10,7 @@ import { useStore } from '../context/StoreContext'
 import '../premium-seller.css'
 import AddressField from '../components/AddressField'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
-import { maskEmail } from '../utils/privacy'
+import { maskEmail, maskPhone } from '../utils/privacy'
 import { isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
 
 const money = n => `${Number(n || 0).toLocaleString('vi-VN')}đ`
@@ -1271,7 +1271,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
             <div className="premiumOrderFooter">
               <div className="deliverySummary">
                 <b><MapPin size={12} /> {order.shipping_address}{order.shipping_district ? `, ${order.shipping_district}` : ''}{order.shipping_city ? `, ${order.shipping_city}` : ''}</b>
-                <small>Khách: {order.customer_phone} · Đơn: {money(order.subtotal)} · Hoa hồng: {money(order.commission_amount)}</small>
+                <small>Khách: {maskPhone(order.customer_phone)} · Đơn: {money(order.subtotal)} · Hoa hồng: {money(order.commission_amount)}</small>
                 {order.delivery && <small>Shipper: {order.delivery.job?.driver?.full_name || (legacyBooking ? 'GrabExpress (lịch sử)' : 'Đang tìm')} · {(legacyBooking && !order.delivery.job?.driver ? order.delivery.status : order.delivery.job?.status || order.delivery.status) || ''}{order.delivery.job?.driver?.current_lat != null ? ` · GPS ${Number(order.delivery.job.driver.current_lat).toFixed(4)}, ${Number(order.delivery.job.driver.current_lng).toFixed(4)}` : ''}{order.delivery.tracking_url ? ' · có link theo dõi' : ''}</small>}
                 {order.delivery?.job && <small>Phân công: {order.delivery.job.assigned_at ? new Date(order.delivery.job.assigned_at).toLocaleString('vi-VN') : '—'} · Lấy hàng: {order.delivery.job.picked_up_at ? new Date(order.delivery.job.picked_up_at).toLocaleString('vi-VN') : '—'} · Hoàn tất: {order.delivery.job.delivered_at ? new Date(order.delivery.job.delivered_at).toLocaleString('vi-VN') : '—'}</small>}
               </div>

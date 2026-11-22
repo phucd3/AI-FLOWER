@@ -6,6 +6,7 @@ import { CheckCircle2, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, Mail, Message
 import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import { loadProfileData } from '../utils/profileData'
+import { maskEmail } from '../utils/privacy'
 
 const money = value => `${Number(value || 0).toLocaleString('vi-VN')}đ`
 const tabs = [
@@ -197,7 +198,7 @@ export default function Profile() {
                 {user?.full_name || 'Khách hàng'}
               </h1>
               <p style={{ margin: '4px 0 0', fontSize: '0.88rem', color: 'rgba(255,255,255,0.85)' }}>
-                {user?.email} · Quản lý đơn mua và thông tin cá nhân
+                {maskEmail(user?.email)} · Quản lý đơn mua và thông tin cá nhân
               </p>
             </div>
           </div>
@@ -248,7 +249,7 @@ export default function Profile() {
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Email</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', background: 'var(--c-canvas)', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', color: 'var(--c-muted)' }}>
-                  <Mail size={15} /> <span>{user?.email}</span>
+                  <Mail size={15} /> <span>{maskEmail(user?.email)}</span>
                 </div>
               </div>
 
