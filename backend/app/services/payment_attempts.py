@@ -1,0 +1,106 @@
+"""Repository for the external checkout migration, used within the caller's transaction."""
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.services.payment_providers import PaymentObservation, PaymentProtocolError, PaymentStatus
+from app.staging_payments_migration import PAYOS_SCHEMA_VERSION
+
+
+def payos_schema_exists(db: Session) -> bool:
+    if db.get_bind().dialect.name != 'postgresql':
+        return False
+    present = db.execute(text('''
+        SELECT to_regclass('public.external_checkout_schema_version') IS NOT NULL
+           AND to_regclass('public.external_payment_attempts') IS NOT NULL
+           AND to_regclass('public.external_payment_receipts') IS NOT NULL
+           AND to_regclass('public.external_payos_order_code') IS NOT NULL
+    ''')).scalar_one()
+    if not present:
+        return False
+    version = db.execute(text('SELECT version FROM public.external_checkout_schema_version')).scalar_one_or_none()
+    return version == PAYOS_SCHEMA_VERSION
+
+
+def payos_attempt(db: Session, order_id: int, *, lock: bool = False):
+    query = '''SELECT * FROM public.external_payment_attempts WHERE provider = 'PAYOS' AND order_id = :id
+               ORDER BY created_at DESC, id DESC LIMIT 1'''
+    return db.execute(text(query + (' FOR UPDATE' if lock else '')), {'id': order_id}).mappings().one_or_none()
+
+
+def create_payos_attempt(db: Session, *, attempt_id, order_id, amount, expires_at):
+    return db.execute(text('''
+        INSERT INTO public.external_payment_attempts
+            (id, order_id, provider, amount_vnd, status, reference, idempotency_key, provider_request_id, expires_at)
+        VALUES (:id, :order_id, 'PAYOS', :amount, 'UNKNOWN', nextval('public.external_payos_order_code')::text,
+                :request_id, :request_id, :expires_at)
+        RETURNING *
+    '''), dict(id=attempt_id, order_id=order_id, amount=amount, expires_at=expires_at,
+              request_id=str(attempt_id))).mappings().one()
+
+
+def payos_attempt_by_code(db: Session, code: str, *, lock: bool = False):
+    query = "SELECT * FROM public.external_payment_attempts WHERE provider = 'PAYOS' AND reference = :code"
+    return db.execute(text(query + (' FOR UPDATE' if lock else '')), {'code': code}).mappings().one_or_none()
+
+
+def bind_payos_link(db: Session, attempt, link_id: str, checkout_url=None, qr_payload=None) -> None:
+    if attempt['provider_link_id'] not in (None, link_id):
+        raise PaymentProtocolError('Conflicting payOS link ID')
+    db.execute(text('''
+        UPDATE public.external_payment_attempts
+        SET provider_link_id = :link, checkout_url = COALESCE(:url, checkout_url),
+            qr_payload = COALESCE(:qr, qr_payload), updated_at = CURRENT_TIMESTAMP
+        WHERE id = :id
+    '''), dict(id=attempt['id'], link=link_id, url=checkout_url, qr=qr_payload))
+
+
+def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition: str) -> bool:
+    values = dict(id=attempt['id'], transaction_id=transaction_id, amount=attempt['amount_vnd'],
+                  disposition=disposition)
+    inserted = db.execute(text('''
+        INSERT INTO public.external_payment_receipts (provider, transaction_id, attempt_id, amount_vnd, disposition)
+        VALUES ('PAYOS', :transaction_id, :id, :amount, :disposition)
+        ON CONFLICT (provider, transaction_id) DO NOTHING
+        RETURNING attempt_id
+    '''), values).scalar_one_or_none()
+    if inserted is not None:
+        return True
+    previous = db.execute(text('''
+        SELECT attempt_id, amount_vnd FROM public.external_payment_receipts
+        WHERE provider = 'PAYOS' AND transaction_id = :transaction_id
+    '''), values).one()
+    if previous.attempt_id != attempt['id'] or previous.amount_vnd != values['amount']:
+        raise PaymentProtocolError('payOS receipt belongs to a different attempt')
+    return False
+
+
+def record_observation(db: Session, attempt_id, observation: PaymentObservation) -> bool:
+    """Record a verified result in the caller's transaction. True means a state transition."""
+    state, trans_id = observation.status, observation.transaction_id
+    if state == PaymentStatus.PAID:
+        if not isinstance(trans_id, str) or not trans_id.strip() or len(trans_id) > 128:
+            raise PaymentProtocolError('Paid observation requires a provider transaction ID')
+    elif trans_id is not None:
+        raise PaymentProtocolError('Only paid observations can claim a provider transaction ID')
+
+    values = {'id': attempt_id, 'state': state.value, 'transaction_id': trans_id}
+    changed = db.execute(text('''
+        UPDATE public.external_payment_attempts
+        SET status = :state, provider_transaction_id = :transaction_id, updated_at = CURRENT_TIMESTAMP
+        WHERE id = :id AND status IN ('PENDING', 'UNKNOWN') AND status <> :state
+        RETURNING id
+    '''), values).scalar_one_or_none()
+    if changed is not None:
+        return True
+
+    current = db.execute(text('''
+        SELECT status, provider_transaction_id FROM public.external_payment_attempts WHERE id = :id FOR UPDATE
+    '''), values).one_or_none()
+    if current is None:
+        raise PaymentProtocolError('Payment attempt does not exist')
+    if current.status == state and current.provider_transaction_id == trans_id:
+        return False
+    if state in (PaymentStatus.PENDING, PaymentStatus.UNKNOWN):
+        return False  # Late nonterminal updates cannot undo a final result.
+    raise PaymentProtocolError('Conflicting final payment result requires reconciliation')

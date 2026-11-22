@@ -32,6 +32,13 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     recovery_mode: bool = False
+    payos_enabled: bool = False
+    payos_reconciliation_enabled: bool = False
+    payos_pilot_customer_ids: list[int] = Field(default_factory=list)
+    payos_client_id: SecretStr = SecretStr("")
+    payos_api_key: SecretStr = SecretStr("")
+    payos_checksum_key: SecretStr = SecretStr("")
+    payos_frontend_origin: str = ""
     driver_earning_rate: Decimal = Field(default=Decimal("0.8"), ge=0, le=1)
     media_root: Path = Path(__file__).resolve().parents[1] / "media"
     database_url: str

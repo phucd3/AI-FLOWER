@@ -80,6 +80,17 @@ export default function Checkout() {
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
   const [wallet, setWallet] = useState(null)
+  const [payosAvailable, setPayosAvailable] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    setPayosAvailable(false)
+    if (!user?.id) return
+    api.payosAvailability().then(result => {
+      if (active) setPayosAvailable(result?.available === true)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [user?.id])
 
   useEffect(() => {
     if (user) {
@@ -299,7 +310,7 @@ export default function Checkout() {
           setAddresses(x => [saved, ...x])
         } catch {}
       }
-      nav(`/orders/${order.id}`)
+      nav(method === 'PAYOS' ? `/orders/${order.id}/payment` : `/orders/${order.id}`)
     } catch (e) {
       if (['DELIVERY_QUOTE_CHANGED', 'CHECKOUT_TOTAL_CHANGED'].includes(e.message)) {
         setQuote(null)
@@ -512,7 +523,7 @@ export default function Checkout() {
                 </div>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Phương thức thanh toán</h2>
-                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Thanh toán tức thì bằng ví hoặc tiền mặt khi nhận hàng</small>
+                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Chọn một phương thức đang khả dụng</small>
                 </div>
               </div>
 
@@ -532,18 +543,20 @@ export default function Checkout() {
                     desc: 'Trả tiền hoa và phí giao hàng cho tài xế một lần khi nhận hoa.',
                     icon: <Truck size={18} style={{ color: 'var(--c-sage)' }} />
                   },
+                  { id: 'PAYOS', title: 'Chuyển khoản VietQR qua payOS', desc: 'Quét mã QR dành riêng cho đơn hàng trên trang payOS.', disabled: !payosAvailable },
                 ].map(opt => (
                   <label key={opt.id} style={{
                     padding: '16px 20px', borderRadius: 14,
                     border: `2px solid ${method === opt.id ? 'var(--c-primary)' : 'var(--c-border)'}`,
                     background: method === opt.id ? 'var(--c-primary-light)' : 'var(--c-canvas)',
-                    cursor: 'pointer', display: 'flex', gap: 14, alignItems: 'flex-start', transition: 'all 0.2s'
+                    cursor: opt.disabled ? 'not-allowed' : 'pointer', display: 'flex', gap: 14, alignItems: 'flex-start', transition: 'all 0.2s'
                   }}>
-                    <input type="radio" name="payMethod" checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
+                    <input type="radio" name="payMethod" disabled={opt.disabled} checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         {opt.icon}
                         <b style={{ fontSize: '0.92rem', color: 'var(--c-text)' }}>{opt.title}</b>
+                        {opt.disabled && <small style={{ color: 'var(--c-muted)' }}>Chưa khả dụng</small>}
                         {opt.badge && (
                           <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: 12, background: isWalletInsufficient ? '#fee2e2' : 'var(--c-primary-glow)', color: isWalletInsufficient ? '#991b1b' : 'var(--c-primary)', fontWeight: 700 }}>
                             {opt.badge}

@@ -4,3 +4,6 @@
 !app/
 !app/**/
 !app/**/*.py
+!migrations/
+!migrations/20261122_external_checkout.up.sql
+!migrations/20261122_external_checkout.down.sql

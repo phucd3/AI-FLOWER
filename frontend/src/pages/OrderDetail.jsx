@@ -488,6 +488,7 @@ export default function OrderDetail() {
                   Giao dịch đang chờ đối soát. Liên hệ hỗ trợ nếu bạn đã chuyển tiền.
                 </p>
               )}
+              {payment?.method === 'PAYOS' && <Link className="ghost" to={`/orders/${order.id}/payment`}>Kiểm tra kết quả thanh toán</Link>}
 
               {/* Cancel order button */}
               {!['DELIVERING', 'DELIVERED', 'CANCELLED'].includes(progress.timelineStatus) && (

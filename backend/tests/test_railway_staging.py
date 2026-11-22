@@ -1,4 +1,5 @@
 from urllib.parse import quote
+from uuid import uuid4
 
 from sqlalchemy.engine import URL, make_url
 import pytest
@@ -44,8 +45,9 @@ def test_staging_requires_matching_railway_identities(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "staging")
     for scope in ("PROJECT", "ENVIRONMENT"):
-        monkeypatch.setenv(f"RAILWAY_{scope}_ID", scope)
-        monkeypatch.setenv(f"FLOWER_STAGING_{scope}_ID", scope)
+        fixture_id = str(uuid4())
+        monkeypatch.setenv(f"RAILWAY_{scope}_ID", fixture_id)
+        monkeypatch.setenv(f"FLOWER_STAGING_{scope}_ID", fixture_id)
     verify_environment()
     monkeypatch.setenv("RAILWAY_PROJECT_ID", "different")
     with pytest.raises(StagingError, match="identity mismatch"):

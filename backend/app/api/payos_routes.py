@@ -1,0 +1,151 @@
+"""Authenticated order payment endpoints and the signed payOS webhook."""
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from app.auth import current_user
+from app.database import get_db
+from app.models import User
+from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists
+from app.services.payment_providers import PaymentProtocolError
+from app.services.payos import MAX_BODY, PayOSUnavailable, decode_payload, order_code
+from app.services.payos_orders import (
+    apply_observation, checkout_available, gateway, intent_of, lock_order, payment_view,
+    reconciliation_available, reserve_attempt, store_hosted_link,
+)
+
+
+router = APIRouter()
+
+
+def _offline():
+    return HTTPException(503, 'PAYMENT_PROVIDER_UNAVAILABLE')
+
+
+def _require_ledger(db):
+    if not reconciliation_available() or not payos_schema_exists(db):
+        raise _offline()
+
+
+def _payos_order(db, order_id, customer_id=None):
+    order = lock_order(db, order_id, customer_id)
+    if not order or not order.payment or order.payment.method != 'PAYOS':
+        raise HTTPException(404, 'Đơn thanh toán VietQR không tồn tại')
+    return order
+
+
+def _require_customer(user):
+    if user.role != 'CUSTOMER':
+        raise HTTPException(403, 'Customer role required')
+
+
+@router.get('/payments/payos/availability')
+def availability(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'available': user.role == 'CUSTOMER' and checkout_available(db, user.id)}
+
+
+@router.get('/orders/{order_id}/payments/payos')
+def get_status(order_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer(user)
+    _require_ledger(db)
+    order = _payos_order(db, order_id, user.id)
+    response.headers['Cache-Control'] = 'no-store'
+    return payment_view(db, order, payos_attempt(db, order_id), can_create=checkout_available(db, user.id))
+
+
+@router.post('/orders/{order_id}/payments/payos')
+def create_link(order_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer(user)
+    customer_id = user.id
+    if not checkout_available(db, customer_id):
+        raise _offline()
+    order = _payos_order(db, order_id, customer_id)
+    response.headers['Cache-Control'] = 'no-store'
+    attempt = payos_attempt(db, order_id, lock=True)
+    if attempt:
+        return payment_view(db, order, attempt, can_create=True)
+    try:
+        intent = intent_of(reserve_attempt(db, order))
+    except PaymentProtocolError:
+        raise HTTPException(409, 'Đơn hàng hoặc khung giao không còn phù hợp để tạo link VietQR') from None
+    db.commit()  # Persist the only orderCode before attempting the provider POST.
+    try:
+        hosted = gateway(order_id).create(intent)
+    except (PayOSUnavailable, PaymentProtocolError):
+        response.status_code = 202
+        return {'status': 'UNKNOWN', 'can_create': False, 'checkout_url': None,
+                'qr_payload': None, 'requires_review': True}
+
+    order = _payos_order(db, order_id, customer_id)
+    attempt = store_hosted_link(db, order, hosted)
+    view = payment_view(db, order, attempt, can_create=checkout_available(db, customer_id))
+    db.commit()
+    return view
+
+
+def _receive_notification(raw: bytes, db: Session):
+    _require_ledger(db)
+    adapter = gateway()
+    try:
+        body = decode_payload(raw)
+        data = adapter.signed_data(body)
+        code = data.get('orderCode')
+        if type(code) is not int:
+            raise PaymentProtocolError('Invalid webhook orderCode')
+        order_code(str(code))
+        hint = payos_attempt_by_code(db, str(code))
+        if hint is None:
+            return  # payOS sends a signed sample when registering the webhook.
+        order = _payos_order(db, hint['order_id'])
+        attempt = payos_attempt_by_code(db, str(code), lock=True)
+        if not attempt['provider_link_id']:
+            raise HTTPException(503, 'payOS link requires reconciliation')
+        observation = adapter.verify_notification(intent_of(attempt), body)
+        apply_observation(db, order, attempt, observation)
+        db.commit()
+    except PaymentProtocolError:
+        db.rollback()
+        raise HTTPException(400, 'Invalid or unmatched payOS notification') from None
+
+
+@router.post('/payments/payos/webhook', status_code=204)
+async def webhook(request: Request, db: Session = Depends(get_db)):
+    if not reconciliation_available():
+        raise _offline()
+    if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
+        raise HTTPException(415, 'Expected JSON')
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BODY:
+            raise HTTPException(413, 'Notification too large')
+        raw.extend(chunk)
+    await run_in_threadpool(_receive_notification, bytes(raw), db)
+    return Response(status_code=204)
+
+
+@router.post('/admin/orders/{order_id}/payments/payos/reconcile')
+def reconcile(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != 'ADMIN':
+        raise HTTPException(403, 'Admin role required')
+    _require_ledger(db)
+    _payos_order(db, order_id)
+    attempt = payos_attempt(db, order_id, lock=True)
+    if not attempt:
+        raise HTTPException(404, 'No payOS attempt')
+    intent = intent_of(attempt)
+    db.rollback()  # Network IO must not hold the order lock.
+    try:
+        observation = gateway().query(intent)
+        order = _payos_order(db, order_id)
+        current = payos_attempt(db, order_id, lock=True)
+        if not current or current['id'] != attempt['id']:
+            raise PaymentProtocolError('PayOS attempt changed')
+        apply_observation(db, order, current, observation)
+        db.commit()
+    except (PayOSUnavailable, PaymentProtocolError):
+        db.rollback()
+        raise HTTPException(409, 'Kết quả payOS chưa đủ để xác nhận. Cần đối soát thủ công.') from None
+    order = _payos_order(db, order_id)
+    return payment_view(db, order, payos_attempt(db, order_id), can_create=False)

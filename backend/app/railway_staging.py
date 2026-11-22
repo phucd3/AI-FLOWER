@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+from uuid import UUID
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -12,6 +13,7 @@ DATABASE = "ai_flower_staging"
 RUNTIME_ROLE = "flower_staging_api"
 MIGRATION_ROLE = "flower_staging_migrator"
 MEDIA_PATH = Path("/srv/ai-flower-media")
+MIGRATION_SERVICE = "flower-staging-migration"
 
 
 class StagingError(RuntimeError):
@@ -22,8 +24,12 @@ def verify_environment():
     if os.environ.get("RAILWAY_ENVIRONMENT_NAME") != "staging":
         raise StagingError("Railway environment must be staging.")
     for scope in ("PROJECT", "ENVIRONMENT"):
-        expected = os.environ.get(f"FLOWER_STAGING_{scope}_ID")
-        if not expected or expected != os.environ.get(f"RAILWAY_{scope}_ID"):
+        expected = os.environ.get(f"FLOWER_STAGING_{scope}_ID", "")
+        try:
+            parsed = UUID(expected)
+        except ValueError:
+            raise StagingError(f"Railway {scope.lower()} identity mismatch.") from None
+        if not parsed.int or str(parsed) != expected or expected != os.environ.get(f"RAILWAY_{scope}_ID"):
             raise StagingError(f"Railway {scope.lower()} identity mismatch.")
     if os.environ.get("APP_ENV") != "production":
         raise StagingError("Staging requires the production application safety settings.")
@@ -60,10 +66,27 @@ def verify_media_mount():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("serve", "check-schema", "migrate"))
+    parser.add_argument("command", choices=("serve", "check-schema", "migrate", "migrate-payos"))
     args = parser.parse_args()
     try:
         verify_environment()
+        migration_dsn = os.environ.get("STAGING_MIGRATION_DATABASE_URL")
+        if args.command in ("serve", "check-schema") and migration_dsn:
+            raise StagingError("The migration credential belongs only to the isolated migration job.")
+        if args.command == "migrate-payos":
+            from app.staging_payments_migration import MigrationError, run_payos_migration
+
+            if os.environ.get("RAILWAY_SERVICE_NAME") != MIGRATION_SERVICE or not migration_dsn:
+                raise StagingError("The payOS migration requires the isolated staging migration service and credential.")
+            migration = create_engine(staging_url(migration_dsn, MIGRATION_ROLE))
+            try:
+                run_payos_migration(migration)
+            except MigrationError as exc:
+                raise StagingError(str(exc)) from None
+            finally:
+                migration.dispose()
+            print("payOS staging migration applied once. Checkout flags were not changed.")
+            return
 
         from app.config import settings
         from app.database import engine
@@ -72,7 +95,6 @@ def main():
         staging_url(settings.database_url, RUNTIME_ROLE)
         verify_database(engine, RUNTIME_ROLE)
         if args.command == "migrate":
-            migration_dsn = os.environ.get("STAGING_MIGRATION_DATABASE_URL")
             if not migration_dsn:
                 raise StagingError("The isolated migration job requires its staging database credential.")
             migration = create_engine(staging_url(migration_dsn, MIGRATION_ROLE))
@@ -81,9 +103,6 @@ def main():
                 upgrade_schema(target_engine=migration)
             finally:
                 migration.dispose()
-        elif os.environ.get("STAGING_MIGRATION_DATABASE_URL"):
-            raise StagingError("The migration credential belongs only to the isolated migration job.")
-
         if args.command != "serve":
             verify_schema_ready()
             print("Railway staging schema is ready for the API role.")

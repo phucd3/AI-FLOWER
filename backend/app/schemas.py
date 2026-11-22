@@ -350,7 +350,7 @@ class CheckoutIn(BaseModel):
     @classmethod
     def payment_method_ok(cls, v):
         v = v.upper()
-        if v not in {"COD", "QR_BANKING", "VNPAY", "MOMO", "WALLET"}: raise ValueError("Unsupported payment method")
+        if v not in {"COD", "QR_BANKING", "PAYOS", "VNPAY", "MOMO", "WALLET"}: raise ValueError("Unsupported payment method")
         return v
 
     @field_validator("delivery_type")

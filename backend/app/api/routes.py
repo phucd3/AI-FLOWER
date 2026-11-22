@@ -78,10 +78,14 @@ from app.services.embedding_service import (EmbeddingProviderError, configured_e
 from app.services.ai_quantity_service import (QuantityRequirement, match_quantity_variants,
     parse_quantity_requirement)
 from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
+from app.api.payos_routes import router as payos_router
+from app.services.payos_orders import LINK_LIFETIME, checkout_available as payos_checkout_available, slot_start, whole_vnd
+from app.services.payment_providers import PaymentProtocolError
 
 router = APIRouter()
 router.include_router(review_management_router)
 router.include_router(receipt_router)
+router.include_router(payos_router)
 _demo_otp_sink: dict[tuple[str, str], tuple[str, datetime]] = {}
 logger = logging.getLogger(__name__)
 
@@ -4037,10 +4041,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     prior = _checkout_replay(db, user, idempotency_key, request_hash, response)
     if prior is not None:
         return prior
-    if payload.payment_method == "QR_BANKING":
+    is_payos = payload.payment_method == "PAYOS"
+    if payload.payment_method == "QR_BANKING" or (
+        is_payos and not payos_checkout_available(db, customer_id)
+    ):
         raise HTTPException(503, "PAYMENT_PROVIDER_UNAVAILABLE")
-    if payload.payment_method not in {"WALLET", "COD"}:
+    if payload.payment_method not in {"WALLET", "COD", "PAYOS"}:
         raise HTTPException(400, "UNSUPPORTED_PAYMENT_METHOD")
+    if is_payos and idempotency_key is None:
+        raise HTTPException(400, "PAYOS_IDEMPOTENCY_KEY_REQUIRED")
     if live_routing:
         identity = (user.role, user.status, user.session_version)
         address = _quote_address(db, customer_id, payload.address_id)
@@ -4227,6 +4236,22 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         discount = _voucher_discount(voucher, user.id, eligible_subtotal, set(checkout_shops), db)
 
     total = max(Decimal("0"), subtotal + total_delivery_fee - discount)
+    if is_payos:
+        if len(shop_groups) != 1:
+            raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
+        try:
+            whole_vnd(total)
+        except PaymentProtocolError:
+            raise HTTPException(409, "PAYOS_WHOLE_VND_REQUIRED") from None
+        try:
+            if datetime.now(timezone.utc) + LINK_LIFETIME >= slot_start(payload.requested_delivery_date, payload.requested_time_slot):
+                raise PaymentProtocolError("Insufficient time for a payOS link")
+        except PaymentProtocolError:
+            raise HTTPException(409, "PAYOS_DELIVERY_WINDOW_TOO_SOON") from None
+        if db.scalar(select(Order.id).join(Payment).where(
+                Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT",
+                Payment.method == "PAYOS").limit(1)) is not None:
+            raise HTTPException(409, "PAYOS_PENDING_ORDER_EXISTS")
     if (live_routing and payload.expected_total is None) or (
         payload.expected_total is not None and payload.expected_total != total
     ):
@@ -4311,8 +4336,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_start + timedelta(minutes=120) if sla_start else None,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
         db.add(delivery)
         db.flush()
-        ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
-                            destination_revision=destination_revision)
+        if not is_payos:
+            ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
+                                destination_revision=destination_revision)
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
             net_line = line - line_discount
@@ -5040,6 +5066,8 @@ def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current
         return {"message": "updated", "seller_order_id": seller_order_id, "status": "CANCELLED",
                 "order_status": result["order_status"]}
     so = _locked_parcel(db, seller_order_id, _seller_for_user(user, db))
+    if so.order.payment and so.order.payment.method == "PAYOS" and so.order.payment.status != "PAID":
+        raise HTTPException(409, "PAYOS_PAYMENT_REQUIRED")
 
     normalized_status = status.upper()
     if normalized_status == "READY_FOR_PICKUP":
@@ -5109,6 +5137,8 @@ def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | N
         raise HTTPException(409, "Delivery is already in progress, cannot cancel")
 
     payment = order.payment
+    if payment and payment.method == "PAYOS":
+        raise HTTPException(409, "PAYOS_REFUND_RECONCILIATION_REQUIRED")
     if payment and payment.method == "WALLET":
         if payment.status not in {"PAID", "PARTIALLY_REFUNDED"}:
             raise HTTPException(409, "Cần đối soát thanh toán ví trước khi hủy kiện")

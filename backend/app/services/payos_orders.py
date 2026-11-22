@@ -1,0 +1,146 @@
+"""Order-bound payOS pilot. Inventory and vouchers are reserved by checkout only."""
+
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import Order
+from app.railway_staging import StagingError, verify_environment
+from app.services.driver_service import ensure_delivery_job
+from app.services.payment_attempts import (
+    bind_payos_link, create_payos_attempt, payos_attempt, payos_schema_exists, record_observation, record_payos_receipt,
+)
+from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
+from app.services.payos import PayOSCheckout, valid_frontend_origin
+
+
+LINK_LIFETIME = timedelta(minutes=10)
+BUSINESS_TZ = timezone(timedelta(hours=7))
+
+
+def reconciliation_available() -> bool:
+    if (settings.app_env != 'production' or not settings.payos_reconciliation_enabled
+            or not all(secret.get_secret_value().strip() for secret in
+                       (settings.payos_client_id, settings.payos_api_key, settings.payos_checksum_key))):
+        return False
+    try:
+        verify_environment()
+    except StagingError:
+        return False
+    return True
+
+
+def checkout_available(db: Session, user_id: int) -> bool:
+    return (settings.payos_enabled and reconciliation_available() and not settings.recovery_mode
+            and user_id in settings.payos_pilot_customer_ids
+            and valid_frontend_origin(settings.payos_frontend_origin) and payos_schema_exists(db))
+
+
+def gateway(order_id: int | None = None) -> PayOSCheckout:
+    url = f'{settings.payos_frontend_origin}/orders/{order_id}/payment' if order_id is not None else ''
+    return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
+                         settings.payos_checksum_key.get_secret_value(), url)
+
+
+def lock_order(db: Session, order_id: int, customer_id: int | None = None):
+    query = select(Order).where(Order.id == order_id)
+    if customer_id is not None:
+        query = query.where(Order.customer_id == customer_id)
+    return db.scalar(query.with_for_update())
+
+
+def slot_start(delivery_date, slot: str) -> datetime:
+    try:
+        start = time.fromisoformat((slot or '').split('-', 1)[0])
+        return datetime.combine(delivery_date, start, BUSINESS_TZ)
+    except (TypeError, ValueError, AttributeError):
+        raise PaymentProtocolError('Order has no valid delivery slot') from None
+
+
+def whole_vnd(total: Decimal) -> int:
+    if total <= 0 or total != total.to_integral_value():
+        raise PaymentProtocolError('payOS requires a positive whole-VND order total')
+    return int(total)
+
+
+def reserve_attempt(db: Session, order):
+    now = datetime.now(timezone.utc)
+    expires_at = now + LINK_LIFETIME
+    if (order.status != 'PENDING_PAYMENT' or order.payment.status != 'PENDING'
+            or len(order.seller_orders) != 1 or order.payment.amount != order.total_amount
+            or expires_at >= slot_start(order.requested_delivery_date, order.requested_time_slot)):
+        raise PaymentProtocolError('Order is not eligible for a payOS link')
+    return create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
+                                amount=whole_vnd(order.total_amount), expires_at=expires_at)
+
+
+def intent_of(attempt) -> PaymentIntent:
+    return PaymentIntent(attempt['reference'], attempt['provider_request_id'], attempt['amount_vnd'],
+                         attempt['provider_link_id'], int(attempt['expires_at'].timestamp()))
+
+
+def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
+    has_review = bool(attempt and db.execute(text('''
+        SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
+        WHERE attempt_id = :id AND disposition = 'REVIEW')
+    '''), {'id': attempt['id']}).scalar_one())
+    payable = bool(attempt and not has_review and order.status == 'PENDING_PAYMENT' and attempt['status'] == 'PENDING'
+                   and datetime.now(timezone.utc) < attempt['expires_at'])
+    status = attempt['status'] if attempt and order.status != 'CANCELLED' else order.payment_status
+    return {
+        'status': 'UNKNOWN' if has_review else status,
+        'can_create': can_create and attempt is None and order.status == 'PENDING_PAYMENT',
+        'checkout_url': attempt['checkout_url'] if payable and can_create else None,
+        'qr_payload': attempt['qr_payload'] if payable and can_create else None,
+        'requires_review': has_review,
+    }
+
+
+def store_hosted_link(db: Session, order, hosted):
+    attempt = payos_attempt(db, order.id, lock=True)
+    bind_payos_link(db, attempt, hosted.provider_link_id, hosted.url, hosted.qr_payload)
+    if attempt['status'] == 'UNKNOWN' and order.status == 'PENDING_PAYMENT':
+        record_observation(db, attempt['id'], PaymentObservation(PaymentStatus.PENDING))
+    return payos_attempt(db, order.id)
+
+
+def apply_observation(db: Session, order, attempt, observation):
+    if observation.provider_link_id:
+        bind_payos_link(db, attempt, observation.provider_link_id)
+    if observation.status != PaymentStatus.PAID:
+        if attempt['status'] in ('PENDING', 'UNKNOWN'):
+            record_observation(db, attempt['id'], observation)
+        return
+
+    # The caller has locked the parent order, then the attempt. The receipt and all
+    # state changes commit together. Late or conflicting captures stay out of fulfillment.
+    payment = order.payment
+    parcels = order.seller_orders
+    now = datetime.now(timezone.utc)
+    on_time = (order.status == 'PENDING_PAYMENT' and now < attempt['expires_at']
+               and now < slot_start(order.requested_delivery_date, order.requested_time_slot))
+    applicable = bool(payment and payment.method == 'PAYOS' and payment.status == 'PENDING'
+                      and attempt['status'] in ('PENDING', 'UNKNOWN') and on_time
+                      and payment.amount == order.total_amount == attempt['amount_vnd']
+                      and len(parcels) == 1 and parcels[0].status == 'PENDING' and parcels[0].delivery)
+    if not record_payos_receipt(db, attempt, observation.transaction_id, 'APPLIED' if applicable else 'REVIEW'):
+        return
+    if not applicable:
+        return
+
+    record_observation(db, attempt['id'], observation)
+    confirmed_at = now.replace(tzinfo=None)
+    payment.status = order.payment_status = 'PAID'
+    payment.paid_at = order.confirmed_at = confirmed_at
+    payment.transaction_code = f'PAYOS-{attempt["reference"]}'
+    order.status = parcels[0].status = 'CONFIRMED'
+    delivery = parcels[0].delivery
+    delivery.status = 'WAITING_FOR_DRIVER' if delivery.delivery_type in ('FAST', 'EXPRESS') else 'SCHEDULED'
+    if delivery.delivery_type in ('STANDARD', 'SCHEDULED'):
+        delivery.sla_started_at = confirmed_at
+        delivery.sla_deadline_at = confirmed_at + timedelta(minutes=120)
+    ensure_delivery_job(db, delivery, order.customer_id)

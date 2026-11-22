@@ -293,12 +293,22 @@ class TestFullDemoAcceptance:
         with pytest.raises(HTTPException) as missing_tariff:
             routes.validate_voucher(voucher.code, user=buyer, db=db)
         assert missing_tariff.value.status_code == 503
-        order = routes.checkout(CheckoutIn(
+        checkout = CheckoutIn(
             recipient_name="Fixture Buyer", recipient_phone="0000000000", shipping_address="Synthetic address",
             shipping_city="Hồ Chí Minh", shipping_district="Quận 1", latitude=10.776, longitude=106.7,
             requested_delivery_date=day, requested_time_slot="10:00-11:00", payment_method="WALLET",
             delivery_type="EXPRESS", voucher_code=voucher.code,
-        ), Response(), buyer, db, "two-shop")
+        )
+        with monkeypatch.context() as pilot:
+            pilot.setattr(routes, 'payos_checkout_available', lambda *_: True)
+            with pytest.raises(HTTPException, match='PAYOS_SINGLE_SHOP_PILOT') as payos_refused:
+                routes.checkout(checkout.model_copy(update={'payment_method': 'PAYOS'}),
+                                Response(), buyer, db, 'two-shop-payos')
+            assert payos_refused.value.status_code == 409
+        db.rollback()
+        assert db.query(Order).count() == 0 and db.query(CartItem).count() == 2
+        assert voucher.used_count == 0
+        order = routes.checkout(checkout, Response(), buyer, db, "two-shop")
         first, second = sorted(order.seller_orders, key=lambda row: row.shop_id)
         assert first.subtotal + second.subtotal == Decimal("399998.99")
         assert first.delivery.delivery_fee == second.delivery.delivery_fee == 15000
@@ -613,7 +623,8 @@ class TestFullDemoAcceptance:
         orders = routes.admin_list_orders(user=admin, db=db)
         assert len(orders) >= 1
 
-    def test_unconfigured_bank_transfer_rejects_before_inventory_or_route(self, demo_db, monkeypatch):
+    @pytest.mark.parametrize('method', ['QR_BANKING', 'PAYOS'])
+    def test_unconfigured_payment_rejects_before_inventory_or_route(self, demo_db, monkeypatch, method):
         db, buyer = demo_db["db"], demo_db["users"]["customer"]
         routes.add_cart(CartItemIn(product_id=1, variant_id=1, quantity=1), buyer, db)
         order_count = db.query(Order).count()
@@ -622,7 +633,7 @@ class TestFullDemoAcceptance:
         monkeypatch.setattr(routes, "_road_distance_provider", lambda: pytest.fail("Unexpected routing call"))
         payload = CheckoutIn(recipient_name="Fixture buyer", recipient_phone="0900000000",
                              shipping_address="Synthetic address", requested_delivery_date=date.today(),
-                             requested_time_slot="10:00-11:00", payment_method="QR_BANKING")
+                             requested_time_slot="10:00-11:00", payment_method=method)
         with pytest.raises(HTTPException, match="PAYMENT_PROVIDER_UNAVAILABLE") as error:
             routes.checkout(payload, Response(), buyer, db, "missing-provider")
         assert error.value.status_code == 503
@@ -638,6 +649,25 @@ class TestFullDemoAcceptance:
         assert payment.instructions == "Giao dịch đang chờ đối soát. Liên hệ hỗ trợ nếu bạn đã chuyển tiền."
         payment.status = "PAID"
         assert payment.instructions is None
+
+    def test_payos_checkout_reserves_once_without_delivery_job_or_wallet_write(self, demo_db, monkeypatch):
+        db, buyer = demo_db["db"], demo_db["users"]["customer"]
+        monkeypatch.setattr(routes, 'payos_checkout_available', lambda *_: True)
+        routes.add_cart(CartItemIn(product_id=1, variant_id=1, quantity=1), buyer, db)
+        stock = db.get(ProductVariant, 1).stock_quantity
+        wallet_entries = db.query(WalletTransaction).count()
+        payload = CheckoutIn(recipient_name='Fixture', recipient_phone='0901234567',
+                             shipping_address='Fixture address', shipping_city='Hồ Chí Minh',
+                             shipping_district='Quận 1', latitude=Decimal('10.7760'), longitude=Decimal('106.7000'),
+                             requested_delivery_date=date.today() + timedelta(days=1), requested_time_slot='10:00-11:00',
+                             payment_method='PAYOS', delivery_type='EXPRESS')
+        order = routes.checkout(payload, Response(), buyer, db, 'payos-checkout-key')
+        repeated = routes.checkout(payload, Response(), buyer, db, 'payos-checkout-key')
+        assert order.id == repeated.id and db.query(Order).count() == 1
+        assert order.status == 'PENDING_PAYMENT' and order.payment.method == 'PAYOS'
+        assert order.seller_orders[0].delivery.job is None
+        assert db.get(ProductVariant, 1).stock_quantity == stock - 1
+        assert db.query(WalletTransaction).count() == wallet_entries
 
     def test_configured_routing_quote_is_recomputed_before_committing_checkout(self, demo_db, monkeypatch):
         from datetime import datetime, timedelta, timezone
