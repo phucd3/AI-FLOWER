@@ -1633,7 +1633,7 @@ def _issue_email_otp(db: Session, email: str, purpose: str) -> None:
             send_otp_email(email, code, purpose)
         except EmailDeliveryError as exc:
             db.rollback()
-            raise HTTPException(503, exc.args[0]) from exc
+            raise HTTPException(503, str(exc)) from None
     db.commit()
     if demo_sink:
         _demo_otp_sink[(email.casefold(), purpose)] = (code, otp.expires_at)

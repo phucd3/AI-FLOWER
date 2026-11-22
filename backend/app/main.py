@@ -4,6 +4,8 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import JSONResponse, Response
@@ -108,6 +110,14 @@ async def block_writes_during_recovery(request, call_next):
 @api_app.exception_handler(InventoryReservationError)
 async def inventory_conflict(_request, error: InventoryReservationError):
     return JSONResponse(status_code=409, content={"detail": {"code": error.code, "message": error.message}})
+
+
+@api_app.exception_handler(RequestValidationError)
+async def validation_error(request, error: RequestValidationError):
+    if request.url.path in {"/api/v1/auth/verify-email", "/api/v1/auth/reset-password"}:
+        details = [{key: item[key] for key in ("type", "loc", "msg")} for item in error.errors()]
+        return JSONResponse(status_code=422, content={"detail": details})
+    return await request_validation_exception_handler(request, error)
 
 MEDIA_DIR = settings.media_root.resolve()
 MEDIA_DIR.mkdir(parents=True, exist_ok=True)

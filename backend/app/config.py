@@ -1,5 +1,6 @@
 from pathlib import Path
 from decimal import Decimal
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -38,6 +39,9 @@ class Settings(BaseSettings):
     delivery_otp_secret: SecretStr
     delivery_otp_legacy_secret: SecretStr
     jwt_expire_minutes: int = 1440
+    email_provider: Literal["smtp", "resend"] = "smtp"
+    email_from: str = ""
+    resend_api_key: SecretStr = SecretStr("")
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
     smtp_username: str = ""
