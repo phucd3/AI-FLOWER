@@ -1,0 +1,140 @@
+from datetime import date, timedelta
+from decimal import Decimal
+import pytest
+
+from app.api.routes import (
+    _business_today, _norm_text, _parse_ai_context, _passes_hard_budget_filter,
+    _shop_matches_area,
+)
+
+
+def test_all_phase_6a_demo_queries_parse_their_structured_constraints():
+    birthday = _parse_ai_context("Tôi cần hoa sinh nhật dưới 500k", [])
+    assert birthday["budget"] == 500000
+    assert birthday["budget_mode"] == "max"
+    assert birthday["occasion"] == "Sinh nhật"
+
+    luxury_for_mother = _parse_ai_context("Tôi muốn hoa sang trọng tặng mẹ", [])
+    assert luxury_for_mother["occasion"] == "Tặng mẹ"
+    assert "sang trong" in _norm_text(luxury_for_mother["context"])
+
+    white = _parse_ai_context("Có hoa màu trắng dưới 300k không?", [])
+    assert white["color"] == "Trắng"
+    assert white["budget"] == 300000
+    assert white["budget_mode"] == "max"
+
+    hanoi_today = _parse_ai_context("Tìm hoa ở Hà Nội giao hôm nay", [])
+    assert hanoi_today["city"] == "Hà Nội"
+    assert hanoi_today["requested_date"] == _business_today()
+    assert hanoi_today["color"] is None
+    assert _parse_ai_context("Tìm hoa màu tím", [])["color"] == "Tím"
+
+    at_five = _parse_ai_context("Tìm hoa 500k giao lúc 17h", [])
+    assert at_five["budget"] == 500000
+    assert at_five["requested_time_slot"] == "17:00-18:00"
+
+    richer_followup = _parse_ai_context(
+        "Cho tôi mẫu sang hơn",
+        [{"role": "assistant", "content": "Đây là các mẫu.", "product_ids": [41, 42]}],
+    )
+    assert richer_followup["referenced_product_ids"] == [41, 42]
+    assert "sang hon" in richer_followup["current_norm"]
+    assert richer_followup["city"] is None
+
+    express_followup = _parse_ai_context(
+        "Mẫu thứ 2 giao Express được không?",
+        [{"role": "assistant", "content": "Đây là các mẫu.", "product_ids": [41, 42]}],
+    )
+    assert express_followup["referenced_product_ids"] == [41, 42]
+    assert express_followup["followup_index"] == 2
+    assert express_followup["delivery_type"] == "EXPRESS"
+
+
+def test_requested_date_parsing_uses_local_today_and_tomorrow():
+    tomorrow = _parse_ai_context("hoa giao ngày mai", [])
+    assert tomorrow["requested_date"] == _business_today() + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("query", "city", "district"),
+    [
+        ("Express hôm nay tại Quận 3", None, "Quận 3"),
+        ("Express ngày mai tại Hải Châu", None, "Hải Châu"),
+        ("Hoa giao tại Nam Từ Liêm", None, "Nam Từ Liêm"),
+        ("Hoa giao hôm nay tại Hà Nội", "Hà Nội", None),
+    ],
+)
+def test_city_and_district_constraints_parse(query, city, district):
+    parsed = _parse_ai_context(query, [])
+    assert parsed["city"] == city
+    assert parsed["district"] == district
+
+
+def test_shop_area_filter_matches_city_and_district_independently():
+    from types import SimpleNamespace
+
+    shop = SimpleNamespace(city="Hồ Chí Minh", district="Quận 3", service_area=None)
+    assert _shop_matches_area(shop, district="Quận 3")
+    assert _shop_matches_area(shop, city="Hồ Chí Minh", district="Quận 3")
+    assert not _shop_matches_area(shop, district="Hải Châu")
+
+
+@pytest.mark.parametrize(
+    ("message", "budget", "mode", "budget_min", "budget_max"),
+    [
+        ("hoa dưới 500 nghìn", 500_000, "max", None, 500_000),
+        ("hoa dưới ba trăm nghìn", 300_000, "max", None, 300_000),
+        ("hoa dưới 500k", 500_000, "max", None, 500_000),
+        ("hoa giá thấp hơn 300k", 300_000, "max", None, 300_000),
+        ("hoa không quá 500.000", 500_000, "max", None, 500_000),
+        ("hoa tối đa 500k", 500_000, "max", None, 500_000),
+        ("hoa trên 500k", 500_000, "min", 500_000, None),
+        ("hoa từ 300 đến 500 nghìn", 500_000, "range", 300_000, 500_000),
+        ("hoa 300-500k", 500_000, "range", 300_000, 500_000),
+        ("hoa khoảng 400 nghìn", 400_000, "target", None, None),
+        ("hoa tầm 500k", 500_000, "target", None, None),
+        ("hoa 1 triệu", 1_000_000, "target", None, None),
+        ("hoa một triệu", 1_000_000, "target", None, None),
+        ("hoa 1 triệu đồng", 1_000_000, "target", None, None),
+        ("hoa 1,5 triệu", 1_500_000, "target", None, None),
+        ("hoa 1.5 triệu", 1_500_000, "target", None, None),
+        ("hoa 1.000.000 đồng", 1_000_000, "target", None, None),
+        ("hoa 500,000", 500_000, "target", None, None),
+        ("hoa 1000000", 1_000_000, "target", None, None),
+        ("hoa 500 K", 500_000, "target", None, None),
+        ("hoa 500 ngàn", 500_000, "target", None, None),
+        ("hoa 500 nghìn đồng", 500_000, "target", None, None),
+        ("hoa 500.000 đồng", 500_000, "target", None, None),
+        ("hoa 5 trăm nghìn", 500_000, "target", None, None),
+        ("hoa từ 300k đến 500k", 500_000, "range", 300_000, 500_000),
+    ],
+)
+def test_vietnamese_budget_parser_amounts_and_semantics(message, budget, mode, budget_min, budget_max):
+    parsed = _parse_ai_context(message, [])
+    assert parsed["budget"] == Decimal(budget)
+    assert parsed["budget_mode"] == mode
+    assert parsed["budget_min"] == (Decimal(budget_min) if budget_min is not None else None)
+    assert parsed["budget_max"] == (Decimal(budget_max) if budget_max is not None else None)
+
+
+def test_vietnamese_budget_parser_ignores_unrelated_delivery_hours():
+    parsed = _parse_ai_context("Giao hoa lúc 17h, ngân sách tối đa 500 nghìn", [])
+    assert parsed["budget"] == Decimal(500_000)
+    assert parsed["budget_mode"] == "max"
+    assert parsed["requested_time_slot"] == "17:00-18:00"
+
+
+def test_hard_budget_filter_checks_variant_prices_and_range_on_same_variant():
+    prices = [Decimal(250_000), Decimal(520_000)]
+    assert _passes_hard_budget_filter(prices, Decimal(500_000), "max") is True
+    assert _passes_hard_budget_filter([Decimal(520_000)], Decimal(500_000), "max") is False
+    assert _passes_hard_budget_filter([Decimal(550_000)], Decimal(500_000), "min") is True
+    assert _passes_hard_budget_filter(
+        [Decimal(250_000), Decimal(520_000)], Decimal(500_000), "range",
+        Decimal(300_000), Decimal(500_000),
+    ) is False
+    assert _passes_hard_budget_filter(
+        [Decimal(350_000)], Decimal(500_000), "range", Decimal(300_000), Decimal(500_000)
+    ) is True
+    # “around” remains a soft target and does not become a hard cap.
+    assert _passes_hard_budget_filter([Decimal(700_000)], Decimal(400_000), "target") is True

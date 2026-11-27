@@ -1,0 +1,34 @@
+name: ai-flower-staging
+
+services:
+  api:
+    image: "${FLOWER_STAGING_API_IMAGE:?Set the approved staging API image digest}"
+    env_file:
+      - "${FLOWER_STAGING_RUNTIME_ENV:?Set the path to the provisioned staging environment file}"
+    environment:
+      APP_ENV: production
+      DEMO_OTP_SINK_ENABLED: "false"
+      MEDIA_ROOT: /srv/ai-flower-media
+      WEB_CONCURRENCY: "${FLOWER_STAGING_WEB_CONCURRENCY:-1}"
+    expose:
+      - "8000"
+    volumes:
+      - staging-media:/srv/ai-flower-media
+    networks:
+      - staging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+networks:
+  staging:
+    external: true
+    name: "${FLOWER_STAGING_NETWORK:?Set the provisioned staging network}"
+
+volumes:
+  staging-media:
+    external: true
+    name: "${FLOWER_STAGING_MEDIA_VOLUME:?Set the provisioned staging media volume}"

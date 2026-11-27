@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict'
+import { request as httpsRequest } from 'node:https'
+import { chromium } from 'playwright'
+
+const [, , port, executablePath, runWithProviders] = process.argv
+const origin = 'https://www.academic.test'
+const fixture = JSON.parse(await new Promise(resolve => {
+  let data = ''
+  process.stdin.setEncoding('utf8').on('data', value => { data += value }).on('end', () => resolve(data))
+}))
+const browser = await chromium.launch({ executablePath, args: [
+  '--no-proxy-server', `--host-resolver-rules=MAP www.academic.test 127.0.0.1:${port}`,
+] })
+
+async function session(width = 1440) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width, height: 850 },
+    isMobile: width < 600, hasTouch: width < 600 })
+  const page = await context.newPage()
+  await page.goto(origin + '/login')
+  return { context, page }
+}
+
+function request(page, path, body) {
+  return page.evaluate(async ({ path, body }) => {
+    const response = await fetch('/api/v1' + path, body === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    return { status: response.status, data: await response.json().catch(() => null) }
+  }, { path, body })
+}
+
+async function passwordLogin(page, role) {
+  await page.locator('input[type=email]').fill(`academic-${role}@example.com`)
+  await page.locator('input[autocomplete=current-password]').fill(fixture[role])
+  const [found] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/auth/login') && response.request().method() === 'POST'),
+    page.locator('form button.authSubmit').click(),
+  ])
+  assert.equal(found.status(), 204)
+  await page.waitForURL(url => url.pathname === (role === 'customer' ? '/' : `/${role}`))
+  assert.equal((await request(page, '/auth/me')).data.role, role.toUpperCase())
+}
+
+function rejectedOrigin(path, issuer) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify({ action: 'login' })
+    const probe = httpsRequest({ host: '127.0.0.1', port, servername: 'www.academic.test',
+      method: 'POST', path: '/api/v1' + path, rejectUnauthorized: false,
+      headers: { Host: 'www.academic.test', 'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload), ...(issuer ? { Origin: issuer } : {}) },
+    }, response => { response.resume(); response.on('end', () => resolve(response.statusCode)) })
+    probe.on('error', reject)
+    probe.end(payload)
+  })
+}
+
+async function handoff(context, provider, data, { abandon = false } = {}) {
+  let callback, binding
+  const pattern = provider === 'google' ? /accounts\.google\.com\/o\/oauth2\/v2\/auth\?/ : /www\.facebook\.com\/v\d+\.\d+\/dialog\/oauth\?/
+  let seen
+  const triggered = new Promise(resolve => { seen = resolve })
+  await context.route(pattern, async route => {
+    const url = new URL(route.request().url())
+    const params = url.searchParams
+    assert.equal(params.get('redirect_uri'), `${origin}/api/v1/auth/social/${provider}/callback`)
+    assert.equal(params.get('response_type'), 'code')
+    if (provider === 'google') {
+      assert.equal(params.get('code_challenge_method'), 'S256')
+      assert.equal(params.get('scope'), 'openid email profile')
+    } else assert.equal(params.get('scope'), 'public_profile')
+    const code = Buffer.from(JSON.stringify({ ...data, nonce: params.get('nonce'), challenge: params.get('code_challenge') })).toString('base64url')
+    const query = new URLSearchParams({ code, state: params.get('state') })
+    callback = `${params.get('redirect_uri')}?${query}`
+    binding = (await context.cookies()).find(item => item.name === '__Host-ai_flower_oauth')
+    assert.ok(binding?.secure && binding.httpOnly && binding.sameSite === 'Lax')
+    if (abandon) await route.fulfill({ status: 200, body: 'OAuth fixture paused' })
+    else await route.fulfill({ status: 302, headers: { location: callback } })
+    seen()
+  }, { times: 1 })
+  return async () => { await triggered; return { callback, binding } }
+}
+
+async function socialLogin(provider, profile, route, width = 1440) {
+  const entry = await session(width)
+  const transport = await handoff(entry.context, provider, profile)
+  const button = entry.page.getByRole('button', { name: `Đăng nhập bằng ${provider === 'google' ? 'Google' : 'Facebook'}` })
+  await button.waitFor()
+  assert.ok(await entry.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+  const next = entry.page.waitForURL(url => url.origin === origin && route(url))
+  await button.click()
+  const attempt = await transport()
+  await next
+  return { ...entry, ...attempt }
+}
+
+const linked = url => url.searchParams.get('social') === 'linked'
+const reason = status => url => url.searchParams.get('social') === status
+const home = url => url.pathname === '/'
+const seller = url => url.pathname === '/seller'
+
+try {
+  if (runWithProviders !== 'true') {
+    const { context, page } = await session(390)
+    assert.deepEqual((await request(page, '/auth/social/providers')).data, { providers: [] })
+    assert.equal((await request(page, '/auth/social/google/start', { action: 'login' })).status, 404)
+    assert.equal((await request(page, '/auth/social/facebook/start', { action: 'login' })).status, 404)
+    assert.equal(await page.getByRole('button', { name: /Đăng nhập bằng (Google|Facebook)/ }).count(), 0)
+    await context.close()
+    console.log('PASS provider routes and buttons stay disabled without credentials')
+  } else {
+    assert.equal(await rejectedOrigin('/auth/social/google/start', 'https://foreign.example'), 403)
+    assert.equal(await rejectedOrigin('/auth/social/google/start'), 403)
+    const google = { subject: 'google-new-customer', email: 'social-customer@example.com', test: 'role' }
+    const first = await socialLogin('google', google, home, 390)
+    const identity = (await request(first.page, '/auth/me')).data
+    assert.equal(identity.role, 'CUSTOMER')
+    assert.equal((await request(first.page, '/admin/summary')).status, 403)
+    assert.equal((await request(first.page, '/seller/orders')).status, 403)
+    assert.equal((await request(first.page, '/drivers/me')).status, 403)
+    const cookie = (await first.context.cookies()).find(row => row.name === '__Host-ai_flower_session')
+    assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === 'Lax')
+    assert.equal((await request(first.page, '/auth/logout', {})).status, 204)
+    await first.context.addCookies([cookie])
+    assert.equal((await request(first.page, '/auth/me')).status, 401)
+    await first.context.addCookies([first.binding])
+    await first.page.goto(first.callback)
+    assert.ok(reason('invalid')(new URL(first.page.url())))
+    await first.context.close()
+    const repeated = await socialLogin('google', google, home)
+    assert.equal((await request(repeated.page, '/auth/me')).data.id, identity.id)
+    await repeated.context.close()
+    console.log('PASS Google Customer signup, session, repeat login, logout and consumed-state replay')
+
+    const duplicate = await socialLogin('google', { subject: 'new-provider-id', email: 'AcAdEmIc-CuStOmEr@example.com' }, reason('link_required'))
+    assert.equal((await request(duplicate.page, '/auth/me')).status, 401)
+    await duplicate.context.close()
+    for (const failure of ['nonce', 'audience', 'issuer', 'expired', 'signature', 'email']) {
+      const rejected = await socialLogin('google', { subject: `negative-${failure}`, email: `negative-${failure}@example.com`, test: failure },
+        reason(failure === 'email' ? 'link_required' : 'failed'))
+      assert.equal((await request(rejected.page, '/auth/me')).status, 401)
+      await rejected.context.close()
+    }
+    const pending = await session()
+    const handoffPending = await handoff(pending.context, 'google', google, { abandon: true })
+    await pending.page.getByRole('button', { name: 'Đăng nhập bằng Google' }).click()
+    const control = await handoffPending()
+    const copied = await session()
+    await copied.page.goto(control.callback)
+    assert.ok(reason('invalid')(new URL(copied.page.url())))
+    await copied.context.close()
+    await pending.page.goto(control.callback)
+    await pending.page.waitForURL(home)
+    await pending.context.close()
+    console.log('PASS exact redirect, PKCE, nonce, issuer, audience, expiry, signature, email collision and browser-bound state')
+
+    const admin = await session()
+    await passwordLogin(admin.page, 'admin')
+    assert.equal((await request(admin.page, '/auth/social/google/start', { action: 'link', password: fixture.admin })).status, 403)
+    await admin.context.close()
+
+    const driver = await session()
+    await passwordLogin(driver.page, 'driver')
+    assert.equal((await request(driver.page, '/drivers/me')).status, 200)
+    assert.equal((await request(driver.page, '/auth/social/google/start', { action: 'link', password: fixture.driver })).status, 403)
+    await driver.context.close()
+
+    const owner = await session()
+    await passwordLogin(owner.page, 'seller')
+    const openSecurity = async () => {
+      await owner.page.goto(origin + '/seller?tab=settings')
+      await owner.page.getByRole('heading', { name: 'Đăng nhập liên kết' }).waitFor()
+    }
+    await openSecurity()
+    const invalidPassword = await request(owner.page, '/auth/social/google/start', { action: 'link', password: 'incorrect-test-password' })
+    assert.equal(invalidPassword.status, 401)
+    const externalSeller = { subject: 'existing-seller-google', email: 'academic-seller@example.com' }
+    const facebook = { subject: '101234567890' }
+    for (const [provider, label, profile] of [['google', 'Google', externalSeller], ['facebook', 'Facebook', facebook]]) {
+      await openSecurity()
+      const transport = await handoff(owner.context, provider, profile)
+      await owner.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.seller)
+      await Promise.all([owner.page.waitForURL(linked), transport(),
+        owner.page.getByRole('button', { name: `Liên kết ${label}`, exact: true }).click()])
+    }
+    assert.deepEqual((await request(owner.page, '/auth/social/links')).data.linked.sort(), ['facebook', 'google'])
+    assert.equal((await request(owner.page, '/auth/me')).data.role, 'SELLER')
+    await owner.context.close()
+
+    const competing = await session()
+    await passwordLogin(competing.page, 'customer')
+    await competing.page.goto(origin + '/settings')
+    const competeTransport = await handoff(competing.context, 'google', externalSeller)
+    const conflict = competing.page.waitForURL(reason('conflict'))
+    await competing.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.customer)
+    await competing.page.getByRole('button', { name: 'Liên kết Google', exact: true }).click()
+    await competeTransport()
+    await conflict
+    assert.deepEqual((await request(competing.page, '/auth/social/links')).data.linked, [])
+    assert.equal((await request(competing.page, '/auth/me')).data.role, 'CUSTOMER')
+    await competing.context.close()
+
+    for (const failure of ['app_id', 'different_subject']) {
+      const rejected = await socialLogin('facebook', { ...facebook, test: failure }, reason('failed'))
+      assert.equal((await request(rejected.page, '/auth/me')).status, 401)
+      await rejected.context.close()
+    }
+    const resumed = await socialLogin('facebook', facebook, seller, 390)
+    assert.equal((await request(resumed.page, '/auth/me')).data.role, 'SELLER')
+    assert.equal((await request(resumed.page, '/admin/summary')).status, 403)
+    assert.equal((await request(resumed.page, '/auth/logout', {})).status, 204)
+    await resumed.context.close()
+    const googleSeller = await socialLogin('google', externalSeller, seller)
+    const sessionBeforeUnlink = (await googleSeller.context.cookies()).find(row => row.name === '__Host-ai_flower_session')
+    await googleSeller.page.goto(origin + '/seller?tab=settings')
+    await googleSeller.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.seller)
+    await googleSeller.page.getByRole('button', { name: 'Hủy liên kết Google', exact: true }).click()
+    await googleSeller.page.getByText('Đã hủy liên kết Google.').waitFor()
+    assert.deepEqual((await request(googleSeller.page, '/auth/social/links')).data.linked, ['facebook'])
+    const old = await session()
+    await old.context.addCookies([sessionBeforeUnlink])
+    assert.equal((await request(old.page, '/auth/me')).status, 401)
+    await old.context.close()
+    await googleSeller.context.close()
+    const unlinked = await socialLogin('google', externalSeller, reason('link_required'))
+    assert.equal((await request(unlinked.page, '/auth/me')).status, 401)
+    await unlinked.context.close()
+    console.log('PASS Customer/Seller/Admin RBAC, password re-auth, link/unlink, and Facebook token checks and logout')
+  }
+} finally {
+  await browser.close()
+}

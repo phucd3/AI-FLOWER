@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!Dockerfile.e2e
+!Caddyfile
+!package.json
+!package-lock.json
+!vite.config.js
+!vite.config.e2e.js
+!index.html
+!mis-demo.html
+!ecommerce-demo.html
+!public/
+!public/**
+!src/
+!src/**
+**/.env*

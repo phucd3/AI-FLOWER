@@ -1,0 +1,414 @@
+import { useEffect, useRef, useState } from 'react'
+import { api } from '../services/api'
+import './sellerFinance.css'
+
+const labels = {
+  PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', PROCESSING: 'Đang xử lý',
+  PAID: 'Đã chi', APPLIED: 'Đã áp dụng', REJECTED: 'Từ chối', FAILED: 'Thất bại',
+  SELLER_SETTLEMENT: 'Ghi có quyết toán', SELLER_WITHDRAWAL_HOLD: 'Giữ tiền rút',
+  SELLER_WITHDRAWAL_RELEASE: 'Trả khoản đã giữ', SELLER_WITHDRAWAL_PAID: 'Xác nhận đã chi',
+}
+const transitions = {
+  PENDING: ['APPROVED', 'REJECTED'],
+  APPROVED: ['PROCESSING', 'REJECTED'],
+  PROCESSING: ['PAID', 'FAILED'],
+}
+const reasons = {
+  BENEFICIARY_MISMATCH: 'Thông tin thụ hưởng không khớp',
+  INELIGIBLE: 'Yêu cầu không đủ điều kiện',
+  BANK_REJECTED: 'Ngân hàng đã từ chối',
+  UNEXECUTED_CONFIRMED: 'Đã xác minh chưa thực hiện chuyển tiền',
+  DUPLICATE_REQUEST: 'Yêu cầu trùng',
+}
+const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 2 })
+const money = value => currency.format(Number(value))
+const when = value => new Date(value.endsWith('Z') ? value : value + 'Z').toLocaleString('vi-VN')
+const automaticRef = () => crypto.randomUUID()
+
+function useFinance(load) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const request = useRef(0)
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const reload = async () => {
+    const version = ++request.current
+    try {
+      const result = await loadRef.current()
+      if (request.current === version) {
+        setData(result)
+        setError('')
+      }
+    } catch (err) {
+      if (request.current === version) setError(err.message)
+    }
+  }
+  useEffect(() => {
+    reload()
+    return () => { request.current++ }
+  }, [])
+  const submit = async (event, operation) => {
+    event.preventDefault()
+    if (inFlight.current) return
+    const form = event.currentTarget
+    const fields = Object.fromEntries(new FormData(form))
+    inFlight.current = true
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await operation(fields)
+      form.reset()
+      setNotice('Đã lưu thay đổi.')
+      await reload()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+  return { data, error, notice, busy, reload, submit }
+}
+
+function Feedback({ state }) {
+  return <>
+    {state.error && <p role="alert">{state.error} <button type="button" className="secondary smallBtn" onClick={state.reload}>Tải lại</button></p>}
+    {state.notice && <p role="status">{state.notice}</p>}
+    {!state.data && !state.error && <p role="status">Đang tải dữ liệu tài chính…</p>}
+  </>
+}
+
+function BankFields({ bank = '' }) {
+  return <>
+    <label>Mã ngân hàng<input name="bank_code" defaultValue={bank} pattern="[A-Z0-9]{2,20}" maxLength={20} required /></label>
+    <label>Số tài khoản<input name="account_number" type="password" inputMode="numeric" autoComplete="off" pattern="[0-9]{6,26}" maxLength={26} required /></label>
+    <label>Tên thụ hưởng<input name="account_holder" autoComplete="off" minLength={2} maxLength={120} required /></label>
+  </>
+}
+
+function ReferenceField() {
+  return <label>Mã chứng từ nội bộ<input name="evidence_ref" pattern="[A-Za-z][A-Za-z0-9._:\-]{5,99}" maxLength={100} required /></label>
+}
+
+function Ledger({ rows }) {
+  return rows.length ? <ul className="financeList">{rows.map(row => <li key={row.type + row.reference}>
+    <strong>{labels[row.type] || row.type}</strong>
+    <span>{money(row.amount)} · Khả dụng sau ghi sổ {money(row.available_after)}</span>
+    <small>{when(row.created_at)}</small>
+  </li>)}</ul> : <p>Chưa có bút toán.</p>
+}
+
+function History({ rows }) {
+  return <ol className="financeList">{rows.map(row => <li key={row.action}>
+    <span>{labels[row.action] || row.action} · {when(row.created_at)}</span>
+    {row.reason && <small>{reasons[row.reason]}</small>}
+    {row.actor_id && <small>Admin/Seller #{row.actor_id}{row.evidence_ref && " · " + row.evidence_ref}</small>}
+  </li>)}</ol>
+}
+
+export function SellerFinance() {
+  const transaction = useRef(null)
+  const state = useFinance(async () => {
+    const [summary, history, banks, withdrawals] = await Promise.all([
+      api.sellerFinance(), api.sellerFinanceHistory(), api.sellerBanks(), api.sellerWithdrawals(),
+    ])
+    return { summary, history, banks, withdrawals }
+  })
+  const data = state.data
+  const verified = data?.banks.filter(row => row.verified) || []
+  const withdraw = async fields => {
+    const signature = fields.bank_account_id + ':' + fields.amount
+    if (transaction.current?.signature !== signature) {
+      transaction.current = { signature, key: automaticRef() }
+    }
+    await api.sellerWithdraw({ bank_account_id: Number(fields.bank_account_id), amount: Number(fields.amount) }, transaction.current.key)
+    transaction.current = null
+  }
+  return <section className="financePanel">
+    <h2>Ví doanh thu</h2>
+    <Feedback state={state} />
+    {data && <>
+      <dl className="financeMetrics">
+        {[
+          ['Doanh thu thuần đã đối soát', 'recognized_net'], ['Đã nhận ngoài nền tảng', 'recognized_outside_platform'],
+          ['Chờ quyết toán (ước tính)', 'pending_estimate'], ['Khả dụng', 'available'],
+          ['Đang giữ để rút', 'reserved'], ['Đã rút', 'withdrawn'],
+        ].map(([title, key]) => <div key={key}><dt>{title}</dt><dd>{money(data.summary[key])}</dd></div>)}
+      </dl>
+      {Number(data.summary.reconciliation_difference) !== 0 && <p role="alert">Ví cần đối soát. Liên hệ bộ phận vận hành.</p>}
+      <section className="financeBox">
+        <h3>Tài khoản thụ hưởng</h3>
+        <ul className="financeList">{data.banks.map(bank => <li key={bank.id}>{bank.bank_code} {bank.masked_number} · {bank.verified ? 'Đã xác minh' : 'Chờ xác minh'}</li>)}</ul>
+        {data.summary.beneficiary_encryption_configured
+          ? <form className="financeForm" onSubmit={event => state.submit(event, api.sellerAddBank)}>
+            <BankFields /><button className="secondary" disabled={state.busy}>Thêm tài khoản</button>
+          </form>
+          : <p>Đăng ký thụ hưởng đang đóng.</p>}
+      </section>
+      <section className="financeBox">
+        <h3>Yêu cầu rút tiền</h3>
+        <p>Mỗi lần từ {money(data.summary.withdrawal_min)} đến {money(data.summary.withdrawal_max)}. Tiền được giữ cho đến khi có kết quả xử lý.</p>
+        {verified.length ? <form className="financeForm" onSubmit={event => state.submit(event, withdraw)}>
+          <label>Tài khoản đã xác minh<select name="bank_account_id" required><option value="">Chọn tài khoản</option>{verified.map(bank => <option key={bank.id} value={bank.id}>{bank.bank_code} {bank.masked_number}</option>)}</select></label>
+          <label>Số tiền rút (VND)<input name="amount" type="number" min={data.summary.withdrawal_min} max={data.summary.withdrawal_max} step="1" required /></label>
+          <button className="primary" disabled={state.busy || Number(data.summary.reconciliation_difference) !== 0}>Gửi yêu cầu rút</button>
+        </form> : <p>Cần một tài khoản thụ hưởng đã xác minh.</p>}
+        {data.withdrawals.map(row => <details key={row.id}><summary>{money(row.amount)} · {labels[row.status]} · {row.bank.masked_number}</summary><History rows={row.history} /></details>)}
+      </section>
+      <section className="financeBox"><h3>Sổ cái doanh thu</h3><Ledger rows={data.history.ledger} /></section>
+      <section className="financeBox">
+        <h3>Hoàn tiền cho khách theo kiện</h3>
+        {data.history.refunds.length ? <ul className="financeList">{data.history.refunds.map((row, i) =>
+          <li key={row.seller_order_id + ':' + i}>Kiện #{row.seller_order_id} · {money(row.amount)} · {when(row.created_at)}</li>
+        )}</ul> : <p>Chưa có khoản hoàn được phân bổ cho kiện hàng của shop.</p>}
+      </section>
+      <section className="financeBox">
+        <h3>Quyết toán theo kiện</h3>
+        <ul className="financeList">{data.history.settlements.map(row => <li key={row.seller_order_id}>
+          <strong>Kiện #{row.seller_order_id} · Thuần {money(row.seller_net)}</strong>
+          <span>Hàng sau giảm giá {money(row.goods)} · Phí nền tảng {money(row.commission)}</span>
+          <span>Phí giao đã thu {money(row.shipping_charge)} · Chi phí giao {money(row.shipping_cost)}</span>
+          <span>{row.custody === 'DIRECT' ? 'Đã nhận ngoài nền tảng' : 'Tiền do nền tảng giữ'} · Ghi có {money(row.credit)}</span>
+        </li>)}</ul>
+      </section>
+    </>}
+  </section>
+}
+
+function WithdrawalReview({ row, state }) {
+  const [target, setTarget] = useState('')
+  const options = transitions[row.status]
+  return <article className="financeBox">
+    <h4>Seller #{row.seller_id} · {money(row.amount)} · {labels[row.status]}</h4>
+    <p>{row.bank.bank_code} {row.bank.masked_number}</p>
+    <details><summary>Lịch sử xử lý</summary><History rows={row.history} /></details>
+    {options && <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminReviewSellerWithdrawal(row.id, {
+      status: fields.status, evidence_ref: fields.evidence_ref, reason: fields.reason,
+      amount: fields.amount ? Number(fields.amount) : undefined, beneficiary_last_four: fields.beneficiary_last_four,
+    }))}>
+      <label>Thao tác<select name="status" value={target} onChange={event => setTarget(event.target.value)} required><option value="">Chọn thao tác</option>{options.map(status => <option key={status} value={status}>{labels[status]}</option>)}</select></label>
+      {['FAILED', 'REJECTED'].includes(target) && <label>Lý do<select name="reason" required><option value="">Chọn lý do</option>{Object.entries(reasons).filter(([key]) => target !== 'FAILED' || ['BANK_REJECTED', 'UNEXECUTED_CONFIRMED'].includes(key)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+      {['PAID', 'FAILED'].includes(target) && <ReferenceField />}
+      {target === 'PAID' && <>
+        <label>Số tiền trên chứng từ (VND)<input type="number" name="amount" min="1" step="1" required /></label>
+        <label>4 số cuối trên chứng từ<input name="beneficiary_last_four" pattern="[0-9]{4}" inputMode="numeric" maxLength="4" required /></label>
+      </>}
+      <button className="secondary" disabled={!target || state.busy}>Ghi nhận xử lý</button>
+    </form>}
+  </article>
+}
+
+export function AdminSellerFinance() {
+  const [seller, setSeller] = useState(null)
+  const [ledgerCheck, setLedgerCheck] = useState(null)
+  const [filters, setFilters] = useState({ status: 'PENDING', kind: '', shop_id: '' })
+  const [caseHistory, setCaseHistory] = useState({})
+  const [caseReload, setCaseReload] = useState(0)
+  const [reconciliation, setReconciliation] = useState({ available: false, cases: [], obligations: [] })
+  useEffect(() => {
+    let current = true
+    Promise.all([
+      api.adminReconciliationCases(filters).then(value => ({ ok: true, value }), () => ({ ok: false, value: [] })),
+      api.adminReconciliationObligations().then(value => ({ ok: true, value }), () => ({ ok: false, value: [] })),
+    ]).then(([casesResult, obligationsResult]) => {
+      if (current) setReconciliation({ cases: casesResult.value, obligations: obligationsResult.value,
+        available: casesResult.ok && obligationsResult.ok })
+    })
+    return () => { current = false }
+  }, [filters, caseReload])
+  const state = useFinance(async () => {
+    const [banks, candidates, settlements, withdrawals, shops] = await Promise.all([
+      api.adminFinanceBanks(), api.adminSettlementCandidates(), api.adminSettlementHistory(), api.adminSellerWithdrawals(),
+      api.adminGetShops(),
+    ])
+    return { banks, candidates, settlements, withdrawals, shops }
+  })
+  const data = state.data
+  return <section className="financePanel">
+    <h2>Đối soát doanh thu và rút tiền</h2>
+    <p>Xác minh chứng từ qua hệ thống tài chính nội bộ. Màn hình lưu kết quả kiểm tra và trạng thái, không khởi tạo chuyển khoản.</p>
+    <Feedback state={state} />
+    {data && <>
+      <section className="financeBox">
+        <h3>Xác minh thụ hưởng</h3>
+        {!data.banks.length && <p>Không có tài khoản chờ xác minh.</p>}
+        {data.banks.map(bank => <details key={bank.id}>
+          <summary>Seller #{bank.seller_id} · {bank.bank_code} {bank.masked_number}</summary>
+          <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminVerifyFinanceBank(bank.id, fields))}>
+            <BankFields bank={bank.bank_code} /><ReferenceField />
+            <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
+          </form>
+        </details>)}
+      </section>
+      <section className="financeBox">
+        <h3>Kiện hàng chờ quyết toán</h3>
+        {!data.candidates.length && <p>Không có kiện đã giao chờ quyết toán.</p>}
+        {data.candidates.map(row => <details key={row.seller_order_id}>
+          <summary>Kiện #{row.seller_order_id} · Seller #{row.seller_id} · {row.payment_method} {row.payment_status}</summary>
+          <p>Hàng {money(row.goods)} · Phí nền tảng {money(row.commission)} · Phí giao {money(row.shipping_charge)}</p>
+          <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields))}>
+            <label>Luồng tiền<select name="custody"><option value="PLATFORM">Nền tảng thực giữ</option>{row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}</select></label>
+            <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="0.01" required /></label>
+            <label>Số tiền xác minh (VND)<input name="confirmed_amount" type="number" min="0" step="0.01" required /></label>
+            <ReferenceField /><button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>
+          </form>
+        </details>)}
+        {data.settlements.length > 0 && <details><summary>Kiện đã quyết toán</summary>
+          <ul className="financeList">{data.settlements.map(row => <li key={row.seller_order_id}>#{row.seller_order_id} · Ghi có {money(row.credit)} · {row.evidence_ref}</li>)}</ul>
+        </details>}
+      </section>
+      <section className="financeBox">
+        <h3>Yêu cầu rút tiền</h3>
+        {data.withdrawals.map(row => <WithdrawalReview key={row.id + row.status} row={row} state={state} />)}
+        {!data.withdrawals.length && <p>Chưa có yêu cầu rút tiền.</p>}
+      </section>
+      <section className="financeBox">
+        <h3>Kiểm tra sổ cái Seller</h3>
+        <form className="financeForm" onSubmit={event => state.submit(event, async fields => {
+          const [summary, integrity] = await Promise.all([
+            api.adminSellerFinance(fields.seller_id), api.adminSellerLedgerIntegrity(fields.seller_id),
+          ])
+          setSeller(summary); setLedgerCheck(integrity)
+        })}>
+          <label>Seller ID<input name="seller_id" type="number" min="1" required /></label>
+          <button className="secondary" disabled={state.busy}>Kiểm tra</button>
+        </form>
+        {seller && <>
+          <p>Seller #{seller.seller_id} · Khả dụng {money(seller.summary.available)} · Giữ {money(seller.summary.reserved)}</p>
+          <p role={Number(seller.summary.reconciliation_difference) ? 'alert' : undefined}>Chênh lệch đối soát {money(seller.summary.reconciliation_difference)}</p>
+          {ledgerCheck && <p role={ledgerCheck.verified ? 'status' : 'alert'}>Kiểm tra ledger: {ledgerCheck.verified ? `PASS · ${ledgerCheck.movement_count} bút toán` : `FAIL · ${ledgerCheck.issues.map(issue => issue.code).join(', ')}`}</p>}
+          <Ledger rows={seller.ledger} />
+        </>}
+      </section>
+      <section className="financeBox">
+        <h3>Đối soát ngoại lệ tài chính</h3>
+            {!reconciliation.available
+          ? <p>Hàng đợi đối soát chưa được bật hoặc chưa cấp quyền tài chính.</p>
+          : <>
+            <form className="financeForm" aria-label="Lọc hồ sơ đối soát" onSubmit={event => { event.preventDefault(); setCaseReload(value => value + 1) }}>
+              <label>Cửa hàng<select aria-label="Lọc theo cửa hàng" value={filters.shop_id} onChange={event => setFilters(value => ({ ...value, shop_id: event.target.value }))}>
+                <option value="">Tất cả cửa hàng</option>{data.shops.map(shop => <option key={shop.id} value={shop.id}>{shop.name} · #{shop.id}</option>)}
+              </select></label>
+              <label>Loại hồ sơ<select aria-label="Lọc theo loại" value={filters.kind} onChange={event => setFilters(value => ({ ...value, kind: event.target.value }))}>
+                <option value="">Tất cả loại</option><option value="SHIPPING">Phí vận chuyển</option><option value="REFUND">Hoàn tiền</option>
+                <option value="REFUND_DEBT">Nợ hoàn tiền</option><option value="COMMISSION_DEBT">Nợ hoa hồng</option>
+              </select></label>
+              <label>Trạng thái<select aria-label="Lọc theo trạng thái" value={filters.status} onChange={event => setFilters(value => ({ ...value, status: event.target.value }))}>
+                <option value="">Tất cả trạng thái</option><option value="PENDING">Chờ đối soát</option><option value="APPLIED">Đã áp dụng</option><option value="REJECTED">Từ chối</option>
+              </select></label>
+              <button className="secondary" disabled={state.busy}>Lọc hồ sơ</button>
+            </form>
+            <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSubmitReconciliation(
+              Number(fields.parcel_id), {
+                kind: fields.kind, reason: fields.reason, evidence_ref: fields.evidence_ref,
+                ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
+                ...(fields.kind === 'REFUND' ? { goods: Number(fields.goods), freight: Number(fields.freight),
+                  seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by } : {}),
+                ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
+              }, automaticRef()))}>
+              <label>SellerOrder ID<input name="parcel_id" type="number" min="1" required /></label>
+              <label>Loại hồ sơ<select name="kind" defaultValue="SHIPPING">
+                <option value="SHIPPING">Chênh lệch phí giao</option><option value="REFUND">Hoàn tiền</option>
+                <option value="REFUND_DEBT">Thu hồi công nợ hoàn tiền</option><option value="COMMISSION_DEBT">Thu hồi hoa hồng</option>
+              </select></label>
+              <label>Lý do<select name="reason"><option value="CARRIER_INVOICE">Hóa đơn đơn vị giao</option><option value="CUSTOMER_RETURN">Khách trả hàng</option><option value="GOODWILL">Hỗ trợ khách</option><option value="WRONG_ITEM">Giao sai hàng</option><option value="EXTERNAL_RECOVERY">Thu hồi ngoài hệ thống</option><option value="OTHER_VERIFIED">Khác đã xác minh</option></select></label>
+              <ReferenceField />
+              <label>Phí giao thực tế (VND, hồ sơ giao)<input name="actual" type="number" min="0" step="0.01" /></label>
+              <label>Hoàn tiền hàng (VND)<input name="goods" type="number" min="0" step="0.01" /></label>
+              <label>Hoàn phí giao (VND)<input name="freight" type="number" min="0" step="0.01" /></label>
+              <label>Phần Seller chịu (VND)<input name="seller_share" type="number" min="0" step="0.01" /></label>
+              <label>Kênh hoàn<select name="channel"><option>WALLET</option><option>COD</option><option>PAYOS</option></select></label>
+              <label>Bên đã tài trợ<select name="funded_by"><option>PLATFORM</option><option>SELLER</option></select></label>
+              <label>Công nợ cần thu hồi (VND)<input name="amount" type="number" min="0.01" step="0.01" /></label>
+              <button className="secondary" disabled={state.busy}>Tạo hồ sơ (cần Admin khác duyệt)</button>
+            </form>
+            <h4>Hồ sơ chờ đối soát</h4>
+            {!reconciliation.cases.length && <p>Chưa có hồ sơ.</p>}
+            {reconciliation.cases.map(row => <article className="financeBox" key={row.id}>
+              <strong>{row.kind} · Shop #{row.shop_id} · SellerOrder #{row.parcel_id} · {labels[row.status] || row.status}</strong>
+              <p>{row.reason} · Chứng từ {row.evidence_ref} · {JSON.stringify(row.details)}</p>
+              <button type="button" className="secondary smallBtn" onClick={async () => {
+                try { const detail = await api.adminReconciliationCaseDetail(row.id); setCaseHistory(value => ({ ...value, [row.id]: detail.history || [] })) }
+                catch { setCaseHistory(value => ({ ...value, [row.id]: null })) }
+              }}>Xem nhật ký kiểm toán</button>
+              {caseHistory[row.id] && <History rows={caseHistory[row.id]} />}
+              {caseHistory[row.id] === null && <p role="alert">Không tải được nhật ký; thử lại sau.</p>}
+              {row.status === 'PENDING' && <form className="financeForm" onSubmit={event => state.submit(event, async fields => {
+                await api.adminDecideReconciliation(row.id, {
+                  status: fields.status, reason: fields.status === 'APPLIED' ? 'EVIDENCE_VERIFIED' : 'EVIDENCE_REJECTED',
+                  evidence_ref: fields.evidence_ref, movement_ref: fields.movement_ref || undefined,
+                  verified_amount: fields.verified_amount ? Number(fields.verified_amount) : undefined,
+                })
+                setCaseReload(value => value + 1)
+              })}>
+                <label>Quyết định<select name="status"><option value="APPLIED">Đã xác minh</option><option value="REJECTED">Từ chối</option></select></label>
+                <ReferenceField />
+                <label>Mã giao dịch đã thực hiện (nếu có)<input name="movement_ref" pattern="[A-Za-z][A-Za-z0-9._:\\-]{5,99}" /></label>
+                <label>Số tiền chứng từ đã xác minh<input name="verified_amount" type="number" min="0" step="0.01" /></label>
+                <button className="secondary" disabled={state.busy}>Lưu quyết định độc lập</button>
+              </form>}
+            </article>)}
+            <h4>Công nợ Seller</h4>
+            {!reconciliation.obligations.length && <p>Không có công nợ đang mở.</p>}
+            {reconciliation.obligations.map(row => <p key={`${row.parcel_id}:${row.kind}`}>Seller #{row.seller_id} · Shop #{row.shop_id} · Kiện #{row.parcel_id} · {row.payment_method} / {row.custody || 'chưa quyết toán'} · {row.kind} {money(row.amount)}</p>)}
+          </>}
+      </section>
+    </>}
+  </section>
+}
+
+export function SellerDeliveryClosures({ shop }) {
+  const state = useFinance(() => api.sellerDeliveryClosures(shop.id))
+  return <section className="financeBox">
+    <h3>Ngày nghỉ giao hàng</h3>
+    <Feedback state={state} />
+    {state.data && <>
+      <form className="financeForm" onSubmit={event => state.submit(event, fields => api.setSellerDeliveryClosure(shop.id, fields.day, true))}>
+        <label>Ngày nghỉ<input name="day" type="date" required /></label><button className="secondary" disabled={state.busy}>Đóng lịch ngày này</button>
+      </form>
+      <ul className="financeList">{state.data.map(day => <li key={day}><form onSubmit={event => state.submit(event, () => api.setSellerDeliveryClosure(shop.id, day, false))}>
+        {day}&nbsp;<button className="secondary smallBtn" disabled={state.busy}>Mở lại</button>
+      </form></li>)}</ul>
+    </>}
+  </section>
+}
+
+const packingFields = [
+  ['mass_g', 'Khối lượng (g)', 100000],
+  ['length_mm', 'Dài (mm)', 5000],
+  ['width_mm', 'Rộng (mm)', 5000],
+  ['height_mm', 'Cao (mm)', 5000],
+]
+
+function PackingForm({ variant }) {
+  const state = useFinance(async () => (await api.variantShippingProfile(variant)) || {})
+  return <>
+    <Feedback state={state} />
+    {state.data && <form className="financeForm" onSubmit={event => state.submit(event, fields => api.saveVariantShippingProfile(
+      variant, Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, Number(value)]))
+    ))}>
+      {packingFields.map(([key, label, max]) => <label key={key}>{label}<input
+        name={key} type="number" min="1" max={max} step="1" defaultValue={state.data[key] ?? ''} required
+      /></label>)}
+      <button className="secondary" disabled={state.busy}>Lưu kích thước kiện</button>
+    </form>}
+  </>
+}
+
+export function SellerPackingProfiles({ products }) {
+  const [variant, setVariant] = useState('')
+  return <section className="financeBox">
+    <h3>Thông tin kiện hàng</h3>
+    <div className="financeForm">
+      <label>Biến thể<select value={variant} onChange={event => setVariant(event.target.value)}>
+        <option value="">Chọn sản phẩm và biến thể</option>
+        {products.flatMap(product => (product.variants || []).map(item => <option key={item.id} value={item.id}>{product.name} · {item.name}</option>))}
+      </select></label>
+    </div>
+    {variant && <PackingForm key={variant} variant={variant} />}
+  </section>
+}

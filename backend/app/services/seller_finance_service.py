@@ -1,0 +1,267 @@
+"""Allocate reconciled proceeds and reserve seller withdrawals using WalletTransaction."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import case, func, select, true
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import (
+    Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
+    SellerWithdrawal, Wallet, WalletTransaction,
+)
+from app.services import cod_service as cod
+from app.services import financial_reconciliation as reconciliation
+from app.services.wallet_service import get_or_create_wallet
+
+CREDIT = "SELLER_SETTLEMENT"
+HOLD = "SELLER_WITHDRAWAL_HOLD"
+RELEASE = "SELLER_WITHDRAWAL_RELEASE"
+PAYOUT = "SELLER_WITHDRAWAL_PAID"
+REFUND_RECOVERY = "SELLER_REFUND_RECOVERY"
+SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY)
+RESERVED = ("PENDING", "APPROVED", "PROCESSING")
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+TRANSITIONS = {
+    "PENDING": {"APPROVED", "REJECTED"},
+    "APPROVED": {"PROCESSING", "REJECTED"},
+    "PROCESSING": {"PAID", "FAILED"},
+}
+
+
+def event(db, actor, subject, subject_id, action, *, evidence=None, reason=None):
+    db.add(SellerFinanceEvent(actor_id=actor, subject_type=subject, subject_id=str(subject_id),
+                              action=action, evidence_ref=evidence, reason_code=reason))
+
+
+def available_amount(wallet_id):
+    movements = case(
+        (WalletTransaction.tx_type.in_((CREDIT, RELEASE)), WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_((HOLD, REFUND_RECOVERY)), -WalletTransaction.amount),
+        else_=ZERO,
+    )
+    return select(func.coalesce(func.sum(movements), ZERO)).where(
+        WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type.in_(SELLER_MOVEMENTS),
+        WalletTransaction.status == "COMPLETED",
+    ).scalar_subquery()
+
+
+def available(db, wallet_id: int) -> Decimal:
+    return db.scalar(select(available_amount(wallet_id)))
+
+
+def movement(db, wallet, kind, reference, amount, after):
+    if not ZERO <= after <= Decimal("999999999999.99"):
+        raise HTTPException(409, "Số dư doanh thu ngoài phạm vi sổ cái")
+    entry = WalletTransaction(wallet_id=wallet.id, amount=amount, balance_after=after,
+                              status="COMPLETED", tx_type=kind, reference_id=str(reference),
+                              idempotency_key=f"{kind}:{reference}")
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+def locked_wallet(db, user_id):
+    wallet = get_or_create_wallet(db, user_id, lock=True)
+    if not wallet.is_active or wallet.currency != "VND":
+        raise HTTPException(409, "Ví doanh thu không khả dụng")
+    return wallet
+
+
+def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
+    # Same parent lock as cancellation and failed-return refund.
+    order_id = db.scalar(select(SellerOrder.order_id).where(SellerOrder.id == parcel_id))
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise HTTPException(404, "Không tìm thấy kiện hàng")
+    prior = db.get(SellerSettlement, parcel_id)
+    if prior:
+        if custody == "DIRECT":
+            if not reconciliation.enabled():
+                raise HTTPException(503, "Đối soát COD thu trực tiếp yêu cầu hệ thống đối soát tài chính sẵn sàng")
+            expected = prior.goods + prior.shipping_charge
+        else:
+            expected = expected_receipt(prior.goods, prior.shipping_charge, prior.seller_net, custody)
+        if (prior.evidence_ref == evidence and prior.custody == custody and prior.shipping_cost == shipping_cost
+                and confirmed_amount == expected):
+            return prior
+        raise HTTPException(409, "Kiện hàng đã được đối soát")
+    parcel = db.get(SellerOrder, parcel_id)
+    delivery, payment = parcel.delivery, order.payment
+    if (parcel.status != "DELIVERED" or not delivery or delivery.status != "DELIVERED"
+            or not delivery.job or delivery.job.status != "DELIVERED" or not delivery.job.delivered_at):
+        raise HTTPException(409, "Chưa có bằng chứng giao hàng hoàn tất")
+    hardening = reconciliation.enabled()
+    if (not payment or payment.status not in ({"PAID", "PARTIALLY_REFUNDED"} if hardening else {"PAID"})
+            or order.payment_status != payment.status
+            or not payment.paid_at or not payment.transaction_code or payment.method not in {"COD", "WALLET", "PAYOS"}):
+        raise HTTPException(409, "Đơn chưa có thanh toán đủ đã xác minh hoặc cần đối soát hoàn tiền")
+    seller = db.get(Seller, parcel.seller_id)
+    if not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
+        raise HTTPException(409, "Tài khoản Seller không khả dụng")
+    goods, commission, shipping_charge = parcel.subtotal, parcel.commission_amount, delivery.delivery_fee
+    if not (goods >= commission >= ZERO and shipping_charge >= ZERO
+            and reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost)):
+        raise HTTPException(409, "Chi phí giao thực tế hoặc phân bổ phí cần được đối soát riêng")
+    seller_net = goods - commission
+    if abs(seller_net - parcel.seller_payout) > CENT:
+        raise HTTPException(409, "Số tiền Seller không khớp với phân bổ lúc checkout")
+    goods_refunded = ZERO
+    if hardening:
+        seller_refunded, goods_refunded = reconciliation.pre_settlement_refunds(db, order, parcel)
+        seller_net -= seller_refunded
+    if payment.method == "COD":
+        if cod.confirmed_collections(db, order.id).get(parcel_id, ZERO) != goods + shipping_charge:
+            raise HTTPException(409, "Kiện hàng chưa có đủ chứng từ thu tiền COD đã duyệt")
+        if cod.open_cash_handoff(delivery.job) and custody != "DIRECT":
+            raise HTTPException(409, "Khoản COD đã ứng cho Seller cần đối soát ngoài số dư khả dụng")
+    elif custody != "PLATFORM" or payment.amount != order.total_amount:
+        raise HTTPException(409, "Thanh toán chưa khớp với số tiền nền tảng giữ")
+    commission_debt = ZERO
+    if custody == "DIRECT":
+        if not hardening:
+            raise HTTPException(503, "Đối soát COD thu trực tiếp yêu cầu hệ thống đối soát tài chính sẵn sàng")
+        if confirmed_amount != goods + shipping_charge:
+            raise HTTPException(409, "Chứng từ COD trực tiếp phải khớp tổng tiền khách đã giao")
+        platform_refunds = [case for case in reconciliation.approved_refunds(db, parcel_id)
+                            if case.details["funded_by"] == "PLATFORM"]
+        platform_funded_goods_refund = (reconciliation.sum_detail(platform_refunds, "goods")
+                                         - reconciliation.sum_detail(platform_refunds, "seller_share"))
+        commission_debt = max(ZERO, commission - platform_funded_goods_refund)
+    elif confirmed_amount != expected_receipt(goods, shipping_charge, seller_net, custody):
+        raise HTTPException(409, "Số tiền trên chứng từ không khớp phân bổ")
+    credit = seller_net if custody == "PLATFORM" else ZERO
+    ledger = None
+    if credit > ZERO:
+        wallet = locked_wallet(db, seller.user_id)
+        ledger = movement(db, wallet, CREDIT, parcel_id, credit, available(db, wallet.id) + credit)
+    row = SellerSettlement(seller_order_id=parcel_id, goods=goods, commission=commission,
+                           shipping_charge=shipping_charge, shipping_cost=shipping_cost, seller_net=seller_net,
+                           credit=credit, custody=custody, evidence_ref=evidence, reviewed_by=actor,
+                           ledger_id=ledger.id if ledger else None)
+    db.add(row)
+    if commission_debt:
+        reconciliation.post_obligation(db, parcel_id, "COMMISSION", commission_debt, f"settlement:{parcel_id}", actor)
+    event(db, actor, "SETTLEMENT", parcel_id, "RECONCILED", evidence=evidence)
+    db.flush()
+    return row
+
+
+def expected_receipt(goods, fee, seller_net, custody):
+    return goods + fee if custody == "PLATFORM" else seller_net
+
+
+def request_withdrawal(db, seller, bank_id, amount, key):
+    wallet = locked_wallet(db, seller.user_id)
+    prior = db.scalar(select(SellerWithdrawal).where(
+        SellerWithdrawal.wallet_id == wallet.id, SellerWithdrawal.request_key == key))
+    if prior:
+        if prior.bank_account_id == bank_id and prior.amount == amount:
+            return prior
+        raise HTTPException(409, "Khóa yêu cầu đã được dùng với thông tin khác")
+    bank = db.scalar(select(SellerBankAccount).where(SellerBankAccount.id == bank_id,
+                                                   SellerBankAccount.seller_id == seller.id))
+    if bank is None:
+        raise HTTPException(404, "Không tìm thấy tài khoản thụ hưởng")
+    if not bank.verified_at:
+        raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")
+    if not settings.seller_withdrawal_min_vnd <= amount <= settings.seller_withdrawal_max_vnd:
+        raise HTTPException(422, "Số tiền nằm ngoài hạn mức rút")
+    if Decimal(seller_summary(db, seller)["reconciliation_difference"]) != ZERO:
+        raise HTTPException(409, "Ví doanh thu cần kiểm tra đối soát trước khi rút")
+    if reconciliation.exposure_blocks_payout(db, seller.id):
+        raise HTTPException(409, "Cần đối soát refund hoặc công nợ trước khi rút")
+    balance = available(db, wallet.id)
+    if balance < amount:
+        raise HTTPException(409, "Số dư doanh thu khả dụng không đủ")
+    row = SellerWithdrawal(id=uuid4().hex, wallet_id=wallet.id, bank_account_id=bank_id,
+                           amount=amount, request_key=key, status="PENDING")
+    db.add(row)
+    movement(db, wallet, HOLD, row.id, amount, balance - amount)
+    event(db, seller.user_id, "WITHDRAWAL", row.id, "PENDING")
+    db.flush()
+    return row
+
+
+def review_withdrawal(db, withdrawal_id, actor, terms):
+    row = db.scalar(select(SellerWithdrawal).where(SellerWithdrawal.id == withdrawal_id)
+                    .with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+    target = terms.status
+    if row.status == target:
+        recorded = db.scalar(select(SellerFinanceEvent).where(
+            SellerFinanceEvent.subject_type == "WITHDRAWAL", SellerFinanceEvent.subject_id == row.id,
+            SellerFinanceEvent.action == target))
+        if recorded and recorded.actor_id == actor and recorded.evidence_ref == terms.evidence_ref and recorded.reason_code == terms.reason:
+            if target != "PAID" or (terms.amount == row.amount and terms.beneficiary_last_four == row.bank_account.last_four):
+                return row
+    if target not in TRANSITIONS.get(row.status, set()):
+        raise HTTPException(409, "Chuyển trạng thái rút tiền không hợp lệ")
+    if target in {"REJECTED", "FAILED"} and not terms.reason:
+        raise HTTPException(422, "Cần lý do từ chối hoặc thất bại")
+    if target == "FAILED" and terms.reason not in {"BANK_REJECTED", "UNEXECUTED_CONFIRMED"}:
+        raise HTTPException(422, "Cần xác minh ngân hàng đã từ chối hoặc lệnh chưa thực hiện")
+    if target in {"PAID", "FAILED"}:
+        if not terms.evidence_ref or actor == row.processing_by:
+            raise HTTPException(409, "Cần chứng từ và Admin đối soát khác người xử lý")
+    if target in {"APPROVED", "PROCESSING"}:
+        if not row.bank_account.verified_at:
+            raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")
+        if reconciliation.enabled():
+            db.scalar(select(Wallet.id).where(Wallet.id == row.wallet_id).with_for_update())
+            if reconciliation.exposure_blocks_payout(db, row.bank_account.seller_id):
+                raise HTTPException(409, "Cần đối soát refund hoặc công nợ trước khi tiếp tục rút")
+    if target == "PROCESSING":
+        row.processing_by = actor
+    if target == "PAID":
+        if terms.amount != row.amount or terms.beneficiary_last_four != row.bank_account.last_four:
+            raise HTTPException(409, "Chứng từ chưa khớp số tiền hoặc tài khoản")
+    if target in {"PAID", "FAILED"}:
+        row.payout_reference = terms.evidence_ref
+    if target in {"PAID", "REJECTED", "FAILED"}:
+        # Withdrawals already in process must still be reconcilable if the owner is frozen.
+        wallet = db.scalar(select(Wallet).where(Wallet.id == row.wallet_id).with_for_update())
+        balance = available(db, wallet.id)
+        kind = PAYOUT if target == "PAID" else RELEASE
+        movement(db, wallet, kind, row.id, row.amount, balance if kind == PAYOUT else balance + row.amount)
+    row.status = target
+    event(db, actor, "WITHDRAWAL", row.id, target, evidence=terms.evidence_ref, reason=terms.reason)
+    db.flush()
+    return row
+
+
+def seller_summary(db, seller):
+    wallet_id = select(Wallet.id).where(Wallet.user_id == seller.user_id).scalar_subquery()
+    credits = select(func.coalesce(func.sum(SellerSettlement.seller_net), ZERO).label("total"),
+                     func.coalesce(func.sum(SellerSettlement.credit), ZERO).label("held")).join(SellerOrder)
+    credits = credits.where(SellerOrder.seller_id == seller.id).subquery()
+    pending_amount = select(func.coalesce(func.sum(SellerOrder.seller_payout), ZERO)).join(Order).where(
+        SellerOrder.seller_id == seller.id, SellerOrder.status.notin_(("CANCELLED", "FAILED")),
+        Order.status.notin_(("CANCELLED", "FAILED")), ~select(SellerSettlement.seller_order_id).where(
+            SellerSettlement.seller_order_id == SellerOrder.id).exists()).scalar_subquery()
+    withdrawals = select(
+        func.coalesce(func.sum(SellerWithdrawal.amount).filter(SellerWithdrawal.status.in_(RESERVED)), ZERO).label("reserved"),
+        func.coalesce(func.sum(SellerWithdrawal.amount).filter(SellerWithdrawal.status == "PAID"), ZERO).label("paid"),
+    ).where(SellerWithdrawal.wallet_id == wallet_id).subquery()
+    refunds = select(func.coalesce(func.sum(WalletTransaction.amount), ZERO)).where(
+        WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type == REFUND_RECOVERY,
+        WalletTransaction.status == "COMPLETED").scalar_subquery()
+    total, held, pending, balance, reserved, paid, recovered = db.execute(
+        select(credits.c.total, credits.c.held, pending_amount, available_amount(wallet_id),
+               withdrawals.c.reserved, withdrawals.c.paid, refunds).select_from(credits.join(withdrawals, true()))
+    ).one()
+    return {key: str(value) for key, value in {
+        "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
+        "available": balance, "reserved": reserved, "withdrawn": paid,
+        "refund_recovered": recovered,
+        "reconciliation_difference": held - (balance + reserved + paid + recovered),
+    }.items()}
+
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)

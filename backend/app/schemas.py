@@ -1,0 +1,657 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator, model_validator
+
+from app.services.delivery_service import DeliveryValidationError, delivery_window
+
+class RegisterIn(BaseModel):
+    full_name: str
+    email: EmailStr
+    password: str = Field(min_length=6)
+    role: str = "CUSTOMER"
+    business_name: str|None = None
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+class ResetPasswordIn(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6)
+    new_password: str = Field(min_length=6)
+
+class ProfileUpdateIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=6)
+    new_password: str = Field(min_length=6)
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; full_name: str; email: EmailStr; role: str
+
+class TokenOut(BaseModel):
+    access_token: str; token_type: str = "bearer"
+
+class VariantOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; name: str; price: Decimal; sku: str|None; image_urls: list[str] = Field(default_factory=list); stock_quantity: int; is_active: bool = True
+    availability_type: str; minimum_preorder_days: int; preparation_time_days: int; daily_capacity: int|None
+
+class OptionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; name: str; price: Decimal
+
+class ProductReviewStats(BaseModel):
+    rating: Decimal | None = None
+    review_count: int = 0
+
+    @model_validator(mode="after")
+    def require_reviews_for_rating(self):
+        if self.review_count == 0:
+            self.rating = None
+        return self
+
+
+class CategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+
+
+class ProductOut(ProductReviewStats):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; name: str; description: str|None; image_url: str|None = None; image_urls: list[str] = Field(default_factory=list); video_urls: list[str] = Field(default_factory=list); flower_type: str|None; color: str|None; occasion: str|None
+    base_price: Decimal; shop_id: int; shop_name: str|None = None; shop_city: str|None = None; shop_district: str|None = None; category_id: int|None; status: str = "ACTIVE"
+    variants: list[VariantOut] = Field(default_factory=list); options: list[OptionOut] = Field(default_factory=list)
+
+class ReviewCreateIn(BaseModel):
+    order_id: int
+    rating: int = Field(ge=1, le=5)
+    comment: str|None = Field(default=None, max_length=2000)
+
+class ReviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; product_id: int; order_id: int; rating: int; comment: str|None
+    created_at: datetime; customer_name: str|None = None
+    image_ids: list[int] = Field(default_factory=list)
+
+class ProductAICopyIn(BaseModel):
+    name: str = Field(min_length=2, max_length=180)
+    flower_type: str|None = Field(default=None, max_length=100)
+    color: str|None = Field(default=None, max_length=100)
+    occasion: str|None = Field(default=None, max_length=100)
+    variant_names: list[str] = Field(default_factory=list, max_length=12)
+
+class ProductAICopyOut(BaseModel):
+    description: str
+    tags: list[str] = Field(default_factory=list)
+    highlights: list[str] = Field(default_factory=list)
+
+
+
+class PromoBannerIn(BaseModel):
+    id: str = Field(default="", max_length=40)
+    title: str = Field(min_length=1, max_length=120)
+    subtitle: str|None = Field(default=None, max_length=300)
+    image_url: str = Field(default="", max_length=1000)
+    link: str|None = Field(default=None, max_length=500)
+
+class ShopOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; code: str|None = None; seller_id: int; name: str; description: str|None = None; address: str|None = None
+    city: str|None = None; district: str|None = None; service_area: str|None = None
+    latitude: Decimal|None = None; longitude: Decimal|None = None; location_updated_at: datetime|None = None
+    delivery_radius_km: Decimal|None = None; delivery_fee: Decimal|None = None; hourly_delivery_capacity: int = 5
+    express_enabled: bool = True; express_radius_km: Decimal|None = None; express_fee: Decimal|None = None; express_capacity: int = 5
+    fast_enabled: bool = False; scheduled_enabled: bool = True
+    opening_time: str|None = None; closing_time: str|None = None; rating: Decimal = Decimal("5.0"); status: str
+    image_url: str|None = None; image_urls: list[str] = Field(default_factory=list)
+    tagline: str|None = None; announcement: str|None = None; hero_image_url: str|None = None
+    featured_product_ids: list[int] = Field(default_factory=list)
+    promo_banners: list[dict] = Field(default_factory=list)
+
+class ShopUpsertIn(BaseModel):
+    name: str = Field(min_length=2, max_length=150)
+    description: str|None = Field(default=None, max_length=3000)
+    address: str|None = Field(default=None, max_length=255)
+    city: str|None = Field(default=None, max_length=100)
+    district: str|None = Field(default=None, max_length=100)
+    latitude: Decimal|None = Field(default=None, ge=-90, le=90)
+    longitude: Decimal|None = Field(default=None, ge=-180, le=180)
+    service_area: str|None = Field(default=None, max_length=255)
+    delivery_radius_km: Decimal|None = Field(default=None, ge=0, le=500)
+    hourly_delivery_capacity: int = Field(default=5, ge=1, le=500)
+    express_enabled: bool = True
+    express_radius_km: Decimal|None = Field(default=None, ge=0, le=500)
+    express_capacity: int = Field(default=5, ge=1, le=500)
+    fast_enabled: bool = False
+    scheduled_enabled: bool = True
+    opening_time: str|None = Field(default=None, max_length=10)
+    closing_time: str|None = Field(default=None, max_length=10)
+    # Storefront decoration fields (partial updates only touch provided keys).
+    image_url: str|None = Field(default=None, max_length=1000)
+    image_urls: list[str] = Field(default_factory=list, max_length=12)
+    tagline: str|None = Field(default=None, max_length=200)
+    announcement: str|None = Field(default=None, max_length=400)
+    hero_image_url: str|None = Field(default=None, max_length=1000)
+    featured_product_ids: list[int] = Field(default_factory=list, max_length=10)
+    promo_banners: list[PromoBannerIn] = Field(default_factory=list, max_length=6)
+
+class DeliverySlotConfigIn(BaseModel):
+    time_slot: str = Field(min_length=11, max_length=11)
+    is_active: bool = True
+    capacity: int|None = Field(default=None, ge=1, le=500)
+
+    @field_validator("time_slot")
+    @classmethod
+    def valid_time_slot(cls, value):
+        from app.services.delivery_service import normalize_slot
+        try:
+            return normalize_slot(value)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+
+class DeliverySlotsConfigIn(BaseModel):
+    slots: list[DeliverySlotConfigIn] = Field(min_length=1, max_length=32)
+
+    @field_validator("slots")
+    @classmethod
+    def unique_slots(cls, values):
+        names = [slot.time_slot for slot in values]
+        if len(names) != len(set(names)):
+            raise ValueError("Không được lặp khung giờ")
+        return values
+
+class DeliveryZoneIn(BaseModel):
+    zone_name: str = Field(min_length=1, max_length=100)
+    radius_km: Decimal = Field(gt=0, le=500)
+    is_active: bool = True
+
+class DeliveryZoneUpdateIn(BaseModel):
+    zone_name: str | None = Field(default=None, min_length=1, max_length=100)
+    radius_km: Decimal | None = Field(default=None, gt=0, le=500)
+    is_active: bool | None = None
+
+class DeliveryZoneOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    shop_id: int
+    zone_name: str
+    radius_km: Decimal
+    pricing_modifier: Decimal
+    is_active: bool
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+class DriverCreateIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(min_length=8, max_length=30)
+    vehicle_type: str|None = Field(default=None, max_length=40)
+    vehicle_number: str|None = Field(default=None, max_length=40)
+
+class DriverStatusIn(BaseModel):
+    status: str
+    current_lat: Decimal|None = Field(default=None, ge=-90, le=90)
+    current_lng: Decimal|None = Field(default=None, ge=-180, le=180)
+
+    @field_validator("status")
+    @classmethod
+    def driver_status_ok(cls, value):
+        value = value.upper()
+        if value not in {"OFFLINE", "AVAILABLE"}:
+            raise ValueError("Driver can set status to OFFLINE or AVAILABLE")
+        return value
+
+class DriverLocationIn(BaseModel):
+    latitude: Decimal = Field(ge=-90, le=90)
+    longitude: Decimal = Field(ge=-180, le=180)
+
+class DeliveryOtpIn(BaseModel):
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+class DriverMiniOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    full_name: str
+    phone: str
+    vehicle_type: str|None = None
+    vehicle_number: str|None = None
+    rating: Decimal
+    status: str|None = None
+    current_lat: Decimal|None = None
+    current_lng: Decimal|None = None
+
+class AdminAssignDriverIn(BaseModel):
+    driver_id: int
+
+class AdminJobStatusIn(BaseModel):
+    status: str
+    reason: str = Field(min_length=5, max_length=500)
+    location_updated_at: datetime|None = None
+
+class FailedDeliveryAttemptIn(BaseModel):
+    reason_code: Literal["RECIPIENT_UNAVAILABLE", "ADDRESS_NOT_FOUND", "DELIVERY_REFUSED", "ACCESS_BLOCKED", "OTHER"]
+    contact_outcome: Literal["CONTACTED", "NO_ANSWER", "UNREACHABLE"]
+
+class SellerCODCollectionReportIn(BaseModel):
+    outcome: Literal["COLLECTED", "NOT_COLLECTED"]
+    reason_code: Literal["FULL_AMOUNT_COLLECTED", "RECIPIENT_DID_NOT_PAY", "PARTIAL_AMOUNT", "OTHER"]
+    amount: Decimal = Field(ge=0)
+
+class AdminCODCollectionReviewIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    approved: bool
+    reason: str = Field(min_length=5, max_length=500)
+
+class AdminFailedReturnRefundIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    reason: str = Field(min_length=5, max_length=500)
+
+class DeliveryEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    event_type: str
+    from_status: str|None = None
+    to_status: str
+    created_at: datetime
+
+class DeliveryJobTrackingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    cod: dict|None = None
+    id: int
+    status: str
+    assigned_at: datetime|None = None
+    accepted_at: datetime|None = None
+    picked_up_at: datetime|None = None
+    delivered_at: datetime|None = None
+    location_status: str = "LOCATION_UNAVAILABLE"
+    driver_location_status: str = "LOCATION_UNAVAILABLE"
+    driver: DriverMiniOut|None = None
+    events: list[DeliveryEventOut] = Field(default_factory=list)
+
+class ProductOptionIn(BaseModel):
+    id: int|None = None
+    name: str = Field(min_length=1, max_length=100)
+    price: Decimal = Field(default=Decimal("0"), ge=0)
+
+class ProductVariantIn(BaseModel):
+    id: int|None = None
+    name: str = Field(min_length=1, max_length=100)
+    image_urls: list[str] = Field(default_factory=list, max_length=1)
+    price: Decimal = Field(gt=0)
+    sku: str|None = Field(default=None, max_length=80)
+    stock_quantity: int = Field(default=0, ge=0)
+    availability_type: str = "IN_STOCK"
+    minimum_preorder_days: int = Field(default=0, ge=0)
+    preparation_time_days: int = Field(default=0, ge=0)
+    daily_capacity: int|None = Field(default=None, ge=1)
+
+class InventoryBatchIn(BaseModel):
+    batch_code: str = Field(min_length=1, max_length=80)
+    expires_at: date
+    quantity: int = Field(gt=0)
+    received_at: datetime|None = None
+
+class InventoryBatchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; variant_id: int; batch_code: str; received_at: datetime
+    expires_at: date; quantity: int; available_quantity: int; wasted_quantity: int; status: str
+
+class ProductCreateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=180)
+    description: str|None = Field(default=None, max_length=5000)
+    image_url: str|None = Field(default=None, max_length=1000)
+    image_urls: list[str] = Field(default_factory=list, max_length=1)
+    video_urls: list[str] = Field(default_factory=list, max_length=3)
+    flower_type: str|None = Field(default=None, max_length=100)
+    color: str|None = Field(default=None, max_length=100)
+    occasion: str|None = Field(default=None, max_length=100)
+    base_price: Decimal = Field(gt=0)
+    category_id: int|None = None
+    variants: list[ProductVariantIn] = Field(default_factory=list)
+    options: list[ProductOptionIn] = Field(default_factory=list)
+
+class ProductUpdateIn(ProductCreateIn):
+    status: str = "ACTIVE"
+
+class CartItemIn(BaseModel):
+    product_id: int; variant_id: int; quantity: int = Field(default=1, ge=1); option_ids: list[int] = Field(default_factory=list)
+
+class CartItemQuantityIn(BaseModel):
+    quantity: int = Field(gt=0)
+
+class CheckoutIn(BaseModel):
+    address_id: int|None = None
+    recipient_name: str = Field(min_length=2)
+    recipient_phone: str = Field(min_length=8, max_length=30)
+    shipping_address: str = Field(min_length=5)
+    shipping_city: str|None = Field(default=None, max_length=100)
+    shipping_district: str|None = Field(default=None, max_length=100)
+    latitude: Decimal|None = Field(default=None, ge=-90, le=90)
+    longitude: Decimal|None = Field(default=None, ge=-180, le=180)
+    requested_delivery_date: date
+    requested_time_slot: str = "17:00-18:00"
+    payment_method: str = "COD"
+    delivery_note: str|None = None
+    delivery_type: str = "STANDARD"
+    distance_km: Decimal|None = Field(default=None, ge=0, le=500)
+    voucher_code: str|None = Field(default=None, max_length=40)
+    delivery_quote_token: str | None = Field(default=None, max_length=1024)
+    expected_total: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    # Checkout only these cart lines. None (omitted) keeps the legacy
+    # behaviour of buying the whole cart; the unselected lines stay in the
+    # cart so shoppers can save items and buy them later.
+    cart_item_ids: list[int]|None = None
+
+    @field_validator("payment_method")
+    @classmethod
+    def payment_method_ok(cls, v):
+        v = v.upper()
+        if v not in {"COD", "QR_BANKING", "PAYOS", "VNPAY", "MOMO", "WALLET", "DEMO"}: raise ValueError("Unsupported payment method")
+        return v
+
+    @field_validator("delivery_type")
+    @classmethod
+    def delivery_type_ok(cls, v):
+        v = v.upper()
+        if v not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}: raise ValueError("Unsupported delivery type")
+        return v
+
+    @field_validator("requested_time_slot")
+    @classmethod
+    def slot_ok(cls, v):
+        try:
+            from app.services.delivery_service import normalize_slot
+            return normalize_slot(v)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+
+class VoucherCreateIn(BaseModel):
+    code: str = Field(min_length=3, max_length=40)
+    name: str = Field(min_length=1, max_length=160)
+    discount_type: str
+    discount_value: Decimal = Field(gt=0)
+    max_discount: Decimal|None = Field(default=None, gt=0)
+    min_subtotal: Decimal = Field(default=Decimal("0"), ge=0)
+    starts_at: datetime|None = None
+    ends_at: datetime|None = None
+    usage_limit: int|None = Field(default=None, gt=0)
+    per_customer_limit: int = Field(default=1, ge=1)
+    scope: str = "PLATFORM"
+    shop_id: int|None = None
+    is_active: bool = True
+
+    @field_validator("discount_type")
+    @classmethod
+    def discount_type_ok(cls, v):
+        v = v.upper()
+        if v not in {"PERCENTAGE", "FIXED"}: raise ValueError("Unsupported discount type")
+        return v
+
+    @field_validator("scope")
+    @classmethod
+    def scope_ok(cls, v):
+        v = v.upper()
+        if v not in {"PLATFORM", "SHOP"}: raise ValueError("Unsupported voucher scope")
+        return v
+
+class VoucherOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; code: str; name: str; discount_type: str; discount_value: Decimal
+    max_discount: Decimal|None; min_subtotal: Decimal; starts_at: datetime|None; ends_at: datetime|None
+    usage_limit: int|None; per_customer_limit: int; used_count: int; scope: str; shop_id: int|None; is_active: bool
+
+class VoucherApplyOut(BaseModel):
+    code: str; discount_amount: Decimal; subtotal: Decimal; total: Decimal
+    delivery_quote: dict
+
+class CustomerAddressIn(BaseModel):
+    recipient_name: str = Field(min_length=2, max_length=120)
+    recipient_phone: str = Field(min_length=8, max_length=30)
+    city: str|None = Field(default=None, max_length=100)
+    district: str|None = Field(default=None, max_length=100)
+    address: str = Field(min_length=5, max_length=255)
+    latitude: Decimal|None = Field(default=None, ge=-90, le=90)
+    longitude: Decimal|None = Field(default=None, ge=-180, le=180)
+    note: str|None = Field(default=None, max_length=2000)
+    is_default: bool = False
+
+class CustomerAddressOut(CustomerAddressIn):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_at: datetime
+    updated_at: datetime|None = None
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; method: str; amount: Decimal; status: str; transaction_code: str|None; payment_reference: str|None = None
+    instructions: str|None = None; paid_at: datetime|None
+    transaction_type: str | None = None
+
+class DeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; shop_id: int; shop_name: str|None = None; recipient_name: str; recipient_phone: str; address: str; delivery_date: date
+    shipping_city: str|None = None; shipping_district: str|None = None
+    recipient_latitude: Decimal|None = None; recipient_longitude: Decimal|None = None
+    shop_latitude: Decimal|None = None; shop_longitude: Decimal|None = None
+    location_status: str = "LOCATION_UNAVAILABLE"
+    eta_is_estimate: bool = True
+    time_slot: str; delivery_fee: Decimal; status: str; tracking_code: str|None; note: str|None
+    delivery_type: str = "STANDARD"; distance_km: Decimal|None = None; distance_source: str|None = None; eta_min: int|None = None; eta_max: int|None = None
+    provider: str|None = None; provider_delivery_id: str|None = None; driver_name: str|None = None
+    driver_phone: str|None = None; tracking_url: str|None = None
+    job: DeliveryJobTrackingOut|None = None
+
+    @computed_field
+    @property
+    def requested_window(self) -> dict | None:
+        try:
+            start, end = delivery_window(self.delivery_date, self.time_slot)
+        except DeliveryValidationError:
+            return None
+        return {"starts_at_utc": start, "ends_at_utc": end, "timezone": "Asia/Ho_Chi_Minh", "type": "REQUESTED"}
+
+class SellerOrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; seller_id: int; shop_id: int; shop_name: str|None = None; subtotal: Decimal; commission_amount: Decimal; seller_payout: Decimal; status: str
+    delivery: DeliveryOut|None = None
+
+class OrderItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; seller_id: int; shop_id: int; product_id: int; variant_id: int; product_name: str; variant_name: str
+    option_summary: str|None = None; quantity: int; unit_price: Decimal; line_total: Decimal
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int; order_code: str|None = None; total_amount: Decimal; subtotal: Decimal; discount_amount: Decimal; voucher_code: str|None
+    delivery_fee: Decimal; status: str; payment_status: str
+    delivery_type: str = "STANDARD"; delivery_distance_km: Decimal|None = None; delivery_distance_source: str|None = None
+    delivery_eta_min: int|None = None; delivery_eta_max: int|None = None
+    shipping_address: str; recipient_name: str; recipient_phone: str; delivery_note: str|None
+    requested_delivery_date: date; requested_time_slot: str; created_at: datetime
+    shipping_city: str|None = None; shipping_district: str|None = None
+    items: list[OrderItemOut] = Field(default_factory=list); seller_orders: list[SellerOrderOut] = Field(default_factory=list); payment: PaymentOut|None = None
+
+
+class AIChatMessageIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    conversation: list[dict] = Field(default_factory=list, max_length=40)
+    max_products: int = Field(default=6, ge=1, le=12)
+
+class AISearchIn(AIChatMessageIn):
+    address_id: int|None = Field(default=None, gt=0)
+
+class AIProductCard(ProductReviewStats):
+    id: int
+    name: str
+    shop_id: int
+    shop_name: str|None = None
+    shop_city: str|None = None
+    shop_district: str|None = None
+    base_price: Decimal
+    image_url: str|None = None
+    image_urls: list[str] = Field(default_factory=list)
+    description: str|None = None
+    flower_type: str|None = None
+    color: str|None = None
+    occasion: str|None = None
+    min_price: Decimal|None = None
+    max_price: Decimal|None = None
+    stock_quantity: int|None = None
+    delivery_available: bool|None = None
+    requested_delivery_date: date|None = None
+    earliest_delivery_date: date|None = None
+    delivery_label: str|None = None
+    variants: list[dict] = Field(default_factory=list)
+    recommendation_reason: str|None = None
+    relevance_score: float|None = None
+    eligible_to_order: bool|None = None
+    eligibility_reason: str|None = None
+    eligibility_status: str|None = None
+    eligibility_message: str|None = None
+    requested_quantity: int|None = None
+    requested_unit: str|None = None
+    requested_unit_was_explicit: bool|None = None
+    requested_stems_per_bouquet: int|None = None
+    selected_variant_id: int|None = None
+    selected_variant_name: str|None = None
+    selected_variant_order_quantity: int|None = None
+    matched_constraints: list[str] = Field(default_factory=list)
+
+class AIComparison(BaseModel):
+    product_ids: list[int] = Field(default_factory=list)
+    criteria: list[str] = Field(default_factory=list)
+
+class AIShopCard(BaseModel):
+    id: int
+    seller_id: int
+    name: str
+    description: str|None = None
+    address: str|None = None
+    city: str|None = None
+    district: str|None = None
+    rating: Decimal|None = None
+
+class AIChatOut(BaseModel):
+    reply: str
+    intent: str
+    products: list[AIProductCard] = Field(default_factory=list)
+    shops: list[AIShopCard] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    comparison: AIComparison|None = None
+    retrieval_mode: str = "deterministic_fallback"
+    semantic_enabled: bool = False
+
+
+class ConversationCreateIn(BaseModel):
+    shop_id: int
+
+class MessageCreateIn(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+
+class ProductMessageIn(BaseModel):
+    product_id: int
+    variant_id: int
+    quantity: int = Field(default=1, ge=1, le=99)
+    option_ids: list[int] = Field(default_factory=list)
+    note: str|None = Field(default=None, max_length=500)
+
+class QuoteCreateIn(ProductMessageIn):
+    unit_price: Decimal = Field(gt=0)
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    conversation_id: int
+    sender_id: int
+    sender_name: str | None = None
+    sender_role: str | None = None
+    content: str
+    message_type: str = "TEXT"
+    product_id: int | None = None
+    variant_id: int | None = None
+    product_name: str | None = None
+    variant_name: str | None = None
+    product_image: str | None = None
+    quantity: int | None = None
+    option_ids: list[int] = Field(default_factory=list)
+    option_summary: str | None = None
+    unit_price: Decimal | None = None
+    quote_status: str | None = None
+    quote_note: str | None = None
+    created_at: datetime
+    read_at: datetime | None = None
+
+class ConversationOut(BaseModel):
+    id: int
+    customer_id: int
+    customer_name: str
+    shop_id: int
+    shop_name: str
+    shop_city: str | None = None
+    shop_district: str | None = None
+    last_message: str | None = None
+    last_message_at: datetime | None = None
+    unread_count: int = 0
+
+
+class SellerOrderItemManageOut(BaseModel):
+    product_name: str; variant_name: str; quantity: int; unit_price: Decimal; line_total: Decimal; option_summary: str|None = None
+
+class SellerOrderManageOut(BaseModel):
+    id: int; order_id: int; order_code: str|None = None; shop_id: int; shop_name: str; customer_name: str; customer_phone: str; subtotal: Decimal; commission_amount: Decimal; seller_payout: Decimal; status: str
+    requested_delivery_date: date; requested_time_slot: str; shipping_address: str; shipping_city: str|None = None; shipping_district: str|None = None
+    delivery: DeliveryOut|None = None
+    payment_method: str|None = None
+    cod_collection_report: dict|None = None
+    items: list[SellerOrderItemManageOut] = Field(default_factory=list)
+
+
+class WalletOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    demo_topup_enabled: bool = False
+    id: int
+    user_id: int
+    balance: Decimal
+    currency: str = "VND"
+    is_active: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+
+class WalletTopupIn(BaseModel):
+    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2, description="Số tiền nạp (VND)")
+    description: str | None = Field(default="Nạp tiền vào ví", max_length=255)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class WalletTransactionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    wallet_id: int
+    amount: Decimal
+    balance_after: Decimal
+    tx_type: str
+    reference_id: str | None = None
+    idempotency_key: str | None = None
+    status: str
+    description: str | None = None
+    created_at: datetime
+
+
+class AdminWalletOut(BaseModel):
+    id: int
+    user_id: int
+    user_name: str
+    user_email: str
+    user_role: str
+    balance: Decimal
+    currency: str = "VND"
+    is_active: bool = True
+    created_at: datetime
+    updated_at: datetime

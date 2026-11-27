@@ -1,0 +1,15 @@
+.financePanel, .financeBox { display: grid; gap: 12px; min-width: 0; }
+.financePanel { width: 100%; }
+.financePanel h2, .financePanel h3, .financePanel h4, .financePanel p { margin: 0; }
+.financeMetrics, .financeForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; align-items: end; }
+.financeMetrics { margin: 0; align-items: stretch; }
+.financeMetrics > div, .financeBox { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 12px; padding: 14px; overflow-wrap: anywhere; }
+.financeMetrics dt, .financeList small { color: var(--c-muted); }
+.financeMetrics dd { margin: 4px 0 0; font-size: 1.2rem; font-weight: 700; }
+.financeForm label { display: grid; min-width: 0; gap: 4px; }
+.financeForm input, .financeForm select { min-width: 0; width: 100%; box-sizing: border-box; }
+.financeList { display: grid; gap: 8px; padding-inline-start: 22px; margin: 0; }
+.financeList li > * { display: block; }
+.financePanel [role="alert"] { color: #9c2626; }
+.financePanel details, .financeBox details { overflow-wrap: anywhere; }
+.financePanel summary { cursor: pointer; margin-bottom: 6px; }

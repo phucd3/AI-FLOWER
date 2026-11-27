@@ -1,0 +1,1 @@
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS hourly_delivery_capacity INTEGER NOT NULL DEFAULT 5;
