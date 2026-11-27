@@ -1,0 +1,107 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { api } from '../services/api'
+
+const labels = {
+  PENDING: ['Đang chờ thanh toán', 'Hãy kiểm tra lại trước khi thanh toán lần nữa.'],
+  UNPAID: ['Chưa thanh toán', 'Nếu chọn COD, hãy thanh toán khi nhận đơn hàng.'],
+  PAID: ['Đã thanh toán', 'Hệ thống đã xác nhận thanh toán cho đơn hàng.'],
+  FAILED: ['Thanh toán thất bại', 'Kiểm tra chi tiết đơn hàng trước khi thử lại.'],
+  CANCELLED: ['Đã hủy thanh toán', 'Xem chi tiết đơn hàng để kiểm tra các bước tiếp theo.'],
+  EXPIRED: ['Thanh toán hết hạn', 'Kiểm tra chi tiết đơn hàng trước khi tạo thanh toán mới.'],
+  REFUNDED: ['Đã hoàn tiền', 'Giao dịch đã được hoàn tiền.'],
+  PARTIALLY_REFUNDED: ['Đã hoàn một phần', 'Xem chi tiết đơn hàng để kiểm tra khoản hoàn.'],
+  UNKNOWN: ['Chưa xác định được kết quả', 'Kiểm tra lại sau. Nếu tài khoản đã bị trừ tiền, hãy liên hệ hỗ trợ trước khi thử lần nữa.'],
+}
+
+const demoLabels = {
+  PENDING: 'Đang chờ kết quả mô phỏng',
+  SUCCESS: 'Thanh toán mô phỏng thành công',
+  FAILED: 'Thanh toán mô phỏng thất bại',
+  CANCELED: 'Đã hủy thanh toán mô phỏng',
+}
+
+export default function PaymentResult() {
+  const { id } = useParams()
+  const [revision, refresh] = useState(0)
+  const [result, setResult] = useState(null)
+  const [creating, setCreating] = useState(false)
+  const requestInFlight = useRef(false)
+  const current = result?.id === id && result?.revision === revision ? result : null
+
+  useEffect(() => {
+    let active = true
+    const orderId = encodeURIComponent(id)
+    api.order(orderId).then(async order => {
+      const payos = order.payment?.method === 'PAYOS' ? await api.payosStatus(orderId).catch(() => ({ status: 'UNKNOWN', can_create: false })) : null
+      const demo = order.payment?.method === 'DEMO' ? await api.demoPaymentStatus(orderId) : null
+      if (active) setResult({ id, revision, order, payos, demo })
+    }).catch(error => {
+      if (active) setResult({ id, revision, unavailable: [401, 403, 404].includes(error.status) })
+    })
+    return () => { active = false }
+  }, [id, revision])
+
+  const createLink = async () => {
+    if (!current?.payos?.can_create || requestInFlight.current) return
+    requestInFlight.current = true
+    setCreating(true)
+    try {
+      const payos = await api.createPayosLink(encodeURIComponent(id))
+      setResult(previous => previous === current ? { ...previous, payos } : previous)
+    } catch (error) {
+      setResult(previous => previous === current ? { ...previous, linkError: error.status === 409
+        ? 'Khung giao không còn phù hợp. Hãy kiểm tra chi tiết đơn hàng.'
+        : 'Chưa lấy được link VietQR. Hãy kiểm tra lại trạng thái.' } : previous)
+    } finally {
+      requestInFlight.current = false
+      setCreating(false)
+    }
+  }
+
+  const finishDemo = async outcome => {
+    if (current?.demo?.status !== 'PENDING' || requestInFlight.current) return
+    requestInFlight.current = true
+    setCreating(true)
+    try {
+      const demo = await api.finishDemoPayment(encodeURIComponent(id), outcome)
+      setResult(previous => previous === current ? { ...previous, demo, linkError: null } : previous)
+    } catch (error) {
+      setResult(previous => previous === current ? { ...previous, linkError: error.message } : previous)
+    } finally {
+      requestInFlight.current = false
+      setCreating(false)
+    }
+  }
+
+  const status = current?.payos?.status ?? current?.order?.payment_status
+  const hostedUrl = current?.payos?.checkout_url
+  const [title, description] = Object.hasOwn(labels, status) ? labels[status] : labels.UNKNOWN
+  return <main className="page">
+    <div className="pageHeader"><h1>Kết quả thanh toán</h1></div>
+    <section className="formCard">
+      <div role="status">
+        {!current ? <p>Đang kiểm tra thanh toán…</p> : current.unavailable ? <p>Không tìm thấy đơn hàng của bạn.</p> : <>
+          {current.order?.order_code && <p>Đơn {current.order.order_code}</p>}
+          {current.demo ? <>
+            <h2>{demoLabels[current.demo.status] || 'Đang kiểm tra thanh toán mô phỏng'}</h2>
+            <p>Giao dịch thử nghiệm. Không có tiền được chuyển.</p>
+          </> : <><h2>{title}</h2><p>{description}</p></>}
+          {current.payos?.routing_review && <p>Đơn hàng đang chờ xác minh lại điểm giao nhận. Bộ phận vận hành sẽ kiểm tra trước khi phân công tài xế.</p>}
+        </>}
+      </div>
+      <div className="quick">
+        {current?.demo?.status === 'PENDING' && <>
+          <button type="button" className="primary" disabled={creating} onClick={() => finishDemo('SUCCESS')}>Mô phỏng thành công</button>
+          <button type="button" className="ghost" disabled={creating} onClick={() => finishDemo('FAILED')}>Mô phỏng thất bại</button>
+          <button type="button" className="ghost" disabled={creating} onClick={() => finishDemo('CANCELED')}>Hủy thanh toán mô phỏng</button>
+        </>}
+        {current?.payos?.can_create && <button type="button" className="primary" disabled={creating} onClick={createLink}>{creating ? 'Đang lấy link VietQR…' : 'Tạo link VietQR'}</button>}
+        {typeof hostedUrl === 'string' && /^https:\/\/pay\.payos\.vn\/web\/[a-f0-9]{32}$/i.test(hostedUrl) && <a className="primary" href={hostedUrl} referrerPolicy="no-referrer">Mở trang thanh toán payOS</a>}
+        <button type="button" className="ghost" disabled={!current || current.unavailable || creating} onClick={() => refresh(value => value + 1)}>Kiểm tra lại</button>
+        {current?.order ? <Link className="ghost" to={`/orders/${encodeURIComponent(id)}`}>Chi tiết đơn hàng</Link> : <Link className="ghost" to="/orders">Đơn hàng của tôi</Link>}
+      </div>
+      {current?.linkError && <p role="alert">{current.linkError}</p>}
+    </section>
+  </main>
+}

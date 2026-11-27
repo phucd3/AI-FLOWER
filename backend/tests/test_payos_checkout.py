@@ -1,0 +1,596 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from threading import Barrier
+from urllib.parse import urlsplit
+from uuid import uuid4
+import os
+import secrets
+
+import pytest
+from fastapi import HTTPException, Response
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
+
+from app.api import payos_routes, routes
+from app.auth import create_token
+from app.config import settings
+from app.database import Base, get_db
+from app.main import app
+from app.models import (
+    Cart, CartItem, CustomerAddress, DeliveryJob, DeliverySlot, DeliveryZone, DriverProfile, Order, Product,
+    ProductVariant, Seller, Shop, User, WalletTransaction,
+)
+from app.schemas import CheckoutIn
+from app.services.driver_service import dispatch_pickup_verified, prepare_live_dispatch
+from app.services.payment_attempts import payos_attempt, payos_routing_quote
+from app.services.payment_providers import PaymentIntent, PaymentProtocolError
+from app.services.payos import PayOSCheckout, PayOSUnavailable, decode_payload, sign_data
+from app.services.road_distance_service import MotorcycleRoute, RoadDistanceError
+from app.services.routing_location_service import created_routing_proof, location_fingerprint, review_location
+from app.services import payos_orders
+from app import staging_payments_migration as migration
+
+
+LINK = 'c' * 32
+
+
+def signed(key, data):
+    return {'code': '00', 'success': True, 'data': data, 'signature': sign_data(key, data)}
+
+
+def create_response(key, data, link=LINK):
+    return signed(key, dict(orderCode=data['orderCode'], amount=data['amount'], status='PENDING', currency='VND',
+                            paymentLinkId=link, checkoutUrl=f'https://pay.payos.vn/web/{link}',
+                            qrCode='00020101021238570010'))
+
+
+def test_sdk_wire_format_and_duplicate_json_rejected():
+    key = secrets.token_hex(16)
+    import hmac
+    raw = 'empty=&transactions=[{"amount":4,"reference":"A"},{"amount":1,"reference":"B"}]'.encode()
+    assert sign_data(key, {'transactions': [{'reference': 'A', 'amount': 4}, {'amount': 1, 'reference': 'B'}],
+                           'empty': 'null'}) == hmac.digest(key.encode(), raw, 'sha256').hex()
+    with pytest.raises(PaymentProtocolError):
+        decode_payload(b'{"data":{"amount":1,"amount":9}}')
+
+
+def test_payos_link_and_reconciliation_wire_contract():
+    key = secrets.token_hex(16)
+    client, api_key = secrets.token_hex(16), secrets.token_hex(16)
+    intent = PaymentIntent('1000000000000', 'fixture', 125000, LINK, 1900000000)
+
+    def transport(method, path, data, headers):
+        assert headers['x-client-id'] == client and headers['x-api-key'] == api_key
+        if method == 'POST':
+            assert path == '/v2/payment-requests'
+            assert data['expiredAt'] == intent.expires_at
+            assert data['signature'] == sign_data(key, {k: v for k, v in data.items() if k not in {'signature', 'expiredAt'}})
+            return create_response(key, data)
+        assert (method, path) == ('GET', f'/v2/payment-requests/{intent.reference}')
+        return signed(key, dict(id=LINK, orderCode=int(intent.reference), amount=intent.amount_vnd,
+                                amountPaid=intent.amount_vnd, amountRemaining=0, status='PAID',
+                                transactions=[{'reference': 'transfer-1', 'amount': intent.amount_vnd}]))
+
+    adapter = PayOSCheckout(client, api_key, key, 'https://frontend.example.com/orders/1/payment', transport)
+    assert adapter.create(intent).provider_link_id == LINK
+    assert adapter.query(intent).transaction_id == 'transfer-1'
+    assert api_key not in repr(adapter) and key not in repr(adapter)
+
+
+def test_partial_transfer_and_invalid_signature_do_not_settle():
+    key = secrets.token_hex(16)
+    intent = PaymentIntent('93', 'fixture', 125000, LINK)
+    data = dict(id=LINK, orderCode=93, amount=125000, amountPaid=50000, amountRemaining=75000,
+                status='PENDING', transactions=[])
+    adapter = PayOSCheckout('fixture', 'fixture', key, transport=lambda *_: signed(key, data))
+    with pytest.raises(PaymentProtocolError, match='partial transfer'):
+        adapter.query(intent)
+    body = signed(key, dict(orderCode=93, amount=125000, paymentLinkId=LINK, reference='transfer-1', currency='VND', code='00'))
+    body['data']['amount'] = 50000
+    with pytest.raises(PaymentProtocolError, match='signature'):
+        adapter.verify_notification(intent, body)
+
+
+@pytest.fixture
+def railway_identity(monkeypatch):
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('RAILWAY_ENVIRONMENT_NAME', 'staging')
+    for scope in ('PROJECT', 'ENVIRONMENT'):
+        fixture_id = str(uuid4())
+        monkeypatch.setenv(f'RAILWAY_{scope}_ID', fixture_id)
+        monkeypatch.setenv(f'FLOWER_STAGING_{scope}_ID', fixture_id)
+
+
+@pytest.mark.parametrize('case', ['allowed', 'production_environment', 'local', 'missing_expected',
+                                  'forged_matching_ids', 'other_project', 'other_environment',
+                                  'wrong_customer', 'disabled', 'reconciliation_disabled', 'unsafe_app_env', 'old_schema'])
+def test_payos_requires_staging_identity_and_approved_customer(case, railway_identity, monkeypatch):
+    for name, value in {'app_env': 'production', 'payos_enabled': True, 'payos_reconciliation_enabled': True,
+                        'payos_client_id': SecretStr('fixture'), 'payos_api_key': SecretStr('fixture'),
+                        'payos_checksum_key': SecretStr('fixture'), 'payos_frontend_origin': 'https://fixture.example',
+                        'recovery_mode': False, 'payos_pilot_customer_ids': [5]}.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(payos_orders, 'payos_schema_exists', lambda _: True)
+    monkeypatch.setattr(payos_orders, 'payos_routing_schema_exists', lambda _: case != 'old_schema')
+    if case == 'production_environment':
+        monkeypatch.setenv('RAILWAY_ENVIRONMENT_NAME', 'production')
+    elif case == 'local':
+        monkeypatch.delenv('RAILWAY_ENVIRONMENT_NAME')
+    elif case == 'missing_expected':
+        monkeypatch.delenv('FLOWER_STAGING_PROJECT_ID')
+    elif case == 'forged_matching_ids':
+        for name in ('RAILWAY_PROJECT_ID', 'FLOWER_STAGING_PROJECT_ID'):
+            monkeypatch.setenv(name, 'forged')
+    elif case == 'other_project':
+        monkeypatch.setenv('RAILWAY_PROJECT_ID', str(uuid4()))
+    elif case == 'other_environment':
+        monkeypatch.setenv('RAILWAY_ENVIRONMENT_ID', str(uuid4()))
+    elif case == 'disabled':
+        monkeypatch.setattr(settings, 'payos_enabled', False)
+    elif case == 'reconciliation_disabled':
+        monkeypatch.setattr(settings, 'payos_reconciliation_enabled', False)
+    elif case == 'unsafe_app_env':
+        monkeypatch.setenv('APP_ENV', 'staging')
+        monkeypatch.setattr(settings, 'app_env', 'staging')
+    assert payos_orders.checkout_available(None, 9 if case == 'wrong_customer' else 5) is (case == 'allowed')
+
+
+@pytest.fixture(scope='module')
+def pg(tmp_path_factory):
+    marker = os.environ.get('FLOWER_PAYOS_TEST_MARKER')
+    if not marker:
+        pytest.skip('Start the disposable PostgreSQL payOS test target first')
+    url = os.environ.get('FLOWER_PAYOS_TEST_DSN', '')
+    parsed = urlsplit(url)
+    if parsed.hostname != '127.0.0.1' or parsed.path != '/ai_flower_staging':
+        pytest.fail('Unsafe payOS test database target')
+    import psycopg
+    migrations = Path(__file__).resolve().parents[1] / 'migrations'
+    with psycopg.connect(url, autocommit=True) as connection:
+        assert connection.execute('SELECT marker FROM payos_test_sentinel').fetchone() == (marker,)
+        connection.execute('''CREATE ROLE flower_staging_api LOGIN;
+            CREATE ROLE flower_staging_migrator LOGIN;
+            REVOKE TEMPORARY ON DATABASE ai_flower_staging FROM PUBLIC;
+            GRANT USAGE, CREATE ON SCHEMA public TO flower_staging_migrator;
+            GRANT USAGE ON SCHEMA public TO flower_staging_api;''')
+        base = make_url(url).set(drivername='postgresql+psycopg')
+        migrator = create_engine(base.set(username='flower_staging_migrator'))
+        engine = create_engine(base.set(username='flower_staging_api'))
+        with migrator.begin() as conn:
+            conn.exec_driver_sql('''ALTER DEFAULT PRIVILEGES IN SCHEMA public
+                GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO flower_staging_api;
+                ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO flower_staging_api;''')
+            Base.metadata.create_all(conn)
+        up = migration.MIGRATION_PATH.read_text()
+        down = (migrations / '20261122_external_checkout.down.sql').read_text()
+        connection.execute('ALTER TABLE public.orders OWNER TO postgres')
+        with pytest.raises(migration.MigrationError, match='requires REFERENCES'):
+            migration.run_payos_migration(migrator)
+        connection.execute('GRANT REFERENCES (id) ON public.orders TO flower_staging_migrator')
+        connection.execute('GRANT TEMP ON DATABASE ai_flower_staging TO flower_staging_api')
+        with pytest.raises(migration.MigrationError, match='no-DDL'):
+            migration.run_payos_migration(migrator)
+        connection.execute('REVOKE TEMP ON DATABASE ai_flower_staging FROM flower_staging_api')
+        broken = tmp_path_factory.mktemp('migration') / 'broken.sql'
+        broken.write_text(up + '\nSELECT nonexistent_audit_function();')
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(migration, 'MIGRATION_PATH', broken)
+            with pytest.raises(DBAPIError):
+                migration.run_payos_migration(migrator)
+        assert connection.execute("SELECT to_regclass('public.external_checkout_schema_version'), to_regclass('public.external_payos_order_code')").fetchone() == (None, None)
+        migration.run_payos_migration(migrator)
+        with pytest.raises(migration.MigrationError, match='already been applied'):
+            migration.run_payos_migration(migrator)
+        with psycopg.connect(url, user='flower_staging_migrator', autocommit=True) as migration_connection:
+            migration_connection.execute(down)
+            migration.run_payos_migration(migrator)
+            routing_down = (migrations / '20261123_payos_routing_quote.down.sql').read_text()
+            with sessionmaker(engine)() as db:
+                assert payos_routing_quote(db, 1) is None
+            migration.run_payos_migration(migrator, routing=True)
+            migration_connection.execute(routing_down)
+            migration.run_payos_migration(migrator, routing=True)
+            with pytest.raises(migration.MigrationError, match='already been applied'):
+                migration.run_payos_migration(migrator, routing=True)
+            yield sessionmaker(engine), migration_connection, down
+        engine.dispose()
+        migrator.dispose()
+
+
+@pytest.fixture
+def pilot(pg, railway_identity, monkeypatch):
+    sessions, _, _ = pg
+    key = secrets.token_hex(16)
+    for name, value in {'app_env': 'production', 'payos_enabled': True, 'payos_reconciliation_enabled': True,
+                        'payos_client_id': SecretStr(secrets.token_hex(16)), 'payos_api_key': SecretStr(secrets.token_hex(16)),
+                        'payos_checksum_key': SecretStr(key), 'payos_frontend_origin': 'https://frontend.example.com'}.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, 'road_distance_provider', 'vietmap')
+    monkeypatch.setattr(routes, '_road_distance_provider', FixtureRoad)
+    with sessions.begin() as db:
+        buyer, stranger, seller_user, admin = [User(email=f'{secrets.token_hex(8)}@example.com', full_name='Fixture',
+                                                 password_hash='fixture', status='ACTIVE', role=role)
+                                               for role in ('CUSTOMER', 'CUSTOMER', 'SELLER', 'ADMIN')]
+        db.add_all([buyer, stranger, seller_user, admin]); db.flush()
+        seller = Seller(user_id=seller_user.id, business_name='Fixture seller')
+        db.add(seller); db.flush()
+        shop = Shop(seller_id=seller.id, name='Fixture shop', city='Hà Nội', address='12 Fixture pickup',
+                    latitude=21.03, longitude=105.85, express_enabled=True)
+        db.add(shop); db.flush()
+        address = CustomerAddress(customer_id=buyer.id, recipient_name='Fixture', recipient_phone='0900000000',
+                                  city='Hà Nội', address='Fixture address', latitude=21.04, longitude=105.86)
+        product = Product(shop_id=shop.id, name='Fixture flowers', base_price=110000)
+        cart = Cart(user_id=buyer.id)
+        db.add_all([address, product, cart, DeliveryZone(shop_id=shop.id, zone_name='Fixture', radius_km=10),
+                    DeliverySlot(shop_id=shop.id, time_slot='17:00-18:00', is_active=True, capacity=2)])
+        db.flush()
+        variant = ProductVariant(product_id=product.id, name='Fixture bouquet', price=110000, stock_quantity=2)
+        db.add(variant); db.flush()
+        db.add(CartItem(cart_id=cart.id, product_id=product.id, variant_id=variant.id, quantity=1))
+        buyer_id, stranger_id, admin_id, shop_id, address_id = buyer.id, stranger.id, admin.id, shop.id, address.id
+    monkeypatch.setattr(settings, 'payos_pilot_customer_ids', [buyer_id, stranger_id])
+    with sessions() as db:
+        for kind, model, key_id in (('shop', Shop, shop_id), ('customer-address', CustomerAddress, address_id)):
+            location = db.get(model, key_id)
+            review_location(db, db.get(User, admin_id), kind, key_id,
+                            confirmation=(location_fingerprint(kind, location), 'Synthetic routing fixture'))
+        day = date.today() + timedelta(days=2)
+        buyer = db.get(User, buyer_id)
+        quote = routes.delivery_quote(delivery_type='EXPRESS', address_id=address_id, delivery_date=day, user=buyer, db=db)
+        assert quote['eligible'] and quote['total_amount'] == 125000
+        request = CheckoutIn(address_id=address_id, recipient_name='Fixture', recipient_phone='0900000000',
+                             shipping_address='Fixture address', requested_delivery_date=day, delivery_type='EXPRESS',
+                             payment_method='PAYOS', expected_total=quote['total_amount'],
+                             delivery_quote_token=quote['delivery_quote_token'])
+        order = routes.checkout(request, Response(), buyer, db, 'payos-routing-fixture')
+        assert order.seller_orders[0].delivery.job is None and payos_routing_quote(db, order.id)
+        return sessions, key, (order.id, buyer_id, stranger_id, admin_id)
+
+
+class FixtureRoad:
+    def route(self, *coordinates, departure_at=None):
+        return MotorcycleRoute(coordinates[:2], coordinates[2:], Decimal(2000), Decimal(780),
+                               'VIETMAP', datetime.now(timezone.utc))
+
+
+def _create(pilot, monkeypatch, transport=None):
+    sessions, key, (order_id, buyer_id, _, _) = pilot
+    calls = []
+
+    def mock_transport(method, path, data, headers):
+        calls.append(method)
+        return transport(method, path, data, headers) if transport else create_response(key, data)
+
+    monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout('fixture', 'fixture', key,
+                       f'https://frontend.example.com/orders/{order_id}/payment', mock_transport))
+    barrier = Barrier(2, timeout=10)
+
+    def request(_):
+        with sessions() as db:
+            buyer = db.get(User, buyer_id)
+            barrier.wait()
+            return payos_routes.create_link(order_id, Response(), buyer, db)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(request, range(2)))
+    assert calls == ['POST']
+    assert all(reply['status'] in ('PENDING', 'UNKNOWN') for reply in replies)
+    with sessions() as db:
+        attempt = payos_attempt(db, order_id)
+        current = payos_orders.payment_view(db, db.get(Order, order_id), attempt, can_create=True)
+        return current, attempt
+
+
+def test_pg_webhook_race_and_paid_refund_boundary(pilot, monkeypatch):
+    import json
+    from app.api import routes
+    sessions, key, (order_id, buyer_id, stranger_id, _) = pilot
+    with monkeypatch.context() as enabled:
+        enabled.setattr(settings, 'payos_enabled', False)
+        enabled.setattr(payos_routes, 'gateway', lambda *_: pytest.fail('Disabled payOS called provider'))
+        with sessions() as db, pytest.raises(HTTPException) as disabled:
+            payos_routes.create_link(order_id, Response(), db.get(User, buyer_id), db)
+        assert disabled.value.status_code == 503
+        with sessions() as db:
+            assert payos_attempt(db, order_id) is None
+    with sessions() as db, pytest.raises(HTTPException) as foreign:
+        payos_routes.create_link(order_id, Response(), db.get(User, stranger_id), db)
+    assert foreign.value.status_code == 404
+    result, attempt = _create(pilot, monkeypatch)
+    assert result['status'] == 'PENDING' and result['checkout_url'].endswith(LINK)
+    event = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND', paymentLinkId=LINK,
+                 code='00', reference='bank-' + secrets.token_hex(10))
+    for mismatch in ({'amount': 100}, {'paymentLinkId': 'b'*32}):
+        with sessions() as db, pytest.raises(HTTPException) as wrong:
+            payos_routes._receive_notification(json.dumps(signed(key, {**event, **mismatch})).encode(), db)
+        assert wrong.value.status_code == 400
+    with sessions() as db:
+        sample = dict(event, orderCode=123, amount=3000, reference='signed-registration-sample')
+        before = db.execute(text('SELECT count(*) FROM public.external_payment_receipts')).scalar_one()
+        payos_routes._receive_notification(json.dumps(signed(key, sample)).encode(), db)
+        assert db.execute(text('SELECT count(*) FROM public.external_payment_receipts')).scalar_one() == before
+        assert db.get(Order, order_id).status == 'PENDING_PAYMENT'
+        with monkeypatch.context() as disabled:
+            disabled.setattr(settings, 'payos_reconciliation_enabled', False)
+            disabled.setattr(payos_routes, 'gateway', lambda *_: pytest.fail('Reconciliation called provider'))
+            with pytest.raises(HTTPException) as rejected:
+                payos_routes._receive_notification(json.dumps(signed(key, event)).encode(), db)
+        assert rejected.value.status_code == 503
+    body = json.dumps(signed(key, event)).encode()
+    barrier = Barrier(8, timeout=15)
+
+    def receive(_):
+        barrier.wait()
+        with sessions() as db:
+            payos_routes._receive_notification(body, db)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(receive, range(8)))
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        assert (order.status, order.payment.status, order.seller_orders[0].status) == ('CONFIRMED', 'PAID', 'CONFIRMED')
+        assert order.seller_orders[0].delivery.job.status == 'CREATED'
+        delivery = order.seller_orders[0].delivery
+        assert created_routing_proof(db, delivery.job.id).items() >= payos_routing_quote(db, order_id).items()
+        assert dispatch_pickup_verified(db, delivery.job, delivery)
+        assert db.scalar(select(func.count(DeliveryJob.id)).where(DeliveryJob.delivery_id == order.seller_orders[0].delivery.id)) == 1
+        assert db.execute(text('SELECT disposition FROM external_payment_receipts WHERE attempt_id=:id'), {'id': attempt['id']}).scalars().all() == ['APPLIED']
+        assert db.scalar(select(func.count(WalletTransaction.id))) == 0
+        with pytest.raises(HTTPException, match='PAYOS_REFUND_RECONCILIATION_REQUIRED'):
+            routes._cancel_parcel(db, order, order.seller_orders[0], buyer_id, 'fixture')
+
+    class UnavailableRoad:
+        calls = 0
+
+        def route(self, *_args, **_kwargs):
+            self.calls += 1
+            raise RoadDistanceError('DISTANCE_UNAVAILABLE')
+
+    with sessions.begin() as db:
+        driver_user = User(email=f'{uuid4().hex}@example.com', full_name='Fixture driver', password_hash='fixture',
+                           role='DRIVER')
+        db.add(driver_user)
+        db.flush()
+        driver = DriverProfile(user_id=driver_user.id, full_name='Fixture driver', phone='0900000001',
+                               status='AVAILABLE', current_lat=Decimal('21.02'), current_lng=Decimal('105.84'))
+        db.add(driver)
+        db.flush()
+        driver_id = driver.id
+    with sessions() as db:
+        delivery = db.get(Order, order_id).seller_orders[0].delivery
+        driver = db.get(DriverProfile, driver_id)
+        unavailable = UnavailableRoad()
+        assert prepare_live_dispatch(db, delivery.job, driver, unavailable) is None
+        assert unavailable.calls and delivery.job.driver_id is None and delivery.job.status == 'CREATED'
+        assert delivery.seller_order.order.payment.status == 'PAID'
+        assert prepare_live_dispatch(db, delivery.job, driver, FixtureRoad()) is not None
+
+    for statement in ('UPDATE public.external_payment_receipts SET amount_vnd = 1',
+                      'DELETE FROM public.external_payment_receipts',
+                      'UPDATE public.external_payment_attempts SET amount_vnd = 1',
+                      'CREATE TABLE public.forbidden (id int)', 'CREATE TEMP TABLE forbidden (id int)',
+                      'ALTER TABLE public.external_payment_receipts ADD COLUMN forbidden integer',
+                      'DROP TABLE public.external_payment_receipts',
+                      "SELECT setval('public.external_payos_order_code', 1)"):
+        with pytest.raises(DBAPIError) as rejected, sessions.begin() as db:
+            db.execute(text(statement))
+        assert rejected.value.orig.sqlstate == '42501'
+
+
+def test_pg_duplicate_webhook_races_with_seller_settlement(pilot, monkeypatch):
+    import json
+    from threading import Barrier
+    from concurrent.futures import ThreadPoolExecutor
+    from app.models import SellerSettlement
+    from app.services import financial_reconciliation as reconciliation
+    from app.services import seller_finance_service as finance
+
+    sessions, key, (order_id, buyer_id, _, admin_id) = pilot
+    # The provider link identifier is globally unique across the reused PG
+    # fixture database, so isolate this test from links created by other tests.
+    link = secrets.token_hex(16)
+    result, attempt = _create(pilot, monkeypatch,
+                              transport=lambda method, path, data, headers: create_response(key, data, link))
+    event = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND', paymentLinkId=link,
+                 code='00', reference='settlement-race-' + secrets.token_hex(8))
+    body = json.dumps(signed(key, event)).encode()
+    with sessions() as db:
+        payos_routes._receive_notification(body, db)
+    with sessions.begin() as db:
+        order = db.get(Order, order_id)
+        parcel = order.seller_orders[0]
+        parcel.status = order.status = parcel.delivery.status = parcel.delivery.job.status = 'DELIVERED'
+        parcel.delivery.job.delivered_at = finance.utc_now()
+        seller_id, parcel_id = parcel.seller_id, parcel.id
+        shipping_fee, paid_amount = Decimal(parcel.delivery.delivery_fee), Decimal(order.total_amount)
+
+    for name, value in {'seller_finance_enabled': True, 'financial_reconciliation_enabled': True,
+                        'financial_admin_user_ids': {admin_id}}.items():
+        monkeypatch.setattr(settings, name, value)
+    barrier = Barrier(2, timeout=15)
+
+    def duplicate_webhook():
+        with sessions() as db:
+            barrier.wait()
+            payos_routes._receive_notification(body, db)
+        return 'WEBHOOK'
+
+    def settlement():
+        with sessions() as db:
+            barrier.wait()
+            try:
+                row = finance.reconcile_parcel(db, parcel_id, admin_id, 'PLATFORM', 'race-settlement-proof',
+                    shipping_fee, paid_amount)
+                db.commit()
+                return row.seller_order_id
+            except HTTPException as exc:
+                db.rollback()
+                return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [future.result(timeout=30) for future in
+                   (pool.submit(duplicate_webhook), pool.submit(settlement))]
+    assert results[0] == 'WEBHOOK' and results[1] == parcel_id
+    with sessions() as db:
+        assert db.scalar(select(func.count(SellerSettlement.seller_order_id)).where(
+            SellerSettlement.seller_order_id == parcel_id)) == 1
+        assert db.scalar(select(func.count(WalletTransaction.id)).where(
+            WalletTransaction.tx_type == finance.CREDIT,
+            WalletTransaction.reference_id == str(parcel_id))) == 1
+        assert db.get(Order, order_id).payment.status == 'PAID'
+        assert finance.seller_summary(db, db.get(Seller, seller_id))['reconciliation_difference'] == '0.00'
+
+def test_pg_timeout_reconcile_late_payment_and_rollback_guard(pilot, monkeypatch, pg):
+    sessions, key, (order_id, _, _, admin_id) = pilot
+    def unavailable(*_args):
+        raise PayOSUnavailable('fixture timeout')
+    result, attempt = _create(pilot, monkeypatch, unavailable)
+    assert result['status'] == 'UNKNOWN' and result['checkout_url'] is None
+    with sessions.begin() as db:
+        order = db.get(Order, order_id)
+        order.status = order.payment_status = order.payment.status = 'CANCELLED'
+    def query(method, path, data, _headers):
+        assert (method, path, data) == ('GET', f"/v2/payment-requests/{attempt['reference']}", None)
+        return signed(key, dict(id='a'*32, orderCode=int(attempt['reference']), amount=125000,
+                                amountPaid=125000, amountRemaining=0, status='PAID',
+                                transactions=[{'reference': 'bank-late', 'amount': 125000}]))
+    monkeypatch.setattr(payos_routes, 'gateway', lambda: PayOSCheckout('fixture', 'fixture', key, transport=query))
+    with sessions() as db:
+        view = payos_routes.reconcile(order_id, db.get(User, admin_id), db)
+        assert view['requires_review'] and view['status'] == 'UNKNOWN'
+        assert db.get(Order, order_id).payment.status == 'CANCELLED'
+    import psycopg
+    _, connection, down = pg
+    with pytest.raises(psycopg.errors.RaiseException):
+        connection.execute(down)
+    connection.execute('ROLLBACK')
+    assert connection.execute('SELECT count(*) FROM external_payment_receipts').fetchone()[0] >= 1
+
+
+def test_pg_expired_webhook_and_admin_replay_only_record_one_review_receipt(pilot, monkeypatch):
+    sessions, key, (order_id, buyer_id, _, admin_id) = pilot
+    link = 'd' * 32
+    result, attempt = _create(pilot, monkeypatch, lambda _method, _path, data, _headers: create_response(key, data, link))
+    assert result['status'] == 'PENDING'
+
+    class AfterExpiry(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (attempt['expires_at'] + timedelta(seconds=1)).astimezone(tz or timezone.utc)
+
+    monkeypatch.setattr(payos_orders, 'datetime', AfterExpiry)
+    transaction_id = 'expired-webhook-' + secrets.token_hex(10)
+    paid = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND',
+                paymentLinkId=link, code='00', reference=transaction_id)
+
+    def transport(method, path, data, _headers):
+        assert (method, path, data) == ('GET', f"/v2/payment-requests/{attempt['reference']}", None)
+        return signed(key, dict(id=link, orderCode=int(attempt['reference']), amount=125000,
+                                amountPaid=125000, amountRemaining=0, status='PAID',
+                                transactions=[{'reference': transaction_id, 'amount': 125000}]))
+
+    def session():
+        with sessions() as db:
+            yield db
+
+    monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout('fixture', 'fixture', key, transport=transport))
+    monkeypatch.setitem(app.dependency_overrides, get_db, session)
+    with sessions() as db:
+        buyer_headers = {"Authorization": f"Bearer {create_token(db.get(User, buyer_id))}"}
+        admin_headers = {"Authorization": f"Bearer {create_token(db.get(User, admin_id))}"}
+    with closing(TestClient(app)) as client:
+        status_url = f'/api/v1/orders/{order_id}/payments/payos'
+        expired = client.get(status_url, headers=buyer_headers)
+        assert expired.status_code == 200
+        assert expired.json() == {'status': 'EXPIRED', 'can_create': False, 'checkout_url': None,
+                                  'qr_payload': None, 'requires_review': False, 'routing_review': False}
+        webhook_url = '/api/v1/payments/payos/webhook'
+        tampered = signed(key, paid)
+        tampered['data'] = {**paid, 'amount': 124999}
+        assert client.post(webhook_url, json=tampered).status_code == 400
+        assert client.post(webhook_url, json=signed(key, {**paid, 'amount': 124999})).status_code == 400
+        assert client.post(webhook_url, json=signed(key, {**paid, 'orderCode': paid['orderCode'] + 10000})).status_code == 204
+        assert client.get(status_url, headers=buyer_headers).json()['status'] == 'EXPIRED'
+        for _ in range(2):
+            assert client.post(webhook_url, json=signed(key, paid)).status_code == 204
+        reconcile_url = f'/api/v1/admin/orders/{order_id}/payments/payos/reconcile'
+        assert client.post(reconcile_url, headers=buyer_headers).status_code == 403
+        reconciled = client.post(reconcile_url, headers=admin_headers)
+        assert reconciled.status_code == 200
+        assert reconciled.json()['requires_review'] and reconciled.json()['status'] == 'UNKNOWN'
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        assert (order.status, order.payment.status, order.payment.paid_at) == ('PENDING_PAYMENT', 'PENDING', None)
+        assert order.seller_orders[0].delivery.job is None
+        assert db.execute(text('SELECT disposition FROM external_payment_receipts WHERE attempt_id=:id'),
+                          {'id': attempt['id']}).scalars().all() == ['REVIEW']
+
+
+@pytest.mark.parametrize('changed', ['recipient', 'shop', 'revoked', 'legacy'])
+def test_pg_paid_order_waits_for_routing_review_when_checkout_proof_is_stale(pilot, pg, monkeypatch, changed):
+    import json
+
+    sessions, key, (order_id, _, _, admin_id) = pilot
+    link = uuid4().hex
+    _, attempt = _create(pilot, monkeypatch, lambda _method, _path, data, _headers: create_response(key, data, link))
+    with sessions() as db:
+        wallet_transactions_before = db.scalar(select(func.count(WalletTransaction.id)))
+    with sessions.begin() as db:
+        proof = dict(payos_routing_quote(db, order_id))
+        if changed == 'recipient':
+            db.get(CustomerAddress, proof['address_id']).address = 'Different recipient address'
+        if changed == 'shop':
+            db.get(Shop, proof['shop_id']).latitude = Decimal('21.05')
+    if changed == 'revoked':
+        with sessions() as db:
+            review_location(db, db.get(User, admin_id), 'shop', proof['shop_id'], revoke=True)
+    if changed == 'legacy':
+        pg[1].execute('DELETE FROM public.payos_routing_quotes WHERE order_id = %s', (order_id,))
+
+    event = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND', paymentLinkId=link,
+                 code='00', reference='route-review-' + uuid4().hex)
+    raw = json.dumps(signed(key, event)).encode()
+    for _ in range(2):
+        with sessions() as db:
+            payos_routes._receive_notification(raw, db)
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        parcel, = order.seller_orders
+        delivery = parcel.delivery
+        assert order.status == parcel.status == 'CONFIRMED'
+        assert order.payment_status == order.payment.status == 'PAID'
+        assert delivery.status == 'ROUTING_REVIEW' and delivery.job.status == 'CREATED'
+        assert not dispatch_pickup_verified(db, delivery.job, delivery)
+        assert not created_routing_proof(db, delivery.job.id)['pickup_revision']
+        assert payos_orders.payment_view(db, order, payos_attempt(db, order_id), can_create=True)['routing_review']
+        assert db.execute(text('SELECT disposition FROM external_payment_receipts WHERE attempt_id=:id'),
+                          {'id': attempt['id']}).scalars().all() == ['APPLIED']
+        assert db.scalar(select(func.count(WalletTransaction.id))) == wallet_transactions_before
+        seller = db.get(User, db.get(Seller, parcel.seller_id).user_id)
+        with pytest.raises(HTTPException, match='PAYOS_ROUTING_REVIEW_REQUIRED'):
+            routes.update_seller_order(parcel.id, 'PREPARING', seller, db)
+        db.rollback()
+
+    if changed == 'shop':
+        with sessions() as db:
+            admin = db.get(User, admin_id)
+            shop = db.get(Shop, proof['shop_id'])
+            fingerprint = location_fingerprint('shop', shop)
+            review_location(db, admin, 'shop', shop.id, confirmation=(fingerprint, 'Checked new pickup point'))
+            delivery = db.get(Order, order_id).seller_orders[0].delivery
+            assert not dispatch_pickup_verified(db, delivery.job, delivery)
+            routes.admin_attest_legacy_routing(delivery.job.id, proof['address_id'], fingerprint,
+                                               'Manually checked both delivery points', admin, db)
+            assert delivery.status == 'WAITING_FOR_DRIVER' and dispatch_pickup_verified(db, delivery.job, delivery)
+        routing_down = migration.ROUTING_MIGRATION_PATH.with_name('20261123_payos_routing_quote.down.sql')
+        import psycopg
+        with pytest.raises(psycopg.errors.RaiseException, match='retain signed routing proof'):
+            pg[1].execute(routing_down.read_text())
+        pg[1].execute('ROLLBACK')

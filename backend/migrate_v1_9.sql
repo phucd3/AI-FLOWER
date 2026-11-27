@@ -1,0 +1,6 @@
+-- v1.9 seller/shop and product management
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS service_area VARCHAR(255);
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS delivery_radius_km NUMERIC(6,2);
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(12,2) DEFAULT 30000;
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS opening_time VARCHAR(10);
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS closing_time VARCHAR(10);

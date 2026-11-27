@@ -1,0 +1,292 @@
+from pathlib import Path
+from decimal import Decimal
+import json
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from email_validator import EmailNotValidError, validate_email
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+
+def _has_repeated_pattern(secret: str) -> bool:
+    """Detect any exact repeated block in linear time, regardless of block size."""
+    if len(secret) < 2:
+        return False
+    prefix_lengths = [0] * len(secret)
+    for index in range(1, len(secret)):
+        matched = prefix_lengths[index - 1]
+        while matched and secret[index] != secret[matched]:
+            matched = prefix_lengths[matched - 1]
+        if secret[index] == secret[matched]:
+            matched += 1
+        prefix_lengths[index] = matched
+    period = len(secret) - prefix_lengths[-1]
+    return period < len(secret) and len(secret) % period == 0
+
+
+class ParcelPricing(BaseModel):
+    version: str = Field(pattern=r"^[A-Za-z0-9._-]{1,40}$")
+    max_mass_g: int = Field(gt=0, le=100_000)
+    max_length_mm: int = Field(gt=0, le=5000)
+    max_width_mm: int = Field(gt=0, le=5000)
+    max_height_mm: int = Field(gt=0, le=5000)
+    volumetric_mm3_per_gram: int = Field(gt=0)
+    included_grams: int = Field(ge=0)
+    step_grams: int = Field(gt=0)
+    standard_step_fee_vnd: int = Field(ge=0, le=100_000)
+    express_step_fee_vnd: int = Field(ge=0, le=100_000)
+
+
+class Settings(BaseSettings):
+    @property
+    def demo_wallet_topup_enabled(self) -> bool:
+        return self.app_env.strip().lower() in {"demo", "test", "integration-test", "academic_demo"} or self.academic_demo
+
+    app_env: str = "development"
+    recovery_mode: bool = False
+    academic_proxy_secret: SecretStr = SecretStr("")
+    academic_signup_domain: str = ""
+    social_google_enabled: bool = False
+    social_google_client_id: str = ''
+    social_google_client_secret: SecretStr = SecretStr('')
+    social_google_redirect_origin: str = ''
+    social_google_signup_enabled: bool = False
+    social_google_signup_allowlist: Annotated[frozenset[str], NoDecode] = frozenset()
+    social_facebook_enabled: bool = False
+    social_facebook_app_id: str = ''
+    social_facebook_app_secret: SecretStr = SecretStr('')
+    payos_enabled: bool = False
+    seller_finance_enabled: bool = False
+    financial_reconciliation_enabled: bool = False
+    financial_admin_user_ids: set[int] = Field(default_factory=set)
+    delivery_calendar_enabled: bool = False
+    parcel_pricing: ParcelPricing | None = None
+    seller_bank_encryption_key: SecretStr = SecretStr("")
+    seller_withdrawal_min_vnd: int = Field(default=10_000, gt=0)
+    seller_withdrawal_max_vnd: int = Field(default=10_000_000, gt=0, le=999_999_999_999)
+    payos_reconciliation_enabled: bool = False
+    payos_pilot_customer_ids: list[int] = Field(default_factory=list)
+    payos_client_id: SecretStr = SecretStr("")
+    payos_api_key: SecretStr = SecretStr("")
+    payos_checksum_key: SecretStr = SecretStr("")
+    payos_frontend_origin: str = ""
+    driver_earning_rate: Decimal = Field(default=Decimal("0.8"), ge=0, le=1)
+    media_root: Path = Path(__file__).resolve().parents[1] / "media"
+    database_url: str
+    jwt_secret: SecretStr
+    delivery_otp_secret: SecretStr
+    delivery_otp_legacy_secret: SecretStr
+    jwt_expire_minutes: int = 1440
+    email_provider: Literal["smtp", "resend"] = "smtp"
+    email_from: str = ""
+    resend_api_key: SecretStr = SecretStr("")
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    mail_from: str = ""
+    otp_expire_minutes: int = 10
+    otp_resend_seconds: int = 60
+    demo_otp_sink_enabled: bool = False
+    # Required only while receiving callbacks for existing Grab deliveries.
+    grab_webhook_secret: SecretStr = SecretStr("")
+    cors_frontend_origins: str = ""
+    road_distance_provider: str = "disabled"
+    vietmap_api_base_url: str = "https://maps.vietmap.vn"
+    vietmap_api_key: SecretStr = SecretStr("")
+    vietmap_connect_timeout_seconds: float = 3.0
+    vietmap_read_timeout_seconds: float = 5.0
+    vietmap_max_retries: int = 2
+    # Retained as a compatibility setting for any existing consumers. New
+    # adapter code uses the separate connect/read timeout fields above.
+    vietmap_timeout_seconds: float = 5.0
+    delivery_average_speed_kmh: float = 20.0
+    delivery_preparation_minutes: int = Field(default=0, ge=0)
+    location_retention_days: int = 30
+    location_retention_cleanup_interval_seconds: int = 86400
+    location_event_min_interval_seconds: int = 300
+    ai_embedding_url: str = ""
+    ai_embedding_provider: Literal["openai_compatible", "gemini"] = "openai_compatible"
+    ai_embedding_api_key: SecretStr = SecretStr("")
+    ai_embedding_model: str = ""
+    ai_embedding_version: str = ""
+    ai_embedding_timeout_seconds: float = 5.0
+    ai_embedding_dimensions: int = 1536
+    ai_embedding_candidate_limit: int = 100
+    ai_embedding_daily_limit: int = Field(default=80, ge=1, le=500)
+    ai_hybrid_retrieval: bool = False
+    ai_embedding_min_cosine: float | None = Field(default=None, ge=-1, le=1)
+    ai_gemini_embedding_enabled: bool = False
+    ai_semantic_search_enabled: bool = False
+    ai_gemini_llm_enabled: bool = False
+    ai_gemini_vision_enabled: bool = False
+    ai_gemini_seller_copilot_enabled: bool = False
+    ai_gemini_api_key: SecretStr = SecretStr("")
+    ai_gemini_generation_rpm: int = Field(default=3, ge=1, le=10)
+    ai_gemini_generation_rpd: int = Field(default=24, ge=1, le=100)
+    ai_gemini_generation_input_tpm: int = Field(default=12000, ge=4096, le=60000)
+    ai_gemini_embedding_rpm: int = Field(default=5, ge=1, le=20)
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
+
+    @field_validator("database_url")
+    @classmethod
+    def use_installed_postgres_driver(cls, value: str) -> str:
+        scheme, separator, rest = value.partition("://")
+        if separator and scheme in {"postgres", "postgresql"}:
+            return "postgresql+psycopg://" + rest
+        return value
+
+    @field_validator("social_google_signup_allowlist", mode="before")
+    @classmethod
+    def normalize_google_signup_allowlist(cls, raw, info: ValidationInfo) -> frozenset[str]:
+        try:
+            emails = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(emails, (list, set, frozenset, tuple)):
+                raise ValueError
+            if any(not isinstance(email, str) for email in emails):
+                raise ValueError
+            normalized = frozenset(
+                validate_email(email.strip(), check_deliverability=False).normalized.lower()
+                for email in emails
+            )
+            if any("*" in email or len(email) > 255 for email in normalized):
+                raise ValueError
+        except (EmailNotValidError, ValueError, RecursionError):
+            if not info.data.get("social_google_signup_enabled"):
+                return frozenset()
+            raise ValueError("SOCIAL_GOOGLE_SIGNUP_ALLOWLIST must be a JSON array of exact email addresses") from None
+        return normalized
+
+    @field_validator("jwt_secret", "delivery_otp_secret", "delivery_otp_legacy_secret")
+    @classmethod
+    def validate_signing_secrets(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        lowered = secret.casefold()
+        if secret != secret.strip():
+            raise ValueError("must not contain leading or trailing whitespace")
+        if len(secret) < 32:
+            raise ValueError("must contain at least 32 characters")
+        if any(marker in lowered for marker in (
+            "change-me", "change-this", "your-secret", "replace-me", "password", "changeme",
+        )):
+            raise ValueError("must not contain a placeholder value")
+        if _has_repeated_pattern(secret):
+            raise ValueError("must not be a repeated pattern")
+        return value
+
+    @model_validator(mode="after")
+    def validate_key_separation(self) -> "Settings":
+        secret_values = (
+            self.jwt_secret.get_secret_value(),
+            self.delivery_otp_secret.get_secret_value(),
+            self.delivery_otp_legacy_secret.get_secret_value(),
+        )
+        if len(set(secret_values)) != len(secret_values):
+            raise ValueError("JWT, delivery OTP, and legacy delivery OTP secrets must be different")
+        return self
+
+    @property
+    def production(self) -> bool:
+        return self.app_env.strip().casefold() in {"production", "prod"}
+
+    @property
+    def academic_demo(self) -> bool:
+        return self.app_env.strip().casefold() == "academic_demo"
+
+    @property
+    def frontend_origins(self) -> list[str]:
+        return list(dict.fromkeys(origin.strip() for origin in self.cors_frontend_origins.split(",") if origin.strip()))
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if not (self.production or self.academic_demo):
+            return self
+        try:
+            backend = make_url(self.database_url).get_backend_name()
+        except (ArgumentError, ValueError):
+            raise ValueError("Production database configuration is invalid") from None
+        if backend != "postgresql":
+            raise ValueError("Production requires PostgreSQL")
+        if self.demo_otp_sink_enabled or (self.production and self.road_distance_provider.strip().casefold() == "simulated_demo"):
+            raise ValueError("Production cannot use demo OTP or simulation providers")
+        for origin in self.frontend_origins:
+            try:
+                url = urlsplit(origin)
+                port = url.port
+            except ValueError:
+                raise ValueError("Production CORS entries must be HTTPS origins") from None
+            if (url.scheme != "https" or not url.hostname or url.hostname == "localhost"
+                    or url.hostname.endswith(".localhost") or url.hostname in {"127.0.0.1", "::1"}
+                    or url.username is not None or url.password is not None
+                    or url.path or url.query or url.fragment or port == 443
+                    or origin != f"https://{url.netloc.lower()}" or "*" in origin):
+                raise ValueError("Production CORS entries must be canonical HTTPS origins")
+        return self
+
+    @model_validator(mode="after")
+    def validate_academic_demo_settings(self) -> "Settings":
+        if not self.academic_demo:
+            return self
+        database = make_url(self.database_url)
+        if (database.database != "ai_flower_academic_demo"
+                or database.username != "flower_academic_api"
+                or not database.password
+                or not (database.host or "").endswith(".railway.internal")
+                or database.port not in (None, 5432) or database.query):
+            raise ValueError("Academic Demo requires its private PostgreSQL database and runtime role")
+        if not 1 <= len(self.frontend_origins) <= 2:
+            raise ValueError("Academic Demo requires one or two canonical HTTPS storefront origins")
+        for value in self.frontend_origins:
+            origin = urlsplit(value)
+            if origin.port is not None or "." not in origin.hostname:
+                raise ValueError("Academic Demo requires public storefront hostnames on the HTTPS default port")
+        if ((self.social_google_enabled or self.social_google_redirect_origin)
+                and self.social_google_redirect_origin not in self.frontend_origins):
+            raise ValueError("Google OAuth requires an exact storefront origin in SOCIAL_GOOGLE_REDIRECT_ORIGIN")
+        if self.social_google_signup_enabled and not self.social_google_signup_allowlist:
+            raise ValueError("Google signup requires a nonempty SOCIAL_GOOGLE_SIGNUP_ALLOWLIST")
+        if not 1 <= self.jwt_expire_minutes <= 30:
+            raise ValueError("Academic Demo requires a session lifetime of at most 30 minutes")
+        proxy_secret = self.academic_proxy_secret.get_secret_value()
+        if (len(proxy_secret) < 32 or not proxy_secret.isascii() or not proxy_secret.isalnum()
+                or _has_repeated_pattern(proxy_secret) or proxy_secret in {
+                    self.jwt_secret.get_secret_value(), self.delivery_otp_secret.get_secret_value(),
+                    self.delivery_otp_legacy_secret.get_secret_value(),
+                }):
+            raise ValueError("Academic Demo requires an independent alphanumeric proxy secret")
+        if self.ai_semantic_search_enabled and not self.ai_gemini_embedding_enabled:
+            raise ValueError("Academic semantic search requires enabled Gemini embedding")
+        if self.ai_semantic_search_enabled and self.ai_embedding_min_cosine is None:
+            raise ValueError("Academic semantic search requires a calibrated cosine threshold")
+        if self.ai_hybrid_retrieval and not self.ai_semantic_search_enabled:
+            raise ValueError("Academic hybrid search requires semantic search")
+        if self.ai_gemini_embedding_enabled and (
+            self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"
+            or self.ai_embedding_version != "gemini-retrieval-academic-v1" or self.ai_embedding_dimensions != 1536
+            or not self.ai_embedding_api_key.get_secret_value() or not 0 < self.ai_embedding_timeout_seconds <= 5
+        ):
+            raise ValueError("Academic embedding requires the approved Gemini profile and key")
+        if not self.ai_gemini_embedding_enabled and (
+            self.ai_embedding_provider != "openai_compatible" or self.ai_embedding_api_key.get_secret_value()
+        ):
+            raise ValueError("Academic embedding must be disabled or use the approved Gemini profile")
+        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled)):
+            if not self.ai_gemini_api_key.get_secret_value():
+                raise ValueError("Academic generation requires a Gemini key")
+        if (self.payos_enabled or self.payos_reconciliation_enabled or self.payos_pilot_customer_ids
+                or self.seller_finance_enabled or self.financial_reconciliation_enabled
+                or self.financial_admin_user_ids
+                or self.road_distance_provider.strip().casefold() not in {"disabled", "simulated_demo"}
+                or self.ai_embedding_url or any(secret.get_secret_value() for secret in (
+                    self.payos_client_id, self.payos_api_key, self.payos_checksum_key,
+                    self.seller_bank_encryption_key, self.grab_webhook_secret,
+                    self.vietmap_api_key,
+                ))):
+            raise ValueError("Academic Demo requires disabled finance and external payment, routing and AI providers")
+        return self
+
+
+settings = Settings()

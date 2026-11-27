@@ -1,0 +1,6 @@
+BEGIN;
+CREATE TABLE IF NOT EXISTS dispatch_route_claims (
+    job_id INTEGER PRIMARY KEY REFERENCES delivery_jobs(id) ON DELETE CASCADE,
+    retry_after TIMESTAMP WITHOUT TIME ZONE NOT NULL
+);
+COMMIT;

@@ -1,0 +1,5917 @@
+from collections import defaultdict
+import ipaddress
+import logging
+import json
+import hashlib
+import secrets
+import re
+import unicodedata
+from pathlib import Path
+from datetime import date, datetime, timedelta, timezone
+from math import ceil
+from decimal import Decimal, ROUND_HALF_UP
+from uuid import uuid4
+from typing import Annotated, Literal
+from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body
+from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
+from pydantic import EmailStr
+from sqlalchemy import and_, func, not_, or_, select, update
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from app.auth import ACADEMIC_SESSION, current_user, create_token, hash_password, set_academic_session, verify_password
+from app.academic_limits import limit_identity, proxy_authenticated, storefront_origin_matches
+from app.database import get_db, SessionLocal
+from app.models import DeliveryQuoteRedemption
+from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
+from app.models import DeliveryAppointment, DeliveryPackingSnapshot, ShopDeliveryClosure, VariantShippingProfile
+from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
+from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
+from app.services.seller_finance_service import SELLER_MOVEMENTS
+from app.services import financial_reconciliation as finance_reconciliation
+from app.services import cod_service as cod
+from app.services import review_service
+from app.services import grab_webhook_log
+from app.services import receipt_service
+from app.api.receipts import router as receipt_router
+from app.api.review_management import router as review_management_router
+from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
+from app.services.admin_summary_metrics import (
+    COMPLETED_ORDER_STATUS,
+    EXPECTED_PENDING_STATUS,
+    EXPECTED_UNPAID_STATUS,
+    VERIFIED_PAID_STATUS,
+    aggregate_top_products,
+    calculate_monetary_metrics,
+)
+from app.services.inventory_service import (
+    InventoryReservationError,
+    release_order_reservations,
+    release_item_reservation,
+    reserve_delivery_slot_capacity,
+    sellable_stock,
+    reserve_variant_capacity,
+    reserve_variant_stock,
+)
+from app.services.delivery_zone_service import check_zone_eligibility, evaluate_zone_eligibility
+from app.services.delivery_service import DEFAULT_DELIVERY_SLOTS, DeliveryValidationError, delivery_window, normalize_slot, validate_commerce_status, validate_shop_delivery_hours
+from app.services.routing_location_service import (
+    approval_revision, attest_legacy_location, is_payos_delivery, location_fingerprint, review_location,
+    revoke_location_approval,
+)
+from app.services.delivery_job_status import ROUTING_REVIEW
+from app.services.delivery_quote_service import (
+    QUOTE_TTL, delivery_quote_digest, issue_delivery_quote, snapshot_distance_km, verified_delivery_quote_id,
+)
+from app.services.delivery_tariff_service import DeliveryTariffError, quote_delivery_fee, quote_parcel_fees
+from app.services.parcel_pricing import parcel_metrics, shipping_profiles
+from app.services.road_distance_service import (
+    RoadDistanceError,
+    MotorcycleRouteProvider,
+    get_road_distance_km,
+)
+from app.services.vietmap_road_distance import configured_road_provider
+from app.services.image_search_service import MAX_IMAGE_BYTES, ImageSearchError, analyze_flower_image, analyze_flower_palette, color_keywords
+from app.services.email_service import EmailDeliveryError, send_otp_email
+from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
+from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver,
+    complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
+    ensure_delivery_job, prepare_live_dispatch, record_transition, reject_job, report_failed_delivery)
+from app.services.delivery_geofence import (DELIVERY_PHOTO_MIN_DISTANCE_METERS, GeofenceValidationError,
+    haversine_distance_meters, require_minimum_distance, validate_coordinates)
+from app.config import settings
+from app.services.location_service import (calculate_distance_km,
+    estimate_eta_with_provider as estimate_eta, express_eligibility, should_record_location_event)
+from app.services.realtime_service import delivery_streams
+from app.services.embedding_service import (EmbeddingProviderError, configured_embedding_provider,
+    product_embedding_document, sanitize_embedding_text)
+from app.services.ai_quantity_service import (QuantityRequirement, match_quantity_variants,
+    parse_quantity_requirement)
+from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
+from app.services import academic_gemini
+from app.services.vision_retrieval import describe_vision, rank_vision_attributes
+from app.api.payos_routes import router as payos_router
+from app.services.payos_orders import LINK_LIFETIME, checkout_available as payos_checkout_available, slot_start, whole_vnd
+from app.services.payment_attempts import record_payos_routing_quote
+from app.services.payment_providers import PaymentProtocolError
+
+router = APIRouter()
+router.include_router(review_management_router)
+router.include_router(receipt_router)
+router.include_router(payos_router)
+_demo_otp_sink: dict[tuple[str, str], tuple[str, datetime]] = {}
+logger = logging.getLogger(__name__)
+
+
+def _acquire_sqlite_write_lock(db: Session, message: str) -> None:
+    """Serialize financial writes on SQLite, where SELECT FOR UPDATE is ignored."""
+    if db.get_bind().dialect.name != "sqlite":
+        return
+    try:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(409, message) from exc
+DELIVERY_TOTAL_UNAVAILABLE = "DELIVERY_TOTAL_UNAVAILABLE"
+MEDIA_DIR = settings.media_root.resolve()
+MAX_PRODUCT_IMAGE_BYTES = 5 * 1024 * 1024
+ALLOWED_PRODUCT_IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+MAX_PRODUCT_VIDEO_BYTES = 30 * 1024 * 1024
+ALLOWED_PRODUCT_VIDEO_TYPES = {"video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov"}
+
+def _code_slug(value: str) -> str:
+    plain = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Z0-9]+", "", plain.upper())[:16] or "SHOP"
+
+def _ensure_shop_code(shop: Shop, db: Session) -> None:
+    if shop.code:
+        return
+    db.flush()
+    shop.code = f"SHOP-{_code_slug(shop.name)}-{shop.id:04d}"
+
+def _new_order_code(order_id: int) -> str:
+    return f"ORD-{order_id:08d}-{secrets.token_hex(2).upper()}"
+
+
+def _road_distance_provider():
+    return configured_road_provider(settings)
+
+
+def _slot_departure(delivery_date: date, slot: str) -> datetime:
+    start, _ = delivery_window(delivery_date, slot)
+    return max(start, datetime.now(timezone.utc))
+
+
+def _shop_road_estimate(shop: Shop, latitude: Decimal, longitude: Decimal, departure=None) -> tuple[Decimal, int]:
+    return _road_estimate((shop.latitude, shop.longitude, latitude, longitude), departure)
+
+
+def _road_estimate(points, departure=None) -> tuple[Decimal, int]:
+    provider = _road_distance_provider()
+    if isinstance(provider, MotorcycleRouteProvider):
+        route = provider.route(*points, departure_at=departure)
+        return route.distance_km, ceil(route.duration_seconds / 60) + settings.delivery_preparation_minutes
+    distance = get_road_distance_km(*points, provider=provider)
+    eta = estimate_eta(float(distance), settings.delivery_average_speed_kmh, settings.delivery_preparation_minutes)
+    return distance, eta.estimated_minutes
+
+
+def _distance_source() -> str:
+    if settings.app_env.strip().lower() in {"demo", "academic_demo"} and settings.road_distance_provider.strip().casefold() == "simulated_demo":
+        return "SIMULATED"
+    return "ROAD"
+
+
+def _delivery_stream_scope(db: Session, order_id: int, user: User) -> set[int] | None | bool:
+    if user.role == "ADMIN":
+        return None if db.scalar(select(Order.id).where(Order.id == order_id)) is not None else False
+    if user.role == "CUSTOMER":
+        return None if db.scalar(select(Order.id).where(Order.id == order_id, Order.customer_id == user.id)) is not None else False
+    if user.role == "SELLER":
+        seller_id = db.scalar(select(Seller.id).where(Seller.user_id == user.id))
+        if not seller_id:
+            return False
+        delivery_ids = set(db.scalars(select(Delivery.id).join(SellerOrder).where(
+            SellerOrder.order_id == order_id, SellerOrder.seller_id == seller_id,
+        )).all())
+        return delivery_ids or False
+    if user.role == "DRIVER":
+        profile_id = db.scalar(select(DriverProfile.id).where(DriverProfile.user_id == user.id))
+        if not profile_id:
+            return False
+        delivery_ids = set(db.scalars(select(Delivery.id).join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+            .join(SellerOrder, SellerOrder.id == Delivery.seller_order_id).where(
+            SellerOrder.order_id == order_id, DeliveryJob.driver_id == profile_id,
+        )).all())
+        return delivery_ids or False
+    return False
+
+
+@router.websocket("/orders/{order_id}/delivery/stream")
+async def delivery_stream(websocket: WebSocket, order_id: int):
+    if settings.recovery_mode:
+        await websocket.close(code=1013)
+        return
+    db = SessionLocal()
+    try:
+        protocols = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+        token = next((value for value in protocols if value and value != "flowerai"), "")
+        if settings.academic_demo:
+            if not (proxy_authenticated(websocket.headers) and storefront_origin_matches(websocket)):
+                await websocket.close(code=4403)
+                return
+            token = websocket.cookies.get(ACADEMIC_SESSION, "")
+        if "flowerai" not in protocols:
+            await websocket.close(code=4401)
+            return
+        try:
+            user = current_user(token, db)
+        except HTTPException:
+            await websocket.close(code=4401)
+            return
+        allowed_delivery_ids = _delivery_stream_scope(db, order_id, user)
+        if allowed_delivery_ids is False:
+            await websocket.close(code=4403)
+            return
+        def current_scope():
+            with SessionLocal() as session:
+                return _delivery_stream_scope(session, order_id, current_user(token, session))
+        await delivery_streams.connect(order_id, websocket, allowed_delivery_ids, current_scope)
+    finally:
+        db.close()
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await delivery_streams.disconnect(order_id, websocket)
+
+
+def _publish_delivery_update(job: DeliveryJob, event_type: str = "delivery.updated") -> None:
+    delivery = job.delivery
+    seller_order = delivery.seller_order if delivery else None
+    order = seller_order.order if seller_order else None
+    driver = job.driver
+    if not order or not driver:
+        return
+    delivery_streams.publish(order.id, {
+        "type": event_type, "order_id": order.id,
+        "delivery_id": job.delivery_id, "job_id": job.id, "status": job.status,
+        "latitude": float(driver.current_lat) if driver.current_lat is not None else None,
+        "longitude": float(driver.current_lng) if driver.current_lng is not None else None,
+        "location_updated_at": driver.location_updated_at.isoformat() if driver.location_updated_at else None,
+    })
+
+
+def _require_driver(user: User, db: Session) -> DriverProfile:
+    if user.role != "DRIVER":
+        raise HTTPException(403, "Driver role required")
+    profile = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user.id))
+    if not profile:
+        raise HTTPException(403, "Driver profile is not provisioned")
+    if profile.status == "SUSPENDED":
+        raise HTTPException(403, "Driver account is suspended")
+    return profile
+
+
+def _driver_job_payload(job: DeliveryJob) -> dict:
+    delivery = job.delivery
+    seller_order = delivery.seller_order if delivery else None
+    order = seller_order.order if seller_order else None
+    shop = delivery.shop if delivery else None
+    return {
+        "id": job.id, "status": job.status, "delivery_id": job.delivery_id,
+        "cod": cod.job_cod(job),
+        "driver_id": job.driver_id, "assigned_at": job.assigned_at, "accepted_at": job.accepted_at,
+        "picked_up_at": job.picked_up_at, "delivered_at": job.delivered_at,
+        "delivery": {
+            "type": delivery.delivery_type, "fee": delivery.delivery_fee,
+            "sla_started_at": delivery.sla_started_at, "sla_deadline_at": delivery.sla_deadline_at,
+            "sla_delivered_at": delivery.sla_delivered_at, "sla_breached": delivery.sla_breached,
+            "route_eta_minutes": job.route_eta_minutes, "route_eta_at": job.route_eta_at,
+            "date": delivery.delivery_date, "slot": delivery.time_slot,
+            "status": delivery.status, "provider": delivery.provider, "recipient_name": delivery.recipient_name,
+            "recipient_phone": delivery.recipient_phone, "address": delivery.address,
+            "distance_km": delivery.distance_km, "eta_min": delivery.eta_min,
+            "eta_max": delivery.eta_max,
+            "city": delivery.shipping_city, "district": delivery.shipping_district,
+            "latitude": delivery.recipient_latitude, "longitude": delivery.recipient_longitude,
+            "shop": {"id": shop.id, "name": shop.name, "address": shop.address,
+                     "city": shop.city, "district": shop.district,
+                     "latitude": shop.latitude, "longitude": shop.longitude} if shop else None,
+            "customer_id": order.customer_id if order else None,
+        },
+        "driver": ({"id": job.driver.id, "full_name": job.driver.full_name, "phone": job.driver.phone,
+                    "vehicle_type": job.driver.vehicle_type, "vehicle_number": job.driver.vehicle_number,
+                    "rating": job.driver.rating, "current_lat": job.driver.current_lat,
+                    "current_lng": job.driver.current_lng,
+                    "location_updated_at": job.driver.location_updated_at,
+                    "status": job.driver.status} if job.driver else None),
+        "location_status": job.location_status,
+        "driver_location_status": job.driver_location_status,
+        "distance_km": delivery.distance_km if delivery else None,
+        "eta_min": delivery.eta_min if delivery else None,
+        "eta_max": delivery.eta_max if delivery else None,
+        "events": [{"event_type": event.event_type, "from_status": event.from_status,
+                    "to_status": event.to_status, "created_at": event.created_at}
+                   for event in job.events],
+    }
+
+
+def _lock_job_order(db: Session, job_id: int) -> None:
+    _acquire_sqlite_write_lock(db, "Another delivery or payment update is in progress")
+    db.scalar(select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
+              .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
+              .join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+              .where(DeliveryJob.id == job_id).with_for_update(of=Order))
+
+
+def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bool = False) -> DeliveryJob:
+    if lock_order:
+        _lock_job_order(db, job_id)
+    stmt = select(DeliveryJob).where(DeliveryJob.id == job_id)
+    if lock:
+        stmt = stmt.with_for_update()
+    job = db.scalar(stmt)
+    if not job:
+        raise HTTPException(404, "Delivery job not found")
+    return job
+
+
+@router.post("/admin/drivers", status_code=201)
+def admin_create_driver(payload: DriverCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    email = str(payload.email).lower()
+    if db.scalar(select(User.id).where(User.email == email)):
+        raise HTTPException(409, "Email is already registered")
+    if db.scalar(select(DriverProfile.id).where(DriverProfile.phone == payload.phone)):
+        raise HTTPException(409, "Phone is already registered")
+    driver_user = User(full_name=payload.full_name, email=email, password_hash=hash_password(payload.password),
+                       role="DRIVER", status="ACTIVE")
+    db.add(driver_user)
+    db.flush()
+    profile = DriverProfile(user_id=driver_user.id, full_name=payload.full_name, phone=payload.phone,
+                            vehicle_type=payload.vehicle_type, vehicle_number=payload.vehicle_number, status="OFFLINE")
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+    return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.full_name,
+            "phone": profile.phone, "status": profile.status}
+
+
+@router.get("/drivers/me")
+def driver_me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.full_name,
+            "phone": profile.phone, "vehicle_type": profile.vehicle_type,
+            "vehicle_number": profile.vehicle_number, "status": profile.status,
+            "current_lat": profile.current_lat, "current_lng": profile.current_lng,
+            "location_updated_at": profile.location_updated_at,
+            "rating": profile.rating, "total_deliveries": profile.total_deliveries,
+            "total_earnings": profile.total_earnings}
+
+
+@router.get("/drivers/jobs")
+def driver_jobs(history: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    if history:
+        stmt = select(DeliveryJob).where(DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(
+            ["DELIVERED", "CANCELLED", "FAILED", "EXPIRED"]))
+    else:
+        stmt = select(DeliveryJob).where(DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}))
+    jobs = db.scalars(stmt.order_by(DeliveryJob.updated_at.desc(), DeliveryJob.id.desc())).all()
+    return [_driver_job_payload(job) for job in jobs]
+
+
+@router.get("/drivers/jobs/{job_id}")
+def driver_job_detail(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    return _driver_job_payload(job)
+
+
+@router.post("/drivers/jobs/{job_id}/accept")
+def driver_accept_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True)
+    try:
+        accept_job(db, job, profile, user.id)
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.post("/drivers/jobs/{job_id}/reject")
+def driver_reject_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True)
+    try:
+        next_driver = reject_job(db, job, profile, user.id, _road_distance_provider())
+        if not next_driver and job.delivery:
+            job.delivery.status = "WAITING_FOR_DRIVER"
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return {"status": job.status, "next_driver_assigned": next_driver is not None}
+
+
+def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, target: str,
+                        delivery_status: str, event_type: str | None = None):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    try:
+        if job.status != expected:
+            raise DriverWorkflowError("INVALID_TRANSITION", f"Expected {expected}, current state is {job.status}")
+        if target == "PICKED_UP":
+            if ((is_payos_delivery(job.delivery) or settings.road_distance_provider.strip().casefold() == "vietmap")
+                    and not dispatch_pickup_verified(db, job, job.delivery)):
+                raise DriverWorkflowError("PICKUP_UNVERIFIED", "Địa chỉ lấy hàng cần được vận hành xác minh lại")
+            pickup_photo_count = _count_current_cycle_pickup_photos(db, job)
+            if pickup_photo_count < MIN_DELIVERY_PHOTOS:
+                raise DriverWorkflowError("PICKUP_PHOTOS_REQUIRED", f"Cần tải lên ít nhất {MIN_DELIVERY_PHOTOS} ảnh đơn hàng trước khi rời shop. Hiện có: {pickup_photo_count}/{MIN_DELIVERY_PHOTOS}.")
+            _require_cod_advance(job)
+        record_transition(db, job, target, user.id, event_type=event_type)
+        if target == "PICKED_UP":
+            job.picked_up_at = _legacy_utc_now()
+            record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id)
+            if job.delivery and job.delivery.seller_order:
+                job.delivery.seller_order.status = "DELIVERING"
+        if job.delivery:
+            job.delivery.status = delivery_status
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.post("/drivers/jobs/{job_id}/arrived-shop")
+def driver_arrived_shop(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _advance_driver_job(job_id, user, db, "DRIVER_TO_SHOP", "ARRIVED_AT_SHOP", "ARRIVED_AT_SHOP")
+
+
+@router.post("/drivers/jobs/{job_id}/picked-up")
+def driver_picked_up(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _advance_driver_job(job_id, user, db, "ARRIVED_AT_SHOP", "PICKED_UP", "PICKED_UP")
+
+
+@router.post("/drivers/jobs/{job_id}/arrived-customer")
+def driver_arrived_customer(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _advance_driver_job(job_id, user, db, "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "ARRIVED_AT_CUSTOMER")
+
+
+@router.post("/drivers/jobs/{job_id}/complete")
+def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Complete delivery using photo evidence (replaces OTP)."""
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    try:
+        latitude = payload.get("latitude") if isinstance(payload, dict) else None
+        longitude = payload.get("longitude") if isinstance(payload, dict) else None
+        distance_meters = _delivery_photo_distance(job, latitude, longitude)
+        complete_job_with_photos(db, job, profile, user.id)
+        db.add(DeliveryEvent(
+            delivery_id=job.delivery_id,
+            delivery_job_id=job.id,
+            event_type="PHOTO_GEOFENCE_COMPLETED",
+            from_status="ARRIVED_AT_CUSTOMER",
+            to_status="DELIVERED",
+            actor_user_id=user.id,
+            metadata_json={"phase": "DELIVERY_COMPLETION", "latitude": float(latitude),
+                           "longitude": float(longitude), "distance_meters": round(distance_meters, 3),
+                           "minimum_meters": DELIVERY_PHOTO_MIN_DISTANCE_METERS,
+                           "checked_at": _legacy_utc_now().isoformat()},
+        ))
+        db.commit()
+    except GeofenceValidationError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc))
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.post("/drivers/jobs/{job_id}/failed-attempt")
+def driver_report_failed_attempt(job_id: int, payload: FailedDeliveryAttemptIn,
+                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True)
+    try:
+        report_failed_delivery(db, job, profile, user.id, payload.reason_code, payload.contact_outcome)
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.post("/drivers/jobs/{job_id}/complete-return")
+def driver_complete_failed_return(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    try:
+        complete_failed_return(db, job, profile, user.id)
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+# ── Delivery photo storage ─────────────────────────────────────────────────────
+_MEDIA_DIR = MEDIA_DIR / "delivery_photos"
+_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+_ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+_MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+_IMAGE_FORMATS = {"JPEG": ("image/jpeg", ".jpg"), "PNG": ("image/png", ".png"), "WEBP": ("image/webp", ".webp")}
+
+
+def _validated_photo(data: bytes, filename: str, content_type: str) -> tuple[str, str]:
+    if not data or len(data) > _MAX_PHOTO_SIZE_BYTES:
+        raise HTTPException(422, "Ảnh rỗng hoặc vượt quá giới hạn 10 MB.")
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(BytesIO(data)) as image:
+            image.verify()
+            image_format = image.format
+    except Exception:
+        raise HTTPException(422, "Tệp tải lên không phải ảnh hợp lệ.")
+    if image_format not in _IMAGE_FORMATS:
+        raise HTTPException(422, "Chỉ chấp nhận ảnh JPG, PNG hoặc WebP.")
+    actual_type, actual_ext = _IMAGE_FORMATS[image_format]
+    supplied_type = (content_type or "").lower().split(";", 1)[0].strip()
+    supplied_ext = Path(filename or "").suffix.lower()
+    valid_extensions = {actual_ext, ".jpeg"} if image_format == "JPEG" else {actual_ext}
+    if supplied_type == "image/jpg":
+        supplied_type = "image/jpeg"
+    if supplied_type and supplied_type != actual_type:
+        raise HTTPException(422, "Định dạng nội dung không khớp với ảnh.")
+    if supplied_ext and supplied_ext not in valid_extensions:
+        raise HTTPException(422, "Phần mở rộng tệp không khớp với ảnh.")
+    return actual_type, actual_ext
+
+
+def _delivery_photo_distance(job: DeliveryJob, latitude, longitude) -> float:
+    delivery = job.delivery
+    shop = delivery.shop if delivery else None
+    if not shop or shop.latitude is None or shop.longitude is None:
+        raise GeofenceValidationError("Không có tọa độ điểm nhận hàng hợp lệ của shop.")
+    lat, lon = validate_coordinates(latitude, longitude, "tài xế")
+    try:
+        distance = haversine_distance_meters(lat, lon, shop.latitude, shop.longitude)
+        require_minimum_distance(distance)
+    except GeofenceValidationError:
+        raise
+    return distance
+
+
+def _photo_phase(photo: DeliveryPhoto, job: DeliveryJob) -> str:
+    for event in job.events or []:
+        metadata = event.metadata_json or {}
+        if event.event_type == "PHOTO_UPLOADED" and metadata.get("photo_id") == photo.id:
+            phase = metadata.get("phase")
+            if phase in {"PICKUP", "DELIVERY", "FAILED_CALL", "RETURN_TO_SHOP"}:
+                return phase
+    uploaded_at = photo.uploaded_at
+    if job.assigned_at and uploaded_at and uploaded_at < job.assigned_at:
+        if job.picked_up_at and uploaded_at > job.picked_up_at:
+            return "DELIVERY"
+        return "LEGACY"
+    if job.picked_up_at and uploaded_at:
+        return "PICKUP" if uploaded_at <= job.picked_up_at else "DELIVERY"
+    return "PICKUP" if job.status == "ARRIVED_AT_SHOP" else "LEGACY"
+
+
+def _is_pickup_upload(job: DeliveryJob) -> bool:
+    return job.status == "ARRIVED_AT_SHOP"
+
+
+def _count_current_cycle_pickup_photos(db: Session, job: DeliveryJob) -> int:
+    photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
+    return sum(
+        1 for photo in photos
+        if _photo_phase(photo, job) == "PICKUP"
+        and (job.assigned_at is None or photo.uploaded_at is not None and photo.uploaded_at >= job.assigned_at)
+    )
+
+
+def _photo_payload(photo: DeliveryPhoto) -> dict:
+    job = photo.job
+    photo_phase = _photo_phase(photo, job) if job else "LEGACY"
+    return {
+        "id": photo.id,
+        "delivery_job_id": photo.delivery_job_id,
+        "url": f"/api/v1/delivery-photos/{photo.id}/content",
+        "original_filename": photo.original_filename,
+        "content_type": photo.content_type,
+        "file_size_bytes": photo.file_size_bytes,
+        "uploaded_at": photo.uploaded_at.isoformat() if photo.uploaded_at else None,
+        "driver_id": photo.driver_id,
+        "phase": photo_phase,
+    }
+
+
+@router.post("/drivers/jobs/{job_id}/photos", status_code=201)
+async def driver_upload_photo(
+    job_id: int,
+    file: UploadFile = File(...),
+    latitude: float | None = Form(default=None),
+    longitude: float | None = Form(default=None),
+    phase: str | None = Form(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload a proof-of-delivery photo. Requires at least MIN_DELIVERY_PHOTOS before /complete."""
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    if job.status not in {"ARRIVED_AT_SHOP", "PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "RETURN_PENDING"}:
+        raise HTTPException(409, f"Chỉ được tải ảnh tại shop hoặc trong luồng giao hàng. Trạng thái hiện tại: {job.status}")
+    requested_phase = (phase or ("PICKUP" if _is_pickup_upload(job) else "DELIVERY")).strip().upper()
+    allowed_phases = {
+        "ARRIVED_AT_SHOP": {"PICKUP"},
+        "PICKED_UP": {"DELIVERY"},
+        "DRIVER_TO_CUSTOMER": {"DELIVERY"},
+        "ARRIVED_AT_CUSTOMER": {"DELIVERY", "FAILED_CALL"},
+        "RETURN_PENDING": {"RETURN_TO_SHOP"},
+    }.get(job.status, set())
+    if requested_phase not in allowed_phases:
+        raise HTTPException(409, "Ảnh không đúng giai đoạn hiện tại của chuyến giao.")
+    is_pickup = requested_phase == "PICKUP"
+    distance_meters = None
+    if requested_phase == "DELIVERY":
+        if not job.picked_up_at:
+            raise HTTPException(409, "Đơn chưa được xác nhận lấy hàng; chưa thể tải ảnh giao hàng.")
+        try:
+            distance_meters = _delivery_photo_distance(job, latitude, longitude)
+        except GeofenceValidationError as exc:
+            raise HTTPException(409, str(exc))
+    ct = (file.content_type or "").lower()
+    data = await file.read(_MAX_PHOTO_SIZE_BYTES + 1)
+    ct, ext = _validated_photo(data, file.filename or "", ct)
+    fname = f"job{job_id}_drv{profile.id}_{secrets.token_hex(8)}{ext}"
+    dest = _MEDIA_DIR / fname
+    dest.write_bytes(data)
+    photo = DeliveryPhoto(
+        delivery_job_id=job_id,
+        driver_id=profile.id,
+        file_path=str(dest),
+        original_filename=Path(file.filename or fname).name[:255],
+        content_type=ct,
+        file_size_bytes=len(data),
+        uploaded_at=_legacy_utc_now(),
+    )
+    db.add(photo)
+    db.flush()
+    db.add(DeliveryEvent(
+        delivery_id=job.delivery_id,
+        delivery_job_id=job.id,
+        event_type="PHOTO_UPLOADED",
+        from_status=job.status,
+        to_status=job.status,
+        actor_user_id=user.id,
+        metadata_json={"photo_id": photo.id, "phase": requested_phase,
+                       "latitude": float(latitude) if requested_phase == "DELIVERY" else None,
+                       "longitude": float(longitude) if requested_phase == "DELIVERY" else None,
+                       "distance_meters": round(distance_meters, 3) if distance_meters is not None else None,
+                       "minimum_meters": DELIVERY_PHOTO_MIN_DISTANCE_METERS if requested_phase == "DELIVERY" else None,
+                       "checked_at": photo.uploaded_at.isoformat()},
+    ))
+    db.commit()
+    db.refresh(photo)
+    # Return photo + current count
+    total = count_job_photos(db, job, requested_phase)
+    result = _photo_payload(photo)
+    result["total_photos"] = total
+    result["phase"] = requested_phase
+    result["min_required"] = 2 if requested_phase in {"PICKUP", "DELIVERY"} else 1
+    result["ready_to_complete"] = total >= result["min_required"]
+    return result
+
+
+@router.delete("/drivers/jobs/{job_id}/photos/{photo_id}", status_code=204)
+def driver_delete_photo(
+    job_id: int, photo_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete a photo before completing delivery."""
+    profile = _require_driver(user, db)
+    _lock_job_order(db, job_id)
+    photo = db.scalar(select(DeliveryPhoto).where(DeliveryPhoto.id == photo_id, DeliveryPhoto.delivery_job_id == job_id))
+    if not photo or photo.driver_id != profile.id:
+        raise HTTPException(404, "Photo not found")
+    job = _get_driver_job(db, job_id)
+    if db.scalar(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job.id,
+                 DeliveryEvent.event_type.in_((receipt_service.HANDOFF, receipt_service.PROPOSE)),
+                 DeliveryEvent.metadata_json["photo_id"].as_integer() == photo.id).limit(1)):
+        raise HTTPException(409, "Ảnh đang được lưu làm chứng từ bàn giao.")
+    photo_phase = _photo_phase(photo, job)
+    if job.status in {"DELIVERED", "FAILED", "CANCELLED", "EXPIRED"}:
+        raise HTTPException(409, "Không thể xóa ảnh bằng chứng sau khi chuyến đã kết thúc.")
+    if job.status == "RETURN_PENDING" and photo_phase == "FAILED_CALL":
+        raise HTTPException(409, "Không thể xóa ảnh liên hệ sau khi đã bắt đầu trả hàng.")
+    if photo_phase == "PICKUP" and job.picked_up_at:
+        raise HTTPException(409, "Không thể xóa ảnh xác nhận hàng tại shop sau khi đã lấy hàng.")
+    try:
+        Path(photo.file_path).unlink(missing_ok=True)
+    except Exception:
+        pass
+    db.delete(photo)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/drivers/jobs/{job_id}/photos")
+def driver_get_photos(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Get all delivery photos for a job (driver view)."""
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id).order_by(DeliveryPhoto.uploaded_at)).all()
+    phase = {"ARRIVED_AT_SHOP": "PICKUP", "RETURN_PENDING": "RETURN_TO_SHOP"}.get(job.status, "DELIVERY")
+    phase_photos = [photo for photo in photos if _photo_payload(photo)["phase"] == phase]
+    return {
+        "photos": [_photo_payload(p) for p in photos],
+        "total_photos": len(phase_photos),
+        "pickup_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "PICKUP"),
+        "delivery_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "DELIVERY"),
+        "failed_call_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "FAILED_CALL"),
+        "return_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "RETURN_TO_SHOP"),
+        "min_required": 2 if phase in {"PICKUP", "DELIVERY"} else 1,
+        "ready_to_complete": len(phase_photos) >= (2 if phase in {"PICKUP", "DELIVERY"} else 1),
+    }
+
+
+@router.get("/orders/{order_id}/delivery-photos")
+def customer_delivery_photos(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Customer view: proof-of-delivery photos for a completed order."""
+    order = db.scalar(select(Order).where(Order.id == order_id))
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if order.customer_id != user.id:
+        raise HTTPException(403, "Access denied")
+    photo_rows = db.scalars(
+        select(DeliveryPhoto)
+        .join(DeliveryJob, DeliveryPhoto.delivery_job_id == DeliveryJob.id)
+        .join(Delivery, DeliveryJob.delivery_id == Delivery.id)
+        .join(SellerOrder, Delivery.seller_order_id == SellerOrder.id)
+        .where(SellerOrder.order_id == order_id)
+        .where(DeliveryJob.status == "DELIVERED")
+        .where(DeliveryJob.picked_up_at.is_not(None), DeliveryPhoto.uploaded_at > DeliveryJob.picked_up_at)
+        .order_by(DeliveryPhoto.uploaded_at)
+    ).all()
+    photos = [photo for photo in photo_rows if _photo_phase(photo, photo.job) == "DELIVERY"]
+    return {"photos": [_photo_payload(p) for p in photos], "total_photos": len(photos)}
+
+
+@router.get("/admin/delivery-jobs/{job_id}/photos")
+def admin_delivery_photos(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Admin view: proof-of-delivery photos for a job."""
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin access required")
+    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id))
+    if not job:
+        raise HTTPException(404, "Delivery job not found")
+    photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id).order_by(DeliveryPhoto.uploaded_at)).all()
+    return {
+        "photos": [_photo_payload(p) for p in photos],
+        "total_photos": len(photos),
+        "min_required": MIN_DELIVERY_PHOTOS,
+    }
+
+
+@router.get("/seller/delivery-jobs/{job_id}/photos")
+def seller_delivery_photos(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller_id = db.scalar(select(Seller.id).where(Seller.user_id == user.id))
+    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id))
+    delivery = db.scalar(select(Delivery).where(Delivery.id == job.delivery_id)) if job else None
+    seller_order = db.scalar(select(SellerOrder).where(SellerOrder.id == delivery.seller_order_id)) if delivery else None
+    if not seller_id or not seller_order or seller_order.seller_id != seller_id:
+        raise HTTPException(404, "Delivery job not found")
+    photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id).order_by(DeliveryPhoto.uploaded_at)).all()
+    photos = [photo for photo in photos if _photo_phase(photo, job) != "FAILED_CALL"]
+    return {"photos": [_photo_payload(photo) for photo in photos], "total_photos": len(photos)}
+
+
+def _require_cod_advance(job: DeliveryJob) -> None:
+    amounts = cod.job_cod(job)
+    if amounts and Decimal(amounts["goods_amount"]) > 0 and not amounts["advance_reported"]:
+        raise HTTPException(409, "Cần ghi nhận tiền hoa đã ứng cho shop trước khi lấy hàng")
+
+
+async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, status="PENDING_ADMIN_REVIEW"):
+    if cod.report_state(job.events, event_type) in {"PENDING", "APPROVED"}:
+        raise HTTPException(409, "Đã có chứng từ đang chờ duyệt hoặc đã được duyệt")
+    data = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1)
+    media_type, extension = _validated_photo(data, evidence_file.filename or "", evidence_file.content_type or "")
+    path = _MEDIA_DIR / f"cod_{job.id}_{secrets.token_hex(12)}{extension}"
+    try:
+        path.write_bytes(data)
+        event = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type=event_type,
+                              from_status=job.status, to_status=job.status, actor_user_id=user.id,
+                              metadata_json={**metadata, "seller_order_id": job.delivery.seller_order_id,
+                                             "evidence_file_path": str(path), "evidence_content_type": media_type,
+                                             "evidence_size_bytes": len(data)})
+        db.add(event)
+        db.flush()
+        report_id = event.id
+        db.commit()
+    except Exception:
+        db.rollback()
+        path.unlink(missing_ok=True)
+        raise
+    return {"report_id": report_id, "status": status}
+
+
+async def _driver_cod_handoff(job_id, amount, evidence_file, user, db, event_type):
+    profile = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Delivery job not found")
+    amounts = cod.job_cod(job)
+    if amounts is None:
+        raise HTTPException(409, "Chỉ áp dụng với đơn COD")
+    advance = event_type == cod.DRIVER_ADVANCE
+    if amounts["return_reported"]:
+        raise HTTPException(409, "Shop đã ghi nhận trả khoản ứng cho tài xế")
+    allowed = {"ARRIVED_AT_SHOP"} if advance else {"DELIVERED"}
+    if advance and amounts["advance_state"] == "REJECTED":
+        allowed.update({"PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "DELIVERED"})
+    if job.status not in allowed:
+        raise HTTPException(409, "Chứng từ không phù hợp với trạng thái giao hàng")
+    expected = Decimal(amounts["goods_amount"] if advance else amounts["total"])
+    if not amount.is_finite() or amount != expected or amount <= 0:
+        raise HTTPException(422, "Số tiền phải bằng đúng khoản ứng cho shop hoặc tổng tiền thu của khách")
+    return await _save_cod_report(db, job, user, event_type, {
+        "kind": "DRIVER_ADVANCE" if advance else "DRIVER_COLLECTION", "outcome": "COLLECTED",
+        "reason_code": "FULL_AMOUNT_COLLECTED", "amount": str(amount), "expected_amount": str(expected),
+        "goods_amount": amounts["goods_amount"], "delivery_fee": amounts["delivery_fee"],
+    }, evidence_file)
+
+
+@router.post("/drivers/jobs/{job_id}/cod-advance", status_code=201)
+async def driver_cod_advance(job_id: int, amount: Decimal = Form(...), evidence_file: UploadFile = File(...),
+                             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return await _driver_cod_handoff(job_id, amount, evidence_file, user, db, cod.DRIVER_ADVANCE)
+
+
+@router.post("/drivers/jobs/{job_id}/cod-collection", status_code=201)
+async def driver_cod_collection(job_id: int, amount: Decimal = Form(...), evidence_file: UploadFile = File(...),
+                                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return await _driver_cod_handoff(job_id, amount, evidence_file, user, db, cod.COLLECTION)
+
+
+@router.post("/seller/orders/{seller_order_id}/cod-collection/report", status_code=201)
+async def seller_report_cod_collection(
+    seller_order_id: int,
+    outcome: Literal["COLLECTED", "NOT_COLLECTED"] = Form(...),
+    reason_code: Literal["FULL_AMOUNT_COLLECTED", "RECIPIENT_DID_NOT_PAY", "PARTIAL_AMOUNT", "OTHER"] = Form(...),
+    amount: Decimal = Form(...),
+    evidence_file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Seller role required")
+    _acquire_sqlite_write_lock(db, "Another COD report is being submitted; retry after it finishes")
+    seller = _seller_for_user(user, db)
+    db.scalar(select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
+              .where(SellerOrder.id == seller_order_id, SellerOrder.seller_id == seller.id)
+              .with_for_update(of=Order))
+    seller_order = db.scalar(select(SellerOrder).options(
+        selectinload(SellerOrder.delivery).selectinload(Delivery.job),
+        selectinload(SellerOrder.order).selectinload(Order.payment),
+    ).where(SellerOrder.id == seller_order_id).with_for_update())
+    if not seller_order or seller_order.seller_id != seller.id:
+        raise HTTPException(404, "Seller order not found")
+    delivery = seller_order.delivery
+    job = delivery.job if delivery else None
+    order = seller_order.order
+    payment = order.payment if order else None
+    if not job or job.status not in {"ARRIVED_AT_SHOP", "PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "DELIVERED", "RETURN_PENDING", "FAILED"}:
+        raise HTTPException(409, "Tài xế chưa tới shop để ứng tiền hoa")
+    if not payment or payment.method != "COD" or payment.status == "CANCELLED":
+        raise HTTPException(409, "This order is not awaiting COD collection review")
+    if any(event.event_type == cod.RETURN_PAID for event in job.events):
+        raise HTTPException(409, "Shop đã ghi nhận trả khoản ứng cho tài xế")
+    allocated_amount = Decimal(seller_order.subtotal or 0)
+    if not amount.is_finite() or amount < 0 or amount > allocated_amount or amount != amount.quantize(Decimal("0.01")):
+        raise HTTPException(422, "Số tiền không hợp lệ")
+    if outcome == "COLLECTED":
+        if amount <= 0 or amount > allocated_amount:
+            raise HTTPException(422, "Collected amount must be greater than zero and no more than the amount allocated to this SellerOrder")
+        if amount == allocated_amount and reason_code != "FULL_AMOUNT_COLLECTED":
+            raise HTTPException(422, "A full collection requires the full-amount reason")
+        if amount < allocated_amount and reason_code != "PARTIAL_AMOUNT":
+            raise HTTPException(422, "A partial collection requires the partial-amount reason")
+    elif reason_code == "FULL_AMOUNT_COLLECTED" or amount != Decimal("0"):
+        raise HTTPException(422, "A not-collected report requires a reason and a zero collected amount")
+
+    return await _save_cod_report(db, job, user, cod.SELLER_RECEIPT, {
+        "kind": "SELLER_ADVANCE_RECEIPT", "outcome": outcome, "reason_code": reason_code,
+        "amount": str(amount), "expected_amount": str(allocated_amount),
+    }, evidence_file)
+
+
+async def _return_advance(db, job, user, amount, evidence_file, *, confirm):
+    state = cod.job_cod(job)
+    if not state or not state["return_due"]:
+        raise HTTPException(409, "Chưa có khoản ứng cần hoàn tại shop hoặc đã đối soát xong")
+    if job.status != "ARRIVED_AT_SHOP" and count_job_photos(db, job, "RETURN_TO_SHOP") < 1:
+        raise HTTPException(409, "Cần ảnh bàn giao hoa tại shop")
+    if confirm != state["return_reported"]:
+        raise HTTPException(409, "Kiểm tra lại bước shop ghi nhận trả tiền ứng")
+    if not amount.is_finite() or amount != Decimal(state["return_amount"]):
+        raise HTTPException(422, "Số tiền phải khớp với khoản ứng đã ghi nhận")
+    metadata = {"amount": str(amount), "driver_id": job.driver_id}
+    if confirm:
+        receipt = next(e for e in job.events if e.event_type == cod.RETURN_PAID)
+        metadata["seller_return_event_id"] = receipt.id
+    return await _save_cod_report(db, job, user, cod.RETURN_RECEIVED if confirm else cod.RETURN_PAID,
+                                  metadata, evidence_file, "SETTLED" if confirm else "AWAITING_DRIVER")
+
+
+@router.post("/seller/orders/{seller_order_id}/cod-advance-return", status_code=201)
+async def seller_return_cod_advance(seller_order_id: int, amount: Decimal = Form(...),
+                                    evidence_file: UploadFile = File(...), user: User = Depends(current_user),
+                                    db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    job_id = db.scalar(select(DeliveryJob.id).join(Delivery).join(SellerOrder)
+                       .where(SellerOrder.id == seller_order_id, SellerOrder.seller_id == seller.id))
+    if job_id is None:
+        raise HTTPException(404, "Không tìm thấy kiện của shop")
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    return await _return_advance(db, job, user, amount, evidence_file, confirm=False)
+
+
+@router.post("/drivers/jobs/{job_id}/cod-advance-return-confirm", status_code=201)
+async def driver_confirm_cod_advance_return(job_id: int, amount: Decimal = Form(...),
+                                            evidence_file: UploadFile = File(...), user: User = Depends(current_user),
+                                            db: Session = Depends(get_db)):
+    driver = _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if job.driver_id != driver.id:
+        raise HTTPException(404, "Delivery job not found")
+    return await _return_advance(db, job, user, amount, evidence_file, confirm=True)
+
+
+@router.get("/admin/cod-collection/reports")
+def admin_cod_collection_reports(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    reports = db.scalars(select(DeliveryEvent).where(
+        DeliveryEvent.event_type.in_(cod.REPORT_TYPES)
+    ).order_by(DeliveryEvent.created_at.desc(), DeliveryEvent.id.desc())).all()
+    reviews = db.scalars(select(DeliveryEvent).where(
+        DeliveryEvent.event_type == "COD_COLLECTION_REVIEWED"
+    )).all()
+    review_by_report = {int((event.metadata_json or {}).get("report_event_id", 0)): event for event in reviews}
+    result = []
+    for event in reports:
+        metadata = event.metadata_json or {}
+        job = db.get(DeliveryJob, event.delivery_job_id)
+        delivery = db.get(Delivery, job.delivery_id) if job else None
+        seller_order = db.get(SellerOrder, delivery.seller_order_id) if delivery else None
+        review = review_by_report.get(event.id)
+        review_metadata = (review.metadata_json or {}) if review else {}
+        result.append({
+            "report_id": event.id,
+            "kind": cod.report_kind(event),
+            "delivery_job_id": event.delivery_job_id,
+            "seller_order_id": metadata.get("seller_order_id"),
+            "outcome": metadata.get("outcome"),
+            "reason_code": metadata.get("reason_code"),
+            "amount": metadata.get("amount"),
+            "expected_amount": metadata.get("expected_amount") or (
+                str(Decimal(seller_order.subtotal or 0) + Decimal(delivery.delivery_fee or 0)) if seller_order and delivery else None),
+            "created_at": event.created_at,
+            "status": "PENDING" if not review else ("APPROVED" if review_metadata.get("approved") else "REJECTED"),
+            "review_reason": review_metadata.get("reason"),
+            "reviewed_by": review.actor_user_id if review else None,
+            "reviewed_at": review.created_at if review else None,
+            "evidence_url": f"/api/v1/admin/cod-collection/reports/{event.id}/evidence",
+        })
+    return result
+
+
+@router.get("/admin/cod-collection/reports/{report_id}/evidence")
+def admin_cod_collection_evidence(report_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    event = db.scalar(select(DeliveryEvent).where(
+        DeliveryEvent.id == report_id,
+        DeliveryEvent.event_type.in_((*cod.REPORT_TYPES, cod.RETURN_PAID, cod.RETURN_RECEIVED)),
+    ))
+    path_value = (event.metadata_json or {}).get("evidence_file_path") if event else None
+    if not path_value:
+        raise HTTPException(404, "Evidence not found")
+    path = Path(path_value).resolve()
+    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+        raise HTTPException(404, "Evidence not found")
+    return FileResponse(path, media_type=(event.metadata_json or {}).get("evidence_content_type") or "application/octet-stream",
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/admin/cod-collection/reports/{report_id}/review")
+def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionReviewIn,
+                                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    _acquire_sqlite_write_lock(db, "Another Admin review is being processed; retry after it finishes")
+    db.scalar(select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
+              .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
+              .join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+              .join(DeliveryEvent, DeliveryEvent.delivery_job_id == DeliveryJob.id)
+              .where(DeliveryEvent.id == report_id).with_for_update(of=Order))
+    report = db.scalar(select(DeliveryEvent).where(
+        DeliveryEvent.id == report_id,
+        DeliveryEvent.event_type.in_(cod.REPORT_TYPES),
+    ).with_for_update())
+    if not report:
+        raise HTTPException(404, "COD report not found")
+    if report.actor_user_id == user.id:
+        raise HTTPException(400, "Maker không được tự duyệt báo cáo COD của chính mình")
+    prior_reviews = db.scalars(select(DeliveryEvent).where(
+        DeliveryEvent.delivery_job_id == report.delivery_job_id,
+        DeliveryEvent.event_type == "COD_COLLECTION_REVIEWED",
+    )).all()
+    if any(int((event.metadata_json or {}).get("report_event_id", 0)) == report.id for event in prior_reviews):
+        raise HTTPException(409, "This COD report has already been reviewed")
+    metadata = report.metadata_json or {}
+    job = db.scalar(select(DeliveryJob).options(
+        selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.payment)
+    ).where(DeliveryJob.id == report.delivery_job_id))
+    seller_order = job.delivery.seller_order if job and job.delivery else None
+    order = seller_order.order if seller_order else None
+    payment = order.payment if order else None
+    if not seller_order or not payment or payment.method != "COD":
+        raise HTTPException(409, "COD payment is unavailable for this report")
+    amount = Decimal(str(metadata.get("amount", "0")))
+    confirms_buyer_cash = payload.approved and report.event_type == cod.COLLECTION and metadata.get("outcome") == "COLLECTED"
+    if confirms_buyer_cash:
+        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+            raise HTTPException(409, "Cần đối soát số tiền thu của chứng từ")
+        if payment.status in {"REFUNDED", "CANCELLED"} or seller_order.status == "CANCELLED":
+            raise HTTPException(409, "Đối soát thanh toán đã hủy hoặc hoàn tiền")
+        if cod.report_kind(report) == "DRIVER_COLLECTION" and job.status != "DELIVERED":
+            raise HTTPException(409, "Chỉ xác nhận tiền khách trả sau khi giao thành công")
+        payable = cod.payable_amount(order)
+        confirmed = cod.confirmed_collections(db, order.id)
+        approved_total = sum(confirmed.values(), Decimal("0"))
+        if approved_total + amount > payable:
+            raise HTTPException(409, "Approved COD collection would exceed the order total")
+        approved_for_seller_order = confirmed.get(seller_order.id, Decimal("0"))
+        allocated_amount = Decimal(seller_order.subtotal or 0) + Decimal(seller_order.delivery.delivery_fee or 0)
+        if approved_for_seller_order + amount > allocated_amount:
+            raise HTTPException(409, "Approved COD collection would exceed this SellerOrder allocation")
+
+    review = DeliveryEvent(
+        delivery_id=report.delivery_id,
+        delivery_job_id=report.delivery_job_id,
+        event_type="COD_COLLECTION_REVIEWED",
+        from_status=job.status if job else None,
+        to_status=job.status if job else "DELIVERED",
+        actor_user_id=user.id,
+        metadata_json={"report_event_id": report.id, "approved": payload.approved,
+                       "outcome": metadata.get("outcome"), "amount": str(amount) if payload.approved else "0",
+                       "previous_report_state": "PENDING",
+                       "new_report_state": "APPROVED" if payload.approved else "REJECTED",
+                       "reason": payload.reason.strip()},
+    )
+    db.add(review)
+    if confirms_buyer_cash:
+        cod.update_payment(order, approved_total + amount, payable)
+    db.commit()
+    return {"report_id": report.id, "approved": payload.approved,
+            "payment_status": payment.status, "message": "review recorded"}
+
+
+def _failed_return_terms(db, job):
+    if not job or job.status != "FAILED" or not job.delivery or not job.delivery.seller_order:
+        raise HTTPException(409, "Refund is only available after failed delivery is returned to the shop")
+    delivery, seller_order = job.delivery, job.delivery.seller_order
+    order, payment = seller_order.order, seller_order.order.payment if seller_order.order else None
+    if not order or not payment or payment.method not in {"WALLET", "COD"}:
+        raise HTTPException(409, "Only Wallet or COD orders can be refunded through this endpoint")
+    if count_job_photos(db, job, "RETURN_TO_SHOP") < 1:
+        raise HTTPException(409, "Return-to-shop evidence is required before refund")
+    amount = Decimal(seller_order.subtotal or 0) + Decimal(delivery.delivery_fee or 0)
+    refund_cap = Decimal(payment.amount)
+    if payment.method == "COD":
+        confirmed = cod.confirmed_collections(db, order.id)
+        collected_for_seller_order = confirmed.get(seller_order.id, Decimal("0"))
+        if collected_for_seller_order <= 0:
+            raise HTTPException(409, "COD collection for this SellerOrder has not been approved")
+        amount = min(amount, collected_for_seller_order)
+        refund_cap = min(cod.payable_amount(order), sum(confirmed.values(), Decimal("0")))
+        refund_cap -= (finance_reconciliation.external_refunded(db, order.id)
+                       + finance_reconciliation.external_pending(db, order.id))
+    if payment.status not in {"PAID", "PARTIALLY_PAID", "PARTIALLY_REFUNDED"}:
+        raise HTTPException(409, "This SellerOrder has no confirmed payment to refund")
+    return amount, refund_cap
+
+
+def _admin_refund_preview(db, job):
+    if job.status != "FAILED" or not job.delivery or not job.delivery.seller_order:
+        return None
+    parcel = job.delivery.seller_order
+    order = parcel.order
+    if order is None:
+        return None
+    wallet_id = db.scalar(select(Wallet.id).where(Wallet.user_id == order.customer_id))
+    if wallet_id is not None:
+        existing = db.scalar(select(WalletTransaction).where(
+            WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type == "REFUND",
+            WalletTransaction.status == "COMPLETED",
+            WalletTransaction.reference_id.in_([f"order:{order.id}:delivery:{job.id}",
+                                                f"order:{order.id}:seller-cancel:{parcel.id}"]),
+        ))
+        if existing:
+            return {"eligible": False, "amount": str(existing.amount), "status": "REFUNDED"}
+    try:
+        amount, cap = _failed_return_terms(db, job)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return {"eligible": False, "amount": None, "status": "INELIGIBLE"}
+    refunded = total_refunded(db, wallet_id, order.id) if wallet_id is not None else Decimal("0")
+    eligible = 0 < amount <= cap - refunded
+    return {"eligible": eligible, "amount": str(amount) if eligible else None,
+            "status": "ELIGIBLE" if eligible else "INELIGIBLE"}
+
+
+@router.post("/admin/delivery-jobs/{job_id}/failed-return/refund")
+def admin_refund_failed_return(job_id: int, payload: AdminFailedReturnRefundIn,
+                               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    if settings.financial_reconciliation_enabled and not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền đối soát tài chính")
+    # Serialize SellerOrder refunds before reading the aggregate paid/refunded cap.
+    # Match cancellation's parent-first lock order. Read payment and parcel state
+    # only after the preceding PostgreSQL transaction has released this order.
+    _lock_job_order(db, job_id)
+    job = db.scalar(select(DeliveryJob).options(
+        selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.payment)
+    ).where(DeliveryJob.id == job_id).with_for_update())
+    amount, refund_cap = _failed_return_terms(db, job)
+    seller_order = job.delivery.seller_order
+    order = seller_order.order
+    payment = order.payment
+
+    try:
+        transaction, created = refund_seller_order_to_wallet(
+            db, user_id=order.customer_id, amount=amount, order_id=order.id,
+            seller_order_id=seller_order.id, delivery_job_id=job.id,
+            maximum_amount=refund_cap, reason=payload.reason.strip(),
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    if created:
+        refunded_total = total_refunded(db, transaction.wallet_id, order.id)
+        external = finance_reconciliation.external_refunded(db, order.id)
+        payment.status = "REFUNDED" if refunded_total + external >= Decimal(payment.amount) else "PARTIALLY_REFUNDED"
+        order.payment_status = payment.status
+        db.add(DeliveryEvent(
+            delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="FAILED_RETURN_REFUNDED",
+            from_status="FAILED", to_status="FAILED", actor_user_id=user.id,
+            metadata_json={"amount": str(amount), "wallet_transaction_id": transaction.id,
+                           "reason": payload.reason.strip(), "seller_order_id": seller_order.id},
+        ))
+        db.commit()
+    else:
+        db.rollback()
+    return {"job_id": job.id, "seller_order_id": seller_order.id,
+            "amount": str(transaction.amount), "wallet_transaction_id": transaction.id,
+            "payment_status": payment.status, "idempotent_replay": not created}
+
+
+@router.get("/delivery-photos/{photo_id}/content")
+def delivery_photo_content(photo_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    photo = db.scalar(select(DeliveryPhoto).where(DeliveryPhoto.id == photo_id))
+    if not photo:
+        raise HTTPException(404, "Photo not found")
+    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == photo.delivery_job_id))
+    delivery = db.scalar(select(Delivery).where(Delivery.id == job.delivery_id)) if job else None
+    seller_order = db.scalar(select(SellerOrder).where(SellerOrder.id == delivery.seller_order_id)) if delivery else None
+    allowed = user.role == "ADMIN"
+    if user.role == "DRIVER":
+        profile = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user.id))
+        allowed = bool(profile and job and job.driver_id == profile.id)
+    elif user.role == "CUSTOMER":
+        order = db.scalar(select(Order).where(Order.id == seller_order.order_id)) if seller_order else None
+        if order and order.customer_id == user.id and job and _photo_phase(photo, job) == "DELIVERY":
+            allowed = bool(job.status == "DELIVERED" and job.picked_up_at and photo.uploaded_at
+                           and photo.uploaded_at > job.picked_up_at)
+            if not allowed:
+                allowed = db.scalar(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job.id,
+                                    DeliveryEvent.event_type == receipt_service.HANDOFF,
+                                    DeliveryEvent.metadata_json["photo_id"].as_integer() == photo.id).limit(1)) is not None
+    elif user.role == "SELLER":
+        seller_id = db.scalar(select(Seller.id).where(Seller.user_id == user.id))
+        allowed = bool(seller_id and seller_order and seller_order.seller_id == seller_id
+                       and _photo_phase(photo, job) != "FAILED_CALL")
+    if not allowed:
+        raise HTTPException(404, "Photo not found")
+    media_root = _MEDIA_DIR.resolve()
+    path = Path(photo.file_path).resolve()
+    if path.parent != media_root or not path.is_file():
+        raise HTTPException(404, "Photo not found")
+    return FileResponse(path, media_type=photo.content_type, headers={"X-Content-Type-Options": "nosniff"})
+
+
+def _record_driver_location(db: Session, profile: DriverProfile, user: User,
+                            latitude: Decimal, longitude: Decimal) -> list[DeliveryJob]:
+    now = _legacy_utc_now()
+    profile.current_lat = latitude
+    profile.current_lng = longitude
+    profile.location_updated_at = now
+    latest = db.scalar(select(DriverLocation).where(DriverLocation.driver_id == profile.id)
+                       .order_by(DriverLocation.recorded_at.desc(), DriverLocation.id.desc()).limit(1))
+    location_sampled = latest is None or (now - latest.recorded_at).total_seconds() >= 15
+    if location_sampled:
+        db.add(DriverLocation(driver_id=profile.id, latitude=latitude,
+                              longitude=longitude, recorded_at=now))
+    active_jobs = db.scalars(select(DeliveryJob).where(
+        DeliveryJob.driver_id == profile.id,
+        DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}),
+    ).with_for_update(skip_locked=True)).all()
+    if location_sampled:
+        for job in active_jobs:
+            last_location_event = db.scalar(select(DeliveryEvent.created_at).where(
+                DeliveryEvent.delivery_job_id == job.id,
+                DeliveryEvent.event_type == "DRIVER_LOCATION_UPDATED",
+            ).order_by(DeliveryEvent.created_at.desc(), DeliveryEvent.id.desc()).limit(1))
+            if should_record_location_event(last_location_event, now,
+                                            settings.location_event_min_interval_seconds):
+                db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
+                                     event_type="DRIVER_LOCATION_UPDATED", from_status=job.status,
+                                     to_status=job.status, actor_user_id=user.id,
+                                     metadata_json={"source": "driver_app"}))
+    return active_jobs
+
+
+@router.post("/drivers/status")
+def driver_update_status(payload: DriverStatusIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    profile = db.scalar(select(DriverProfile).where(DriverProfile.id == profile.id).with_for_update())
+    active_jobs = db.scalar(select(func.count(DeliveryJob.id)).where(
+        DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES)
+    )) or 0
+    if payload.status == "OFFLINE" and active_jobs:
+        raise HTTPException(409, "Cannot go offline while an active delivery is assigned")
+    if payload.status == "AVAILABLE" and active_jobs:
+        raise HTTPException(409, "Cannot become available while an active delivery is assigned")
+    profile.status = payload.status
+    if (payload.current_lat is None) != (payload.current_lng is None):
+        raise HTTPException(422, "Both current_lat and current_lng are required together")
+    active_jobs = []
+    if payload.current_lat is not None:
+        active_jobs = _record_driver_location(db, profile, user, payload.current_lat, payload.current_lng)
+    db.commit()
+    for job in active_jobs:
+        _publish_delivery_update(job, "delivery.location.updated")
+    if profile.status == "AVAILABLE":
+        waiting = db.scalar(select(DeliveryJob).where(
+                            DeliveryJob.status == "SEARCHING_DRIVER",
+                            ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"))
+                            .order_by(DeliveryJob.created_at, DeliveryJob.id).with_for_update(skip_locked=True).limit(1))
+        if waiting:
+            begin_driver_search(db, waiting, user.id, _road_distance_provider())
+            db.commit()
+            db.refresh(profile)
+    return {"status": profile.status, "current_lat": profile.current_lat, "current_lng": profile.current_lng}
+
+
+@router.post("/drivers/location")
+def driver_update_location(payload: DriverLocationIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    profile = db.scalar(select(DriverProfile).where(DriverProfile.id == profile.id).with_for_update())
+    active_jobs = _record_driver_location(db, profile, user, payload.latitude, payload.longitude)
+    db.commit()
+    for job in active_jobs:
+        _publish_delivery_update(job, "delivery.location.updated")
+    return {"latitude": profile.current_lat, "longitude": profile.current_lng,
+            "location_updated_at": profile.location_updated_at}
+
+
+@router.get("/drivers/earnings")
+def driver_earnings(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = _require_driver(user, db)
+    entries = db.scalars(select(DriverEarning).where(DriverEarning.driver_id == profile.id).order_by(DriverEarning.created_at.desc())).all()
+    return {"total_earnings": profile.total_earnings, "entries": entries}
+
+
+@router.get("/admin/drivers")
+def admin_list_drivers(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    profiles = db.scalars(select(DriverProfile).order_by(DriverProfile.created_at.desc())).all()
+    return [{"id": row.id, "user_id": row.user_id, "full_name": row.full_name, "phone": row.phone,
+             "status": row.status, "rating": row.rating, "total_deliveries": row.total_deliveries,
+             "total_earnings": row.total_earnings} for row in profiles]
+
+
+@router.get("/admin/delivery-jobs")
+def admin_list_delivery_jobs(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    jobs = db.scalars(select(DeliveryJob).order_by(DeliveryJob.created_at.desc()).limit(500)).all()
+    return [{**_driver_job_payload(job), "failed_return_refund": _admin_refund_preview(db, job)} for job in jobs]
+
+
+@router.post("/admin/delivery-jobs/{job_id}/assign")
+def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    provider = _road_distance_provider()
+    prepared = None
+    if isinstance(provider, MotorcycleRouteProvider):
+        actor_session = (user.status, user.session_version)
+        requested_job = db.get(DeliveryJob, job_id)
+        requested_driver = db.get(DriverProfile, payload.driver_id)
+        if (requested_job and requested_driver and requested_job.status in {"CREATED", "SEARCHING_DRIVER"}):
+            prepared = prepare_live_dispatch(db, requested_job, requested_driver, provider)
+            if user.role != "ADMIN":
+                raise HTTPException(403, "Admin role required")
+            if (user.status, user.session_version) != actor_session:
+                raise HTTPException(401, "Admin session changed. Sign in again.")
+    job = db.scalar(
+        select(DeliveryJob)
+        .options(selectinload(DeliveryJob.driver), selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order))
+        .where(DeliveryJob.id == job_id)
+        .with_for_update()
+    )
+    if not job:
+        raise HTTPException(404, "Delivery job not found")
+    if job.delivery and job.delivery.provider == "GRABEXPRESS":
+        raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
+    if job.delivery and job.delivery.status == ROUTING_REVIEW:
+        raise HTTPException(409, "PAYOS_ROUTING_REVIEW_REQUIRED")
+    driver = db.scalar(select(DriverProfile).where(DriverProfile.id == payload.driver_id).with_for_update())
+    if not driver:
+        raise HTTPException(404, "Driver not found")
+    if job.status == "DRIVER_ASSIGNED" and job.driver_id == driver.id:
+        return _driver_job_payload(job)
+    if job.status not in {"CREATED", "SEARCHING_DRIVER"}:
+        raise HTTPException(409, f"Cannot assign a driver while job is {job.status}")
+    if job.status == "CREATED":
+        try:
+            record_transition(db, job, "SEARCHING_DRIVER", user.id, event_type="ADMIN_DISPATCH_STARTED")
+        except DriverWorkflowError as exc:
+            db.rollback()
+            raise HTTPException(exc.status_code, exc.message)
+    if not _assign_locked_driver(db, job, driver, user.id, provider, prepared=prepared):
+        db.rollback()
+        raise HTTPException(409, "Driver capacity or route ETA cannot satisfy this assignment")
+    db.commit()
+    db.refresh(job)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.post("/admin/delivery-jobs/{job_id}/status")
+def admin_update_job_status(job_id: int, payload: AdminJobStatusIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    _lock_job_order(db, job_id)
+    job = db.scalar(
+        select(DeliveryJob)
+        .options(
+            selectinload(DeliveryJob.driver),
+            selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.payment),
+            selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.seller_orders),
+        )
+        .where(DeliveryJob.id == job_id)
+        .with_for_update()
+    )
+    if not job:
+        raise HTTPException(404, "Delivery job not found")
+
+    if job.driver_id is None and job.delivery and job.delivery.provider == "GRABEXPRESS":
+        raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
+    if job.delivery and job.delivery.status == ROUTING_REVIEW:
+        raise HTTPException(409, "PAYOS_ROUTING_REVIEW_REQUIRED")
+    next_status = payload.status.upper()
+    now = _legacy_utc_now()
+    if next_status in {"DELIVERED", "FAILED", "CANCELLED", "EXPIRED", "DRIVER_ASSIGNED"}:
+        raise HTTPException(409, f"{next_status} must use its dedicated workflow; direct Admin status override is disabled")
+    if next_status not in TRANSITIONS.get(job.status, set()):
+        raise HTTPException(409, f"Invalid delivery transition: {job.status} -> {next_status}")
+    if next_status == "PICKED_UP" and (
+        job.driver_id is None or ((is_payos_delivery(job.delivery) or settings.road_distance_provider.strip().casefold() == "vietmap")
+                                  and not dispatch_pickup_verified(db, job, job.delivery))
+    ):
+        raise HTTPException(409, "Cần tài xế được phân công và xác minh điểm lấy hàng trước khi lấy hàng")
+    if next_status == "PICKED_UP" and _count_current_cycle_pickup_photos(db, job) < MIN_DELIVERY_PHOTOS:
+        raise HTTPException(422, f"Cần ít nhất {MIN_DELIVERY_PHOTOS} ảnh pickup hợp lệ trước khi xác nhận lấy hàng.")
+    if next_status == "PICKED_UP":
+        _require_cod_advance(job)
+
+    try:
+        record_transition(db, job, next_status, user.id, event_type="ADMIN_STATUS_UPDATED",
+                          metadata={"reason": payload.reason.strip()})
+        if next_status == "PICKED_UP":
+            job.picked_up_at = now
+            record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id,
+                              event_type="ADMIN_PICKUP_CONFIRMED", metadata={"reason": payload.reason.strip()})
+        if job.delivery:
+            if next_status in {"DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "PICKED_UP"}:
+                job.delivery.status = "DELIVERING"
+                if job.delivery.seller_order:
+                    job.delivery.seller_order.status = "DELIVERING"
+            elif next_status == "DRIVER_TO_SHOP":
+                job.delivery.status = "DRIVER_ASSIGNED"
+            elif next_status == "ARRIVED_AT_SHOP":
+                job.delivery.status = "ARRIVED_AT_SHOP"
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    db.commit()
+    db.refresh(job)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job)
+
+
+@router.get("/orders/{order_id}/delivery-otp")
+def customer_delivery_otp(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Customer role required")
+    order = db.scalar(select(Order).where(Order.id == order_id, Order.customer_id == user.id))
+    if not order:
+        raise HTTPException(404, "Order not found")
+    jobs = db.scalars(select(DeliveryJob).join(Delivery).join(SellerOrder).where(SellerOrder.order_id == order.id)).all()
+    response = []
+    for job in jobs:
+        code = None
+        if job.otp_hash and job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"}:
+            try:
+                code = customer_otp(job)
+            except DriverWorkflowError:
+                code = None
+        response.append({"job_id": job.id, "status": job.status, "otp_code": code,
+                         "expires_at": job.otp_expires_at})
+    return {"development_only": True, "jobs": response}
+
+def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
+    now = _legacy_utc_now()
+    if not voucher or not voucher.is_active:
+        raise HTTPException(400, "Voucher không hợp lệ hoặc đã tắt")
+    if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now > voucher.ends_at:
+        raise HTTPException(400, "Voucher chưa bắt đầu hoặc đã hết hạn")
+    if voucher.usage_limit is not None and voucher.used_count >= voucher.usage_limit:
+        raise HTTPException(400, "Voucher đã hết lượt sử dụng")
+    used = db.scalar(select(func.count(VoucherRedemption.id)).where(
+        VoucherRedemption.voucher_id == voucher.id, VoucherRedemption.customer_id == customer_id
+    )) or 0
+    if used >= voucher.per_customer_limit:
+        raise HTTPException(400, "Bạn đã sử dụng voucher quá số lần cho phép")
+    if subtotal < voucher.min_subtotal:
+        raise HTTPException(400, f"Đơn tối thiểu {voucher.min_subtotal}đ để dùng voucher")
+    if voucher.scope == "SHOP" and voucher.shop_id not in shop_ids:
+        raise HTTPException(400, "Voucher không áp dụng cho các shop trong giỏ hàng")
+    amount = subtotal * voucher.discount_value / Decimal("100") if voucher.discount_type == "PERCENTAGE" else voucher.discount_value
+    if voucher.max_discount is not None:
+        amount = min(amount, voucher.max_discount)
+    return max(Decimal("0"), min(amount, subtotal)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+@router.get("/customer/addresses", response_model=list[CustomerAddressOut])
+def list_customer_addresses(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    return db.scalars(select(CustomerAddress).where(CustomerAddress.customer_id == user.id).order_by(CustomerAddress.is_default.desc(), CustomerAddress.updated_at.desc(), CustomerAddress.id.desc())).all()
+
+@router.post("/customer/addresses", response_model=CustomerAddressOut, status_code=201)
+def create_customer_address(payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    if payload.is_default:
+        db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
+    address = CustomerAddress(customer_id=user.id, **payload.model_dump())
+    db.add(address)
+    db.commit()
+    db.refresh(address)
+    return address
+
+@router.put("/customer/addresses/{address_id}", response_model=CustomerAddressOut)
+def update_customer_address(address_id: int, payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    address = db.scalar(select(CustomerAddress).where(CustomerAddress.id == address_id, CustomerAddress.customer_id == user.id))
+    if not address:
+        raise HTTPException(404, "Không tìm thấy địa chỉ")
+    if payload.is_default:
+        db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id, CustomerAddress.id != address_id).update({CustomerAddress.is_default: False})
+    db.refresh(address, with_for_update=True)
+    previous_location = location_fingerprint("customer-address", address)
+    for key, value in payload.model_dump().items():
+        setattr(address, key, value)
+    if location_fingerprint("customer-address", address) != previous_location:
+        revoke_location_approval(db, "customer-address", address.id)
+    db.commit()
+    db.refresh(address)
+    return address
+
+@router.delete("/customer/addresses/{address_id}")
+def delete_customer_address(address_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    address = db.scalar(select(CustomerAddress).where(
+        CustomerAddress.id == address_id, CustomerAddress.customer_id == user.id
+    ).with_for_update())
+    if not address:
+        raise HTTPException(404, "Không tìm thấy địa chỉ")
+    revoke_location_approval(db, "customer-address", address.id)
+    db.delete(address)
+    db.commit()
+    return {"message": "deleted"}
+
+# Direct customer <-> shop chat is intentionally product-only. These rules are
+# enforced on the backend so the restriction cannot be bypassed by calling the
+# API directly. Product prices/quantities are allowed; personal contact and
+# off-platform contact/payment details are not.
+PRODUCT_CHAT_POLICY = (
+    "Tin nhắn này chỉ được dùng để trao đổi về sản phẩm/dịch vụ hoa: "
+    "mẫu hoa, màu sắc, kích thước, biến thể, phụ kiện, giá, tồn kho, "
+    "yêu cầu tùy chỉnh và thời gian giao. Không được gửi địa chỉ shop, "
+    "số điện thoại, email, mạng xã hội, link liên hệ hoặc thông tin thanh toán ngoài hệ thống."
+)
+
+@router.post("/seller/product-image")
+async def upload_product_image(file: UploadFile = File(...), user: User = Depends(current_user)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Chỉ tài khoản SELLER mới có quyền tải ảnh sản phẩm")
+    extension = ALLOWED_PRODUCT_IMAGE_TYPES.get(file.content_type or "")
+    if not extension:
+        raise HTTPException(415, "Chỉ hỗ trợ ảnh JPG, PNG hoặc WEBP")
+    content = await file.read(MAX_PRODUCT_IMAGE_BYTES + 1)
+    if not content:
+        raise HTTPException(400, "Ảnh sản phẩm không được để trống")
+    if len(content) > MAX_PRODUCT_IMAGE_BYTES:
+        raise HTTPException(413, "Ảnh sản phẩm không được vượt quá 5MB")
+    _, extension = _validated_photo(content, file.filename or "", file.content_type or "")
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}{extension}"
+    target = MEDIA_DIR / filename
+    target.write_bytes(content)
+    return {"image_url": f"/media/{filename}"}
+
+@router.post("/seller/product-video")
+async def upload_product_video(file: UploadFile = File(...), user: User = Depends(current_user)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Chỉ tài khoản SELLER mới có quyền tải video sản phẩm")
+    extension = ALLOWED_PRODUCT_VIDEO_TYPES.get(file.content_type or "")
+    if not extension:
+        raise HTTPException(415, "Chỉ hỗ trợ video MP4, WEBM hoặc MOV")
+    content = await file.read(MAX_PRODUCT_VIDEO_BYTES + 1)
+    if not content:
+        raise HTTPException(400, "Video sản phẩm không được để trống")
+    if len(content) > MAX_PRODUCT_VIDEO_BYTES:
+        raise HTTPException(413, "Video sản phẩm không được vượt quá 30MB")
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}{extension}"
+    (MEDIA_DIR / filename).write_bytes(content)
+    return {"video_url": f"/media/{filename}"}
+
+def _validate_product_chat_content(content: str) -> str | None:
+    import re
+    import unicodedata
+    raw = (content or "").strip()
+    if not raw:
+        return "Tin nhắn không được để trống."
+    norm = _norm_text(raw)
+    compact = re.sub(r"\s+", " ", norm)
+
+    # URLs, email addresses, social/contact handles and common external channels.
+    if re.search(r"(?:https?://|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})", raw, re.I):
+        return PRODUCT_CHAT_POLICY
+    contact_terms = [
+        "so dien thoai", "sdt", "dien thoai", "hotline", "email", "gmail",
+        "zalo", "facebook", "messenger", "instagram", "telegram", "whatsapp",
+        "tiktok", "ib rieng", "inbox rieng", "lien he rieng", "contact rieng",
+        "ket ban zalo", "add zalo", "nick zalo", "facebook ca nhan",
+    ]
+    if any(term in compact for term in contact_terms):
+        return PRODUCT_CHAT_POLICY
+
+    # Vietnamese phone numbers. Keep ordinary product quantities/prices valid.
+    digits = re.sub(r"[^0-9+]", "", raw)
+    if re.search(r"(?:\+84|0084|0)\d{9,10}", digits):
+        return PRODUCT_CHAT_POLICY
+    if re.search(r"(?:\b\d{3}[- .]?\d{3}[- .]?\d{3,4}\b)", raw):
+        # A 9-10 digit grouped number is treated as contact information.
+        return PRODUCT_CHAT_POLICY
+
+    # Shop/customer location and direct contact details are outside the product chat scope.
+    location_terms = [
+        "dia chi shop", "dia chi cua shop", "dia chi cua hang", "dia chi cua ban",
+        "so nha", "dia chi", "vi tri shop", "vi tri cua hang", "shop o dau",
+        "cua hang o dau", "ngo", "ngach", "toa nha", "chung cu", "duong so",
+    ]
+    if any(term in compact for term in location_terms):
+        return PRODUCT_CHAT_POLICY
+    if re.search(r"\b(?:phuong|quan|huyen|thi xa)\s+\d+[a-zA-Z]?\b", compact):
+        return PRODUCT_CHAT_POLICY
+
+    # Block requests to move the conversation/payment outside FlowerAI.
+    off_platform_terms = [
+        "chuyen khoan truc tiep", "chuyen khoan cho shop", "stk", "so tai khoan",
+        "tai khoan ngan hang", "thanh toan ngoai", "thanh toan rieng",
+        "dat ngoai he thong", "chot ngoai he thong", "mua ngoai he thong",
+        "tra tien ngoai", "coc ngoai",
+    ]
+    if any(term in compact for term in off_platform_terms):
+        return PRODUCT_CHAT_POLICY
+
+    # Explicitly off-topic personal/social conversation. Product-related questions
+    # such as "shop giao ngày mai được không" are still allowed.
+    off_topic_terms = [
+        "ban bao nhieu tuoi", "shop bao nhieu tuoi", "ban o dau", "ban la ai",
+        "noi chuyen rieng", "chuyen rieng", "chuyen phi cong viec",
+        "thoi tiet", "bong da", "phim", "game", "chinh tri",
+    ]
+    if any(term in compact for term in off_topic_terms):
+        return PRODUCT_CHAT_POLICY
+
+    return None
+
+def _otp_hash(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _issue_email_otp(db: Session, email: str, purpose: str) -> None:
+    now = _legacy_utc_now()
+    latest = db.scalar(select(EmailOtp).where(
+        EmailOtp.email == email, EmailOtp.purpose == purpose
+    ).order_by(EmailOtp.created_at.desc()))
+    if latest and latest.created_at and (now - latest.created_at).total_seconds() < settings.otp_resend_seconds:
+        raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.")
+    code = f"{secrets.randbelow(1000000):06d}"
+    otp = EmailOtp(
+        email=email,
+        purpose=purpose,
+        code_hash=_otp_hash(code),
+        expires_at=now + timedelta(minutes=settings.otp_expire_minutes),
+    )
+    db.add(otp)
+    db.flush()
+    demo_sink = settings.demo_otp_sink_enabled and settings.app_env.casefold() in {"demo", "test"}
+    if not demo_sink:
+        try:
+            send_otp_email(email, code, purpose)
+        except EmailDeliveryError as exc:
+            db.rollback()
+            raise HTTPException(503, str(exc)) from None
+    db.commit()
+    if demo_sink:
+        _demo_otp_sink[(email.casefold(), purpose)] = (code, otp.expires_at)
+
+
+def _consume_email_otp(db: Session, email: str, purpose: str, code: str) -> None:
+    _acquire_sqlite_write_lock(db, "Yêu cầu xác thực khác đang được xử lý.")
+    otp = db.scalar(select(EmailOtp).where(
+        EmailOtp.email == email, EmailOtp.purpose == purpose,
+    ).order_by(EmailOtp.created_at.desc(), EmailOtp.id.desc()).limit(1).with_for_update())
+    if not otp or otp.consumed_at is not None or otp.expires_at <= _legacy_utc_now():
+        raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
+    if otp.attempts >= 5:
+        raise HTTPException(429, "Bạn đã nhập sai OTP quá số lần cho phép.")
+    otp.attempts += 1
+    if not secrets.compare_digest(otp.code_hash, _otp_hash(code)):
+        db.commit()
+        raise HTTPException(400, "Mã OTP không chính xác.")
+    otp.consumed_at = _legacy_utc_now()
+
+
+def _require_academic_mailbox(email: str) -> None:
+    if settings.academic_demo and email.rpartition("@")[2].casefold() != settings.academic_signup_domain.strip().casefold():
+        raise HTTPException(403, "Chỉ hộp thư thử nghiệm đã được duyệt mới có thể yêu cầu mã OTP.")
+
+
+@router.post("/auth/register", status_code=202)
+def register(payload: RegisterIn, db: Session = Depends(get_db)):
+    limit_identity("register", str(payload.email), 3, 900)
+    _require_academic_mailbox(str(payload.email))
+    match = func.lower(User.email) == str(payload.email).lower() if settings.academic_demo else User.email == payload.email
+    if db.scalar(select(User.id).where(match)) is not None:
+        raise HTTPException(409, "Email already exists")
+    role = payload.role.upper() if payload.role.upper() in {"CUSTOMER","SELLER"} else "CUSTOMER"
+    if settings.academic_demo and role == "SELLER":
+        raise HTTPException(403, "Tài khoản người bán được cấp riêng cho buổi demo.")
+    user = User(full_name=payload.full_name, email=payload.email, password_hash=hash_password(payload.password), role=role, status="PENDING_EMAIL")
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        if getattr(error.orig, 'sqlstate', None) == '23505':
+            raise HTTPException(409, "Email already exists") from None
+        raise
+    if role == "SELLER": db.add(Seller(user_id=user.id, business_name=payload.business_name or payload.full_name))
+    db.add(Cart(user_id=user.id)); db.commit()
+    _issue_email_otp(db, payload.email, "VERIFY_EMAIL")
+    return {"message": "Mã OTP đã được gửi tới email.", "email_verification_required": True}
+
+
+@router.post("/auth/verify-email")
+def verify_email(email: Annotated[EmailStr, Body()], code: Annotated[str, Body(min_length=6, max_length=6)], db: Session = Depends(get_db)):
+    limit_identity("verify-email", str(email), 5, 900)
+    _consume_email_otp(db, str(email), "VERIFY_EMAIL", code)
+    user = db.scalar(select(User).where(User.email == str(email)).with_for_update())
+    if not user:
+        raise HTTPException(400, "Email hoặc mã OTP không hợp lệ.")
+    if user.status != "PENDING_EMAIL":
+        raise HTTPException(409, "Tài khoản không ở trạng thái chờ xác thực.")
+    _demo_otp_sink.pop((str(email).casefold(), "VERIFY_EMAIL"), None)
+    user.email_verified_at = _legacy_utc_now()
+    user.status = "ACTIVE"
+    db.commit()
+    return {"message": "Email đã được xác thực."}
+
+
+@router.post("/auth/demo/otp")
+def get_demo_otp(email: Annotated[EmailStr, Body(embed=True)], request: Request):
+    """Read the random OTP from the opt-in in-memory local demo mail sink."""
+    if not (settings.demo_otp_sink_enabled and settings.app_env.casefold() in {"demo", "test"}):
+        raise HTTPException(404, "Không tìm thấy tài nguyên")
+    try:
+        host = ipaddress.ip_address(request.client.host if request.client else "")
+    except ValueError:
+        raise HTTPException(404, "Không tìm thấy tài nguyên")
+    if not host.is_loopback:
+        raise HTTPException(404, "Không tìm thấy tài nguyên")
+    key = (str(email).casefold(), "VERIFY_EMAIL")
+    item = _demo_otp_sink.get(key)
+    if not item or item[1] <= _legacy_utc_now():
+        _demo_otp_sink.pop(key, None)
+        raise HTTPException(404, "Mã OTP demo không tồn tại hoặc đã hết hạn.")
+    return {"code": item[0], "expires_at": item[1]}
+
+
+@router.post("/auth/resend-verification")
+def resend_verification(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
+    limit_identity("resend-verification", str(email), 3, 900)
+    _require_academic_mailbox(str(email))
+    user = db.scalar(select(User).where(User.email == str(email)))
+    if not user or user.email_verified_at:
+        return {"message": "Nếu email tồn tại và chưa xác thực, mã OTP sẽ được gửi lại."}
+    _issue_email_otp(db, str(email), "VERIFY_EMAIL")
+    return {"message": "Mã OTP đã được gửi lại."}
+
+
+@router.post("/auth/forgot-password")
+def forgot_password(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
+    limit_identity("forgot-password", str(email), 3, 900)
+    _require_academic_mailbox(str(email))
+    user = db.scalar(select(User).where(User.email == str(email)))
+    if user:
+        _issue_email_otp(db, str(email), "RESET_PASSWORD")
+    return {"message": "Nếu email tồn tại, mã khôi phục sẽ được gửi tới email."}
+
+
+@router.post("/auth/reset-password")
+def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
+    limit_identity("reset-password", str(payload.email), 5, 900)
+    if len(payload.new_password) < 6:
+        raise HTTPException(422, "Mật khẩu phải có ít nhất 6 ký tự.")
+    _consume_email_otp(db, str(payload.email), "RESET_PASSWORD", payload.code)
+    user = db.scalar(select(User).where(User.email == str(payload.email)).with_for_update())
+    if not user:
+        raise HTTPException(400, "Email hoặc mã OTP không hợp lệ.")
+    user.password_hash = hash_password(payload.new_password)
+    user.session_version = uuid4().hex
+    db.commit()
+    return {"message": "Mật khẩu đã được cập nhật."}
+
+@router.post("/auth/login", response_model=TokenOut)
+def login(payload: LoginIn, db: Session = Depends(get_db)):
+    limit_identity("login", payload.username, 5, 300)
+    user = db.scalar(select(User).where(User.email == payload.username))
+    if not user or not verify_password(payload.password, user.password_hash): raise HTTPException(401, "Incorrect email or password")
+    if user.status != "ACTIVE":
+        raise HTTPException(403, "Vui lòng xác thực email trước khi đăng nhập.")
+    token = create_token(user)
+    if settings.academic_demo:
+        response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+        set_academic_session(response, token)
+        return response
+    return TokenOut(access_token=token)
+
+@router.get("/auth/me", response_model=UserOut)
+def me(user: User = Depends(current_user)): return user
+
+
+@router.post("/auth/logout", status_code=204, response_class=Response)
+def logout(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    result = db.execute(
+        update(User).where(
+            User.id == user.id,
+            User.status == "ACTIVE",
+            User.session_version == user.session_version,
+        ).values(session_version=uuid4().hex)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(401, "Phiên đã hết hiệu lực.")
+    db.commit()
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    if settings.academic_demo:
+        response.delete_cookie(ACADEMIC_SESSION, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
+@router.put("/auth/me", response_model=UserOut)
+def update_profile(payload: ProfileUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    user.full_name = payload.full_name.strip()
+    if len(user.full_name) < 2:
+        raise HTTPException(422, "Họ tên phải có ít nhất 2 ký tự.")
+    db.commit()
+    db.refresh(user)
+    return user
+
+@router.post("/auth/change-password")
+def change_password(payload: ChangePasswordIn, user: User = Depends(current_user),
+                    db: Session = Depends(get_db), response: Response = None):
+    version = user.session_version
+    _acquire_sqlite_write_lock(db, "Một yêu cầu đổi mật khẩu đang được xử lý.")
+    user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if not user or user.status != "ACTIVE" or user.session_version != version:
+        raise HTTPException(401, "Phiên đã hết hiệu lực.")
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(400, "Mật khẩu hiện tại không chính xác.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(400, "Mật khẩu mới cần khác mật khẩu hiện tại.")
+    user.password_hash = hash_password(payload.new_password)
+    user.session_version = uuid4().hex
+    token = create_token(user)
+    db.commit()
+    if settings.academic_demo:
+        set_academic_session(response, token)
+        return {"message": "Mật khẩu đã được cập nhật."}
+    return {"message": "Mật khẩu đã được cập nhật.", "access_token": token, "token_type": "bearer"}
+
+def _seller_for_user(user: User, db: Session) -> Seller:
+    if user.role != "SELLER":
+        raise HTTPException(403, "Chỉ tài khoản SELLER mới có quyền này")
+    seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+    if not seller:
+        raise HTTPException(404, "Hồ sơ seller chưa tồn tại")
+    return seller
+
+def _shop_for_seller(shop_id: int, seller: Seller, db: Session) -> Shop:
+    shop = db.scalar(select(Shop).where(Shop.id == shop_id, Shop.seller_id == seller.id))
+    if not shop:
+        raise HTTPException(404, "Không tìm thấy shop thuộc tài khoản của bạn")
+    return shop
+
+def _public_product(product: Product) -> ProductOut:
+    """Return a product without seller location details."""
+    result = ProductOut.model_validate(product)
+    stocks = {v.id: sellable_stock(v, _business_today()) for v in product.variants}
+    return result.model_copy(update={
+        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id]}) for v in result.variants],
+        "shop_name": product.shop.name if product.shop else None,
+        "shop_city": None,
+        "shop_district": None,
+    })
+
+@router.get("/seller/shop", response_model=ShopOut)
+def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    _ensure_shop_code(shop, db)
+    db.commit()
+    return ShopOut.model_validate(shop).model_copy(update={"delivery_fee": None, "express_fee": None})
+
+@router.put("/seller/shop", response_model=ShopOut)
+def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()).with_for_update())
+    if not shop:
+        shop = Shop(seller_id=seller.id, name=payload.name, status="ACTIVE"); db.add(shop)
+        db.flush()
+        _ensure_shop_code(shop, db)
+        _ensure_shop_delivery_slots(db, shop)
+    # Only overwrite the keys the client actually sent — partial updates
+    # (e.g. saving just the storefront decoration) must never wipe other fields.
+    location_changed = bool({"latitude", "longitude"} & payload.model_fields_set)
+    previous_location = location_fingerprint("shop", shop)
+    for field in payload.model_fields_set:
+        value = getattr(payload, field)
+        # JSON columns must receive plain data, not pydantic instances.
+        if field == "promo_banners":
+            value = [b.model_dump(exclude_none=True) if hasattr(b, "model_dump") else b for b in (value or [])]
+        setattr(shop, field, value)
+    if location_changed:
+        shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
+    if location_fingerprint("shop", shop) != previous_location:
+        revoke_location_approval(db, "shop", shop.id)
+    db.commit(); db.refresh(shop)
+    return ShopOut.model_validate(shop).model_copy(update={"delivery_fee": None, "express_fee": None})
+
+@router.get("/seller/shop/delivery-slots")
+def seller_delivery_slots(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    rows = db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id).order_by(DeliverySlot.time_slot)).all()
+    return {"shop_id": shop.id, "slots": rows}
+
+@router.get("/seller/shop/delivery-zones", response_model=list[DeliveryZoneOut])
+def seller_delivery_zones(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    zones = db.scalars(select(DeliveryZone).where(DeliveryZone.shop_id == shop.id).order_by(DeliveryZone.radius_km.asc())).all()
+    return zones
+
+@router.post("/seller/shop/delivery-zones", response_model=DeliveryZoneOut, status_code=201)
+def create_seller_delivery_zone(payload: DeliveryZoneIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    existing = db.scalar(select(DeliveryZone).where(DeliveryZone.shop_id == shop.id, func.lower(DeliveryZone.zone_name) == payload.zone_name.strip().lower()))
+    if existing:
+        raise HTTPException(409, f"Khu vực '{payload.zone_name}' đã tồn tại cho shop này")
+    zone = DeliveryZone(
+        shop_id=shop.id,
+        zone_name=payload.zone_name.strip(),
+        radius_km=payload.radius_km,
+        is_active=payload.is_active,
+    )
+    db.add(zone)
+    db.commit()
+    db.refresh(zone)
+    return zone
+
+@router.put("/seller/shop/delivery-zones/{zone_id}", response_model=DeliveryZoneOut)
+def update_seller_delivery_zone(zone_id: int, payload: DeliveryZoneUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    zone = db.scalar(select(DeliveryZone).where(DeliveryZone.id == zone_id, DeliveryZone.shop_id == shop.id))
+    if not zone:
+        raise HTTPException(404, "Khu vực giao hàng không tồn tại")
+    if payload.zone_name is not None:
+        name = payload.zone_name.strip()
+        dup = db.scalar(select(DeliveryZone).where(DeliveryZone.shop_id == shop.id, func.lower(DeliveryZone.zone_name) == name.lower(), DeliveryZone.id != zone_id))
+        if dup:
+            raise HTTPException(409, f"Khu vực '{name}' đã tồn tại cho shop này")
+        zone.zone_name = name
+    if payload.radius_km is not None:
+        zone.radius_km = payload.radius_km
+    if payload.is_active is not None:
+        zone.is_active = payload.is_active
+    db.commit()
+    db.refresh(zone)
+    return zone
+
+@router.delete("/seller/shop/delivery-zones/{zone_id}", status_code=204)
+def delete_seller_delivery_zone(zone_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    zone = db.scalar(select(DeliveryZone).where(DeliveryZone.id == zone_id, DeliveryZone.shop_id == shop.id))
+    if not zone:
+        raise HTTPException(404, "Khu vực giao hàng không tồn tại")
+    db.delete(zone)
+    db.commit()
+    return Response(status_code=204)
+
+@router.get("/shops/{shop_id}/delivery-zones", response_model=list[DeliveryZoneOut])
+def get_shop_delivery_zones(shop_id: int, db: Session = Depends(get_db)):
+    shop = db.get(Shop, shop_id)
+    if not shop:
+        raise HTTPException(404, "Shop không tồn tại")
+    zones = db.scalars(select(DeliveryZone).where(DeliveryZone.shop_id == shop_id, DeliveryZone.is_active == True).order_by(DeliveryZone.radius_km.asc())).all()
+    return zones
+
+@router.put("/seller/shop/delivery-slots")
+def update_seller_delivery_slots(payload: DeliverySlotsConfigIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(404, "Shop chưa được tạo")
+    existing = {row.time_slot: row for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id)).all()}
+    requested = {item.time_slot: item for item in payload.slots}
+    for time_slot, row in existing.items():
+        if time_slot not in requested:
+            row.is_active = False
+    for time_slot, item in requested.items():
+        row = existing.get(time_slot)
+        if row:
+            row.is_active = item.is_active
+            row.capacity = item.capacity
+        else:
+            db.add(DeliverySlot(shop_id=shop.id, time_slot=time_slot, is_active=item.is_active, capacity=item.capacity))
+    db.commit()
+    rows = db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id).order_by(DeliverySlot.time_slot)).all()
+    return {"shop_id": shop.id, "slots": rows}
+
+@router.get("/seller/shops/{shop_id}/delivery-closures")
+def seller_delivery_closures(shop_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    if not settings.delivery_calendar_enabled:
+        raise HTTPException(503, "Lịch nghỉ giao hàng chưa khả dụng")
+    shop = db.scalar(select(Shop.id).where(Shop.id == shop_id, Shop.seller_id == seller.id))
+    if shop is None:
+        raise HTTPException(404, "Không tìm thấy shop")
+    return list(db.scalars(select(ShopDeliveryClosure.date).where(
+        ShopDeliveryClosure.shop_id == shop_id, ShopDeliveryClosure.date >= _business_today()
+    ).order_by(ShopDeliveryClosure.date)))
+
+
+@router.put("/seller/shops/{shop_id}/delivery-closures/{day}")
+def update_delivery_closure(shop_id: int, day: date, closed: Annotated[bool, Body(embed=True)],
+                            user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    if not settings.delivery_calendar_enabled:
+        raise HTTPException(503, "Lịch nghỉ giao hàng chưa khả dụng")
+    if day < _business_today():
+        raise HTTPException(422, "Ngày nghỉ đã qua")
+    _acquire_sqlite_write_lock(db, "Lịch đang được cập nhật, vui lòng thử lại")
+    shop = db.scalar(select(Shop.id).where(Shop.id == shop_id, Shop.seller_id == seller.id).with_for_update())
+    if shop is None:
+        raise HTTPException(404, "Không tìm thấy shop")
+    closure = db.get(ShopDeliveryClosure, (shop_id, day))
+    if closed and not closure:
+        booked = db.scalar(select(Delivery.id).where(
+            Delivery.shop_id == shop_id, Delivery.delivery_date == day,
+            Delivery.status.not_in(("CANCELLED", "FAILED", "DELIVERED")),
+        ).limit(1))
+        if booked is not None:
+            raise HTTPException(409, "Ngày này đã có đơn đang giao hoặc đã đặt lịch")
+        db.add(ShopDeliveryClosure(shop_id=shop_id, date=day))
+    elif not closed and closure:
+        db.delete(closure)
+    db.commit()
+    return {"shop_id": shop_id, "date": day, "closed": closed}
+
+
+@router.get("/seller/variants/{variant_id}/shipping-profile")
+def get_variant_shipping_profile(variant_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    if settings.parcel_pricing is None:
+        raise HTTPException(503, "Cấu hình đóng gói chưa khả dụng")
+    shop = db.scalar(select(Shop.id).join(Product).join(ProductVariant)
+                     .where(ProductVariant.id == variant_id, Shop.seller_id == seller.id))
+    if shop is None:
+        raise HTTPException(404, "Không tìm thấy biến thể")
+    profile = db.get(VariantShippingProfile, variant_id)
+    return serialize_shipping_profile(profile) if profile else None
+
+
+def serialize_shipping_profile(profile):
+    names = ("variant_id", "mass_g", "length_mm", "width_mm", "height_mm")
+    return {name: getattr(profile, name) for name in names}
+
+
+@router.put("/seller/variants/{variant_id}/shipping-profile")
+def update_variant_shipping_profile(
+    variant_id: int, mass_g: Annotated[int, Body(gt=0, le=100000)],
+    length_mm: Annotated[int, Body(gt=0, le=5000)], width_mm: Annotated[int, Body(gt=0, le=5000)],
+    height_mm: Annotated[int, Body(gt=0, le=5000)], user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    seller = _seller_for_user(user, db)
+    if settings.parcel_pricing is None:
+        raise HTTPException(503, "Cấu hình đóng gói chưa khả dụng")
+    _acquire_sqlite_write_lock(db, "Thông tin kiện hàng đang được cập nhật")
+    shop = db.scalar(select(Shop.id).join(Product).join(ProductVariant)
+                     .where(ProductVariant.id == variant_id, Shop.seller_id == seller.id).with_for_update(of=Shop))
+    if shop is None:
+        raise HTTPException(404, "Không tìm thấy biến thể")
+    profile = db.get(VariantShippingProfile, variant_id)
+    if not profile:
+        profile = VariantShippingProfile(variant_id=variant_id)
+        db.add(profile)
+    profile.mass_g, profile.length_mm, profile.width_mm, profile.height_mm = mass_g, length_mm, width_mm, height_mm
+    db.commit()
+    return serialize_shipping_profile(profile)
+
+
+@router.get("/seller/categories", response_model=list[CategoryOut])
+def seller_categories(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _seller_for_user(user, db)
+    return db.scalars(select(Category).order_by(Category.name, Category.id)).all()
+
+
+@router.get("/seller/products", response_model=list[ProductOut])
+def seller_products(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    stmt = select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).join(Shop).where(Shop.seller_id == seller.id).order_by(Product.id.desc())
+    rows = db.scalars(stmt).all()
+    return [ProductOut.model_validate(x).model_copy(update={"shop_name": x.shop.name if x.shop else None, "shop_city": x.shop.city if x.shop else None, "shop_district": x.shop.district if x.shop else None}) for x in rows]
+
+@router.get("/seller/variants/{variant_id}/batches", response_model=list[InventoryBatchOut])
+def seller_variant_batches(variant_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    variant = db.scalar(select(ProductVariant).join(Product).join(Shop).where(ProductVariant.id == variant_id, Shop.seller_id == seller.id))
+    if not variant:
+        raise HTTPException(404, "Không tìm thấy biến thể thuộc shop của bạn")
+    return db.scalars(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id).order_by(InventoryBatch.expires_at, InventoryBatch.id)).all()
+
+@router.post("/seller/variants/{variant_id}/batches", response_model=InventoryBatchOut, status_code=201)
+def create_inventory_batch(variant_id: int, payload: InventoryBatchIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    variant = db.scalar(select(ProductVariant).join(Product).join(Shop).where(ProductVariant.id == variant_id, Shop.seller_id == seller.id))
+    if not variant:
+        raise HTTPException(404, "Không tìm thấy biến thể thuộc shop của bạn")
+    if payload.expires_at < date.today():
+        raise HTTPException(400, "Lô hàng đã hết hạn")
+    if db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id, InventoryBatch.batch_code == payload.batch_code)):
+        raise HTTPException(409, "Mã lô đã tồn tại cho biến thể này")
+    batch = InventoryBatch(variant_id=variant_id, batch_code=payload.batch_code, received_at=payload.received_at or _legacy_utc_now(), expires_at=payload.expires_at, quantity=payload.quantity, available_quantity=payload.quantity)
+    db.add(batch); db.commit(); db.refresh(batch)
+    return batch
+
+@router.post("/seller/batches/{batch_id}/waste", response_model=InventoryBatchOut)
+def waste_inventory_batch(batch_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    batch = db.scalar(select(InventoryBatch).join(ProductVariant).join(Product).join(Shop).where(InventoryBatch.id == batch_id, Shop.seller_id == seller.id).with_for_update())
+    if not batch:
+        raise HTTPException(404, "Không tìm thấy lô hàng thuộc shop của bạn")
+    batch.wasted_quantity += batch.available_quantity
+    batch.available_quantity = 0
+    batch.status = "WASTED"
+    db.commit(); db.refresh(batch)
+    return batch
+
+@router.post("/seller/products", response_model=ProductOut, status_code=201)
+def create_seller_product(payload: ProductCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    if not shop:
+        raise HTTPException(400, "Hãy thiết lập thông tin shop trước khi thêm sản phẩm")
+    product = Product(shop_id=shop.id, category_id=payload.category_id, name=payload.name, description=payload.description, image_url=payload.image_url, image_urls=payload.image_urls, video_urls=payload.video_urls, flower_type=payload.flower_type, color=payload.color, occasion=payload.occasion, base_price=payload.base_price)
+    db.add(product); db.flush()
+    for v in payload.variants:
+        db.add(ProductVariant(product_id=product.id, **v.model_dump()))
+    for o in payload.options:
+        db.add(ProductOption(product_id=product.id, **o.model_dump()))
+    db.commit()
+    obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
+    return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
+
+@router.put("/seller/products/{product_id}", response_model=ProductOut)
+def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    product = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options)).join(Shop).where(Product.id == product_id, Shop.seller_id == seller.id))
+    if not product:
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+    product.name=payload.name; product.description=payload.description; product.image_url=payload.image_url; product.image_urls=payload.image_urls; product.video_urls=payload.video_urls; product.flower_type=payload.flower_type; product.color=payload.color; product.occasion=payload.occasion; product.base_price=payload.base_price; product.category_id=payload.category_id; product.status=payload.status
+    existing_variants = {v.id: v for v in product.variants}
+    incoming_variant_ids = set()
+    for v in payload.variants:
+        data = v.model_dump(exclude={"id"})
+        if v.id and v.id in existing_variants:
+            obj = existing_variants[v.id]
+            for k, val in data.items(): setattr(obj, k, val)
+            obj.is_active = True
+            incoming_variant_ids.add(v.id)
+        else:
+            db.add(ProductVariant(product_id=product.id, **data))
+    for old in product.variants:
+        if old.id not in incoming_variant_ids and old.id not in [v.id for v in payload.variants if v.id]:
+            old.is_active = False
+
+    existing_options = {o.id: o for o in product.options}
+    incoming_option_ids = set()
+    for o in payload.options:
+        data = o.model_dump(exclude={"id"})
+        if o.id and o.id in existing_options:
+            obj = existing_options[o.id]
+            for k, val in data.items(): setattr(obj, k, val)
+            incoming_option_ids.add(o.id)
+        else:
+            db.add(ProductOption(product_id=product.id, **data))
+    # Options have no active flag in the current schema; retained options remain usable.
+    db.commit()
+    obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
+    return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
+
+@router.delete("/seller/products/{product_id}")
+def delete_seller_product(product_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    product = db.scalar(select(Product).join(Shop).where(Product.id == product_id, Shop.seller_id == seller.id))
+    if not product: raise HTTPException(404, "Không tìm thấy sản phẩm")
+    product.status = "INACTIVE"
+    db.commit()
+    return {"message":"Đã ẩn sản phẩm"}
+
+@router.get("/shops")
+def shops(city: str|None = None, q: str|None = None, db: Session = Depends(get_db)):
+    """List marketplace shops, optionally filtered by city/province or name.
+
+    City is intentionally free-text so the marketplace can support any
+    Vietnamese city/province without hard-coding a fixed dropdown.
+    """
+    stmt = select(Shop).where(Shop.status == "ACTIVE")
+    if city:
+        city_norm = _norm_text(city)
+        shops_rows = db.scalars(stmt.order_by(Shop.id)).all()
+        rows = [x for x in shops_rows if city_norm in _norm_text(x.city or "") or city_norm in _norm_text(x.address or "")]
+    else:
+        rows = db.scalars(stmt.order_by(Shop.id)).all()
+    if q:
+        qn = _norm_text(q)
+        rows = [x for x in rows if qn in _norm_text(x.name or "") or qn in _norm_text(x.description or "") or qn in _norm_text(x.address or "")]
+    # Privacy: public listings expose only the coarse district/city area —
+    # never the shop's street-level `address`.
+    return [{
+        "id": x.id, "seller_id": x.seller_id, "name": x.name, "description": x.description,
+        "rating": x.rating, "status": x.status,
+        "city": x.city, "district": x.district,
+    } for x in rows]
+
+@router.get("/shops/{shop_id}")
+def shop_detail(shop_id: int, db: Session = Depends(get_db)):
+    """Public storefront payload: shop profile (incl. decoration fields) plus
+    its active products. Works for guests; the seller uses it to preview the
+    exact page customers see."""
+    shop = db.scalar(select(Shop).where(Shop.id == shop_id))
+    if not shop:
+        raise HTTPException(404, "Không tìm thấy shop")
+    rows = db.scalars(
+        select(Product)
+        .options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop))
+        .where(Product.shop_id == shop.id, Product.status == "ACTIVE")
+        .order_by(Product.id.desc())
+    ).all()
+    products = [_public_product(x) for x in rows]
+    return {"shop": {
+        "id": shop.id, "seller_id": shop.seller_id, "name": shop.name,
+        "description": shop.description, "rating": shop.rating, "status": shop.status,
+        "image_url": shop.image_url, "image_urls": shop.image_urls or [],
+        "tagline": shop.tagline, "announcement": shop.announcement,
+        "hero_image_url": shop.hero_image_url,
+        "featured_product_ids": shop.featured_product_ids or [],
+        "promo_banners": shop.promo_banners or [],
+        "opening_time": shop.opening_time, "closing_time": shop.closing_time,
+        "delivery_fee": None,
+        # Privacy: storefront visitors see only the approximate service area
+        # (district/city). The street-level `address` stays owner/admin only.
+        "city": shop.city, "district": shop.district,
+        "service_area": shop.service_area,
+        "delivery_radius_km": shop.delivery_radius_km,
+    }, "products": products}
+
+@router.get("/products", response_model=list[ProductOut])
+def products(q: str|None = None, shop_id: int|None = None, city: str|None = None, db: Session = Depends(get_db)):
+    stmt = select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
+    if q:
+        p = f"%{q}%"; stmt = stmt.where(Product.name.ilike(p) | Product.description.ilike(p) | Product.flower_type.ilike(p) | Product.color.ilike(p) | Product.occasion.ilike(p))
+    if shop_id: stmt = stmt.where(Product.shop_id == shop_id)
+    if city:
+        stmt = stmt.where(Shop.city.ilike(f"%{city}%"))
+    rows = db.scalars(stmt.order_by(Product.id.desc())).all()
+    return [_public_product(x) for x in rows]
+
+def _require_customer_role(user: User) -> None:
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Customer role required")
+
+
+@router.get("/wishlist")
+def get_wishlist(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    rows = db.scalars(
+        select(Wishlist.product_id)
+        .join(Product, Wishlist.product_id == Product.id)
+        .join(Shop, Product.shop_id == Shop.id)
+        .where(Wishlist.user_id == user.id, Product.status == "ACTIVE", Shop.status == "ACTIVE")
+        .order_by(Wishlist.created_at.desc())
+    ).all()
+    return {"product_ids": rows}
+
+@router.post("/wishlist/{product_id}", status_code=201)
+def add_wishlist(product_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    product = db.scalar(select(Product).join(Shop).where(Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE"))
+    if not product:
+        raise HTTPException(404, "Product not found")
+    existing = db.scalar(select(Wishlist).where(Wishlist.user_id == user.id, Wishlist.product_id == product_id))
+    if not existing:
+        db.add(Wishlist(user_id=user.id, product_id=product_id))
+        db.commit()
+    return {"product_id": product_id, "saved": True}
+
+@router.delete("/wishlist/{product_id}")
+def remove_wishlist(product_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    item = db.scalar(select(Wishlist).where(Wishlist.user_id == user.id, Wishlist.product_id == product_id))
+    if item:
+        db.delete(item)
+        db.commit()
+    return {"product_id": product_id, "saved": False}
+
+def _norm_text(value: str) -> str:
+    import unicodedata
+    value = (value or "").lower()
+    # Normalize Vietnamese đ/Đ as well; NFD does not decompose these letters.
+    value = value.replace("đ", "d").replace("Đ", "d")
+    return "".join(c for c in unicodedata.normalize("NFD", value) if unicodedata.category(c) != "Mn")
+
+
+def _legacy_utc_now() -> datetime:
+    """Adapt an aware UTC clock to legacy timestamp columns and wire formats."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _business_today() -> date:
+    """Vietnam marketplace date (UTC+7), independent of the container's UTC clock."""
+    return datetime.now(timezone(timedelta(hours=7))).date()
+
+
+def _shop_matches_area(shop, city: str | None = None, district: str | None = None) -> bool:
+    if city and _norm_text(city) not in _norm_text(shop.city or ""):
+        return False
+    if district and _norm_text(district) not in _norm_text(
+        " ".join(filter(None, [shop.district, shop.service_area]))
+    ):
+        return False
+    return True
+
+
+def _parse_vietnamese_budget(message: str) -> dict:
+    """Parse Vietnamese VND amounts while retaining existing target/max/min semantics."""
+    import re
+
+    normalized = _norm_text(message)
+    digit_number = r"\d+(?:[.,]\d+)*"
+    # Common one-word Vietnamese numerals cover natural phrases such as
+    # “ba trăm nghìn” and “một triệu”. This is deliberately not a full
+    # Vietnamese number-to-words parser.
+    number_word_values = {
+        "mot": Decimal("1"),
+        "hai": Decimal("2"),
+        "ba": Decimal("3"),
+        "bon": Decimal("4"),
+        "tu": Decimal("4"),
+        "nam": Decimal("5"),
+        "lam": Decimal("5"),
+        "sau": Decimal("6"),
+        "bay": Decimal("7"),
+        "tam": Decimal("8"),
+        "chin": Decimal("9"),
+    }
+    word_number = r"(?:mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin)"
+    number = rf"(?:{digit_number}|{word_number})"
+    unit = r"(?:tram\s+(?:nghin|ngan)|trieu|tr|m|nghin|ngan|k|vnd|dong|d)"
+    token_pattern = re.compile(
+        rf"(?P<number>{number})(?:\s*(?P<unit>{unit}))?(?!\w)", re.IGNORECASE
+    )
+    token_full_pattern = re.compile(
+        rf"(?P<number>{number})(?:\s*(?P<unit>{unit}))?", re.IGNORECASE
+    )
+
+    def amount_value(number_text: str, unit_text: str | None) -> Decimal:
+        unit_text = re.sub(r"\s+", " ", (unit_text or "").strip().lower())
+        scale = Decimal("1")
+        if unit_text in {"trieu", "tr", "m"}:
+            scale = Decimal("1000000")
+        elif unit_text in {"nghin", "ngan", "k"}:
+            scale = Decimal("1000")
+        elif unit_text in {"tram nghin", "tram ngan"}:
+            scale = Decimal("100000")
+
+        raw = number_text
+        if raw in number_word_values:
+            return number_word_values[raw] * scale
+        separators = [index for index, char in enumerate(raw) if char in ".,"]
+        if separators:
+            last_separator = separators[-1]
+            decimal_places = len(raw) - last_separator - 1
+            is_decimal = scale > 1 and 1 <= decimal_places <= 2
+            if is_decimal:
+                integer_part = re.sub(r"[.,]", "", raw[:last_separator])
+                fractional_part = raw[last_separator + 1 :]
+                normalized_number = f"{integer_part}.{fractional_part}"
+            else:
+                normalized_number = re.sub(r"[.,]", "", raw)
+        else:
+            normalized_number = raw
+        return Decimal(normalized_number) * scale
+
+    result = {
+        "budget": None,
+        "budget_mode": "target",
+        "budget_min": None,
+        "budget_max": None,
+    }
+
+    # Ranges must be detected before single amounts. In Vietnamese, the unit is
+    # commonly stated only after the upper value: “từ 300 đến 500 nghìn”.
+    range_pattern = re.compile(
+        rf"(?<!\w)(?P<first>{number}(?:\s*{unit})?)\s*(?:den|toi|[-–—])\s*"
+        rf"(?P<second>{number}(?:\s*{unit})?)(?!\w)",
+        re.IGNORECASE,
+    )
+    range_match = next(
+        (
+            match
+            for match in range_pattern.finditer(normalized)
+            if any(
+                token.group("unit")
+                or len(re.sub(r"[.,]", "", token.group("number"))) >= 5
+                for token in (
+                    token_full_pattern.fullmatch(match.group("first").strip()),
+                    token_full_pattern.fullmatch(match.group("second").strip()),
+                )
+                if token
+            )
+        ),
+        None,
+    )
+    if range_match:
+        first = token_full_pattern.fullmatch(range_match.group("first").strip())
+        second = token_full_pattern.fullmatch(range_match.group("second").strip())
+        first_unit = first.group("unit") or second.group("unit")
+        second_unit = second.group("unit") or first.group("unit")
+        first_value = amount_value(first.group("number"), first_unit)
+        second_value = amount_value(second.group("number"), second_unit)
+        lower, upper = sorted((first_value, second_value))
+        result.update(
+            budget=upper,
+            budget_mode="range",
+            budget_min=lower,
+            budget_max=upper,
+        )
+        return result
+
+    qualifier_pattern = re.compile(
+        r"(?<!\w)(?P<qualifier>khong\s+qua|dung\s+qua|toi\s+da|it\s+nhat|thap\s+hon|duoi|tren|<=|>=|max|tu|tam|khoang)(?!\w)"
+    )
+    candidates = []
+    for match in token_pattern.finditer(normalized):
+        raw_number = match.group("number")
+        raw_unit = match.group("unit")
+        prefix = normalized[: match.start()]
+        qualifier_matches = list(qualifier_pattern.finditer(prefix))
+        qualifier = qualifier_matches[-1].group("qualifier") if qualifier_matches else None
+        digits = re.sub(r"[.,]", "", raw_number)
+        is_word_number = raw_number in number_word_values
+        plausible = bool(raw_unit) or (
+            not is_word_number and (len(digits) >= 5 or qualifier is not None)
+        )
+        if plausible:
+            candidates.append((match, qualifier))
+
+    if not candidates:
+        return result
+
+    match, qualifier = candidates[-1]
+    amount = amount_value(match.group("number"), match.group("unit"))
+    if qualifier in {"duoi", "thap hon", "khong qua", "dung qua", "toi da", "max", "<="}:
+        result.update(budget=amount, budget_mode="max", budget_max=amount)
+    elif qualifier in {"tren", "it nhat", "tu", ">="}:
+        result.update(budget=amount, budget_mode="min", budget_min=amount)
+    else:
+        # “tầm/khoảng” and an unqualified amount retain the existing soft target
+        # behavior; semantic ranking may boost closeness without a hard price cap.
+        result.update(budget=amount, budget_mode="target")
+    return result
+
+
+def _passes_hard_budget_filter(prices, budget, mode, budget_min=None, budget_max=None) -> bool:
+    """Apply max/min/range bounds to individual active-variant prices."""
+    if mode == "max" and budget is not None:
+        return any(price <= budget for price in prices)
+    if mode == "min" and budget is not None:
+        return any(price >= budget for price in prices)
+    if mode == "range":
+        return budget_min is not None and budget_max is not None and any(
+            budget_min <= price <= budget_max for price in prices
+        )
+    # Bare amounts and “tầm/khoảng” remain soft targets, not hard filters.
+    return True
+
+
+def _has_delivery_deadline(normalized: str) -> bool:
+    return bool(re.search(
+        r"(?<!\w)(?:giao|nhan)\s+(?:(?:hang|hoa)\s+)?(?:(?:cham\s+nhat)\s+|truoc\s+)"
+        r"(?:luc\s+)?\d{1,2}(?::\d{2}|\s*(?:h(?:[0-5]\d)?|gio))(?!\w)", normalized,
+    ))
+
+
+def _parse_ai_context(message: str, conversation: list[dict]):
+    import re
+    previous = [str(x.get("content", "")) for x in conversation[-8:] if x.get("role") == "user"]
+    context = " ".join(previous + [message])
+    referenced_product_ids = []
+    for item in reversed(conversation[-8:]):
+        if item.get("role") != "assistant":
+            continue
+        for pid in (item.get("product_ids") or []):
+            try:
+                referenced_product_ids.append(int(pid))
+            except (TypeError, ValueError):
+                pass
+        if referenced_product_ids:
+            break
+    referenced_product_ids = list(dict.fromkeys(referenced_product_ids))
+    normalized = _norm_text(context)
+    current_norm = _norm_text(message)
+    quantity_requirement = parse_quantity_requirement(context)
+
+    turns = [*previous, message]
+    budget_reset = r"\b(?:bo|xoa) (?:gioi han gia|ngan sach)|\bkhong gioi han (?:gia|ngan sach)|\bgia nao cung duoc\b"
+    parsed_budget = _parse_vietnamese_budget("")
+    for turn in turns:
+        normalized_turn = _norm_text(turn)
+        if re.search(budget_reset, normalized_turn):
+            parsed_budget = _parse_vietnamese_budget("")
+        budget_update = _parse_vietnamese_budget(turn)
+        if budget_update["budget"] is not None:
+            previous_mode = parsed_budget["budget_mode"]
+            if (budget_update["budget_mode"] == "target" and previous_mode in {"max", "min"}
+                    and re.search(r"\b(?:tang|nang|giam|ha|doi)\b", normalized_turn)
+                    and not re.search(r"\b(?:khoang|tam)\b", normalized_turn)):
+                budget_update["budget_mode"] = previous_mode
+                budget_update[f"budget_{previous_mode}"] = budget_update["budget"]
+            parsed_budget = budget_update
+    budget = parsed_budget["budget"]
+    budget_mode = parsed_budget["budget_mode"]
+
+    colors = [("do", "Đỏ"), ("hong", "Hồng"), ("vang", "Vàng"), ("trang", "Trắng"), ("xanh", "Xanh"), ("tim", "Tím"), ("pastel", "Pastel")]
+    flowers = [("hoa hong", "Hoa hồng"), ("hong do", "Hoa hồng"), ("rose", "Hoa hồng"), ("huong duong", "Hướng dương"), ("sunflower", "Hướng dương"), ("tulip", "Tulip"), ("baby", "Baby"), ("cam tu cau", "Cẩm tú cầu"), ("ly", "Ly"), ("lan", "Lan"), ("cuc", "Cúc"), ("cam chuong", "Cẩm chướng"), ("mau don", "Mẫu đơn"), ("bo hon hop", "Bó hỗn hợp"), ("lavender", "Lavender"), ("oai huong", "Lavender"), ("sen da", "Sen đá"), ("xuong rong", "Xương rồng")]
+    occasions = [("tinh yeu", "Tình yêu"), ("nguoi yeu", "Tình yêu"), ("ky niem", "Tình yêu"), ("sinh nhat", "Sinh nhật"), ("khai truong", "Khai trương"), ("dam cuoi", "Cưới"), ("hoa cuoi", "Cưới"), ("tang me", "Tặng mẹ"), ("hoa cho me", "Tặng mẹ"), ("tot nghiep", "Tốt nghiệp")]
+
+    def key_pos(text, key):
+        match = re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", text)
+        return match.start() if match else -1
+
+    def first_match(items, primary_text, fallback_text):
+        value = next((label for key, label in items if key_pos(primary_text, key) >= 0), None)
+        if value is not None:
+            return value
+        # For inherited context, prefer the most recently mentioned attribute.
+        hits = [(key_pos(fallback_text, key), label) for key, label in items]
+        return max((item for item in hits if item[0] >= 0), default=(-1, None), key=lambda x: x[0])[1]
+
+    # A new explicit attribute in the current message overrides the old conversation context.
+    rose_phrase = re.compile(r"(?<!\w)hoa\s+hong(?!\w)")
+    color, flower_type = None, None
+    excluded_flowers = set()
+    for turn in turns:
+        normalized_turn = _norm_text(turn)
+        color_text = rose_phrase.sub(" ", normalized_turn)
+        turn_colors = colors if "tím" in turn.lower() or re.search(r"\bmau\s+tim\b", color_text) else [
+            entry for entry in colors if entry[0] != "tim"
+        ]
+        if re.search(r"\b(?:bo dieu kien mau|bo loc mau|mau nao cung duoc)\b", normalized_turn):
+            color = None
+        else:
+            color = first_match(turn_colors, color_text, "") or color
+        if re.search(r"\b(?:bo dieu kien loai hoa|bo loc loai hoa|loai hoa nao cung duoc)\b", normalized_turn):
+            flower_type = None
+            excluded_flowers.clear()
+            continue
+        positive_text = normalized_turn
+        for alias, label in sorted(flowers, key=lambda entry: -len(entry[0])):
+            excluded = r"\b(?:khong (?:chon |lay |muon |mua |can )?|loai tru |tru |bo qua )" + re.escape(alias) + r"\b"
+            if re.search(excluded, positive_text):
+                excluded_flowers.add(label)
+                positive_text = re.sub(excluded, " ", positive_text)
+                if flower_type == label:
+                    flower_type = None
+        mentioned = first_match(flowers, positive_text, "")
+        if mentioned:
+            flower_type = mentioned
+            excluded_flowers.discard(mentioned)
+    occasion = first_match(occasions, current_norm, normalized)
+
+    district_aliases = [
+        ("nam tu liem", "Nam Từ Liêm"),
+        ("hai chau", "Hải Châu"),
+        ("ninh kieu", "Ninh Kiều"),
+        ("quan 3", "Quận 3"),
+    ]
+    district = first_match(district_aliases, current_norm, normalized)
+    city_aliases = [
+        ("ha noi", "Hà Nội"), ("hanoi", "Hà Nội"),
+        ("ho chi minh", "Hồ Chí Minh"), ("sai gon", "Hồ Chí Minh"), ("saigon", "Hồ Chí Minh"),
+        ("da nang", "Đà Nẵng"), ("hai phong", "Hải Phòng"), ("can tho", "Cần Thơ"),
+        ("nha trang", "Nha Trang"), ("hue", "Huế"), ("da lat", "Đà Lạt"),
+        ("vung tau", "Vũng Tàu"), ("bien hoa", "Biên Hòa"), ("binh duong", "Bình Dương"),
+    ]
+    city = first_match(city_aliases, current_norm, normalized)
+    if city is None and district is None:
+        # Generic "ở <city>" / "tai <city>" support for arbitrary city names.
+        m_city = re.search(r"(?<!\w)(?:o|tai|tại|ở)\s+([a-zA-ZÀ-ỹĐđ][a-zA-ZÀ-ỹĐđ .-]{1,48}?)(?=\s+(?:dưới|trên|không|giao|có|cho|và)|[,.!?]|$)", message, re.IGNORECASE)
+        if m_city:
+            raw_city = m_city.group(1).strip(" .,-")
+            if raw_city:
+                city = raw_city.title()
+
+    today = _business_today()
+    requested_date = None
+    date_label = None
+    for turn in turns:
+        date_text = _norm_text(turn)
+        if "hom nay" in date_text:
+            requested_date, date_label = today, "hôm nay"
+            continue
+        if re.search(r"\b(?:ngay mai|giao mai|nhan mai)\b|^mai$", date_text):
+            requested_date, date_label = today + timedelta(days=1), "ngày mai"
+            continue
+        if "ngay kia" in date_text:
+            requested_date, date_label = today + timedelta(days=2), "ngày kia"
+            continue
+        matches = list(re.finditer(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b", turn))
+        if matches:
+            m = matches[-1]
+            day, month = int(m.group(1)), int(m.group(2)); year = int(m.group(3) or today.year)
+            try:
+                requested_date = date(year, month, day); date_label = requested_date.strftime("%d/%m/%Y")
+            except ValueError: pass
+
+    comparison = any(k in current_norm for k in ["so sanh", "khac nhau", "nen chon gi", "chon gi", "compare"])
+    positions = [int(match) for match in re.findall(r"\b(?:mau|sp|san pham)\s*(?:thu)?\s*(\d+)", current_norm)]
+    followup_index = positions[0] if positions else None
+    asks_delivery = any(k in current_norm for k in ["giao", "nhan", "ngay nao", "khi nao", "bao gio"])
+    delivery_type = None
+    for turn in turns:
+        delivery_text = _norm_text(turn)
+        if re.search(r"\b(?:giao thuong|giao tieu chuan|khong can giao nhanh)\b", delivery_text):
+            delivery_type = "STANDARD"
+        elif re.search(r"\b(?:express|hoa toc)\b", delivery_text):
+            delivery_type = "EXPRESS"
+        elif "giao nhanh" in delivery_text:
+            delivery_type = "FAST"
+    time_pattern = r"(?<![\w:/])(?:luc\s*)?(\d{1,2})(?::([0-5]\d)|\s*(?:h|gio)([0-5]\d)?)(?!\w)"
+    requested_time_slot = None
+    unsupported_time = False
+    delivery_deadline = False
+    for turn in turns:
+        time_text = _norm_text(turn)
+        times = list(re.finditer(time_pattern, time_text))
+        if re.search(r"\b(?:bo khung gio|bo gio giao|gio nao cung duoc)\b", time_text):
+            requested_time_slot, unsupported_time, delivery_deadline = None, False, False
+        if not times:
+            continue
+        delivery_deadline = _has_delivery_deadline(time_text)
+        hour, minute, hour_minutes = times[-1].groups()
+        hour = int(hour)
+        requested_time_slot = None
+        unsupported_time = False
+        if delivery_deadline:
+            continue
+        if hour < 24 and int(minute or hour_minutes or 0) == 0:
+            requested_time_slot = f"{hour:02d}:00-{(hour + 1) % 24:02d}:00"
+        else:
+            unsupported_time = True
+    asks_reviews = any(k in current_norm for k in ["danh gia", "review", "uy tin", "nhieu nguoi danh gia"])
+
+    sort_preference = None
+    # current_norm is accent-free, so compare against normalized phrases only.
+    if any(k in current_norm for k in ["re hon", "gia thap", "gia re", "re nhat"]):
+        sort_preference = "price"
+    elif any(k in current_norm for k in ["nhieu danh gia", "nhieu review", "nhieu nguoi danh gia"]):
+        sort_preference = "reviews"
+    elif any(k in current_norm for k in ["danh gia cao", "rating cao", "diem cao"]):
+        sort_preference = "rating"
+
+    return {"context": context, "normalized": normalized, "current_norm": current_norm,
+            "budget": budget, "budget_mode": budget_mode,
+            "budget_min": parsed_budget["budget_min"], "budget_max": parsed_budget["budget_max"],
+            "color": color, "flower_type": flower_type, "occasion": occasion, "city": city,
+            "excluded_flowers": sorted(excluded_flowers),
+            "district": district,
+            "requested_date": requested_date, "date_label": date_label,
+            "requested_time_slot": None if delivery_deadline else requested_time_slot, "delivery_type": delivery_type,
+            "delivery_deadline": delivery_deadline, "unsupported_time": unsupported_time,
+             "quantity_requirement": quantity_requirement,
+            "comparison": comparison, "asks_delivery": asks_delivery, "asks_reviews": asks_reviews,
+            "referenced_product_ids": referenced_product_ids, "followup_index": followup_index,
+            "comparison_positions": positions if comparison else [],
+            "sort_preference": sort_preference}
+
+
+def _review_score(product) -> float:
+    return float(product.rating or 0) if product.review_count else 0.0
+
+
+def _ai_reference_filter(ctx):
+    references = ctx["referenced_product_ids"]
+    positions = ctx["comparison_positions"]
+    if not positions and ctx["followup_index"] is not None:
+        positions = [ctx["followup_index"]]
+    if positions:
+        if any(not 1 <= position <= len(references) for position in positions):
+            return set()
+        return {references[position - 1] for position in positions}
+    if references and (ctx["comparison"] or ctx["sort_preference"] or any(
+        word in ctx["current_norm"] for word in ("mau nay", "mau do", "cai nay", "sang hon", "express")
+    )):
+        return set(references)
+    return None
+
+
+def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
+    kind = _norm_text(requested_type)
+    if re.search(r"(?<!\w)" + re.escape(kind) + r"(?!\w)", hay):
+        return True
+    return (kind == "hoa hong" and not product.flower_type
+            and bool(re.search(r"(?<!\w)(?:bo|gio|lang)\s+hong(?!\w)", _norm_text(product.name))))
+
+
+def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, variants=None):
+    if variants is None:
+        variants = [v for v in (product.variants or []) if v.is_active]
+    min_price = min((v.price for v in variants), default=product.base_price)
+    max_price = max((v.price for v in variants), default=product.base_price)
+    stock = sum(max(sellable_stock(v, requested_date or _business_today()) or 0, 0) for v in variants if v.availability_type == "IN_STOCK")
+    delivery_available = None; earliest = None; delivery_label = "Chưa chọn ngày giao"
+    if requested_date:
+        active = [v for v in variants if v.is_active]
+        checks = [availability_for_variant(v, requested_date, db) for v in active]
+        delivery_available = any(x[0] for x in checks)
+        earliest = min((x[1] for x in checks if x[1]), default=None)
+        if delivery_available: delivery_label = f"Có thể giao {requested_date.strftime('%d/%m')}"
+        elif earliest and earliest > requested_date: delivery_label = f"Sớm nhất {earliest.strftime('%d/%m')}"
+        else: delivery_label = f"Chưa có suất giao {requested_date.strftime('%d/%m')}"
+    variant_cards = []
+    for v in variants[:6]:
+        item = {"id": v.id, "sku": getattr(v, "sku", None), "image_urls": getattr(v, "image_urls", None) or [],
+                "name": v.name, "price": v.price, "stock_quantity": sellable_stock(v, requested_date or _business_today()),
+                "availability_type": v.availability_type}
+        if requested_date:
+            ok, earliest_v, remaining, reason_v = availability_for_variant(v, requested_date, db)
+            item.update({"available": ok, "remaining_capacity": remaining, "earliest_available_date": earliest_v, "availability_reason": reason_v})
+        variant_cards.append(item)
+    return AIProductCard(id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
+
+
+def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session, requested_date=None):
+    """Verify the requested sellable variant and its stock/capacity as one unit."""
+    variants = [variant for variant in (product.variants or []) if variant.is_active]
+    if requirement.status == "NOT_SPECIFIED":
+        return {
+            "eligible_to_order": None, "eligibility_status": "NOT_VERIFIED",
+            "eligibility_reason": "QUANTITY_NOT_SPECIFIED",
+            "eligibility_message": "Hãy nêu số lượng và đơn vị để xác nhận khả năng đặt hàng.",
+            "selected_variant": None, "order_quantity": None,
+        }
+    if requirement.status != "CLEAR":
+        return {
+            "eligible_to_order": False, "eligibility_status": "QUANTITY_UNIT_UNCLEAR",
+            "eligibility_reason": "QUANTITY_UNIT_UNCLEAR",
+            "eligibility_message": "Chưa xác định được đơn vị của số lượng; vui lòng nói rõ bông, bó hoặc sản phẩm.",
+            "selected_variant": None, "order_quantity": None,
+        }
+    if not variants:
+        return {
+            "eligible_to_order": False, "eligibility_status": "VARIANT_DATA_MISSING",
+            "eligibility_reason": "VARIANT_DATA_MISSING",
+            "eligibility_message": "Sản phẩm chưa có biến thể bán hàng để kiểm tra.",
+            "selected_variant": None, "order_quantity": None,
+        }
+
+    matches = match_quantity_variants(variants, requirement)
+    if not matches:
+        return {
+            "eligible_to_order": False, "eligibility_status": "NO_MATCHING_VARIANT",
+            "eligibility_reason": "NO_MATCHING_VARIANT",
+            "eligibility_message": "Sản phẩm không có biến thể được mô tả phù hợp với số lượng/đơn vị yêu cầu.",
+            "selected_variant": None, "order_quantity": None,
+        }
+
+    match = matches[0]
+    variant = match.variant
+    required_days = max(getattr(variant, "minimum_preorder_days", None) or 0,
+                        getattr(variant, "preparation_time_days", None) or 0)
+    check_date = requested_date or (_business_today() + timedelta(days=required_days))
+    ok, earliest, remaining, reason = availability_for_variant(
+        variant, check_date, db, quantity=match.order_quantity, strict=True,
+    )
+    availability_type = str(getattr(variant, "availability_type", None) or "UNKNOWN").upper()
+    status_for_reason = {
+        "stock": ("INSUFFICIENT_STOCK", "INSUFFICIENT_STOCK", "Tồn kho của biến thể không đủ số lượng yêu cầu."),
+        "stock_unknown": ("STOCK_UNKNOWN", "STOCK_UNKNOWN", "Chưa có dữ liệu tồn kho đáng tin cậy cho biến thể."),
+        "preorder_window": ("PREORDER_LEAD_TIME_NOT_MET", "PREORDER_LEAD_TIME_NOT_MET", "Ngày nhận sớm hơn thời gian chuẩn bị tối thiểu."),
+        "calendar_missing": ("PREORDER_SCHEDULE_UNAVAILABLE", "PREORDER_SCHEDULE_UNAVAILABLE", "Chưa có lịch nhận đặt trước cho ngày được kiểm tra."),
+        "capacity": ("CAPACITY_UNAVAILABLE", "CAPACITY_UNAVAILABLE", "Công suất của biến thể không đủ cho số lượng yêu cầu."),
+        "availability_unknown": ("AVAILABILITY_UNKNOWN", "AVAILABILITY_UNKNOWN", "Không xác định được trạng thái cung ứng của biến thể."),
+    }
+    if ok:
+        state = availability_type if availability_type in {"IN_STOCK", "PRE_ORDER"} else "AVAILABILITY_UNKNOWN"
+        return {
+            "eligible_to_order": state in {"IN_STOCK", "PRE_ORDER"},
+            "eligibility_status": state,
+            "eligibility_reason": None if state != "AVAILABILITY_UNKNOWN" else "AVAILABILITY_UNKNOWN",
+            "eligibility_message": "Đã kiểm tra biến thể và số lượng theo tồn kho/lịch hiện có." if state != "AVAILABILITY_UNKNOWN" else "Không xác định được trạng thái cung ứng của biến thể.",
+            "selected_variant": variant, "order_quantity": match.order_quantity,
+            "earliest_available_date": earliest, "remaining_capacity": remaining,
+        }
+    status, reason_code, message = status_for_reason.get(
+        reason, ("AVAILABILITY_UNKNOWN", "AVAILABILITY_UNKNOWN", "Chưa xác minh được khả năng cung ứng của biến thể."),
+    )
+    return {
+        "eligible_to_order": False, "eligibility_status": status,
+        "eligibility_reason": reason_code, "eligibility_message": message,
+        "selected_variant": variant, "order_quantity": match.order_quantity,
+        "earliest_available_date": earliest, "remaining_capacity": remaining,
+    }
+
+
+def _apply_quantity_eligibility(card: AIProductCard, requirement: QuantityRequirement, decision: dict):
+    selected = decision.get("selected_variant")
+    variants = [
+        {**variant, "selected": bool(selected and variant.get("id") == selected.id)}
+        for variant in card.variants
+    ]
+    if selected and not any(variant.get("id") == selected.id for variant in variants):
+        variants = variants[:5] + [{
+            "id": selected.id, "name": selected.name, "price": selected.price,
+            "stock_quantity": sellable_stock(selected, card.requested_delivery_date or _business_today()),
+            "availability_type": selected.availability_type, "selected": True,
+        }]
+    return card.model_copy(update={
+        "eligible_to_order": decision["eligible_to_order"],
+        "eligibility_status": decision["eligibility_status"],
+        "eligibility_reason": decision["eligibility_reason"],
+        "eligibility_message": decision["eligibility_message"],
+        "requested_quantity": requirement.quantity,
+        "requested_unit": requirement.unit,
+        "requested_unit_was_explicit": requirement.unit_was_explicit if requirement.quantity is not None else None,
+        "requested_stems_per_bouquet": requirement.stems_per_bouquet,
+        "selected_variant_id": getattr(selected, "id", None),
+        "selected_variant_name": getattr(selected, "name", None),
+        "selected_variant_order_quantity": decision.get("order_quantity"),
+        "variants": variants,
+    })
+
+
+def _eligible_ai_variants(variants, ctx, quantity_decision, db):
+    selected_variant = quantity_decision["selected_variant"]
+    if ctx["quantity_requirement"].status == "CLEAR":
+        if not quantity_decision["eligible_to_order"] or selected_variant is None:
+            return []
+        variants = [selected_variant]
+    elif ctx["quantity_requirement"].status != "NOT_SPECIFIED":
+        return []
+
+    quantity = quantity_decision["order_quantity"] or 1
+    available = []
+    for variant in variants:
+        if not _passes_hard_budget_filter(
+            [variant.price], ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
+        ):
+            continue
+        day = ctx["requested_date"] or _business_today()
+        if not (ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"]):
+            day += timedelta(days=max(variant.minimum_preorder_days or 0, variant.preparation_time_days or 0))
+        if availability_for_variant(variant, day, db, quantity=quantity, strict=True)[0]:
+            available.append(variant)
+    return available
+
+
+@router.post("/ai/chat", response_model=AIChatOut)
+def ai_chat(payload: AIChatMessageIn, db: Session = Depends(get_db)):
+    return _deterministic_chat(payload, db, strict_recommendations=True)
+
+
+def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recommendations=False, context=None):
+    ctx = context if context is not None else _parse_ai_context(payload.message, payload.conversation)
+    if ctx["delivery_deadline"] or ctx["unsupported_time"]:
+        return AIChatOut(
+            intent="DELIVERY_CLARIFICATION",
+            reply="Mình chưa thể xác nhận giao trước giờ bạn yêu cầu. Hãy chọn ngày và khung giao cụ thể để kiểm tra lịch của cửa hàng.",
+        )
+    current = ctx["current_norm"]
+    intent = "PRODUCT_SEARCH"
+    if ctx["comparison"]: intent = "COMPARISON"
+    elif "shop" in current or "cua hang" in current: intent = "SHOP_SEARCH"
+    elif any(x in current for x in ["don hang", "don cua toi", "trang thai don"]): intent = "ORDER_SUPPORT"
+    elif any(x in current for x in ["tu van", "goi y", "nen chon", "phu hop"]): intent = "RECOMMENDATION"
+    elif any(x in current for x in ["mua", "dat", "gio hang"]): intent = "SHOPPING_ASSIST"
+
+    stmt = select(Product).options(selectinload(Product.shop), selectinload(Product.variants), selectinload(Product.options)).join(Shop).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
+    rows = db.scalars(stmt).all()
+    if strict_recommendations and not (ctx["flower_type"] or ctx["excluded_flowers"]):
+        catalog_types = {product.flower_type for product in rows if product.flower_type}
+        ctx["flower_type"] = next((
+            kind for kind in sorted(catalog_types, key=lambda kind: (-len(kind), kind))
+            if re.search(r"(?<!\w)" + re.escape(_norm_text(kind)) + r"(?!\w)", current)
+        ), None)
+        generic_terms = {
+            "can", "cho", "co", "cuoi", "dep", "de", "den", "duoi", "giao", "gia", "gi", "do",
+            "hom", "khi", "khai", "khoang", "loai", "mau", "nao", "nay", "ngay", "nhan", "o",
+            "phu", "re", "sang", "sinh", "tai", "tam", "tang", "thanh", "the", "tu", "tuoi", "vang", "trang", "xanh", "tim", "pastel",
+        }
+        modifier = re.search(r"\bhoa\s+([a-z]+)", current)
+        if not ctx["flower_type"] and modifier and modifier.group(1) not in generic_terms:
+            return AIChatOut(intent="FLOWER_CLARIFICATION", reply="Mình chưa xác nhận được loại hoa bạn yêu cầu trong danh mục.")
+    shop_rows = db.scalars(select(Shop).where(Shop.status == "ACTIVE").order_by(Shop.id)).all()
+    if ctx["city"] or ctx["district"]:
+        shop_rows = [x for x in shop_rows if _shop_matches_area(x, ctx["city"], ctx["district"])]
+    shop_cards = [AIShopCard(id=x.id, seller_id=x.seller_id, name=x.name, description=x.description, rating=x.rating) for x in shop_rows[:8]]
+    scored = []
+    delivery_constraint = bool(ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"])
+    delivery_date = ctx["requested_date"] or _business_today()
+    quantity_requirement = ctx["quantity_requirement"]
+    if strict_recommendations and ctx["delivery_type"] in {"EXPRESS", "FAST"}:
+        return AIChatOut(intent="DELIVERY_CLARIFICATION",
+                         reply="Cần xác minh địa chỉ và năng lực giao nhanh trước khi gợi ý sản phẩm.")
+    if strict_recommendations and quantity_requirement.status == "UNIT_UNCLEAR":
+        return AIChatOut(intent="QUANTITY_CLARIFICATION",
+                         reply="Bạn muốn đặt bao nhiêu bông, bó hoặc sản phẩm?")
+
+    for product in rows:
+        if strict_recommendations and not any((ctx["flower_type"], ctx["excluded_flowers"], ctx["occasion"], ctx["color"],
+                ctx["referenced_product_ids"], re.search(r"\b(?:hoa|bo qua|lang qua)\b", current))):
+            continue
+        if not _shop_matches_area(product.shop, ctx["city"], ctx["district"]):
+            continue
+        variants = [v for v in product.variants if v.is_active]
+        if not variants and quantity_requirement.status == "NOT_SPECIFIED":
+            continue
+        min_price = min((v.price for v in variants), default=product.base_price)
+        hay = _norm_text(" ".join(filter(None, [product.name, product.description, product.flower_type, product.color, product.occasion])))
+        score = 0; reasons = []
+        flower_source = _norm_text(product.flower_type or product.name)
+        if any(_matches_ai_flower_type(product, flower_source, kind) for kind in ctx["excluded_flowers"]):
+            continue
+        if ctx["flower_type"]:
+            flower_source = _norm_text(product.flower_type or product.name) if strict_recommendations else hay
+            if _matches_ai_flower_type(product, flower_source, ctx["flower_type"]): score += 8; reasons.append(ctx["flower_type"])
+            else: continue
+        if ctx["color"]:
+            color_source = _norm_text(product.color or product.name) if strict_recommendations else hay
+            if re.search(r"(?<!\w)" + re.escape(_norm_text(ctx["color"])) + r"(?!\w)", color_source):
+                score += 5; reasons.append(ctx["color"])
+            else: continue
+        if ctx["occasion"] and _norm_text(ctx["occasion"]) in hay: score += 4; reasons.append(ctx["occasion"])
+
+        quantity_decision = _quantity_eligibility(
+            product, quantity_requirement, db, ctx["requested_date"],
+        )
+
+        if strict_recommendations:
+            variants = _eligible_ai_variants(variants, ctx, quantity_decision, db)
+            if not variants:
+                continue
+            min_price = min(variant.price for variant in variants)
+
+        matched = []
+        if ctx["city"] or ctx["district"]: matched.append("khu vực")
+        if ctx["flower_type"]: matched.append("loại hoa")
+        if ctx["color"]: matched.append("màu sắc")
+        if ctx["occasion"] and _norm_text(ctx["occasion"]) in hay: matched.append("dịp tặng")
+
+        eligible_to_order = quantity_decision["eligible_to_order"]
+        eligibility_reason = quantity_decision["eligibility_reason"]
+        if delivery_constraint:
+            if quantity_requirement.status == "CLEAR":
+                delivery_available = bool(quantity_decision["eligible_to_order"])
+            elif quantity_requirement.status == "NOT_SPECIFIED":
+                delivery_available = any(
+                    availability_for_variant(variant, delivery_date, db, quantity=1)[0]
+                    for variant in variants
+                )
+            else:
+                delivery_available = False
+
+            if not delivery_available and quantity_requirement.status == "NOT_SPECIFIED":
+                continue
+            if ctx["requested_date"]:
+                score += 4
+                reasons.append(f"giao {ctx['date_label']}")
+                matched.append("ngày giao và tồn/năng lực biến thể")
+
+            if delivery_available:
+                delivery_failure = None
+                if ctx["delivery_type"] == "EXPRESS" and not product.shop.express_enabled:
+                    delivery_failure = ("EXPRESS_UNAVAILABLE", "Shop chưa bật giao nhanh.")
+                else:
+                    configured_slots = db.scalars(select(DeliverySlot).where(
+                        DeliverySlot.shop_id == product.shop_id,
+                        DeliverySlot.is_active.is_(True),
+                    ).order_by(DeliverySlot.time_slot)).all()
+                    requested_slots = (
+                        [ctx["requested_time_slot"]]
+                        if ctx["requested_time_slot"] else [slot.time_slot for slot in configured_slots]
+                    )
+                    slot_states = [
+                        _shop_slot_state(
+                            product.shop, delivery_date, slot, db, ctx["delivery_type"] or "STANDARD"
+                        )
+                        for slot in requested_slots
+                    ]
+                    if not any(state[0] for state in slot_states):
+                        delivery_failure = ("NO_DELIVERY_CAPACITY", "Shop không còn khung giờ/công suất phù hợp.")
+                if delivery_failure:
+                    if quantity_requirement.status == "NOT_SPECIFIED":
+                        continue
+                    eligible_to_order = False
+                    eligibility_reason = delivery_failure[0]
+                    quantity_decision = {
+                        **quantity_decision,
+                        "eligible_to_order": False,
+                        "eligibility_status": "DELIVERY_UNAVAILABLE",
+                        "eligibility_reason": delivery_failure[0],
+                        "eligibility_message": delivery_failure[1],
+                    }
+                elif quantity_requirement.status == "CLEAR":
+                    eligible_to_order = True
+                    if ctx["requested_time_slot"]:
+                        matched.append("khung giờ và công suất shop")
+                    elif ctx["requested_date"] or ctx["delivery_type"]:
+                        matched.append("khả năng giao và công suất shop")
+            elif quantity_requirement.status != "CLEAR":
+                eligible_to_order = quantity_decision["eligible_to_order"]
+                eligibility_reason = quantity_decision["eligibility_reason"]
+
+            if ctx["delivery_type"] == "EXPRESS" and quantity_requirement.status == "CLEAR" and eligible_to_order:
+                # This unauthenticated deterministic chat fallback has no
+                # customer address context, so it cannot claim Express eligibility.
+                eligible_to_order = False
+                eligibility_reason = "LOCATION_REQUIRED"
+                quantity_decision = {
+                    **quantity_decision, "eligible_to_order": False,
+                    "eligibility_status": "LOCATION_REQUIRED",
+                    "eligibility_reason": "LOCATION_REQUIRED",
+                    "eligibility_message": "Cần địa chỉ giao có tọa độ để xác nhận Express.",
+                }
+
+        if quantity_decision.get("selected_variant"):
+            matched.append("số lượng/đơn vị và biến thể")
+
+        if ctx["budget"] is not None:
+            selected_variant = quantity_decision.get("selected_variant")
+            prices = [selected_variant.price] if selected_variant else ([v.price for v in variants] or [min_price])
+            budget_ok = _passes_hard_budget_filter(
+                prices, ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"]
+            )
+            if ctx["budget_mode"] == "target":
+                budget_reference_price = quantity_decision.get("selected_variant").price if quantity_decision.get("selected_variant") else min_price
+                budget_ok = budget_reference_price <= ctx["budget"]
+            if budget_ok: score += 5; reasons.append(f"từ {min_price:,.0f}đ")
+            if budget_ok and ctx["budget_mode"] != "target":
+                matched.append("ngân sách")
+        score += _review_score(product) * 0.4 + min(int(product.review_count or 0), 500) / 500
+        if quantity_requirement.status == "NOT_SPECIFIED":
+            eligible_to_order = None
+        if strict_recommendations and delivery_constraint and not delivery_available:
+            continue
+        if strict_recommendations and delivery_constraint and eligible_to_order is False:
+            continue
+        if ctx["budget"] is None or ctx["budget_mode"] == "target" or budget_ok:
+            scored.append((score, product, reasons, eligible_to_order, eligibility_reason,
+                           matched, quantity_decision, variants, min_price))
+
+    # Follow-up questions should stay anchored to the products shown in the previous AI turn.
+    allowed_ids = _ai_reference_filter(ctx)
+    if allowed_ids is not None:
+        scored = [row for row in scored if row[1].id in allowed_ids]
+
+    if ctx["sort_preference"] == "price":
+        scored.sort(key=lambda row: (row[-1], -_review_score(row[1])))
+    elif ctx["sort_preference"] == "reviews":
+        scored.sort(key=lambda x: int(x[1].review_count or 0), reverse=True)
+    elif ctx["sort_preference"] == "rating":
+        scored.sort(key=lambda x: _review_score(x[1]), reverse=True)
+    else:
+        scored.sort(key=lambda x: x[0], reverse=True)
+    cards = []
+    for _, product, reasons, eligible, eligibility_reason, matched, quantity_decision, variants, min_price in scored[:payload.max_products]:
+        card_date = delivery_date if delivery_constraint else None
+        card = _product_ai_card(
+            product, db, card_date,
+            " · ".join(reasons) if reasons else "Phù hợp với yêu cầu tìm hoa",
+            variants=variants if strict_recommendations else None,
+        )
+        card = _apply_quantity_eligibility(card, quantity_requirement, quantity_decision)
+        card = card.model_copy(update={"eligible_to_order": eligible,
+                                       "eligibility_reason": eligibility_reason,
+                                       "matched_constraints": matched})
+        cards.append(card)
+    if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]):
+        cards = []
+
+    if cards or (intent == "SHOP_SEARCH" and shop_cards and (ctx["city"] or ctx["district"])):
+        if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]):
+            area_label = " / ".join(x for x in (ctx["city"], ctx["district"]) if x)
+            reply = f"Mình tìm thấy {len(shop_cards)} shop đang hoạt động tại {area_label}. Bạn có thể chọn shop rồi xem các sản phẩm đang bán."
+        elif ctx["followup_index"]:
+            reply = f"Đây là mẫu số {ctx['followup_index']} trong nhóm vừa rồi. Mình đã giữ nguyên ngữ cảnh trước đó để bạn hỏi tiếp về giá, đánh giá, biến thể hoặc giao hàng."
+        elif ctx["sort_preference"] == "price":
+            reply = "Mình đã lọc lại đúng nhóm sản phẩm trước đó và xếp từ giá thấp đến cao để bạn dễ chọn."
+        elif ctx["sort_preference"] == "reviews":
+            reply = "Mình đã giữ nguyên nhóm sản phẩm trước đó và xếp theo số lượt đánh giá từ nhiều đến ít."
+        elif ctx["sort_preference"] == "rating":
+            reply = "Mình đã giữ nguyên nhóm sản phẩm trước đó và xếp theo điểm đánh giá từ cao xuống thấp."
+        elif ctx["asks_reviews"]:
+            reply = "Mình giữ nguyên nhóm sản phẩm trước đó và hiển thị điểm đánh giá cùng số lượt đánh giá để bạn dễ chọn."
+        elif ctx["asks_delivery"]:
+            reply = "Mình giữ nguyên nhóm sản phẩm trước đó và kiểm tra thông tin giao hàng theo ngày bạn hỏi."
+        elif ctx["comparison"]:
+            reply = "Mình sẽ đặt các mẫu cạnh nhau theo giá, đánh giá, số lượt đánh giá, biến thể và khả năng giao hàng. Bạn có thể hỏi tiếp về bất kỳ tiêu chí nào."
+        elif ctx["city"] or ctx["district"]:
+            area_label = " / ".join(x for x in (ctx["city"], ctx["district"]) if x)
+            reply = f"Mình đã lọc theo khu vực {area_label}. Các mẫu bên dưới đến từ shop đang hoạt động tại khu vực này; bạn có thể hỏi tiếp về giá, đánh giá hoặc ngày giao."
+        elif ctx["requested_date"]:
+            available_count = sum(1 for p in cards if p.delivery_available)
+            reply = f"Mình tìm thấy {len(cards)} mẫu. Với {ctx['date_label']}, có {available_count} mẫu có ít nhất một biến thể có thể giao. Mình đã thêm giá, đánh giá, số lượt đánh giá và lịch giao vào từng mẫu."
+        else:
+            reply = f"Mình tìm thấy {len(cards)} mẫu phù hợp. Mình đã bổ sung giá theo biến thể, đánh giá, số lượt đánh giá, tồn kho và thông tin giao hàng để bạn dễ so sánh."
+        if quantity_requirement.status == "UNIT_UNCLEAR":
+            reply += " Mình chưa thể xác nhận số lượng vì chưa rõ đơn vị; bạn vui lòng nói rõ số bông, số bó hoặc số sản phẩm."
+        elif quantity_requirement.status == "CLEAR" and any(p.eligible_to_order is False for p in cards):
+            reply += " Thẻ sản phẩm ghi rõ biến thể đã kiểm tra và lý do mẫu chưa đủ điều kiện; mình chưa tự đổi sang biến thể khác."
+        elif quantity_requirement.status == "NOT_SPECIFIED":
+            reply += " Chưa có số lượng cụ thể nên trạng thái đặt hàng của các mẫu chưa được xác minh."
+        if any(p.eligibility_reason == "LOCATION_REQUIRED" for p in cards):
+            reply += " Chưa thể xác nhận giao nhanh nếu chưa chọn địa chỉ giao có tọa độ."
+    else:
+        reply = "Mình chưa tìm thấy mẫu phù hợp. Bạn có thể cho mình biết loại hoa, màu, dịp tặng, ngân sách hoặc ngày muốn nhận."
+
+    if ctx["city"] or ctx["district"]:
+        suggestions = ["So sánh các shop ở khu vực này", "Shop nào nhiều đánh giá hơn?", "Mẫu nào rẻ hơn?", "Shop nào giao nhanh hơn?"]
+    elif ctx["requested_date"]:
+        suggestions = ["So sánh các mẫu này", "Mẫu nào nhiều đánh giá hơn?", "Có mẫu nào giao hôm nay không?", "Cho tôi lựa chọn rẻ hơn"]
+    elif ctx["budget"]:
+        suggestions = ["So sánh các mẫu trong ngân sách", "Mẫu nào giao ngày mai?", "Mẫu nào nhiều đánh giá hơn?", "Tư vấn giúp tôi chọn theo dịp tặng"]
+    else:
+        suggestions = ["Hoa hồng đỏ dưới 500k", "So sánh các mẫu phù hợp", "Mẫu nào giao hôm nay?", "Tư vấn giúp tôi chọn theo dịp tặng"]
+    comparison = {"product_ids": [p.id for p in cards[:4]], "criteria": ["Giá", "Đánh giá", "Lượt đánh giá", "Biến thể", "Khả năng giao hàng"]} if ctx["comparison"] else None
+    return AIChatOut(reply=reply, intent=intent if cards or intent == "SHOP_SEARCH" else "NO_MATCH", products=cards, shops=shop_cards if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]) else [], suggestions=suggestions, comparison=comparison)
+
+
+@router.post("/ai/search", response_model=AIChatOut)
+def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Semantic retrieval when configured; preserve the deterministic AI contract as fallback."""
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Customer role required")
+    ctx = _parse_ai_context(payload.message, payload.conversation)
+    if "y nghia" in ctx["current_norm"]:
+        meaning = {
+            "Hoa hồng": "Hoa hồng thường tượng trưng cho tình yêu và sự trân trọng.",
+            "Tulip": "Tulip thường gợi sự thanh lịch và tình cảm chân thành.",
+            "Hướng dương": "Hướng dương thường gợi sự lạc quan và niềm tin.",
+            "Ly": "Hoa ly thường gợi sự trang trọng và thanh khiết.",
+        }.get(ctx["flower_type"])
+        return AIChatOut(intent="FLOWER_MEANING", reply=meaning or "Bạn muốn tìm hiểu ý nghĩa của loại hoa nào?")
+    if "loi chuc" in ctx["current_norm"] or "viet thiep" in ctx["current_norm"]:
+        event = {"Sinh nhật": "birthday", "Tốt nghiệp": "graduation", "Cưới": "wedding"}.get(ctx["occasion"])
+        recipient = next((key for label, key in (
+            ("me", "mother"), ("nguoi yeu", "partner"), ("dong nghiep", "colleague"), ("cho ban", "friend"),
+        ) if re.search(r"\b" + label + r"\b", ctx["normalized"])), None)
+        if "cam on" in ctx["current_norm"]:
+            event = "thanks"
+        draft = academic_gemini.academic_card(event, recipient)
+        template = {
+            "birthday": "Chúc bạn sinh nhật vui vẻ, luôn khỏe mạnh và gặp nhiều điều tốt đẹp!",
+            "graduation": "Chúc mừng bạn tốt nghiệp! Chúc bạn tự tin và gặp nhiều niềm vui trên chặng đường mới.",
+            "wedding": "Chúc hai bạn luôn yêu thương, đồng hành và xây dựng một mái ấm hạnh phúc.",
+            "thanks": "Cảm ơn bạn vì đã quan tâm và đồng hành. Chúc bạn luôn vui và bình an!",
+        }.get(event, "Bạn muốn viết lời chúc cho dịp gì và gửi đến ai?")
+        return AIChatOut(intent="CARD_MESSAGE", reply=draft or template,
+                         retrieval_mode="gemini_card" if draft else "deterministic_fallback")
+    chat_payload = AIChatMessageIn(message=payload.message, conversation=payload.conversation,
+                                   max_products=payload.max_products)
+    if ctx["delivery_deadline"] or ctx["unsupported_time"]:
+        return _deterministic_chat(chat_payload, db)
+    address = None
+    if payload.address_id is not None:
+        address = db.scalar(select(CustomerAddress).where(
+            CustomerAddress.id == payload.address_id, CustomerAddress.customer_id == user.id))
+        if not address:
+            raise HTTPException(404, "Customer address not found")
+    fallback = _deterministic_chat(chat_payload, db, strict_recommendations=True, context=ctx)
+    if fallback.intent in {"QUANTITY_CLARIFICATION", "FLOWER_CLARIFICATION"}:
+        return fallback
+    if ctx["delivery_type"] == "EXPRESS" and (not address or address.latitude is None or address.longitude is None):
+        return AIChatOut(intent="DELIVERY_CLARIFICATION",
+                         reply="Cần địa chỉ giao có tọa độ để xác nhận Express.")
+    if ctx["delivery_type"] == "FAST":
+        return fallback
+    suggestion = academic_gemini.academic_occasion(ctx) if fallback.products else None
+    if suggestion:
+        fallback = fallback.model_copy(update={"reply": fallback.reply + f" Bạn có thể cân nhắc dịp {suggestion.lower()}."})
+    provider = configured_embedding_provider() if not settings.academic_demo or settings.ai_semantic_search_enabled else None
+    if not provider:
+        return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
+
+    try:
+        if settings.academic_demo:
+            query_text = academic_gemini.controlled_query(ctx)
+            if not query_text:
+                return fallback
+            query_vector = getattr(provider, "academic_query", provider.embed_text)(query_text)
+        else:
+            query_text = sanitize_embedding_text(" ".join(
+                [sanitize_embedding_text(str(item.get("content", ""))) for item in payload.conversation[-8:]
+                 if item.get("role") == "user"] + [sanitize_embedding_text(payload.message)]
+            ))
+            query_vector = provider.embed_text(query_text)
+        ranked_ids = semantic_candidate_ids(db, query_vector, provider.model_name,
+                                             provider.version, settings.ai_embedding_candidate_limit)
+        if not ranked_ids:
+            return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
+        minimum_similarity = settings.ai_embedding_min_cosine
+        if minimum_similarity is not None:
+            ranked_ids = [(id_, similarity) for id_, similarity in ranked_ids if similarity >= minimum_similarity]
+            exact_lexical_match = (
+                settings.ai_hybrid_retrieval and ctx["flower_type"] and ctx["color"]
+                and fallback.products
+            )
+            if not ranked_ids and not exact_lexical_match:
+                return AIChatOut(intent="NO_MATCH", reply="Chưa tìm được mẫu đủ gần với yêu cầu. "
+                                 "Bạn có thể nêu loại hoa, màu sắc hoặc dịp tặng để tìm lại.",
+                                 retrieval_mode="semantic", semantic_enabled=True)
+        ids = [product_id for product_id, _ in ranked_ids]
+        similarities = dict(ranked_ids)
+        lexical_ranks = ({card.id: rank for rank, card in enumerate(fallback.products, 1)}
+                         if settings.ai_hybrid_retrieval else {})
+        ids.extend(product_id for product_id in lexical_ranks if product_id not in similarities)
+        products = db.scalars(select(Product).options(
+            selectinload(Product.shop), selectinload(Product.category),
+            selectinload(Product.variants), selectinload(Product.options),
+        ).join(Shop).where(Product.id.in_(ids), Product.status == "ACTIVE", Shop.status == "ACTIVE")).all()
+        by_id = {product.id: product for product in products}
+        ordered = [by_id[product_id] for product_id in ids if product_id in by_id]
+        if ctx["city"] or ctx["district"]:
+            ordered = [
+                product for product in ordered
+                if product.shop and _shop_matches_area(product.shop, ctx["city"], ctx["district"])
+            ]
+        query_norm = _norm_text(ctx["context"])
+        active_shops = db.scalars(select(Shop).where(Shop.status == "ACTIVE")).all()
+        explicit_shop_ids = {shop.id for shop in active_shops if _norm_text(shop.name) and
+                             _norm_text(shop.name) in query_norm}
+        if explicit_shop_ids:
+            ordered = [product for product in ordered if product.shop_id in explicit_shop_ids]
+        allowed_ids = _ai_reference_filter(ctx)
+        if allowed_ids is not None:
+            ordered = [product for product in ordered if product.id in allowed_ids]
+
+        ranked_cards = []
+        quantity_requirement = ctx["quantity_requirement"]
+        for product in ordered:
+            if settings.academic_demo and academic_gemini.controlled_document(product) is None:
+                continue
+            variants = [variant for variant in product.variants if variant.is_active]
+            quantity_decision = _quantity_eligibility(
+                product, quantity_requirement, db, ctx["requested_date"],
+            )
+            variants = _eligible_ai_variants(variants, ctx, quantity_decision, db)
+            if not variants:
+                continue
+            prices = [variant.price for variant in variants]
+            document = product_embedding_document(product)
+            hay = _norm_text(document)
+            flower_source = _norm_text(product.flower_type or product.name)
+            if any(_matches_ai_flower_type(product, flower_source, kind) for kind in ctx["excluded_flowers"]):
+                continue
+            if ctx["flower_type"] and not _matches_ai_flower_type(product, flower_source, ctx["flower_type"]):
+                continue
+            color_source = _norm_text(product.color or product.name)
+            if ctx["color"] and not re.search(r"(?<!\w)" + re.escape(_norm_text(ctx["color"])) + r"(?!\w)", color_source):
+                continue
+            if ctx["occasion"] and _norm_text(ctx["occasion"]) not in hay:
+                continue
+            requested_date = ctx["requested_date"]
+            matched = []
+            if ctx["budget"] is not None: matched.append("ngân sách")
+            if ctx["city"]: matched.append("khu vực")
+            if ctx["flower_type"]: matched.append("loại hoa")
+            if ctx["color"]: matched.append("màu sắc")
+            if ctx["occasion"]: matched.append("dịp tặng")
+            if requested_date: matched.append("ngày giao và tồn/năng lực biến thể")
+            if quantity_decision.get("selected_variant"):
+                matched.append("số lượng và biến thể")
+            eligible = quantity_decision["eligible_to_order"]
+            eligibility_reason = quantity_decision["eligibility_reason"]
+            delivery_constraint = bool(requested_date or ctx["requested_time_slot"] or ctx["delivery_type"])
+            delivery_date = requested_date or _business_today()
+            if delivery_constraint:
+                delivery_failure = None
+                if ctx["delivery_type"] == "EXPRESS":
+                    if not address or address.latitude is None or address.longitude is None:
+                        delivery_failure = ("LOCATION_REQUIRED", "Cần địa chỉ giao có tọa độ để xác nhận Express.")
+                    elif not product.shop or product.shop.latitude is None or product.shop.longitude is None:
+                        delivery_failure = ("LOCATION_UNAVAILABLE", "Shop chưa có tọa độ giao hàng.")
+                    else:
+                        max_radius = (product.shop.express_radius_km if product.shop.express_radius_km is not None
+                                      else product.shop.delivery_radius_km)
+                        distance = calculate_distance_km(float(product.shop.latitude), float(product.shop.longitude),
+                                                         float(address.latitude), float(address.longitude))
+                        express_ok, express_reason = express_eligibility(
+                            distance, float(max_radius) if max_radius is not None else None,
+                            enabled=product.shop.express_enabled)
+                        if not express_ok:
+                            delivery_failure = (express_reason or "EXPRESS_UNAVAILABLE", "Địa chỉ nhận hoặc shop chưa đáp ứng điều kiện giao nhanh.")
+                if not delivery_failure and (ctx["requested_time_slot"] or requested_date or ctx["delivery_type"]):
+                    slot = ctx["requested_time_slot"]
+                    if slot:
+                        slot_ok, _, _, slot_reason = _shop_slot_state(
+                            product.shop, delivery_date, slot, db, ctx["delivery_type"] or "STANDARD")
+                        if not slot_ok:
+                            delivery_failure = (slot_reason.upper(), "Khung giờ giao được yêu cầu không còn khả dụng.")
+                    else:
+                        configured_slots = db.scalars(select(DeliverySlot).where(
+                            DeliverySlot.shop_id == product.shop_id, DeliverySlot.is_active.is_(True))).all()
+                        feasible = any(_shop_slot_state(product.shop, delivery_date, configured.time_slot, db,
+                                                         ctx["delivery_type"] or "STANDARD")[0]
+                                       for configured in configured_slots)
+                        if not feasible:
+                            delivery_failure = ("NO_DELIVERY_CAPACITY", "Shop không còn khung giờ/công suất phù hợp.")
+                if delivery_failure:
+                    continue
+                eligible = True
+                matched.append("khả năng giao, khung giờ và công suất shop")
+            if quantity_requirement.status == "NOT_SPECIFIED" and not delivery_constraint:
+                eligible = None
+
+            similarity = similarities.get(product.id)
+            reason = ("Phù hợp theo ý nghĩa yêu cầu và điều kiện marketplace" if similarity is not None
+                      else "Khớp từ khóa và các điều kiện đã kiểm tra")
+            card = _product_ai_card(product, db, delivery_date if delivery_constraint else None, reason, variants=variants)
+            card = _apply_quantity_eligibility(card, quantity_requirement, quantity_decision)
+            card = card.model_copy(update={
+                "relevance_score": round(similarity, 6) if similarity is not None else None,
+                "eligible_to_order": eligible,
+                "eligibility_reason": eligibility_reason,
+                "matched_constraints": matched,
+            })
+            # Semantic similarity leads; verified business fit and availability
+            # provide small deterministic boosts without overriding hard filters.
+            ranking_score = (similarity if similarity is not None else -1.0) + 0.02 * len(matched)
+            if product.id in lexical_ranks:
+                ranking_score += 0.10 / lexical_ranks[product.id]
+            if ctx["budget"] is not None and ctx["budget_mode"] == "target":
+                closest_price = min(abs(float(price) - float(ctx["budget"])) for price in prices)
+                ranking_score += 0.02 * max(0.0, 1.0 - closest_price / max(float(ctx["budget"]), 1.0))
+            if delivery_constraint and eligible:
+                ranking_score += 0.03
+            if product.review_count:
+                ranking_score += min(float(product.rating or 0) / 5, 1) * 0.01
+            ranked_cards.append((ranking_score, card))
+
+        if not ranked_cards:
+            return AIChatOut(intent="NO_MATCH", reply="Chưa có sản phẩm đáp ứng các điều kiện đã kiểm tra.",
+                             retrieval_mode="semantic", semantic_enabled=True)
+        ranked_cards.sort(key=lambda item: item[0], reverse=True)
+        cards = [card for _, card in ranked_cards[:payload.max_products]]
+        if not any(card.relevance_score is not None for card in cards):
+            return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
+        reply = "Mình tìm thấy sản phẩm theo ý nghĩa yêu cầu và đã lọc bằng giá, trạng thái shop, biến thể và điều kiện giao hàng hiện có."
+        if suggestion:
+            reply += f" Bạn có thể cân nhắc dịp {suggestion.lower()}."
+        if quantity_requirement.status == "UNIT_UNCLEAR":
+            reply += " Mình chưa thể xác nhận số lượng vì chưa rõ đơn vị; bạn vui lòng nói rõ số bông, số bó hoặc số sản phẩm."
+        elif quantity_requirement.status == "NOT_SPECIFIED":
+            reply += " Chưa có số lượng cụ thể nên trạng thái đặt hàng của các mẫu chưa được xác minh."
+        intent = "PRODUCT_SEARCH" if fallback.intent in {"NO_MATCH", "DELIVERY_CLARIFICATION"} else fallback.intent
+        comparison = (fallback.comparison.model_copy(update={"product_ids": [card.id for card in cards[:4]]})
+                      if fallback.comparison else None)
+        return AIChatOut(reply=reply, intent=intent, products=cards, shops=fallback.shops,
+                         suggestions=fallback.suggestions, comparison=comparison,
+                         retrieval_mode="semantic", semantic_enabled=True)
+    except (EmbeddingProviderError, SQLAlchemyError, ValueError) as exc:
+        db.rollback()
+        logger.warning("Semantic retrieval unavailable; using deterministic fallback (%s)", type(exc).__name__)
+        return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
+
+
+@router.post("/admin/ai/product-embeddings/reindex")
+def reindex_product_embeddings(limit: int = 100, offset: int = 0,
+                               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    if limit < 1 or limit > 500 or offset < 0:
+        raise HTTPException(422, "limit must be 1..500 and offset must be non-negative")
+    provider = configured_embedding_provider()
+    if not provider:
+        raise HTTPException(503, "Embedding provider is not configured")
+    catalog = select(Product).options(
+        selectinload(Product.shop), selectinload(Product.category),
+        selectinload(Product.variants), selectinload(Product.options),
+    ).join(Shop).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
+    if settings.academic_demo:
+        catalog = catalog.where(Shop.code == academic_gemini.DEMO_SHOP,
+                                Product.variants.any(and_(ProductVariant.is_active.is_(True),
+                                                           ProductVariant.sku.in_(tuple(academic_gemini.DEMO_DOCUMENTS)))))
+    products = db.scalars(catalog.order_by(Product.id).offset(offset).limit(limit)).all()
+    indexed = unchanged = 0
+    try:
+        for product in products:
+            document = (academic_gemini.controlled_document(product) if settings.academic_demo
+                        else product_embedding_document(product))
+            if not document:
+                continue
+            if upsert_product_embedding(db, product.id, document, provider):
+                indexed += 1
+            else:
+                unchanged += 1
+        db.commit()
+    except (EmbeddingProviderError, SQLAlchemyError) as exc:
+        db.rollback()
+        raise HTTPException(502, f"Embedding indexing failed ({type(exc).__name__})")
+    last_product_id = products[-1].id if products else None
+    remaining = db.scalar(select(func.count()).select_from(
+        catalog.where(Product.id > last_product_id).subquery()
+    )) if last_product_id else 0
+    return {"indexed": indexed, "unchanged": unchanged,
+            "model": provider.model_name, "version": provider.version,
+            "next_offset": offset + len(products),
+            "remaining_after_batch": remaining or 0}
+
+
+def _color_hit(color: str, hay: str, words: set[str]) -> bool:
+    """Word-level colour match: 'do' must no longer match words like 'dong'."""
+    for keyword in color_keywords(color):
+        if " " in keyword:
+            if keyword in hay:
+                return True
+        elif keyword in words:
+            return True
+    return False
+
+
+@router.post("/ai/image-search", response_model=AIChatOut)
+async def ai_image_search(file: UploadFile = File(...), conversation: str | None = Form(None),
+                          db: Session = Depends(get_db), request: Request = None):
+    """Visual-search beta powered by local colour analysis (no paid AI key needed).
+
+    Only saturated pixels drive the result, so a white studio background or the
+    green foliage of a bouquet no longer decides the detected flower tone.
+    """
+    raw = await file.read(MAX_IMAGE_BYTES + 1)
+    try:
+        insight = analyze_flower_palette(raw, file.content_type)
+    except ImageSearchError as exc:
+        status_code = 413 if exc.code == "IMAGE_TOO_LARGE" else 400
+        raise HTTPException(status_code, exc.message)
+
+    try:
+        image_conversation = json.loads(conversation) if conversation else []
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Conversation context không hợp lệ.")
+    if (not isinstance(image_conversation, list) or len(image_conversation) > 40
+            or any(not isinstance(turn, dict) for turn in image_conversation)):
+        raise HTTPException(422, "Conversation context tối đa 40 tin nhắn.")
+    image_ctx = _parse_ai_context("Tìm hoa tương tự ảnh này", image_conversation)
+    if image_ctx["delivery_deadline"] or image_ctx["unsupported_time"] or image_ctx["delivery_type"] in {"FAST", "EXPRESS"}:
+        return AIChatOut(intent="DELIVERY_CLARIFICATION",
+                         reply="Hãy nhắn ngày và khung giờ giao cụ thể để mình kiểm tra lịch cửa hàng.")
+    vision = None
+    if request is not None and settings.academic_demo and settings.ai_gemini_vision_enabled:
+        token = request.cookies.get(ACADEMIC_SESSION)
+        if token:
+            try:
+                principal = current_user(token, db)
+            except HTTPException:
+                principal = None
+            if principal is not None and principal.role == "CUSTOMER":
+                vision = await run_in_threadpool(academic_gemini.approved_vision, raw, file.content_type)
+    if vision is not None and vision.flowers_present != "yes":
+        return AIChatOut(intent="NO_MATCH", retrieval_mode="gemini_vision_attributes",
+                         reply="Gemini chưa xác nhận được hoa từ ảnh mẫu này. Bạn có thể tìm theo mô tả.")
+    palette = insight["colors"]
+    tone = " / ".join(color.lower() for color in palette)
+    if vision is None and not palette:
+        return AIChatOut(intent="NO_MATCH", retrieval_mode="color_fallback",
+                         reply="Mình chưa tách được tông màu ảnh. Bạn có thể nhập loại hoa hoặc màu muốn tìm.")
+    stmt = select(Product).options(selectinload(Product.shop), selectinload(Product.variants), selectinload(Product.options)).join(Shop).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
+    rows = db.scalars(stmt).all()
+    scored = []
+    vision_products = {}
+    day = image_ctx["requested_date"] or _business_today()
+    for product in rows:
+        if not _shop_matches_area(product.shop, image_ctx["city"], image_ctx["district"]):
+            continue
+        kind = _norm_text(product.flower_type or product.name)
+        if image_ctx["flower_type"] and not _matches_ai_flower_type(product, kind, image_ctx["flower_type"]):
+            continue
+        if any(_matches_ai_flower_type(product, kind, excluded) for excluded in image_ctx["excluded_flowers"]):
+            continue
+        color = _norm_text(product.color)
+        if image_ctx["color"] and _norm_text(image_ctx["color"]) not in color.split():
+            continue
+        matches = [index for index, label in enumerate(palette) if _color_hit(label, color, set(color.split()))]
+        if vision is None and not matches:
+            continue
+        requirement = image_ctx["quantity_requirement"]
+        decision = _quantity_eligibility(product, requirement, db, image_ctx["requested_date"])
+        variants = _eligible_ai_variants([v for v in product.variants if v.is_active], image_ctx, decision, db)
+        if not variants:
+            continue
+        if image_ctx["requested_date"] or image_ctx["requested_time_slot"] or image_ctx["delivery_type"]:
+            slot = image_ctx["requested_time_slot"]
+            slots = [slot] if slot else db.scalars(select(DeliverySlot.time_slot).where(
+                DeliverySlot.shop_id == product.shop_id, DeliverySlot.is_active.is_(True),
+            )).all()
+            if not any(_shop_slot_state(product.shop, day, candidate, db, "STANDARD")[0] for candidate in slots):
+                continue
+        if vision is not None:
+            card = _product_ai_card(product, db, image_ctx["requested_date"], "Khớp loại hoa từ thuộc tính ảnh",
+                                    variants=variants)
+            vision_products[product.id] = (product, _apply_quantity_eligibility(card, requirement, decision))
+        else:
+            index = matches[0]
+            card = _product_ai_card(product, db, image_ctx["requested_date"], f"Tông {palette[index].lower()} tương đồng",
+                                    variants=variants)
+            scored.append((index, -_review_score(product), _apply_quantity_eligibility(card, requirement, decision)))
+    if vision is not None:
+        ids = rank_vision_attributes(vision, (entry[0] for entry in vision_products.values()), limit=6)
+        return AIChatOut(intent="VISUAL_SEARCH" if ids else "NO_MATCH",
+                         retrieval_mode="gemini_vision_attributes",
+                         reply=describe_vision(vision) + (
+                             " Các sản phẩm đã được đối chiếu với catalog." if ids
+                             else " Chưa có sản phẩm phù hợp với thuộc tính nhận diện và bộ lọc của bạn."
+                         ),
+                         products=[vision_products[id_][1] for id_ in ids])
+    scored.sort(key=lambda row: row[:2])
+    cards = [card for _, _, card in scored[:6]]
+    reply = (f"Mình ước lượng tông màu ảnh là {tone}. Các mẫu bên dưới khớp tông và điều kiện đã kiểm tra."
+             if cards else f"Mình ước lượng tông màu ảnh là {tone}, chưa có sản phẩm đáp ứng các điều kiện đã kiểm tra.")
+    return AIChatOut(
+        reply=reply,
+        intent="VISUAL_SEARCH" if cards else "NO_MATCH",
+        retrieval_mode="color_fallback",
+        products=cards,
+        suggestions=["So sánh các mẫu này", "Mẫu nào rẻ hơn?", "Mẫu nào nhiều đánh giá hơn?", "Có mẫu giao ngày mai không?"]
+    )
+
+
+def _conversation_access(conversation_id: int, user: User, db: Session):
+    if user.role not in {"CUSTOMER", "SELLER"}:
+        raise HTTPException(403, "Only conversation participants have access")
+    conv = db.scalar(select(Conversation).options(selectinload(Conversation.customer), selectinload(Conversation.shop)).where(Conversation.id == conversation_id))
+    if not conv:
+        raise HTTPException(404, "Conversation not found")
+    if user.role == "CUSTOMER":
+        allowed = conv.customer_id == user.id
+    else:
+        seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+        allowed = bool(seller and conv.shop.seller_id == seller.id)
+    if not allowed:
+        raise HTTPException(403, "You do not have access to this conversation")
+    return conv
+
+def _conversation_out(conv: Conversation, user: User, db: Session):
+    last = db.scalar(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc(), Message.id.desc()))
+    from sqlalchemy import func as sa_func
+    unread = db.scalar(select(sa_func.count(Message.id)).where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))) or 0
+    return ConversationOut(
+        id=conv.id, customer_id=conv.customer_id, customer_name=conv.customer.full_name if conv.customer else "Khách hàng",
+        shop_id=conv.shop_id, shop_name=conv.shop.name if conv.shop else "Flower Shop",
+        shop_city=None, shop_district=None,
+        last_message=last.content if last else None, last_message_at=last.created_at if last else conv.last_message_at, unread_count=int(unread)
+    )
+
+@router.get("/conversations", response_model=list[ConversationOut])
+def conversations(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    stmt = select(Conversation).options(selectinload(Conversation.customer), selectinload(Conversation.shop)).order_by(Conversation.last_message_at.desc(), Conversation.id.desc())
+    if user.role == "CUSTOMER":
+        stmt = stmt.where(Conversation.customer_id == user.id)
+    elif user.role == "SELLER":
+        seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+        if not seller: return []
+        stmt = stmt.join(Shop, Conversation.shop_id == Shop.id).where(Shop.seller_id == seller.id)
+    else:
+        raise HTTPException(403, "Only conversation participants have access")
+    rows = db.scalars(stmt).all()
+    return [_conversation_out(x, user, db) for x in rows]
+
+@router.post("/conversations", response_model=ConversationOut, status_code=201)
+def create_conversation(payload: ConversationCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Only customers can start a new conversation")
+    shop = db.get(Shop, payload.shop_id)
+    if not shop or shop.status != "ACTIVE":
+        raise HTTPException(404, "Shop not found")
+    conv = db.scalar(select(Conversation).where(Conversation.customer_id == user.id, Conversation.shop_id == shop.id))
+    if not conv:
+        conv = Conversation(customer_id=user.id, shop_id=shop.id)
+        db.add(conv); db.commit(); db.refresh(conv)
+    conv = db.scalar(select(Conversation).options(selectinload(Conversation.customer), selectinload(Conversation.shop)).where(Conversation.id == conv.id))
+    return _conversation_out(conv, user, db)
+
+def _product_for_conversation(conversation_id: int, user: User, product_id: int, variant_id: int, option_ids: list[int], db: Session):
+    conv = _conversation_access(conversation_id, user, db)
+    product = db.scalar(select(Product).options(selectinload(Product.shop), selectinload(Product.variants), selectinload(Product.options)).where(Product.id == product_id))
+    variant = db.get(ProductVariant, variant_id)
+    if not product or not variant or variant.product_id != product.id or product.shop_id != conv.shop_id or product.status != "ACTIVE" or not variant.is_active:
+        raise HTTPException(400, "Sản phẩm/biến thể không thuộc shop của cuộc trò chuyện hoặc đã ngừng bán")
+    valid_options = db.scalars(select(ProductOption).where(ProductOption.product_id == product.id, ProductOption.id.in_(option_ids or [-1]))).all() if option_ids else []
+    if len(valid_options) != len(set(option_ids or [])):
+        raise HTTPException(400, "Có phụ kiện không hợp lệ cho sản phẩm này")
+    return conv, product, variant, valid_options
+
+def _sender_display_name(sender: User | None, shop_name: str | None = None) -> str | None:
+    """Privacy: sellers never expose their personal name in chat.
+
+    Customers keep their own name; sellers always appear as their shop so a
+    buyer cannot see the real person behind the storefront.
+    """
+    if sender is None:
+        return None
+    if sender.role == "SELLER":
+        return shop_name or "Shop"
+    return sender.full_name
+
+
+def _message_out(m: Message, db: Session, conv: Conversation | None = None):
+    opts = db.scalars(select(ProductOption).where(ProductOption.product_id == m.product_id, ProductOption.id.in_(m.option_ids or [-1]))).all() if m.product_id and m.option_ids else []
+    if conv is None:
+        conv = db.scalar(select(Conversation).options(selectinload(Conversation.shop)).where(Conversation.id == m.conversation_id))
+    shop_name = conv.shop.name if conv and conv.shop else None
+    product_img = None
+    if m.product:
+        product_img = m.product.image_url or (m.product.image_urls[0] if m.product.image_urls else None)
+    elif m.product_id:
+        prod = db.get(Product, m.product_id)
+        if prod:
+            product_img = prod.image_url or (prod.image_urls[0] if prod.image_urls else None)
+    return MessageOut(
+        id=m.id, conversation_id=m.conversation_id, sender_id=m.sender_id,
+        sender_name=_sender_display_name(m.sender, shop_name),
+        sender_role=m.sender.role if m.sender else None, content=m.content,
+        message_type=m.message_type, product_id=m.product_id, variant_id=m.variant_id,
+        product_name=m.product.name if m.product else None, variant_name=m.variant.name if m.variant else None,
+        product_image=product_img,
+        quantity=m.quantity, option_ids=m.option_ids or [],
+        option_summary=", ".join(o.name for o in opts) or None,
+        unit_price=m.unit_price, quote_status=m.quote_status, quote_note=m.quote_note,
+        created_at=m.created_at, read_at=m.read_at
+    )
+
+@router.post("/conversations/{conversation_id}/product", response_model=MessageOut, status_code=201)
+def share_product_in_conversation(conversation_id: int, payload: ProductMessageIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    conv, product, variant, opts = _product_for_conversation(conversation_id, user, payload.product_id, payload.variant_id, payload.option_ids, db)
+    option_total = sum((o.price for o in opts), Decimal("0"))
+    msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Gửi mẫu sản phẩm để trao đổi.", message_type="PRODUCT", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=variant.price + option_total)
+    conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
+    msg.sender = user; msg.product = product; msg.variant = variant
+    return _message_out(msg, db, conv)
+
+@router.post("/conversations/{conversation_id}/quote", response_model=MessageOut, status_code=201)
+def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Chỉ shop mới có thể gửi báo giá")
+    conv, product, variant, opts = _product_for_conversation(conversation_id, user, payload.product_id, payload.variant_id, payload.option_ids, db)
+    seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+    if not seller or product.shop.seller_id != seller.id:
+        raise HTTPException(403, "Bạn không có quyền báo giá cho sản phẩm của shop này")
+    msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Shop gửi báo giá cho mẫu này.", message_type="QUOTE", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=payload.unit_price, quote_status="PENDING", quote_note=payload.note)
+    conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
+    msg.sender = user; msg.product = product; msg.variant = variant
+    return _message_out(msg, db, conv)
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/accept-quote")
+def accept_quote(conversation_id: int, message_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER": raise HTTPException(403, "Chỉ khách hàng mới có thể xác nhận báo giá")
+    _acquire_sqlite_write_lock(db, "Quote acceptance is in progress")
+    db.execute(select(User.id).where(User.id == user.id).with_for_update()).scalar_one()
+    conv = _conversation_access(conversation_id, user, db)
+    msg = db.scalar(select(Message).options(selectinload(Message.product), selectinload(Message.variant)).where(Message.id == message_id, Message.conversation_id == conv.id).with_for_update())
+    if not msg or msg.message_type != "QUOTE": raise HTTPException(404, "Báo giá không tồn tại")
+    if msg.quote_status != "PENDING": raise HTTPException(400, "Báo giá này đã được xử lý")
+    if not msg.product or not msg.variant or msg.unit_price is None: raise HTTPException(400, "Báo giá không hợp lệ")
+    opts = db.scalars(select(ProductOption).where(ProductOption.product_id == msg.product_id, ProductOption.id.in_(msg.option_ids or [-1]))).all() if msg.option_ids else []
+    option_total = sum((o.price for o in opts), Decimal("0"))
+    custom_base = msg.unit_price - option_total
+    if custom_base < 0: raise HTTPException(400, "Giá báo không hợp lệ")
+    cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
+    if not cart:
+        cart = Cart(user_id=user.id); db.add(cart); db.flush()
+    items = db.scalars(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.product_id == msg.product_id, CartItem.variant_id == msg.variant_id)).all()
+    option_ids = sorted(set(msg.option_ids or []))
+    item = next((x for x in items if sorted(x.option_ids or []) == option_ids and x.custom_unit_price == custom_base), None)
+    if item: item.quantity += msg.quantity or 1
+    else: db.add(CartItem(cart_id=cart.id, product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity or 1, option_ids=option_ids, custom_unit_price=custom_base))
+    msg.quote_status = "ACCEPTED"
+    conv.last_message_at = _legacy_utc_now()
+    confirmation = Message(conversation_id=conv.id, sender_id=user.id, content="Tôi đã xác nhận báo giá và thêm sản phẩm vào giỏ để thanh toán trên FlowerAI.", message_type="SYSTEM", product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity, option_ids=option_ids, unit_price=msg.unit_price)
+    db.add(confirmation); db.commit()
+    return {"message": "Đã xác nhận báo giá và thêm sản phẩm vào giỏ.", "cart_item_id": item.id if item else None, "quote_message_id": msg.id}
+
+@router.get("/conversations/{conversation_id}/messages", response_model=list[MessageOut])
+def conversation_messages(conversation_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    conv = _conversation_access(conversation_id, user, db)
+    rows = db.scalars(select(Message).options(selectinload(Message.sender), selectinload(Message.product), selectinload(Message.variant)).where(Message.conversation_id == conv.id).order_by(Message.created_at.asc(), Message.id.asc())).all()
+    return [_message_out(m, db, conv) for m in rows]
+
+@router.post("/conversations/{conversation_id}/messages", response_model=MessageOut, status_code=201)
+def send_conversation_message(conversation_id: int, payload: MessageCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    conv = _conversation_access(conversation_id, user, db)
+    content = payload.content.strip()
+    policy_error = _validate_product_chat_content(content)
+    if policy_error:
+        raise HTTPException(400, policy_error)
+    msg = Message(conversation_id=conv.id, sender_id=user.id, content=content)
+    conv.last_message_at = _legacy_utc_now()
+    db.add(msg); db.commit(); db.refresh(msg)
+    db.refresh(conv)
+    # Reuse the masked serializer so a seller reply never reveals a personal name.
+    msg.sender = user
+    return _message_out(msg, db, conv)
+
+@router.post("/conversations/{conversation_id}/read")
+def mark_conversation_read(conversation_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    conv = _conversation_access(conversation_id, user, db)
+    now = _legacy_utc_now()
+    rows = db.scalars(select(Message).where(Message.conversation_id == conv.id, Message.sender_id != user.id, Message.read_at.is_(None))).all()
+    for msg in rows: msg.read_at = now
+    db.commit()
+    return {"marked": len(rows)}
+
+@router.get("/products/{product_id}", response_model=ProductOut)
+def product(product_id: int, db: Session = Depends(get_db)):
+    obj = db.scalar(select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE"))
+    if not obj: raise HTTPException(404, "Product not found")
+    return _public_product(obj)
+
+@router.get("/products/{product_id}/reviews", response_model=list[ReviewOut])
+def product_reviews(product_id: int, db: Session = Depends(get_db)):
+    return [ReviewOut.model_validate(review).model_copy(update={"customer_name": review.customer.full_name})
+            for review in review_service.valid_reviews(db, product_id)]
+
+@router.get("/products/{product_id}/reviews/summary")
+def product_review_summary(product_id: int, db: Session = Depends(get_db)):
+    reviews = review_service.valid_reviews(db, product_id)
+    if not reviews:
+        return {"review_count": 0, "average_rating": None, "summary": "Chưa có đánh giá để AI tổng hợp.", "highlights": [], "improvements": []}
+    positive_terms = ("đẹp", "tươi", "đúng hẹn", "thích", "hài lòng", "đóng gói", "nhanh")
+    concern_terms = ("héo", "trễ", "chậm", "khác ảnh", "đắt", "đóng gói sơ sài")
+    comments = [review.comment.strip() for review in reviews if review.comment and review.comment.strip()]
+    positive_hits = [comment for comment in comments if any(term in comment.lower() for term in positive_terms)]
+    concern_hits = [comment for comment in comments if any(term in comment.lower() for term in concern_terms)]
+    average = float(review_service.average_rating(reviews))
+    highlights = ["Khách hàng đánh giá tích cực về độ tươi và chất lượng hoa."] if positive_hits else []
+    if average >= 4.5: highlights.append("Điểm đánh giá trung bình đang rất tốt.")
+    improvements = ["Nên kiểm tra kỹ thời gian giao và tình trạng hoa trước khi bàn giao."] if concern_hits else []
+    return {"review_count": len(reviews), "average_rating": average, "summary": f"AI đã tổng hợp {len(reviews)} đánh giá; điểm trung bình {average}/5.", "highlights": highlights, "improvements": improvements}
+
+@router.post("/seller/ai/product-copy", response_model=ProductAICopyOut)
+def seller_ai_product_copy(payload: ProductAICopyIn, user: User = Depends(current_user)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Seller role required")
+    flower_type = payload.flower_type or "hoa tươi"
+    color = payload.color or "màu sắc hài hòa"
+    occasion = payload.occasion or "nhiều dịp đặc biệt"
+    variants = ", ".join(payload.variant_names[:4]) or "nhiều lựa chọn"
+    hints = academic_gemini.academic_seller_hints(payload.flower_type, payload.color)
+    return ProductAICopyOut(
+        description=f"{payload.name} là mẫu {flower_type} {color} cho {occasion}. Lựa chọn biến thể: {variants}. Giá, tồn và lịch giao cần được kiểm tra trước khi đặt.",
+        tags=[flower_type, color, occasion, "hoa tươi"],
+        highlights=hints or ["Kiểm tra giá và tồn của từng biến thể", "Xác nhận khung giao trước khi đặt"],
+    )
+
+@router.post("/products/{product_id}/reviews", response_model=ReviewOut, status_code=201)
+def create_product_review(product_id: int, payload: ReviewCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    review = create_review_record(product_id, payload, user, db)
+    db.commit()
+    db.refresh(review)
+    return ReviewOut.model_validate(review).model_copy(update={"customer_name": user.full_name})
+
+
+def create_review_record(product_id: int, payload: ReviewCreateIn, user: User, db: Session) -> Review:
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể đánh giá sản phẩm")
+    order = receipt_service.lock_order_for_receipt(db, payload.order_id)
+    if not order or order.customer_id != user.id or product_id not in receipt_service.verified_products(db, order):
+        raise HTTPException(403, "Chưa xác minh khách hàng đã nhận đủ số lượng sản phẩm này.")
+    product = db.scalar(select(Product).where(Product.id == product_id).with_for_update())
+    if db.scalar(select(Review).where(Review.customer_id == user.id, Review.product_id == product_id, Review.order_id == order.id)):
+        raise HTTPException(409, "Bạn đã đánh giá sản phẩm này trong đơn hàng")
+    review = Review(customer_id=user.id, product_id=product_id, order_id=order.id, rating=payload.rating, comment=payload.comment.strip() if payload.comment else None)
+    db.add(review)
+    db.flush()
+    review_service.rebuild_product_reviews(db, product)
+    return review
+
+@router.get("/cart")
+def get_cart(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể sử dụng giỏ hàng")
+    cart = db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product), selectinload(Cart.items).selectinload(CartItem.variant)).where(Cart.user_id == user.id))
+    if not cart: return {"items": [], "total": 0}
+    rows=[]; total=Decimal("0")
+    for item in cart.items:
+        opts=db.scalars(select(ProductOption).where(ProductOption.product_id==item.product_id, ProductOption.id.in_(item.option_ids or [-1]))).all() if item.option_ids else []
+        option_total=sum((o.price for o in opts),Decimal("0")); unit=item.custom_unit_price if item.custom_unit_price is not None else item.variant.price; line=(unit+option_total)*item.quantity; total += line
+
+        shop=item.product.shop
+        variant_img = item.variant.image_urls[0] if (item.variant and item.variant.image_urls) else None
+        prod_img = variant_img or item.product.image_url or (item.product.image_urls[0] if (item.product and item.product.image_urls) else None)
+        img_list = item.variant.image_urls if (item.variant and item.variant.image_urls) else (item.product.image_urls or [])
+        rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"availability_type":item.variant.availability_type,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
+    return {"id":cart.id,"items":rows,"total":total,"delivery_fee_configured":False}
+
+def _lock_cart_writer(db, customer_id):
+    _acquire_sqlite_write_lock(db, "Cart is being updated")
+    db.execute(select(User.id).where(User.id == customer_id).with_for_update()).scalar_one()
+
+
+@router.post("/cart/items")
+def add_cart(payload: CartItemIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể sử dụng giỏ hàng")
+    _lock_cart_writer(db, user.id)
+    cart=db.scalar(select(Cart).where(Cart.user_id==user.id)); product=db.get(Product,payload.product_id); variant=db.get(ProductVariant,payload.variant_id)
+    if not cart or not product or not variant or variant.product_id != product.id: raise HTTPException(404,"Product or variant not found")
+    try:
+        validate_commerce_status(product.shop, product, variant)
+    except DeliveryValidationError as exc:
+        raise HTTPException(409, exc.message)
+    valid_options=db.scalars(select(ProductOption).where(ProductOption.product_id==product.id, ProductOption.id.in_(payload.option_ids or [-1]))).all() if payload.option_ids else []
+    if len(valid_options)!=len(set(payload.option_ids)): raise HTTPException(400,"Invalid product option")
+    # A cart line is unique by product + variant + selected options.
+    # The previous implementation merged different option combinations into one
+    # line, e.g. the same bouquet with/without chocolate.
+    option_ids = sorted(set(payload.option_ids or []))
+    cart_items = db.scalars(
+        select(CartItem).where(
+            CartItem.cart_id == cart.id,
+            CartItem.product_id == product.id,
+            CartItem.variant_id == variant.id,
+        )
+    ).all()
+    item = next((x for x in cart_items if sorted(x.option_ids or []) == option_ids and x.custom_unit_price is None), None)
+    requested_quantity = (item.quantity if item else 0) + payload.quantity
+    if variant.availability_type == "IN_STOCK" and requested_quantity > sellable_stock(variant, _business_today()):
+        raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
+    if item:
+        item.quantity = requested_quantity
+    else:
+        db.add(CartItem(
+            cart_id=cart.id,
+            product_id=product.id,
+            variant_id=variant.id,
+            quantity=payload.quantity,
+            option_ids=option_ids,
+        ))
+    db.commit(); return {"message":"added"}
+
+@router.delete("/cart/items/{item_id}")
+def delete_cart_item(item_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể sử dụng giỏ hàng")
+    _lock_cart_writer(db, user.id)
+    item=db.get(CartItem,item_id)
+    if not item: raise HTTPException(404,"Cart item not found")
+    cart=db.get(Cart,item.cart_id)
+    if not cart or cart.user_id!=user.id: raise HTTPException(403,"Forbidden")
+    db.delete(item); db.commit(); return {"message":"deleted"}
+
+@router.put("/cart/items/{item_id}")
+def update_cart_item(item_id: int, payload: CartItemQuantityIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể sử dụng giỏ hàng")
+    _lock_cart_writer(db, user.id)
+    item = db.scalar(select(CartItem).options(selectinload(CartItem.product), selectinload(CartItem.variant)).where(CartItem.id == item_id).with_for_update())
+    if not item:
+        raise HTTPException(404, "Không tìm thấy sản phẩm trong giỏ")
+    cart = db.get(Cart, item.cart_id)
+    if not cart or cart.user_id != user.id:
+        raise HTTPException(403, "Forbidden")
+    try:
+        validate_commerce_status(item.product.shop, item.product, item.variant)
+    except DeliveryValidationError as exc:
+        raise HTTPException(409, exc.message)
+    if item.variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(item.variant, _business_today()):
+        raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
+    item.quantity = payload.quantity
+    db.commit()
+    return {"message": "updated", "quantity": item.quantity}
+
+@router.get("/vouchers", response_model=list[VoucherOut])
+def list_vouchers(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role not in {"ADMIN", "SELLER"}:
+        raise HTTPException(403, "Chỉ quản trị viên hoặc seller mới có thể quản lý voucher")
+    stmt = select(Voucher).order_by(Voucher.id.desc())
+    if user.role == "SELLER":
+        seller = _seller_for_user(user, db)
+        stmt = stmt.where((Voucher.seller_id == seller.id) | (Voucher.scope == "PLATFORM"))
+    return db.scalars(stmt).all()
+
+@router.post("/vouchers", response_model=VoucherOut, status_code=201)
+def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role not in {"ADMIN", "SELLER"}:
+        raise HTTPException(403, "Chỉ quản trị viên hoặc seller mới có thể tạo voucher")
+    code = payload.code.strip().upper()
+    if db.scalar(select(Voucher).where(Voucher.code == code)):
+        raise HTTPException(409, "Mã voucher đã tồn tại")
+    seller_id = None
+    if user.role == "SELLER":
+        seller = _seller_for_user(user, db); seller_id = seller.id
+        if payload.scope != "SHOP":
+            raise HTTPException(403, "Seller chỉ được tạo voucher theo shop")
+        shop = db.scalar(select(Shop).where(Shop.id == payload.shop_id, Shop.seller_id == seller.id))
+        if not shop: raise HTTPException(403, "Shop không thuộc seller")
+    elif payload.scope == "SHOP" and payload.shop_id is None:
+        raise HTTPException(400, "Voucher theo shop cần shop_id")
+    voucher = Voucher(code=code, seller_id=seller_id, **payload.model_dump(exclude={"code"}))
+    db.add(voucher); db.commit(); db.refresh(voucher); return voucher
+
+def _parse_cart_item_ids(raw: str | None) -> set[int] | None:
+    """Parse an optional comma-separated cart-line filter for quote/voucher.
+
+    Returns None when no filter was sent so existing API clients keep the
+    legacy "whole cart" behaviour.
+    """
+    if raw is None or not raw.strip():
+        return None
+    ids: set[int] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.add(int(part))
+        except ValueError:
+            raise HTTPException(400, "cart_item_ids không hợp lệ")
+    return ids or None
+
+@router.post("/vouchers/validate", response_model=VoucherApplyOut)
+def validate_voucher(
+    code: str, cart_item_ids: str | None = None, user: User = Depends(current_user),
+    db: Session = Depends(get_db), delivery_type: str = "STANDARD", delivery_date: date | None = None,
+    time_slot: str = "17:00-18:00", shipping_city: str | None = None, shipping_district: str | None = None,
+    address_id: int | None = None, latitude: Decimal | None = None, longitude: Decimal | None = None,
+):
+    if address_id is None and (latitude is None or longitude is None):
+        raise HTTPException(503, DELIVERY_TOTAL_UNAVAILABLE)
+    quote = delivery_quote(delivery_type=delivery_type, delivery_date=delivery_date, time_slot=time_slot,
+                           shipping_city=shipping_city, shipping_district=shipping_district, address_id=address_id,
+                           latitude=latitude, longitude=longitude, cart_item_ids=cart_item_ids, user=user, db=db,
+                           voucher_code=code)
+    if quote["reason"] == "CART_EMPTY":
+        raise HTTPException(400, "Vui lòng chọn lại sản phẩm trong giỏ hàng")
+    if not quote["eligible"] or quote["total_fee"] is None:
+        raise HTTPException(503, DELIVERY_TOTAL_UNAVAILABLE)
+    return {"code": quote["voucher_code"], "subtotal": quote["subtotal"],
+            "discount_amount": quote["discount_amount"], "total": quote["total_amount"],
+            "delivery_quote": quote}
+
+
+def _checkout_line(db, item):
+    options = db.scalars(select(ProductOption).where(
+        ProductOption.product_id == item.product_id, ProductOption.id.in_(item.option_ids)
+    )).all() if item.option_ids else []
+    if len(options) != len(set(item.option_ids or [])):
+        raise HTTPException(400, f"Invalid product option for {item.product.name}")
+    base_unit = item.custom_unit_price if item.custom_unit_price is not None else item.variant.price
+    unit = base_unit + sum((option.price for option in options), Decimal("0"))
+    return item, unit, unit * item.quantity, options
+
+
+def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lock=False):
+    if code is None:
+        return None, Decimal("0"), Decimal("0")
+    query = select(Voucher).where(func.upper(Voucher.code) == code.strip().upper())
+    voucher = db.scalar(query.with_for_update() if lock else query)
+    eligible_subtotal = sum((amount for shop_id, amount in shop_subtotals.items()
+                             if not voucher or voucher.scope == "PLATFORM" or shop_id == voucher.shop_id), Decimal("0"))
+    discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db)
+    return voucher, discount, eligible_subtotal
+
+
+def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=False):
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1 or delivery_date is None:
+        return False, None, None, "availability_unknown"
+    raw_required_days = (variant.minimum_preorder_days, variant.preparation_time_days)
+    if any(value is not None and (not isinstance(value, int) or value < 0) for value in raw_required_days):
+        return False, None, None, "availability_unknown"
+    required_days = max(variant.minimum_preorder_days or 0, variant.preparation_time_days or 0)
+    earliest = _business_today() + timedelta(days=required_days)
+
+    if delivery_date < earliest:
+        return False, earliest, None, "preorder_window"
+
+    availability_type = str(getattr(variant, "availability_type", "") or "").upper()
+    if strict and availability_type == "PRE_ORDER" and any(value is None for value in raw_required_days):
+        return False, earliest, None, "availability_unknown"
+    if availability_type == "IN_STOCK":
+        batch_count = db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant.id)) or 0
+        if batch_count:
+            batch_stock = db.scalar(select(func.coalesce(func.sum(InventoryBatch.available_quantity), 0)).where(
+                InventoryBatch.variant_id == variant.id,
+                InventoryBatch.status == "ACTIVE",
+                InventoryBatch.expires_at >= delivery_date,
+            )) or 0
+            if batch_stock < quantity:
+                return False, earliest, batch_stock, "stock"
+        else:
+            stock_quantity = getattr(variant, "stock_quantity", None)
+            if not isinstance(stock_quantity, int) or isinstance(stock_quantity, bool) or stock_quantity < 0:
+                return False, earliest, None, "stock_unknown"
+            if stock_quantity < quantity:
+                return False, earliest, stock_quantity, "stock"
+    elif strict and availability_type not in {"PRE_ORDER"}:
+        return False, earliest, None, "availability_unknown"
+
+    cal = db.scalar(
+        select(AvailabilityCalendar).where(
+            AvailabilityCalendar.variant_id == variant.id,
+            AvailabilityCalendar.available_date == delivery_date,
+        )
+    )
+    if cal:
+        if (not isinstance(cal.capacity, int) or isinstance(cal.capacity, bool) or cal.capacity < 0
+                or not isinstance(cal.reserved_quantity, int) or isinstance(cal.reserved_quantity, bool)
+                or cal.reserved_quantity < 0 or not isinstance(cal.is_closed, bool)):
+            return False, earliest, None, "availability_unknown"
+        remaining = max(cal.capacity - cal.reserved_quantity, 0)
+        if cal.is_closed or remaining < quantity:
+            return False, earliest, remaining, "capacity"
+    elif availability_type == "PRE_ORDER" and (strict or variant.daily_capacity is not None):
+        # Preorders require an explicit business calendar even when a default
+        # daily_capacity is configured; capacity cannot be asserted without the
+        # date-specific reservation state.
+        return False, earliest, 0, "calendar_missing"
+    else:
+        remaining = None
+
+    return True, earliest, remaining, None
+
+def _slot_minutes(slot: str):
+    return int(slot[:2])*60+int(slot[3:5]), int(slot[6:8])*60+int(slot[9:11])
+
+def _ensure_shop_delivery_slots(db, shop):
+    """Install bootstrap defaults only for a shop with no slot configuration."""
+    if db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)):
+        return
+    db.add_all(DeliverySlot(shop_id=shop.id, time_slot=slot, is_active=True) for slot in DEFAULT_DELIVERY_SLOTS)
+    db.flush()
+
+def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False):
+    try:
+        normalize_slot(slot)
+    except DeliveryValidationError:
+        return False, 0, shop.hourly_delivery_capacity or 5, "invalid_slot"
+    if settings.delivery_calendar_enabled:
+        start, _ = delivery_window(delivery_date, slot)
+        if start <= datetime.now(timezone.utc) + timedelta(minutes=settings.delivery_preparation_minutes):
+            return False, 0, shop.hourly_delivery_capacity or 5, "past_or_preparation"
+        if db.get(ShopDeliveryClosure, (shop.id, delivery_date)):
+            return False, 0, shop.hourly_delivery_capacity or 5, "shop_closed_date"
+    configured = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot))
+    has_configuration = db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) > 0
+    # Checkout already materializes defaults for shops without any configuration.
+    # Preview those defaults without writing, while respecting explicit closures.
+    if configured:
+        configured_active = configured.is_active
+        configured_capacity = configured.capacity
+    else:
+        configured_active = allow_bootstrap_defaults and not has_configuration and slot in DEFAULT_DELIVERY_SLOTS
+        configured_capacity = None
+    if not configured_active:
+        return False, 0, configured_capacity or shop.hourly_delivery_capacity or 5, "slot_not_configured"
+    try:
+        validate_shop_delivery_hours(shop.opening_time, shop.closing_time, slot)
+    except DeliveryValidationError as exc:
+        return False, 0, shop.hourly_delivery_capacity or 5, exc.code.lower()
+    delivery_type = "SCHEDULED" if delivery_type == "STANDARD" else delivery_type
+    if delivery_type in {"SCHEDULED", "STANDARD"} and not shop.scheduled_enabled:
+        return False, 0, shop.hourly_delivery_capacity or 5, "scheduled_disabled"
+    if delivery_type == "FAST" and not shop.fast_enabled:
+        return False, 0, shop.hourly_delivery_capacity or 5, "fast_disabled"
+    if delivery_type == "EXPRESS" and not shop.express_enabled:
+        return False, 0, shop.hourly_delivery_capacity or 5, "express_disabled"
+    cap=int(configured_capacity or shop.hourly_delivery_capacity or 5)
+    reserved=db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.time_slot==slot, Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0
+    if delivery_type == "EXPRESS":
+        express_reserved=db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.delivery_type=="EXPRESS", Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0
+        if express_reserved >= int(shop.express_capacity or 5):
+            return False, int(reserved), cap, "express_capacity_full"
+    available = reserved < cap and (delivery_type != "EXPRESS" or express_reserved < int(shop.express_capacity or 5))
+    return available, int(reserved), cap, ("full" if reserved >= cap else None)
+
+@router.get("/delivery-slots")
+def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delivery_type: str = "STANDARD", user: User=Depends(current_user), db: Session=Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể xem khung giờ giao hàng")
+    cart=db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop)).where(Cart.user_id==user.id))
+    # Availability is judged per selected cart line: deferred items must not
+    # mark slots full for the subset being checked out now.
+    wanted=_parse_cart_item_ids(cart_item_ids)
+    cart_items=[ci for ci in (cart.items if cart else []) if ci.id in wanted] if wanted is not None else list(cart.items if cart else [])
+    shops=[]
+    seen=set()
+    for ci in cart_items:
+        shop=ci.product.shop if ci.product else None
+        if shop and shop.id not in seen:
+            seen.add(shop.id); shops.append(shop)
+    delivery_type = delivery_type.upper()
+    if delivery_type not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}:
+        raise HTTPException(400, "Unsupported delivery type")
+    available_slots = sorted({row.time_slot for shop in shops for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()} | {slot for shop in shops if not db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) for slot in DEFAULT_DELIVERY_SLOTS}, key=lambda value: _slot_minutes(value)[0])
+    result=[]
+    for slot in available_slots:
+        states = [_shop_slot_state(shop, delivery_date, slot, db, delivery_type, allow_bootstrap_defaults=True) for shop in shops]
+        available=all(x[0] for x in states) if states else True
+        remaining=min((x[2]-x[1] for x in states), default=0)
+        result.append({"slot":slot,"available":available,"remaining_capacity":remaining,"shops":[{"shop_id":shop.id,"shop_name":shop.name,"available":st[0],"reserved":st[1],"capacity":st[2],"reason":st[3]} for shop,st in zip(shops,states)]})
+    if settings.delivery_calendar_enabled:
+        preparation_failed = {
+            ci.product.shop_id for ci in cart_items
+            if ci.product and (not ci.variant or not availability_for_variant(ci.variant, delivery_date, db, ci.quantity)[0])
+        }
+        for item in result:
+            starts, ends = delivery_window(delivery_date, item["slot"])
+            item.update(starts_at_utc=starts, ends_at_utc=ends, timezone="Asia/Ho_Chi_Minh")
+            for state in item["shops"]:
+                if state["available"] and state["shop_id"] in preparation_failed:
+                    state.update(available=False, reason="products_unavailable_on_date")
+            item["available"] = bool(shops) and all(state["available"] for state in item["shops"])
+    return {"delivery_date": delivery_date, "slots": result, "server_time": datetime.now(timezone.utc)}
+
+@router.get("/admin/routing-locations/{kind}/{subject_id}")
+def admin_routing_location(kind: Literal["shop", "customer-address"], subject_id: int,
+                           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return review_location(db, user, kind, subject_id)
+
+
+@router.put("/admin/routing-locations/{kind}/{subject_id}")
+def admin_review_routing_location(
+    kind: Literal["shop", "customer-address"], subject_id: int,
+    fingerprint: Annotated[str, Body(min_length=64, max_length=64)],
+    evidence_reference: Annotated[str, Body(min_length=5, max_length=255)],
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    _acquire_sqlite_write_lock(db, "Another location review is being processed")
+    return review_location(db, user, kind, subject_id, confirmation=(fingerprint, evidence_reference))
+
+
+@router.delete("/admin/routing-locations/{kind}/{subject_id}")
+def admin_revoke_routing_location(kind: Literal["shop", "customer-address"], subject_id: int,
+                                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _acquire_sqlite_write_lock(db, "Another location review is being processed")
+    return review_location(db, user, kind, subject_id, revoke=True)
+
+
+@router.put("/admin/delivery-jobs/{job_id}/legacy-routing-attestation")
+def admin_attest_legacy_routing(
+    job_id: int,
+    address_id: Annotated[int, Body(gt=0)],
+    pickup_fingerprint: Annotated[str, Body(min_length=64, max_length=64)],
+    evidence_reference: Annotated[str, Body(min_length=5, max_length=255)],
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    _acquire_sqlite_write_lock(db, "Another location review is being processed")
+    return attest_legacy_location(db, user, job_id, address_id, pickup_fingerprint, evidence_reference)
+
+
+def _quote_address(db, customer_id, address_id):
+    if address_id is None:
+        return None
+    address = db.scalar(select(CustomerAddress).where(
+        CustomerAddress.id == address_id, CustomerAddress.customer_id == customer_id
+    ))
+    if address is None:
+        raise HTTPException(404, "Không tìm thấy địa chỉ nhận hàng")
+    return address
+
+
+def _quote_cart(db, customer_id, wanted, *, strict_selection=True):
+    cart = db.scalar(select(Cart).options(
+        selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop),
+        selectinload(Cart.items).selectinload(CartItem.variant),
+    ).where(Cart.user_id == customer_id))
+    items = [item for item in (cart.items if cart else []) if wanted is None or item.id in wanted]
+    if strict_selection and wanted is not None and set(wanted) != {item.id for item in items}:
+        raise HTTPException(400, "Có sản phẩm đã chọn không còn trong giỏ hàng")
+    shops = {item.product.shop.id: item.product.shop for item in items if item.product and item.product.shop}
+    return items, shops
+
+
+def _routing_points(db, address, shops):
+    destination = approval_revision(db, "customer-address", address)
+    pickups = {shop_id: approval_revision(db, "shop", shop) for shop_id, shop in shops.items()}
+    points = {}
+    if destination:
+        points = {
+            shop_id: (shop.latitude, shop.longitude, address.latitude, address.longitude)
+            for shop_id, shop in shops.items() if pickups[shop_id]
+        }
+    return destination, pickups, points
+
+
+def _fetch_road_estimates(db, points, delivery_date, time_slot):
+    try:
+        departure = _slot_departure(delivery_date, normalize_slot(time_slot))
+    except DeliveryValidationError as exc:
+        raise HTTPException(400, exc.message)
+    # Close the auth/request read transaction before provider timeouts or retries.
+    # Only scalars cross this boundary. The caller rereads and verifies them.
+    db.rollback()
+    estimates, failures = {}, {}
+    for shop_id, coordinates in points.items():
+        try:
+            estimates[shop_id] = _road_estimate(coordinates, departure)
+        except RoadDistanceError as exc:
+            failures[shop_id] = exc.code
+    return estimates, failures
+
+
+@router.get("/delivery-quote")
+def delivery_quote(
+    delivery_type: str = "STANDARD",
+    delivery_date: date | None = None,
+    time_slot: str = "17:00-18:00",
+    shipping_city: str | None = None,
+    shipping_district: str | None = None,
+    address_id: int | None = None,
+    latitude: Decimal | None = None,
+    longitude: Decimal | None = None,
+    distance_km: Decimal | None = None,
+    cart_item_ids: str | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    voucher_code: str | None = None,
+):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
+    customer_id = user.id
+    saved_address = _quote_address(db, customer_id, address_id)
+    if saved_address:
+        latitude, longitude = saved_address.latitude, saved_address.longitude
+        shipping_city, shipping_district = saved_address.city, saved_address.district
+    live_routing = settings.road_distance_provider.strip().casefold() == "vietmap"
+    requested_type = delivery_type.upper()
+    # SCHEDULED is a legacy delivery-mode alias; it uses the Standard tariff.
+    tariff_type = "STANDARD" if requested_type in {"STANDARD", "SCHEDULED"} else "EXPRESS" if requested_type in {"FAST", "EXPRESS"} else requested_type
+    if tariff_type not in {"STANDARD", "EXPRESS"}:
+        raise HTTPException(400, "Unsupported delivery_type")
+    delivery_date = delivery_date or _business_today()
+    if delivery_date < _business_today():
+        raise HTTPException(400, "Delivery date cannot be in the past")
+    try:
+        time_slot = normalize_slot(time_slot)
+    except DeliveryValidationError as exc:
+        raise HTTPException(400, exc.message) from exc
+    # Only the shops of the cart lines being checked out matter — a deferred
+    # item from another shop must not block or inflate this quote.
+    wanted = _parse_cart_item_ids(cart_item_ids)
+    cart_items, shops = _quote_cart(db, customer_id, wanted)
+    tariff_configured = True
+    tariff_version = "EXPRESS-OWNER-SUPPLIED-V1" if tariff_type == "EXPRESS" else "STANDARD-60-PERCENT-EXPRESS-V1"
+    if not shops:
+        return {
+            "delivery_type": requested_type,
+            "tariff_type": tariff_type,
+            "delivery_date": delivery_date,
+            "time_slot": time_slot,
+            "tariff_status": "CONFIGURED" if tariff_configured else "UNCONFIGURED",
+            "tariff_version": tariff_version,
+            "eligible": False,
+            "availability": False,
+            "reason": "CART_EMPTY",
+            "tariff_configured": tariff_configured,
+            "road_distance_status": "NOT_REQUESTED",
+            "distance_km": None,
+            "distance_source": None,
+            "rounded_distance_km": None,
+            "estimated_minutes": None,
+            "fee": None,
+            "total_fee": None,
+            "shops": [],
+        }
+    # Fail closed if the customer provides no coordinates or saved address.
+    if latitude is None and longitude is None and address_id is None:
+        raise HTTPException(
+            422,
+            "Cannot compute delivery fee: customer coordinates missing. Please provide coordinates or select a saved address.",
+        )
+    # Client-supplied distance is retained in the query for old clients but is
+    # deliberately ignored for eligibility and pricing. Road distances come
+    # from the configured backend provider.
+    if live_routing:
+        snapshot = _routing_points(db, saved_address, shops)
+        destination_revision, pickup_revisions, points = snapshot
+        estimates, failures = _fetch_road_estimates(db, points, delivery_date, time_slot)
+        saved_address = _quote_address(db, customer_id, address_id)
+        cart_items, shops = _quote_cart(db, customer_id, wanted)
+        if _routing_points(db, saved_address, shops) != snapshot:
+            raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
+        if saved_address:
+            latitude, longitude = saved_address.latitude, saved_address.longitude
+            shipping_city = saved_address.city
+    pricing = settings.parcel_pricing
+    profiles = shipping_profiles(db, cart_items) if pricing else {}
+    details = []
+    for shop in shops.values():
+        reason = None
+        road_distance = None
+        distance_status = "LOCATION_UNAVAILABLE"
+        estimated_minutes = None
+        if live_routing and not destination_revision:
+            distance_status = "DESTINATION_UNVERIFIED"
+        elif live_routing and not pickup_revisions[shop.id]:
+            distance_status = "PICKUP_UNVERIFIED"
+        elif live_routing:
+            road_distance, estimated_minutes = estimates.get(shop.id, (None, None))
+            distance_status = failures.get(shop.id, _distance_source())
+        elif (latitude is not None and longitude is not None
+                and shop.latitude is not None and shop.longitude is not None):
+            try:
+                road_distance, estimated_minutes = _shop_road_estimate(shop, latitude, longitude)
+                distance_status = _distance_source()
+            except RoadDistanceError as exc:
+                distance_status = exc.code
+        zone_eligible, matched_zone, zone_reason = check_zone_eligibility(shop.id, road_distance, db)
+        if shipping_city and shop.city and _norm_text(shipping_city) != _norm_text(shop.city):
+            reason = "SHOP_CITY_UNSUPPORTED"
+        if road_distance is None:
+            reason = reason or distance_status
+        elif not zone_eligible:
+            reason = reason or zone_reason
+        elif requested_type == "EXPRESS" and not shop.express_enabled:
+            reason = reason or "EXPRESS_DISABLED"
+        elif requested_type == "FAST" and not shop.fast_enabled:
+            reason = reason or "FAST_DISABLED"
+        available, reserved, capacity, slot_reason = _shop_slot_state(
+            shop, delivery_date, time_slot, db, requested_type, allow_bootstrap_defaults=True
+        )
+        if not available and reason is None:
+            reason = slot_reason or "CAPACITY_FULL"
+        if settings.delivery_calendar_enabled and reason is None:
+            if any((not item.variant or not availability_for_variant(item.variant, delivery_date, db, item.quantity)[0])
+                   for item in cart_items if item.product.shop_id == shop.id):
+                reason = "products_unavailable_on_date"
+        tariff_quote = None
+        packing = None
+        if road_distance is not None and reason is None:
+            try:
+                tariff_quote = quote_delivery_fee(tariff_type, road_distance)
+                if pricing:
+                    packing = parcel_metrics(pricing, tariff_type, [
+                        item for item in cart_items if item.product.shop_id == shop.id
+                    ], profiles)
+            except DeliveryTariffError as exc:
+                reason = exc.code
+        elif reason is None:
+            reason = distance_status
+
+        shop_eligible = available and reason is None and tariff_quote is not None
+        details.append({
+            "shop_id": shop.id,
+            "shop_name": shop.name,
+            "eligible": shop_eligible,
+            "availability": available,
+            "reason": reason,
+            "location_status": "AVAILABLE" if road_distance is not None else distance_status,
+            "road_distance_status": distance_status,
+            "distance_source": _distance_source() if road_distance is not None else None,
+            "distance_km": snapshot_distance_km(road_distance) if road_distance is not None else None,
+            "rounded_distance_km": tariff_quote.rounded_distance_km if tariff_quote else None,
+            "estimated_minutes": estimated_minutes,
+            "delivery_type": requested_type,
+            "tariff_type": tariff_type,
+            "tariff_status": "CONFIGURED",
+            "tariff_version": tariff_quote.tariff_version if tariff_quote else None,
+            "zone_name": matched_zone.zone_name if matched_zone else None,
+            "zone_radius_km": matched_zone.radius_km if matched_zone else None,
+            "pricing_modifier": matched_zone.pricing_modifier if matched_zone else None,
+            "radius_km": matched_zone.radius_km if matched_zone else ((shop.express_radius_km if shop.express_radius_km is not None else shop.delivery_radius_km) if tariff_type == "EXPRESS" else shop.delivery_radius_km),
+            "reserved": reserved,
+            "capacity": capacity,
+            "packing": packing,
+            "fee": tariff_quote.fee_vnd + (packing["parcel_surcharge_vnd"] if packing else 0) if shop_eligible else None,
+        })
+    eligible = all(row["eligible"] for row in details) and all(
+        ci.product and ci.product.shop and ci.variant for ci in cart_items
+    )
+    known_distances = [row["distance_km"] for row in details if row["distance_km"] is not None]
+    known_etas = [x["estimated_minutes"] for x in details if x["estimated_minutes"] is not None]
+    fee_values = [row["fee"] for row in details]
+    total_fee = sum(fee_values) if eligible else None
+    subtotal = discount = total = None
+    voucher = None
+    if eligible:
+        shop_subtotals = defaultdict(Decimal)
+        for item in cart_items:
+            shop_subtotals[item.product.shop.id] += _checkout_line(db, item)[2]
+        subtotal = sum(shop_subtotals.values(), Decimal("0"))
+        voucher, discount, _ = _checkout_voucher(db, customer_id, voucher_code, shop_subtotals)
+        total = subtotal + total_fee - discount
+    quote_token = quote_id = quote_expires_at = None
+    if eligible and (live_routing or settings.delivery_calendar_enabled or pricing):
+        digest = delivery_quote_digest(
+            customer_id, address_id, (latitude, longitude), requested_type, delivery_date, time_slot,
+            cart_items, {row["shop_id"]: row["fee"] for row in details},
+            location_revisions=(destination_revision, *(pickup_revisions[key] for key in sorted(pickup_revisions))) if live_routing else (),
+            parcel_distances={row["shop_id"]: row["distance_km"] for row in details},
+            subtotal=subtotal, voucher_code=voucher.code if voucher else None, discount=discount,
+            packing={row["shop_id"]: row["packing"] for row in details} if pricing else None,
+        )
+        quote_id = uuid4().hex
+        quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
+        quote_token = issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(),
+                                           quote_id=quote_id, expires_at=quote_expires_at)
+    return {"delivery_type": requested_type,
+            "tariff_type": tariff_type,
+            "delivery_date": delivery_date,
+            "time_slot": time_slot,
+            "tariff_status": "CONFIGURED",
+            "tariff_version": tariff_version,
+            "eligible": eligible,
+            "availability": all(row["availability"] for row in details),
+            "tariff_configured": tariff_configured,
+            "road_distance_status": _distance_source() if len(known_distances) == len(details) else next(
+                (row["road_distance_status"] for row in details if row["road_distance_status"] not in {"AVAILABLE", "SIMULATED"}), "AVAILABLE"
+            ),
+            "distance_source": _distance_source() if len(known_distances) == len(details) else None,
+            "reason": next((row["reason"] for row in details if row["reason"]), None),
+            "distance_km": max(known_distances) if eligible else None,
+            "rounded_distance_km": details[0]["rounded_distance_km"] if len(details) == 1 else None,
+            "estimated_minutes": max(known_etas) if known_etas else None,
+            "fee": total_fee,
+            "total_fee": total_fee,
+            "subtotal": subtotal,
+            "discount_amount": discount,
+            "total_amount": total,
+            "voucher_code": voucher.code if voucher else None,
+            "delivery_quote_token": quote_token,
+            "quote_id": quote_id,
+            "quote_expires_at": quote_expires_at,
+            "eta_min": min(known_etas) if known_etas and eligible else None,
+            "eta_max": max(known_etas) if known_etas and eligible else None,
+            "shops": details}
+
+@router.get("/products/{product_id}/availability")
+def product_availability(product_id:int,delivery_date:date,db:Session=Depends(get_db)):
+    product=db.scalar(select(Product).join(Shop).options(selectinload(Product.variants)).where(
+        Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE"))
+    if not product: raise HTTPException(404,"Product not found")
+    result=[]
+    for v in product.variants:
+        ok,earliest,remaining,reason=availability_for_variant(v,delivery_date,db)
+        result.append({"variant_id":v.id,"variant_name":v.name,"availability_type":v.availability_type,"earliest_available_date":earliest,"remaining_capacity":remaining,"available":ok,"reason":reason})
+    return {"product_id":product_id,"delivery_date":delivery_date,"variants":result}
+
+def _checkout_replay(db, user, key, request_hash, response):
+    if key is None:
+        return None
+    prior = db.scalar(select(CheckoutRequest).where(
+        CheckoutRequest.customer_id == user.id, CheckoutRequest.idempotency_key == key
+    ))
+    if prior is None:
+        return None
+    if prior.request_hash != request_hash:
+        raise HTTPException(409, "Idempotency-Key was already used for a different checkout request")
+    response.status_code = 200
+    return get_order(prior.order_id, user, db)
+
+
+@router.post("/orders/checkout",response_model=OrderOut,status_code=201)
+def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
+    if idempotency_key is not None and isinstance(idempotency_key, str):
+        idempotency_key = idempotency_key.strip()
+        if not idempotency_key or len(idempotency_key) > 200:
+            raise HTTPException(400, "Idempotency-Key must contain between 1 and 200 characters")
+    else:
+        idempotency_key = None
+    request_hash = hashlib.sha256(json.dumps(
+        payload.model_dump(mode="json", exclude={"delivery_quote_token", "expected_total"}), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+
+    customer_id = user.id
+    live_routing = settings.road_distance_provider.strip().casefold() == "vietmap"
+    prior = _checkout_replay(db, user, idempotency_key, request_hash, response)
+    if prior is not None:
+        return prior
+    is_payos = payload.payment_method == "PAYOS"
+    is_demo = payload.payment_method == "DEMO"
+    is_cod = payload.payment_method == "COD"
+    is_wallet = payload.payment_method == "WALLET"
+    if settings.academic_demo:
+        if not (is_demo or is_cod or is_wallet):
+            raise HTTPException(400, "ACADEMIC_DEMO_PAYMENT_OR_COD_OR_WALLET_ONLY")
+    elif is_demo:
+        raise HTTPException(400, "DEMO_PAYMENT_UNAVAILABLE")
+    if is_demo and idempotency_key is None:
+        raise HTTPException(400, "DEMO_IDEMPOTENCY_KEY_REQUIRED")
+    if payload.payment_method == "QR_BANKING" or (
+        is_payos and not payos_checkout_available(db, customer_id)
+    ):
+        raise HTTPException(503, "PAYMENT_PROVIDER_UNAVAILABLE")
+    if payload.payment_method not in {"WALLET", "COD", "PAYOS", "DEMO"}:
+        raise HTTPException(400, "UNSUPPORTED_PAYMENT_METHOD")
+    if is_payos and idempotency_key is None:
+        raise HTTPException(400, "PAYOS_IDEMPOTENCY_KEY_REQUIRED")
+    identity = (user.role, user.status, user.session_version)
+    if live_routing:
+        address = _quote_address(db, customer_id, payload.address_id)
+        _, shops = _quote_cart(db, customer_id, payload.cart_item_ids, strict_selection=False)
+        snapshot = _routing_points(db, address, shops)
+        estimates, route_failures = _fetch_road_estimates(
+            db, snapshot[2], payload.requested_delivery_date, payload.requested_time_slot
+        )
+
+    # Serialize checkout attempts for one customer. This also protects legacy
+    # clients that do not send an idempotency key from consuming the same cart
+    # twice concurrently. A keyed replay returns the original committed order.
+    _acquire_sqlite_write_lock(db, "Another checkout is in progress")
+    locked_identity = db.execute(
+        select(User.role, User.status, User.session_version).where(User.id == customer_id).with_for_update()
+    ).one_or_none()
+    if locked_identity is None or tuple(locked_identity) != identity:
+        raise HTTPException(401, "Checkout session changed. Sign in again.")
+    prior = _checkout_replay(db, user, idempotency_key, request_hash, response)
+    if prior is not None:
+        return prior
+    saved_address = None
+    if is_demo and db.scalar(select(Order.id).join(Payment).where(
+            Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT", Payment.method == "DEMO"
+    ).limit(1)) is not None:
+        raise HTTPException(409, "Hãy hoàn tất hoặc hủy thanh toán mô phỏng đang chờ trong Đơn hàng của tôi.")
+    if payload.address_id is not None:
+        saved_address_query = select(CustomerAddress).where(
+            CustomerAddress.id == payload.address_id,
+            CustomerAddress.customer_id == user.id,
+        )
+        if live_routing:
+            saved_address_query = saved_address_query.with_for_update(read=True)
+        saved_address = db.scalar(saved_address_query)
+        if not saved_address:
+            raise HTTPException(404, "Không tìm thấy địa chỉ nhận hàng")
+        # A saved address is only a convenience for filling checkout; retain the
+        # existing checkout fields for backwards compatibility with API clients.
+        payload.recipient_name = saved_address.recipient_name
+        payload.recipient_phone = saved_address.recipient_phone
+        payload.shipping_address = saved_address.address
+        payload.shipping_city = saved_address.city
+        payload.shipping_district = saved_address.district
+        payload.latitude = saved_address.latitude
+        payload.longitude = saved_address.longitude
+        if payload.delivery_note is None:
+            payload.delivery_note = saved_address.note
+    cart=db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop),selectinload(Cart.items).selectinload(CartItem.variant)).where(Cart.user_id==user.id))
+    if not cart or not cart.items: raise HTTPException(400,"Cart is empty")
+    # Resolve the purchased subset. Unselected cart lines are intentionally
+    # left untouched so the customer can keep them for a later order.
+    checkout_items=list(cart.items)
+    if payload.cart_item_ids is not None:
+        wanted={int(x) for x in payload.cart_item_ids}
+        known={ci.id for ci in checkout_items}
+        if not wanted or wanted - known:
+            raise HTTPException(400,"Có sản phẩm đã chọn không còn trong giỏ hàng")
+        checkout_items=[ci for ci in checkout_items if ci.id in wanted]
+    if payload.requested_delivery_date < _business_today():
+        raise HTTPException(400, "Delivery date cannot be in the past")
+    normalized_type = payload.delivery_type.upper()
+    if normalized_type not in {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"}:
+        raise HTTPException(400, "Unsupported delivery_type")
+    tariff_type = "STANDARD" if normalized_type in {"STANDARD", "SCHEDULED"} else "EXPRESS"
+    shop_groups = defaultdict(list)
+    shop_subtotals = defaultdict(Decimal)
+    shop_ids = sorted({ci.product.shop_id for ci in checkout_items if ci.product and ci.product.shop_id is not None})
+    # Capacity reservation locks shops in this order too. Acquire an exclusive
+    # lock up front to serialize default-slot creation and avoid lock upgrades.
+    checkout_shops = {shop.id: shop for shop in db.scalars(
+        select(Shop).where(Shop.id.in_(shop_ids)).order_by(Shop.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )}
+    for ci in checkout_items:
+        if not ci.product or not ci.variant or not ci.product.shop: raise HTTPException(400,f"Product {ci.product_id} is unavailable")
+        try:
+            validate_commerce_status(ci.product.shop, ci.product, ci.variant)
+        except DeliveryValidationError as exc:
+            raise HTTPException(409, exc.message)
+        ok,earliest,remaining,reason=availability_for_variant(ci.variant,payload.requested_delivery_date,db,ci.quantity)
+        if not ok:
+            if reason=="preorder_window":
+                raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} requires ordering by {earliest}")
+            if reason=="calendar_missing":
+                raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} has no capacity configured for {payload.requested_delivery_date}")
+            if reason=="stock":
+                raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} only has {remaining} item(s) left")
+            raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} is not available for {payload.requested_delivery_date}")
+        shop_id = ci.product.shop_id
+        row = _checkout_line(db, ci)
+        shop_groups[shop_id].append(row)
+        shop_subtotals[shop_id] += row[2]
+    subtotal = sum(shop_subtotals.values(), Decimal("0"))
+    for shop in checkout_shops.values():
+        _ensure_shop_delivery_slots(db, shop)
+    # Every shop is its own fulfilment unit, even when two shops share a seller.
+    # Never trust the legacy client distance; the configured road adapter must
+    # return route kilometres. There is deliberately no Haversine fallback.
+    shop_distances = {}
+    shop_etas = {}
+    pickup_revisions = {}
+    destination_revision = None
+    if live_routing:
+        destination_revision = approval_revision(db, "customer-address", saved_address, lock=True)
+        if not destination_revision:
+            raise HTTPException(409, "DESTINATION_UNVERIFIED")
+        for shop_id, shop in checkout_shops.items():
+            revision = approval_revision(db, "shop", shop, lock=True)
+            if not revision:
+                raise HTTPException(409, "PICKUP_UNVERIFIED")
+            pickup_revisions[shop_id] = revision
+        if (destination_revision, pickup_revisions) != snapshot[:2]:
+            raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
+    for shop in checkout_shops.values():
+        actual_distance = None
+        if live_routing:
+            if shop.id in route_failures:
+                raise HTTPException(503, route_failures[shop.id])
+            actual_distance, shop_etas[shop.id] = estimates[shop.id]
+        elif (payload.latitude is not None and payload.longitude is not None
+                and shop.latitude is not None and shop.longitude is not None):
+            try:
+                actual_distance, shop_etas[shop.id] = _shop_road_estimate(
+                    shop, payload.latitude, payload.longitude,
+                )
+            except RoadDistanceError as exc:
+                raise HTTPException(503, exc.code)
+        shop_distances[shop.id] = actual_distance
+        if payload.shipping_city and shop.city and _norm_text(payload.shipping_city) != _norm_text(shop.city):
+            raise HTTPException(400,f"Shop {shop.name} hiện chưa hỗ trợ giao tới thành phố {payload.shipping_city}")
+        zone_eligible, matched_zone, zone_reason = check_zone_eligibility(shop.id, actual_distance, db)
+        if actual_distance is None:
+            raise HTTPException(409, "LOCATION_UNAVAILABLE: cần tọa độ Shop và địa chỉ giao để xác minh giao hàng")
+        if not zone_eligible:
+            if zone_reason == "zone_not_configured":
+                raise HTTPException(409, f"Khu vực giao hàng chưa được cấu hình cho shop {shop.name} (zone_not_configured)")
+            raise HTTPException(409, f"Địa chỉ vượt bán kính khu vực giao hàng của shop {shop.name}")
+        if payload.delivery_type == "EXPRESS" and not shop.express_enabled:
+            raise HTTPException(409, f"Express không khả dụng tại shop {shop.name}")
+        if shop.service_area and payload.shipping_district:
+            area=_norm_text(shop.service_area)
+            if _norm_text(payload.shipping_district) not in area and _norm_text(shop.district or "") != _norm_text(payload.shipping_district):
+                # Service area is advisory; only reject when a city is explicitly different. District can be outside the typed list and still be handled manually.
+                pass
+        try:
+            validate_shop_delivery_hours(shop.opening_time, shop.closing_time, payload.requested_time_slot)
+        except DeliveryValidationError as exc:
+            raise HTTPException(400, f"{exc.message}: {shop.name}")
+    # Each shop has an hourly delivery capacity. A slot is usable only when every shop in the cart has capacity.
+    unavailable=[]
+    for shop in checkout_shops.values():
+        ok_slot,reserved,cap,reason=_shop_slot_state(shop,payload.requested_delivery_date,payload.requested_time_slot,db,payload.delivery_type)
+        if not ok_slot:
+            unavailable.append((shop,reserved,cap,reason))
+    if unavailable:
+        available_slots = sorted({row.time_slot for shop in checkout_shops.values() for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()}, key=lambda value: _slot_minutes(value)[0])
+        requested_start = _slot_minutes(payload.requested_time_slot)[0]
+        candidates=[candidate for candidate in available_slots if candidate != payload.requested_time_slot and all(_shop_slot_state(shop,payload.requested_delivery_date,candidate,db,payload.delivery_type)[0] for shop in checkout_shops.values())]
+        candidates.sort(key=lambda candidate: (abs(_slot_minutes(candidate)[0] - requested_start), _slot_minutes(candidate)[0]))
+        suggestion=candidates[0] if candidates else None
+        if suggestion:
+            raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất. Khung gần nhất còn chỗ: {suggestion}")
+        raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất và hôm đó không còn khung phù hợp cho toàn bộ shop trong giỏ hàng.")
+
+    shop_delivery_fees = {}
+    packing_by_shop = {}
+    pricing = settings.parcel_pricing
+    try:
+        for shop_id, distance in shop_distances.items():
+            if distance is None:
+                raise DeliveryTariffError("DISTANCE_UNAVAILABLE", "Road distance is unavailable")
+        shop_delivery_fees = {
+            shop_id: Decimal(fee)
+            for shop_id, fee in quote_parcel_fees(tariff_type, shop_distances).items()
+        }
+        if pricing:
+            profiles = shipping_profiles(db, checkout_items)
+            for shop_id, rows in shop_groups.items():
+                packing = parcel_metrics(pricing, tariff_type, [row[0] for row in rows], profiles)
+                packing_by_shop[shop_id] = packing
+                shop_delivery_fees[shop_id] += packing["parcel_surcharge_vnd"]
+        total_delivery_fee = sum(shop_delivery_fees.values(), Decimal("0"))
+    except DeliveryTariffError as exc:
+        raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
+
+    voucher, discount, eligible_subtotal = _checkout_voucher(
+        db, customer_id, payload.voucher_code, shop_subtotals, lock=True
+    )
+    total = subtotal + total_delivery_fee - discount
+    quote_id = None
+    if live_routing or settings.delivery_calendar_enabled or pricing:
+        digest = delivery_quote_digest(
+            user.id, payload.address_id, (payload.latitude, payload.longitude), normalized_type,
+            payload.requested_delivery_date, payload.requested_time_slot, checkout_items, shop_delivery_fees,
+            location_revisions=(destination_revision, *(pickup_revisions[key] for key in sorted(pickup_revisions))) if live_routing else (),
+            parcel_distances=shop_distances, subtotal=subtotal,
+            voucher_code=voucher.code if voucher else None, discount=discount,
+            packing=packing_by_shop,
+        )
+        quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
+        if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
+            raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
+
+    if is_payos:
+        if len(shop_groups) != 1:
+            raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
+        try:
+            whole_vnd(total)
+        except PaymentProtocolError:
+            raise HTTPException(409, "PAYOS_WHOLE_VND_REQUIRED") from None
+        try:
+            if datetime.now(timezone.utc) + LINK_LIFETIME >= slot_start(payload.requested_delivery_date, payload.requested_time_slot):
+                raise PaymentProtocolError("Insufficient time for a payOS link")
+        except PaymentProtocolError:
+            raise HTTPException(409, "PAYOS_DELIVERY_WINDOW_TOO_SOON") from None
+        if db.scalar(select(Order.id).join(Payment).where(
+                Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT",
+                Payment.method == "PAYOS").limit(1)) is not None:
+            raise HTTPException(409, "PAYOS_PENDING_ORDER_EXISTS")
+    if ((live_routing or settings.delivery_calendar_enabled or pricing) and payload.expected_total is None) or (
+        payload.expected_total is not None and payload.expected_total != total
+    ):
+        raise HTTPException(409, "CHECKOUT_TOTAL_CHANGED")
+
+    try:
+        for shop in sorted(checkout_shops.values(), key=lambda item: item.id):
+            reserve_delivery_slot_capacity(
+                db,
+                shop.id,
+                payload.requested_delivery_date,
+                payload.requested_time_slot,
+                quantity=1,
+                delivery_type=payload.delivery_type,
+            )
+        reservations = {}
+        for ci in sorted(checkout_items, key=lambda item: (item.variant_id, item.id)):
+            allocation = {}
+            reserve_variant_stock(db, ci.variant_id, ci.quantity, required_date=payload.requested_delivery_date,
+                                  allocation=allocation)
+            calendar = reserve_variant_capacity(
+                db,
+                ci.variant_id,
+                payload.requested_delivery_date,
+                ci.quantity,
+            )
+            allocation["calendar_id"] = calendar.id if calendar else None
+            reservations[ci.id] = allocation
+    except InventoryReservationError as exc:
+        db.rollback()
+        status_code = 409 if exc.code in {"SLOT_FULL", "CAPACITY_EXCEEDED", "OUT_OF_STOCK"} else 400
+        raise HTTPException(status_code, exc.message)
+
+    eta_min, eta_max = min(shop_etas.values()), max(shop_etas.values())
+    distance_source = _distance_source()
+    is_cod = payload.payment_method == "COD"
+    is_wallet = payload.payment_method == "WALLET"
+    # COD and WALLET enter fulfilment immediately. Online methods remain pending.
+    shop_distances = {shop_id: snapshot_distance_km(distance) for shop_id, distance in shop_distances.items()}
+    known_distances = list(shop_distances.values())
+    initial_order_status = "CONFIRMED" if (is_cod or is_wallet) else "PENDING_PAYMENT"
+    initial_payment_status = "PAID" if is_wallet else "UNPAID"
+    order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
+    db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
+    if voucher:
+        voucher.used_count += 1
+        db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))
+
+    if is_wallet:
+        pay_with_wallet(db, user_id=user.id, amount=total, order_id=order.id)
+        payment_reference = f"WAL-{order.id}-{uuid4().hex[:8].upper()}"
+        db.add(Payment(order_id=order.id, method="WALLET", amount=total, status="PAID", paid_at=_legacy_utc_now(), transaction_code=payment_reference))
+    else:
+        db.add(Payment(order_id=order.id, method=payload.payment_method, amount=total, status="PENDING"))
+
+    # Round cumulative shares at ledger precision so that all lines and parcels
+    # add up to exactly the order discount, including the final cent.
+    line_discounts = {}
+    if discount and eligible_subtotal:
+        eligible_so_far = Decimal("0")
+        allocated = Decimal("0")
+        eligible_lines = sorted(
+            (row for shop_id, rows in shop_groups.items() for row in rows
+             if voucher.scope == "PLATFORM" or shop_id == voucher.shop_id),
+            key=lambda row: row[0].id,
+        )
+        for item, _unit, line, _options in eligible_lines:
+            eligible_so_far += line
+            cumulative = (discount * eligible_so_far / eligible_subtotal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            line_discounts[item.id] = cumulative - allocated
+            allocated = cumulative
+    for shop_id,rows in shop_groups.items():
+        gross_sub=sum((r[2] for r in rows),Decimal("0"))
+        seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
+        shop=checkout_shops[shop_id]; seller_id=shop.seller_id
+        sub=gross_sub-seller_discount; seller=db.get(Seller,seller_id); rate=seller.commission_rate if seller else Decimal("5"); commission=sub*rate/Decimal("100")
+        so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=sub-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
+        db.add(so); db.flush()
+        distance = shop_distances.get(shop.id)
+        delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
+        sla_start = order.confirmed_at if payload.delivery_type in {"STANDARD", "SCHEDULED"} else None
+        delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_start + timedelta(minutes=120) if sla_start else None,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
+        db.add(delivery)
+        db.flush()
+        if shop.id in packing_by_shop:
+            db.add(DeliveryPackingSnapshot(delivery_id=delivery.id, details=packing_by_shop[shop.id]))
+        if settings.delivery_calendar_enabled:
+            starts_at, ends_at = delivery_window(delivery.delivery_date, delivery.time_slot)
+            db.add(DeliveryAppointment(delivery_id=delivery.id, starts_at=starts_at, ends_at=ends_at))
+        if not (is_payos or is_demo):
+            ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
+                                destination_revision=destination_revision)
+        for ci,unit,line,opts in rows:
+            line_discount = line_discounts.get(ci.id, Decimal("0"))
+            net_line = line - line_discount
+            db.add(OrderItem(order_id=order.id, seller_id=seller_id, shop_id=shop.id, product_id=ci.product_id,
+                             variant_id=ci.variant_id, product_name=ci.product.name, variant_name=ci.variant.name,
+                             option_summary=", ".join(o.name for o in opts) or None, quantity=ci.quantity,
+                             unit_price=net_line/ci.quantity, line_total=net_line, inventory_reservation=reservations[ci.id]))
+    # Only the purchased lines leave the cart; everything the customer did
+    # not select is kept for a future order.
+    for ci in list(checkout_items): db.delete(ci)
+    if quote_id:
+        db.add(DeliveryQuoteRedemption(quote_id=quote_id, order_id=order.id))
+        if is_payos:
+            shop_id, = checkout_shops
+            record_payos_routing_quote(db, order.id, quote_id, shop_id, payload.address_id,
+                                       pickup_revisions[shop_id], destination_revision)
+    if idempotency_key is not None:
+        db.add(CheckoutRequest(
+            customer_id=user.id,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            order_id=order.id,
+        ))
+    db.commit()
+    return get_order(order.id,user,db)
+
+def get_order(order_id:int,user:User,db:Session):
+    stmt=select(Order).options(selectinload(Order.items),selectinload(Order.payment),selectinload(Order.seller_orders).selectinload(SellerOrder.delivery)).where(Order.id==order_id,Order.customer_id==user.id)
+    order=db.scalar(stmt)
+    if not order: raise HTTPException(404,"Order not found")
+    return order
+
+@router.get("/orders",response_model=list[OrderOut])
+def orders(user:User=Depends(current_user),db:Session=Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể xem đơn mua")
+    return db.scalars(select(Order).options(selectinload(Order.items),selectinload(Order.payment),selectinload(Order.seller_orders).selectinload(SellerOrder.delivery)).where(Order.customer_id==user.id).order_by(Order.id.desc())).all()
+
+@router.get("/orders/reviewable")
+def reviewable_orders(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể đánh giá sản phẩm đã mua")
+    completed = db.scalars(
+        select(Order).options(selectinload(Order.items), selectinload(Order.seller_orders))
+        .where(Order.customer_id == user.id)
+        .order_by(Order.id.desc())
+    ).all()
+    if not completed:
+        return []
+    eligible = {order.id: receipt_service.verified_products(db, order) for order in completed}
+    order_ids = [order.id for order in completed]
+    product_ids = [item.product_id for order in completed for item in order.items]
+    existing = {
+        (review.order_id, review.product_id)
+        for review in db.scalars(select(Review).where(Review.customer_id == user.id, Review.order_id.in_(order_ids), Review.product_id.in_(product_ids))).all()
+    }
+    return [
+        {
+            "order_id": order.id,
+            "created_at": order.created_at,
+            "items": [
+                {
+                    "product_id": item.product_id,
+                    "product_name": item.product_name,
+                    "variant_name": item.variant_name,
+                    "quantity": item.quantity,
+                    "reviewed": (order.id, item.product_id) in existing,
+                }
+                for item in order.items if item.product_id in eligible[order.id]
+            ],
+        }
+        for order in completed if eligible[order.id]
+    ]
+
+@router.get("/orders/{order_id}",response_model=OrderOut)
+def order_detail(order_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)): return get_order(order_id,user,db)
+
+@router.post("/orders/{order_id}/pay",response_model=OrderOut)
+def pay_order(order_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
+    order=get_order(order_id,user,db)
+    if not order.payment: raise HTTPException(400,"Payment record missing")
+    if order.payment.status=="PAID": return order
+    if order.payment.method=="COD": raise HTTPException(400,"COD is paid on delivery")
+    raise HTTPException(503, "Payment provider is not configured; payment remains pending")
+
+@router.get("/wallet/me", response_model=WalletOut)
+def get_my_wallet(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    _acquire_sqlite_write_lock(db, "Wallet is being updated")
+    wallet = get_or_create_wallet(db, user.id, lock=True)
+    db.commit()
+    db.refresh(wallet)
+    return WalletOut.model_validate(wallet).model_copy(update={"demo_topup_enabled": settings.demo_wallet_topup_enabled})
+
+
+@router.post("/wallet/topup", response_model=WalletTransactionOut)
+def topup_my_wallet(payload: WalletTopupIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    if not settings.demo_wallet_topup_enabled:
+        raise HTTPException(503, "Nạp tiền mô phỏng chỉ khả dụng trong môi trường demo")
+    _acquire_sqlite_write_lock(db, "Wallet is being updated")
+    tx = topup_wallet(
+        db,
+        user_id=user.id,
+        amount=payload.amount,
+        description=payload.description or "Nạp tiền vào ví",
+        idempotency_key=payload.idempotency_key,
+    )
+    db.commit()
+    db.refresh(tx)
+    return tx
+
+
+@router.get("/wallet/transactions", response_model=list[WalletTransactionOut])
+def get_wallet_transactions(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    stmt = (
+        select(WalletTransaction).join(Wallet)
+        .where(Wallet.user_id == user.id, WalletTransaction.tx_type.not_in(SELLER_MOVEMENTS))
+        .order_by(WalletTransaction.created_at.desc())
+    )
+    return list(db.scalars(stmt).all())
+
+
+@router.get("/admin/wallets", response_model=list[AdminWalletOut])
+def admin_list_wallets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    stmt = select(Wallet).options(selectinload(Wallet.user)).order_by(Wallet.created_at.desc())
+    wallets = db.scalars(stmt).all()
+    res = []
+    for w in wallets:
+        res.append(
+            AdminWalletOut(
+                id=w.id,
+                user_id=w.user_id,
+                user_name=w.user.full_name if w.user else f"User #{w.user_id}",
+                user_email=w.user.email if w.user else "",
+                user_role=w.user.role if w.user else "CUSTOMER",
+                balance=w.balance,
+                currency=w.currency,
+                is_active=w.is_active,
+                created_at=w.created_at,
+                updated_at=w.updated_at,
+            )
+        )
+    return res
+
+
+@router.get("/admin/wallet-transactions", response_model=list[WalletTransactionOut])
+def admin_list_wallet_transactions(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    stmt = (select(WalletTransaction).where(WalletTransaction.tx_type.not_in(SELLER_MOVEMENTS))
+            .order_by(WalletTransaction.created_at.desc()).limit(200))
+    return list(db.scalars(stmt).all())
+
+
+def _cancellation_after_pickup(seller_order: SellerOrder) -> bool:
+    if seller_order.status in {"DELIVERING", "DELIVERED", "FAILED"}:
+        return True
+    delivery = seller_order.delivery
+    if not delivery:
+        return False
+    return delivery.status in {"PICKED_UP", "DELIVERING", "RETURN_PENDING", "DELIVERED", "FAILED"} or (
+        delivery.job is not None and delivery.job.status in {
+            "PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "RETURN_PENDING", "DELIVERED", "FAILED",
+        }
+    )
+
+
+def _release_cancelled_voucher(db: Session, order: Order) -> None:
+    if not order.voucher_code:
+        return
+    redemption = db.scalar(select(VoucherRedemption).where(
+        VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id
+    ))
+    if redemption:
+        voucher = db.scalar(select(Voucher).where(Voucher.id == redemption.voucher_id).with_for_update())
+        if voucher and voucher.used_count > 0:
+            voucher.used_count -= 1
+        db.delete(redemption)
+
+
+@router.post("/orders/{order_id}/cancel", response_model=OrderOut)
+def cancel_order(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _acquire_sqlite_write_lock(db, "Another order update is in progress")
+    order = db.scalar(
+        select(Order)
+        .options(
+            selectinload(Order.seller_orders).selectinload(SellerOrder.delivery).selectinload(Delivery.job).selectinload(DeliveryJob.driver),
+            selectinload(Order.items),
+            selectinload(Order.payment),
+        )
+        .where(Order.id == order_id)
+        .with_for_update()
+    )
+    if not order:
+        raise HTTPException(404, "Đơn hàng không tồn tại")
+    if user.role != "ADMIN" and order.customer_id != user.id:
+        raise HTTPException(403, "Chỉ khách hàng sở hữu đơn hoặc quản trị viên mới có thể hủy đơn")
+
+    if order.status in {"DELIVERED", "DELIVERING", "CANCELLED", "FAILED"}:
+        raise HTTPException(409, f"Không thể hủy đơn hàng đang ở trạng thái {order.status}")
+
+    for so in order.seller_orders:
+        if so.status != "CANCELLED" and so.delivery and so.delivery.provider == "GRABEXPRESS":
+            raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
+        if so.delivery and cod.open_cash_handoff(so.delivery.job):
+            raise HTTPException(409, "Cần đối soát tiền tài xế đã ứng cho shop trước khi hủy")
+        if _cancellation_after_pickup(so):
+            raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
+
+    _cancel_locked_order(db, order, user.id)
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+def _cancel_locked_order(db: Session, order: Order, actor_id: int, *, payment_status="CANCELLED"):
+    previously_cancelled = {so.shop_id for so in order.seller_orders if so.status == "CANCELLED"}
+    order.status = "CANCELLED"
+    if order.payment:
+        if order.payment.method == "WALLET" and order.payment.status in {"PAID", "PARTIALLY_REFUNDED"}:
+            refund_to_wallet(db, user_id=order.customer_id, amount=order.payment.amount, order_id=order.id)
+            order.payment.status = "REFUNDED"
+            order.payment_status = "REFUNDED"
+        elif order.payment.status in {"PENDING", "UNPAID"}:
+            order.payment.status = payment_status
+            order.payment_status = payment_status
+        else:
+            raise HTTPException(409, "Cần đối soát giao dịch trước khi hủy đơn")
+
+    for so in order.seller_orders:
+        so.status = "CANCELLED"
+        if so.delivery:
+            so.delivery.status = "CANCELLED"
+            if so.delivery.job and so.delivery.job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"}:
+                if so.delivery.job.driver:
+                    other_active = db.scalar(
+                        select(DeliveryJob.id).where(
+                            DeliveryJob.driver_id == so.delivery.job.driver_id,
+                            DeliveryJob.id != so.delivery.job.id,
+                            DeliveryJob.status.not_in(["DELIVERED", "CANCELLED", "FAILED", "EXPIRED"]),
+                        ).limit(1)
+                    )
+                    if not other_active:
+                        so.delivery.job.driver.status = "AVAILABLE"
+                record_transition(db, so.delivery.job, "CANCELLED", actor_id, event_type="ORDER_CANCELLED")
+
+    release_order_reservations(db, order, previously_cancelled)
+
+    _release_cancelled_voucher(db, order)
+
+
+def _demo_payment_order(db: Session, order_id: int, user: User, *, lock: bool = False) -> Order:
+    if not settings.academic_demo:
+        raise HTTPException(404, "Không tìm thấy thanh toán mô phỏng")
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể thanh toán")
+    query = select(Order).where(Order.id == order_id, Order.customer_id == user.id)
+    order = db.scalar(query.with_for_update() if lock else query)
+    if not order or not order.payment or order.payment.method != "DEMO":
+        raise HTTPException(404, "Không tìm thấy thanh toán mô phỏng")
+    return order
+
+
+def _demo_payment_view(order: Order) -> dict:
+    payment = order.payment
+    status = {"PAID": "SUCCESS", "CANCELLED": "CANCELED"}.get(payment.status, payment.status)
+    return {"status": status, "transaction_type": "DEMO", "order_id": order.id,
+            "amount": str(payment.amount), "currency": "VND", "reference": payment.transaction_code}
+
+
+@router.get("/orders/{order_id}/payments/demo")
+def demo_payment_status(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _demo_payment_view(_demo_payment_order(db, order_id, user))
+
+
+@router.post("/orders/{order_id}/payments/demo")
+def finish_demo_payment(order_id: int, outcome: Annotated[Literal["SUCCESS", "FAILED", "CANCELED", "PENDING"], Body(embed=True)],
+                        user: User = Depends(current_user), db: Session = Depends(get_db)):
+    # A simulated gateway interaction uses the customer's session and origin, not a public callback.
+    if not settings.academic_demo:
+        raise HTTPException(404, "Không tìm thấy thanh toán mô phỏng")
+    _acquire_sqlite_write_lock(db, "Another payment update is in progress")
+    order = _demo_payment_order(db, order_id, user, lock=True)
+    payment = order.payment
+    status = _demo_payment_view(order)["status"]
+    if status == outcome:
+        return _demo_payment_view(order)
+    if status != "PENDING" or order.status != "PENDING_PAYMENT" or payment.amount != order.total_amount:
+        raise HTTPException(409, "Trạng thái thanh toán đã thay đổi")
+    now = datetime.now(timezone.utc)
+    if outcome == "SUCCESS":
+        starts, _ = delivery_window(order.requested_delivery_date, order.requested_time_slot)
+        if now >= starts:
+            raise HTTPException(409, "Khung giao hàng đã bắt đầu. Hãy hủy thanh toán mô phỏng.")
+        confirmed_at = now.replace(tzinfo=None)
+        for parcel in order.seller_orders:
+            if parcel.status != "PENDING" or not parcel.delivery:
+                raise HTTPException(409, "Kiện hàng chưa sẵn sàng")
+            parcel.status = "CONFIRMED"
+            delivery = parcel.delivery
+            if delivery.delivery_type in {"STANDARD", "SCHEDULED"}:
+                delivery.sla_started_at = confirmed_at
+                delivery.sla_deadline_at = confirmed_at + timedelta(minutes=120)
+            ensure_delivery_job(db, delivery, user.id)
+        payment.status = order.payment_status = "PAID"
+        payment.paid_at = order.confirmed_at = confirmed_at
+        order.status = "CONFIRMED"
+    else:
+        _cancel_locked_order(db, order, user.id, payment_status="FAILED" if outcome == "FAILED" else "CANCELLED")
+    payment.transaction_code = f"DEMO-{order.id}"
+    db.commit()
+    return _demo_payment_view(order)
+
+@router.get("/orders/{order_id}/delivery")
+def get_order_deliveries(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    order = db.scalar(
+        select(Order)
+        .options(
+            selectinload(Order.seller_orders).selectinload(SellerOrder.delivery).selectinload(Delivery.job).selectinload(DeliveryJob.driver),
+            selectinload(Order.seller_orders).selectinload(SellerOrder.delivery).selectinload(Delivery.job).selectinload(DeliveryJob.events),
+        )
+        .where(Order.id == order_id)
+    )
+    if not order:
+        raise HTTPException(404, "Order not found")
+    authorized_seller_orders = order.seller_orders
+    if user.role == "CUSTOMER":
+        if order.customer_id != user.id:
+            raise HTTPException(403, "Access forbidden")
+    elif user.role == "SELLER":
+        seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+        authorized_seller_orders = [so for so in order.seller_orders if seller and so.seller_id == seller.id]
+        if not authorized_seller_orders:
+            raise HTTPException(403, "Access forbidden")
+    elif user.role != "ADMIN":
+        raise HTTPException(403, "Access forbidden")
+
+    deliveries = []
+    for so in authorized_seller_orders:
+        if so.delivery:
+            deliveries.append(DeliveryOut.model_validate(so.delivery))
+    return {
+        "order_id": order.id,
+        "order_status": order.status,
+        "delivery_type": order.delivery_type,
+        "requested_delivery_date": order.requested_delivery_date,
+        "requested_time_slot": order.requested_time_slot,
+        "deliveries": deliveries,
+    }
+
+@router.get("/seller/orders", response_model=list[SellerOrderManageOut])
+def seller_orders(user:User=Depends(current_user), db:Session=Depends(get_db)):
+    seller=_seller_for_user(user,db)
+    rows=db.scalars(select(SellerOrder).options(
+        selectinload(SellerOrder.order),
+        selectinload(SellerOrder.order).selectinload(Order.payment),
+        selectinload(SellerOrder.delivery),
+        selectinload(SellerOrder.delivery).selectinload(Delivery.job),
+    ).where(SellerOrder.seller_id==seller.id).order_by(SellerOrder.id.desc())).all()
+    out=[]
+    for so in rows:
+        order=so.order
+        items=db.scalars(select(OrderItem).where(OrderItem.order_id==order.id, OrderItem.seller_id==seller.id, OrderItem.shop_id==so.shop_id).order_by(OrderItem.id)).all()
+        customer=db.get(User,order.customer_id)
+        cod_report = None
+        job = so.delivery.job if so.delivery else None
+        if job:
+            events = db.scalars(select(DeliveryEvent).where(
+                DeliveryEvent.delivery_job_id == job.id,
+                DeliveryEvent.event_type.in_([cod.SELLER_RECEIPT, cod.COLLECTION, cod.REVIEW]),
+            ).order_by(DeliveryEvent.id.desc())).all()
+            reports = [event for event in events if (event.event_type == cod.SELLER_RECEIPT or
+                       (event.event_type == cod.COLLECTION and cod.report_kind(event) == "LEGACY_COLLECTION"))
+                       and int((event.metadata_json or {}).get("seller_order_id", 0)) == so.id]
+            if reports:
+                report = reports[0]
+                review = next((event for event in events if event.event_type == "COD_COLLECTION_REVIEWED"
+                               and int((event.metadata_json or {}).get("report_event_id", 0)) == report.id), None)
+                review_metadata = review.metadata_json or {} if review else {}
+                cod_report = {
+                    "report_id": report.id,
+                    "kind": cod.report_kind(report),
+                    "status": "PENDING" if not review else ("APPROVED" if review_metadata.get("approved") else "REJECTED"),
+                    "outcome": (report.metadata_json or {}).get("outcome"),
+                    "amount": (report.metadata_json or {}).get("amount"),
+                    "review_reason": review_metadata.get("reason"),
+                    "reviewed_at": review.created_at if review else None,
+                }
+        delivery_view = DeliveryOut.model_validate(so.delivery) if so.delivery else None
+        if delivery_view and delivery_view.job and job:
+            delivery_view.job.cod = cod.job_cod(job)
+        out.append(SellerOrderManageOut(
+            id=so.id, order_id=order.id, order_code=order.order_code, shop_id=so.shop_id, shop_name=so.shop.name if so.shop else "Shop",
+            customer_name=customer.full_name if customer else "Khách hàng",
+            customer_phone=order.recipient_phone, subtotal=so.subtotal, commission_amount=so.commission_amount, seller_payout=so.seller_payout, status=so.status,
+            requested_delivery_date=order.requested_delivery_date, requested_time_slot=order.requested_time_slot, shipping_address=order.shipping_address,
+            shipping_city=order.shipping_city, shipping_district=order.shipping_district, delivery=delivery_view,
+            payment_method=order.payment.method if order.payment else None, cod_collection_report=cod_report,
+            items=[SellerOrderItemManageOut(product_name=i.product_name,variant_name=i.variant_name,quantity=i.quantity,unit_price=i.unit_price,line_total=i.line_total,option_summary=i.option_summary) for i in items]
+        ))
+    return out
+
+@router.get("/seller/ai/insights")
+def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Explainable, live-data copilot for the Seller Center.
+
+    Returns structured, severity-ranked suggestions (each with an action target)
+    so the dashboard can poll it frequently and always show fresh guidance.
+    """
+    if user.role != "SELLER":
+        raise HTTPException(403, "Seller role required")
+    seller = _seller_for_user(user, db)
+    now = _legacy_utc_now()
+    shop_ids = list(db.scalars(select(Shop.id).where(Shop.seller_id == seller.id)).all())
+    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    products = list(db.scalars(
+        select(Product).options(selectinload(Product.variants))
+        .where(Product.shop_id.in_(shop_ids), Product.status == "ACTIVE")
+    ).all()) if shop_ids else []
+
+    low_stock, out_of_stock, missing_variants, missing_images = [], [], [], []
+    missing_description = 0
+    for product in products:
+        active_variants = [v for v in product.variants if v.is_active]
+        available = sum(max(0, int(sellable_stock(v, _business_today()) or 0)) for v in active_variants)
+        entry = {"product_id": product.id, "product_name": product.name, "available": available}
+        if not active_variants:
+            missing_variants.append(product.name)
+        elif available <= 0:
+            out_of_stock.append(entry)
+        elif available <= 5:
+            low_stock.append(entry)
+        if not product.image_url and not (product.image_urls or []):
+            missing_images.append(product.name)
+        if not (product.description or "").strip():
+            missing_description += 1
+    sales = db.execute(
+        select(OrderItem.product_id, OrderItem.product_name, func.sum(OrderItem.quantity), func.sum(OrderItem.line_total))
+        .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id,
+                                SellerOrder.seller_id == OrderItem.seller_id,
+                                SellerOrder.shop_id == OrderItem.shop_id))
+        .where(OrderItem.seller_id == seller.id, SellerOrder.status != "CANCELLED")
+        .group_by(OrderItem.product_id, OrderItem.product_name)
+        .order_by(func.sum(OrderItem.quantity).desc())
+        .limit(5)
+    ).all()
+    top_products = [
+        {"product_id": pid, "product_name": name, "quantity_sold": int(quantity or 0), "revenue": str(rev or 0)}
+        for pid, name, quantity, rev in sales
+    ]
+    sold_ids = {row[0] for row in (sales or []) if row and row[0] is not None}
+    unread = db.scalar(
+        select(func.count(Message.id)).join(Conversation, Conversation.id == Message.conversation_id)
+        .join(Shop, Shop.id == Conversation.shop_id)
+        .where(Shop.seller_id == seller.id, Message.sender_id != user.id, Message.read_at.is_(None))
+    ) or 0
+
+    def _slot_deadline(day, slot):
+        try:
+            end = (slot or "").split("-")[-1].strip()
+            hh, mm = end.split(":")
+            return datetime(day.year, day.month, day.day, int(hh), int(mm))
+        except Exception:
+            return None
+
+    seller_orders = list(db.scalars(
+        select(SellerOrder).options(selectinload(SellerOrder.order))
+        .where(SellerOrder.seller_id == seller.id)
+        .order_by(SellerOrder.id.desc())
+    ).all())
+    revenue = Decimal("0"); subtotal_sum = Decimal("0"); revenue_by_day = {}
+    delivered_orders = 0; cancelled_orders = 0; pending_action = 0; in_progress = 0
+    overdue_orders = []; upcoming_orders = []
+    for so in seller_orders:
+        status = (so.status or "").upper()
+        if status == "CANCELLED":
+            cancelled_orders += 1
+            continue
+        revenue += Decimal(str(so.seller_payout or 0))
+        subtotal_sum += Decimal(str(so.subtotal or 0))
+        if status == "DELIVERED":
+            delivered_orders += 1
+        else:
+            in_progress += 1
+        if status in {"CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP"}:
+            pending_action += 1
+        order = so.order
+        if order:
+            deadline = _slot_deadline(order.requested_delivery_date, order.requested_time_slot)
+            if deadline and deadline < now:
+                overdue_orders.append(so)
+            elif order.requested_delivery_date and order.requested_delivery_date <= now.date() + timedelta(days=2):
+                upcoming_orders.append(so)
+            if order.created_at and order.created_at >= now - timedelta(days=7):
+                day_key = order.created_at.date().isoformat()
+                revenue_by_day[day_key] = revenue_by_day.get(day_key, Decimal("0")) + Decimal(str(so.seller_payout or 0))
+    total_orders = len(seller_orders)
+    average_order_value = (subtotal_sum / total_orders) if total_orders else Decimal("0")
+    delivery_rate = round(100 * delivered_orders / total_orders, 1) if total_orders else 0.0
+    cancellation_rate = round(100 * cancelled_orders / total_orders, 1) if total_orders else 0.0
+    recommendations = []
+    def _add(rec_id, severity, category, title, detail, tab, action):
+        recommendations.append({
+            "id": rec_id, "severity": severity, "category": category,
+            "title": title, "detail": detail, "action_label": action, "action_tab": tab,
+        })
+
+    if overdue_orders:
+        first_order = overdue_orders[0].order if overdue_orders else None
+        customer = getattr(first_order, "recipient_name", None) or "khách"
+        _add("overdue", "critical", "orders", f"{len(overdue_orders)} đơn trễ hạn cam kết",
+             f"Đơn gần nhất ({customer}) đã quá khung giờ giao. Xử lý ngay để tránh hệ thống tự hủy.", "orders", "Xử lý ngay")
+    if pending_action:
+        _add("pending", "warning", "orders", f"{pending_action} đơn chờ bạn xác nhận",
+             "Chuyển sang Đang chuẩn bị/Sẵn sàng giao để giữ đúng cam kết thời gian.", "orders", "Mở đơn hàng")
+    if upcoming_orders:
+        _add("upcoming", "info", "orders", f"{len(upcoming_orders)} đơn cần giao trong 48 giờ tới",
+             "Kiểm tra hoa, phụ kiện và lịch giao để chuẩn bị trước.", "orders", "Xem lịch giao")
+    if out_of_stock:
+        _add("out-of-stock", "critical", "inventory", f"{len(out_of_stock)} sản phẩm đã hết hàng",
+             f"Ví dụ: {out_of_stock[0]['product_name']}. Khách không thể đặt cho tới khi bổ sung tồn kho.", "inventory", "Bổ sung kho")
+    if low_stock:
+        _add("low-stock", "warning", "inventory", f"{len(low_stock)} sản phẩm sắp hết hàng",
+             f"{low_stock[0]['product_name']} còn {low_stock[0]['available']} sản phẩm — nhập thêm lô để không mất đơn.", "inventory", "Nhập lô mới")
+    if missing_variants:
+        _add("no-variant", "warning", "inventory", f"{len(missing_variants)} sản phẩm chưa có biến thể",
+             "Sản phẩm thiếu biến thể sẽ không thể đặt. Thêm ít nhất một biến thể (số bông/kích thước).", "products", "Thêm biến thể")
+    if missing_images:
+        _add("no-image", "opportunity", "marketing", f"{len(missing_images)} sản phẩm chưa có ảnh thật",
+             "Ảnh thật giúp tăng tỉ lệ chốt đơn — thêm tối thiểu 3 ảnh cho mỗi sản phẩm chủ lực.", "products", "Cập nhật ảnh")
+    if missing_description:
+        _add("no-copy", "opportunity", "marketing", f"{missing_description} sản phẩm thiếu mô tả",
+             "Dùng nút “AI viết mô tả” trong trình soạn sản phẩm để tạo mô tả hấp dẫn trong vài giây.", "products", "Viết mô tả")
+    if unread:
+        _add("unread", "warning", "service", f"{int(unread)} tin nhắn chưa trả lời",
+             "Phản hồi trong 5–10 phút đầu giúp tăng đáng kể khả năng chốt đơn.", "messages", "Mở hộp thư")
+    missing_profile = []
+    if shop:
+        if not (shop.delivery_radius_km or 0): missing_profile.append("bán kính giao")
+        if not (shop.opening_time and shop.closing_time): missing_profile.append("giờ mở/đóng cửa")
+        if not (shop.service_area or "").strip(): missing_profile.append("khu vực giao hàng")
+        if not (shop.address or "").strip(): missing_profile.append("địa chỉ shop")
+    if missing_profile:
+        _add("profile", "warning", "profile", "Hoàn thiện hồ sơ shop",
+             "Còn thiếu: " + ", ".join(missing_profile) + ". Thông tin đầy đủ giúp tính phí và khả năng giao chính xác.", "shop", "Cập nhật shop")
+    if top_products:
+        _add("top-product", "opportunity", "marketing", f"Đẩy mạnh sản phẩm bán chạy: {top_products[0]['product_name']}",
+             f"Đã bán {top_products[0]['quantity_sold']} sản phẩm — ghim lên đầu shop và ưu tiên tồn kho.", "products", "Xem sản phẩm")
+    dead_stock = [p.name for p in products if p.variants and p.id not in sold_ids]
+    if dead_stock:
+        _add("dead-stock", "opportunity", "marketing", f"{len(dead_stock)} sản phẩm chưa phát sinh đơn",
+             f"Thử combo, mã giảm giá hoặc cập nhật ảnh cho: {', '.join(dead_stock[:3])}.", "products", "Làm mới sản phẩm")
+    if cancellation_rate >= 20:
+        _add("cancel-rate", "warning", "orders", f"Tỉ lệ hủy đơn {cancellation_rate}%",
+             "Kiểm tra nguyên nhân (tồn kho, công suất giao, xác nhận chậm) để giảm hủy.", "orders", "Phân tích")
+    if total_orders == 0:
+        _add("first-order", "info", "marketing", "Chưa có đơn hàng nào",
+             "Hoàn thiện ảnh, giá, mô tả và chia sẻ shop để có đơn đầu tiên.", "shop", "Hoàn thiện shop")
+    if not recommendations:
+        _add("all-good", "good", "orders", "Vận hành đang ổn định",
+             "Không có cảnh báo nổi bật. Tiếp tục cập nhật ảnh thật và năng lực giao nhanh cho biến thể.", "products", "Tối ưu thêm")
+    _severity_order = {"critical": 0, "warning": 1, "opportunity": 2, "info": 3, "good": 4}
+    recommendations.sort(key=lambda item: _severity_order.get(item["severity"], 5))
+
+    return {
+        "generated_at": now.isoformat() + "Z",
+        "summary": f"Phân tích {len(products)} sản phẩm, {total_orders} đơn hàng và {int(unread)} tin nhắn chưa đọc.",
+        "recommendations": recommendations,
+        "metrics": {
+            "total_orders": total_orders,
+            "delivered_orders": delivered_orders,
+            "cancelled_orders": cancelled_orders,
+            "pending_orders": pending_action,
+            "in_progress_orders": in_progress,
+            "overdue_orders": len(overdue_orders),
+            "upcoming_orders": len(upcoming_orders),
+            "revenue": str(revenue),
+            "average_order_value": str(average_order_value),
+            "delivery_rate": delivery_rate,
+            "cancellation_rate": cancellation_rate,
+            "unread_messages": int(unread),
+            "active_products": len(products),
+            "low_stock_count": len(low_stock),
+            "out_of_stock_count": len(out_of_stock),
+        },
+        "revenue_7d": [{"date": day, "revenue": str(value)} for day, value in sorted(revenue_by_day.items())],
+        "low_stock": low_stock[:8],
+        "out_of_stock": out_of_stock[:8],
+        "top_products": top_products,
+        "unread_messages": int(unread),
+        "total_orders": total_orders,
+        "delivered_orders": delivered_orders,
+        "revenue": str(revenue),
+    }
+
+@router.get("/admin/summary")
+def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    total_users = db.scalar(select(func.count(User.id))) or 0
+    total_sellers = db.scalar(select(func.count(Seller.id))) or 0
+    active_sellers = db.scalar(
+        select(func.count(Seller.id))
+        .join(User, Seller.user_id == User.id)
+        .where(User.status == "ACTIVE")
+    ) or 0
+    total_orders = db.scalar(select(func.count(Order.id))) or 0
+    order_payment_state = func.upper(func.coalesce(Order.payment_status, ""))
+    payment_state = func.upper(func.coalesce(Payment.status, ""))
+    verified_paid_pair = and_(order_payment_state == VERIFIED_PAID_STATUS, payment_state == VERIFIED_PAID_STATUS)
+    expected_pending_pair = and_(order_payment_state == EXPECTED_UNPAID_STATUS, payment_state == EXPECTED_PENDING_STATUS)
+    payment_status_review_orders = db.scalar(
+        select(func.count(Order.id))
+        .outerjoin(Payment, Payment.order_id == Order.id)
+        .where(not_(or_(verified_paid_pair, expected_pending_pair)))
+    ) or 0
+    verified_paid_orders = db.scalar(
+        select(func.count(Order.id)).join(Payment, Payment.order_id == Order.id)
+        .where(verified_paid_pair)
+    ) or 0
+    completed_paid_orders = db.scalar(
+        select(func.count(Order.id)).join(Payment, Payment.order_id == Order.id)
+        .where(Order.status == COMPLETED_ORDER_STATUS, verified_paid_pair)
+    ) or 0
+    paid_not_completed_orders = db.scalar(
+        select(func.count(Order.id)).join(Payment, Payment.order_id == Order.id)
+        .where(Order.status != COMPLETED_ORDER_STATUS, verified_paid_pair)
+    ) or 0
+    # There is no currency field or approved currency contract, so no amount is aggregated.
+    monetary_metrics = calculate_monetary_metrics([], expected_currency_code=None)
+    delivered = db.scalar(
+        select(func.count(Order.id)).where(Order.status == "DELIVERED")
+    ) or 0
+    cancelled = db.scalar(
+        select(func.count(Order.id)).where(Order.status == "CANCELLED")
+    ) or 0
+    pending_orders = db.scalar(
+        select(func.count(Order.id)).where(Order.status.in_(["PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY_FOR_PICKUP"]))
+    ) or 0
+    express_orders = db.scalar(select(func.count(Order.id)).where(Order.delivery_type == "EXPRESS")) or 0
+    top_product_rows = db.execute(
+        select(OrderItem.order_id, OrderItem.product_id, OrderItem.product_name, OrderItem.quantity)
+        .join(Order, Order.id == OrderItem.order_id)
+        .join(Payment, Payment.order_id == Order.id)
+        .where(Order.status == COMPLETED_ORDER_STATUS, verified_paid_pair)
+    ).all()
+    top_products = aggregate_top_products(
+        [
+            {
+                "order_id": row[0],
+                "product_id": row[1],
+                "product_name": row[2],
+                "quantity": row[3],
+            }
+            for row in top_product_rows
+        ],
+        None,
+    )
+    ai_recommendations = []
+    if pending_orders:
+        ai_recommendations.append(f"Cần theo dõi {pending_orders} đơn đang chờ xử lý để tránh trễ giao.")
+    if total_orders and express_orders / total_orders >= 0.5:
+        ai_recommendations.append("Tỷ trọng đơn giao nhanh cao. Cần kiểm tra công suất của shop và bên giao hàng theo khu vực.")
+    if cancelled:
+        ai_recommendations.append(f"Có {cancelled} đơn đã hủy; cần kiểm tra nguyên nhân ở seller, tồn kho hoặc checkout.")
+    if not ai_recommendations:
+        ai_recommendations.append("Chưa có cảnh báo vận hành nổi bật từ dữ liệu hiện tại.")
+    return {
+        "total_users": total_users,
+        "total_sellers": total_sellers,
+        "active_sellers": active_sellers,
+        "total_orders": total_orders,
+        "gmv": monetary_metrics["gmv"],
+        "delivered_orders": delivered,
+        "cancelled_orders": cancelled,
+        "average_order_value": monetary_metrics["average_order_value"],
+        "pending_orders": pending_orders,
+        "express_orders": express_orders,
+        "verified_paid_orders": verified_paid_orders,
+        "completed_paid_orders": completed_paid_orders,
+        "paid_not_completed_orders": paid_not_completed_orders,
+        "payment_status_review_orders": payment_status_review_orders,
+        "monetary_metrics_available": monetary_metrics["available"],
+        "monetary_metrics_unavailable_reason": monetary_metrics["reason"],
+        "top_products_unavailable_reason": (
+            "Eligible order item is missing a valid product ID, name, or positive quantity."
+            if top_products is None
+            else None
+        ),
+        "ai_recommendations": ai_recommendations,
+        "top_products": (
+            [dict(item, revenue=None) for item in top_products]
+            if top_products is not None
+            else None
+        ),
+    }
+
+
+@router.get("/admin/users")
+def admin_list_users(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    users = db.scalars(select(User).order_by(User.id.desc())).all()
+    return [
+        {
+            "id": u.id,
+            "full_name": u.full_name,
+            "email": u.email,
+            "role": u.role,
+            "status": u.status,
+            "created_at": u.created_at,
+        }
+        for u in users
+    ]
+
+
+@router.get("/admin/shops")
+def admin_list_shops(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    shops = db.scalars(select(Shop).options(selectinload(Shop.seller).selectinload(Seller.user)).order_by(Shop.id.desc())).all()
+    return [
+        {
+            "id": s.id,
+            "code": s.code,
+            "name": s.name,
+            "seller_name": s.seller.user.full_name if s.seller and s.seller.user else (s.seller.business_name if s.seller else ""),
+            "city": s.city,
+            "district": s.district,
+            "status": s.status,
+            "hourly_delivery_capacity": s.hourly_delivery_capacity,
+            "express_enabled": s.express_enabled,
+        }
+        for s in shops
+    ]
+
+
+@router.get("/admin/orders")
+def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    orders = db.scalars(
+        select(Order)
+        .options(
+            selectinload(Order.payment),
+            selectinload(Order.seller_orders).selectinload(SellerOrder.shop),
+        )
+        .order_by(Order.id.desc())
+        .limit(200)
+    ).all()
+    user_map = {u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_([o.customer_id for o in orders] or [-1]))).all()}
+    return [
+        {
+            "id": o.id,
+            "order_code": o.order_code,
+            "customer_name": user_map.get(o.customer_id) or o.recipient_name,
+            "total_amount": o.total_amount,
+            "delivery_fee": o.delivery_fee,
+            "status": o.status,
+            "payment_status": o.payment_status,
+            "payment_method": o.payment.method if o.payment else "COD",
+            "delivery_type": o.delivery_type,
+            "requested_delivery_date": o.requested_delivery_date,
+            "requested_time_slot": o.requested_time_slot,
+            "shipping_address": o.shipping_address,
+            "created_at": o.created_at,
+        }
+        for o in orders
+    ]
+
+def _locked_parcel(db: Session, parcel_id: int, seller: Seller | None) -> SellerOrder:
+    _acquire_sqlite_write_lock(db, "Another parcel update is in progress")
+    target = select(SellerOrder.order_id).where(SellerOrder.id == parcel_id)
+    if seller is not None:
+        target = target.where(SellerOrder.seller_id == seller.id)
+    parent_id = db.scalar(select(Order.id).where(Order.id == target.scalar_subquery()).with_for_update())
+    if parent_id is None:
+        raise HTTPException(404, "Seller order not found")
+    parcel = db.scalar(select(SellerOrder).where(SellerOrder.id == parcel_id,
+                                                 SellerOrder.order_id == parent_id).with_for_update())
+    if parcel is None:
+        raise HTTPException(404, "Seller order not found")
+    return parcel
+
+
+@router.patch("/seller/orders/{seller_order_id}/status")
+def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current_user),db:Session=Depends(get_db)):
+    if user.role!="SELLER":
+        raise HTTPException(403,"Seller role required")
+    if status.upper() == "CANCELLED":
+        result = cancel_seller_order_delivery(seller_order_id, user, db)
+        return {"message": "updated", "seller_order_id": seller_order_id, "status": "CANCELLED",
+                "order_status": result["order_status"]}
+    so = _locked_parcel(db, seller_order_id, _seller_for_user(user, db))
+    if so.order.payment and so.order.payment.method == "PAYOS" and so.order.payment.status != "PAID":
+        raise HTTPException(409, "PAYOS_PAYMENT_REQUIRED")
+    if so.order.payment and so.order.payment.method == "DEMO" and so.order.payment.status != "PAID":
+        raise HTTPException(409, "DEMO_PAYMENT_REQUIRED")
+    if so.delivery and so.delivery.status == ROUTING_REVIEW:
+        raise HTTPException(409, "PAYOS_ROUTING_REVIEW_REQUIRED")
+
+    normalized_status = status.upper()
+    if normalized_status == "READY_FOR_PICKUP":
+        normalized_status = "READY"
+
+    if so.delivery and so.delivery.provider == "GRABEXPRESS":
+        raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
+    if normalized_status in {"DELIVERING", "DELIVERED"}:
+        raise HTTPException(409, "DELIVERY_DRIVER_WORKFLOW_REQUIRED")
+    allowed = {"CONFIRMED", "PREPARING", "READY"}
+    if normalized_status not in allowed:
+        raise HTTPException(400,"Invalid status")
+    if so.status == normalized_status:
+        return {"message": "unchanged", "seller_order_id": so.id, "status": so.status, "order_status": so.order.status}
+    if normalized_status == "READY" and is_payos_delivery(so.delivery):
+        job = ensure_delivery_job(db, so.delivery, user.id)
+        if not dispatch_pickup_verified(db, job, so.delivery):
+            so.delivery.status = ROUTING_REVIEW
+            db.commit()
+            raise HTTPException(409, "PAYOS_ROUTING_REVIEW_REQUIRED")
+    try:
+        update_order_status(so, normalized_status)
+        so.status = normalized_status
+        if so.delivery:
+            mapping={
+                "CONFIRMED":"SCHEDULED",
+                "PREPARING":"PREPARING",
+                "READY":"WAITING_FOR_DRIVER",
+            }
+            so.delivery.status = mapping[normalized_status]
+            if normalized_status == "READY":
+                # Assignment reloads the parcel and delivery with populate_existing.
+                db.flush()
+                job = ensure_delivery_job(db, so.delivery, user.id)
+                begin_driver_search(db, job, user.id, _road_distance_provider())
+        db.flush()
+        all_statuses=[x.status for x in db.scalars(select(SellerOrder).where(SellerOrder.order_id==so.order_id)).all()]
+        order = so.order
+        if order:
+            aggregate_status = aggregate_order_status(all_statuses)
+            if aggregate_status:
+                order.status = aggregate_status
+
+        db.commit()
+        if so.delivery and so.delivery.job:
+            _publish_delivery_update(so.delivery.job)
+        return {"message": "updated", "seller_order_id": so.id, "status": normalized_status, "order_status": order.status if order else None}
+    except InvalidOrderTransitionError as exc:
+        db.rollback()
+        raise HTTPException(409, f"Không thể chuyển đơn từ {exc.current} sang {exc.next}. Hãy cập nhật theo đúng trình tự.")
+
+@router.post("/seller/orders/{seller_order_id}/delivery/cancel")
+def cancel_seller_order_delivery(seller_order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "SELLER" and user.role != "ADMIN":
+        raise HTTPException(403, "Seller or Admin role required")
+    seller = _seller_for_user(user, db) if user.role == "SELLER" else None
+    so = _locked_parcel(db, seller_order_id, seller)
+    order = so.order
+    _cancel_parcel(db, order, so, user.id, "SELLER_CANCELLED")
+    db.commit()
+    if so.delivery and so.delivery.job:
+        _publish_delivery_update(so.delivery.job)
+    return {"message": "cancelled", "seller_order_id": so.id, "delivery_status": "CANCELLED", "order_status": order.status}
+
+
+def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | None, event_type: str):
+    """Release one locked parcel, its reservations and eligible payment in the caller's transaction."""
+    if so.status in {"DELIVERED", "CANCELLED"}:
+        raise HTTPException(409, f"Seller order is already {so.status}")
+    if so.delivery and so.delivery.provider == "GRABEXPRESS" and event_type != "PROVIDER_CANCELLED":
+        raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
+    if so.delivery and cod.open_cash_handoff(so.delivery.job):
+        raise HTTPException(409, "Cần đối soát tiền tài xế đã ứng cho shop trước khi hủy")
+    if _cancellation_after_pickup(so):
+        raise HTTPException(409, "Delivery is already in progress, cannot cancel")
+
+    payment = order.payment
+    if payment and payment.method == "PAYOS":
+        raise HTTPException(409, "PAYOS_REFUND_RECONCILIATION_REQUIRED")
+    if payment and payment.method == "DEMO" and payment.status != "PAID":
+        raise HTTPException(409, "DEMO_PAYMENT_REQUIRED")
+    if payment and payment.method == "WALLET":
+        if payment.status not in {"PAID", "PARTIALLY_REFUNDED"}:
+            raise HTTPException(409, "Cần đối soát thanh toán ví trước khi hủy kiện")
+        if not so.delivery:
+            raise HTTPException(409, "Thiếu chứng từ cước của kiện cần hoàn")
+        credit = Decimal(so.subtotal) + Decimal(so.delivery.delivery_fee)
+        tx = refund_to_wallet(db, order.customer_id, payment.amount, order.id, "Hoàn tiền kiện đã hủy",
+                              parcel_id=so.id, parcel_amount=credit)
+        if tx:
+            refunded = total_refunded(db, tx.wallet_id, order.id)
+            payment.status = "REFUNDED" if refunded == payment.amount else "PARTIALLY_REFUNDED"
+            order.payment_status = payment.status
+    so.status = "CANCELLED"
+    if so.delivery:
+        so.delivery.status = "CANCELLED"
+        if so.delivery.job and so.delivery.job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"}:
+            if so.delivery.job.driver:
+                other_active = db.scalar(
+                    select(DeliveryJob.id).where(
+                        DeliveryJob.driver_id == so.delivery.job.driver_id,
+                        DeliveryJob.id != so.delivery.job.id,
+                        DeliveryJob.status.not_in(["DELIVERED", "CANCELLED", "FAILED", "EXPIRED"]),
+                    ).limit(1)
+                )
+                if not other_active:
+                    so.delivery.job.driver.status = "AVAILABLE"
+            record_transition(db, so.delivery.job, "CANCELLED", actor_id, event_type=event_type)
+
+    delivery_date = getattr(so.order, "requested_delivery_date", None)
+    for item in (so.order.items if so.order else []):
+        if item.shop_id == so.shop_id:
+            release_item_reservation(db, item, delivery_date)
+
+    db.flush()
+    all_statuses = [x.status for x in db.scalars(select(SellerOrder).where(SellerOrder.order_id == so.order_id)).all()]
+    agg = aggregate_order_status(all_statuses)
+    if agg:
+        order.status = agg
+    if agg == "CANCELLED" and payment and payment.status in {"PENDING", "UNPAID"}:
+        payment.status = order.payment_status = "CANCELLED"
+    elif payment and payment.method == "COD" and payment.status == "PARTIALLY_PAID":
+        gross = sum(cod.confirmed_collections(db, order.id).values(), Decimal("0"))
+        payable = cod.payable_amount(order)
+        if gross > payable:
+            raise HTTPException(409, "Cần đối soát khoản COD đã thu trước khi hủy")
+        cod.update_payment(order, gross, payable)
+    if agg == "CANCELLED":
+        _release_cancelled_voucher(db, order)
+
+@router.get("/admin/grab-bookings/pending")
+def admin_pending_grab_bookings(after_id: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    rows = db.execute(select(Delivery.seller_order_id, Delivery.id, Delivery.status).where(
+        Delivery.provider == "GRABEXPRESS", Delivery.provider_delivery_id.is_(None),
+        Delivery.seller_order_id > after_id,
+    ).order_by(Delivery.seller_order_id).limit(101)).all()
+    items = [{"seller_order_id": parcel_id, "delivery_id": delivery_id, "delivery_status": status,
+              "merchant_reference": f"seller-order-{parcel_id}"}
+             for parcel_id, delivery_id, status in rows[:100]]
+    return {"items": items, "next_after_id": items[-1]["seller_order_id"] if len(rows) > 100 else None}
+
+
+@router.post("/seller/orders/{seller_order_id}/delivery", include_in_schema=False)
+def request_seller_delivery(seller_order_id: int, user: User = Depends(current_user)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Seller role required")
+    raise HTTPException(410, "EXTERNAL_BOOKING_RETIRED")
+
+
+# Compatibility ingress for pre-cutover Grab deliveries, never a booking creator.
+@router.post("/webhooks/grabexpress")
+async def grabexpress_webhook(request: Request, db: Session = Depends(get_db)):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 65536:
+            raise HTTPException(413, "Provider callback exceeds 64 KiB")
+        body.extend(chunk)
+    signature = request.headers.get("Grab-Webhook-Signature") or request.headers.get("X-Grab-Signature")
+    if not signature or not signature.isascii() or not verify_grab_signature(body, signature):
+        raise HTTPException(401, "Invalid GrabExpress signature")
+    try:
+        payload = json.loads(body)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid JSON payload")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    fields = grab_webhook_fields(payload)
+    provider_id = fields["provider_delivery_id"]
+    if type(provider_id) not in (str, int) or not 0 < len(str(provider_id)) <= 120 or not str(provider_id).strip():
+        raise HTTPException(400, "Missing provider delivery id")
+    event_id = fields["event_id"]
+    if event_id is not None:
+        if type(event_id) not in (str, int) or not 0 < len(str(event_id)) <= 160 or not str(event_id).strip():
+            raise HTTPException(400, "Invalid provider event id")
+        event_id = str(event_id)
+    provider_id = str(provider_id)
+    status = fields["status"]
+    if not isinstance(status, str) or len(status) > 40 or any(fields[k] is not None and (not isinstance(fields[k], str) or len(fields[k]) > limit)
+                              for k, limit in (("driver_name", 120), ("driver_phone", 30), ("tracking_url", 1000))):
+        raise HTTPException(400, "Invalid provider callback fields")
+    status = status.upper()
+    if len(status) > 40:
+        raise HTTPException(400, "Invalid provider callback status")
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    event_key = "id:" + event_id if event_id is not None else "body:" + digest
+    _acquire_sqlite_write_lock(db, "Another delivery update is in progress")
+    booking = (Delivery.provider == "GRABEXPRESS", Delivery.provider_delivery_id == str(provider_id))
+    parent_id = select(SellerOrder.order_id).join(Delivery).where(*booking).scalar_subquery()
+    order = db.scalar(select(Order).where(Order.id == parent_id).with_for_update())
+    parcel_id = select(Delivery.seller_order_id).where(*booking).scalar_subquery()
+    parcel = db.scalar(select(SellerOrder).where(SellerOrder.id == parcel_id, SellerOrder.order_id == order.id).with_for_update()) if order else None
+    delivery = db.scalar(select(Delivery).where(*booking, Delivery.seller_order_id == parcel.id).with_for_update()) if parcel else None
+    delivery_id = delivery.id if delivery else None
+    event = grab_webhook_log.claim(db, event_key, provider_id, delivery_id, digest)
+
+    def record(disposition, *, update=True):
+        grab_webhook_log.record(db, event, provider_id, delivery_id, digest, status, disposition, update=update)
+
+    if (event.disposition == "LEGACY_CONFLICT" or event.booking_id != provider_id or
+            (event.delivery_id is not None and event.delivery_id != delivery_id)):
+        record("BOOKING_CONFLICT", update=False)
+        raise HTTPException(409, "Provider event belongs to a different delivery")
+    if event.payload_digest is not None and event.payload_digest != digest:
+        record("PAYLOAD_CONFLICT", update=False)
+        raise HTTPException(409, "Provider event content differs from the original")
+    if not delivery:
+        record("UNKNOWN_BOOKING")
+        raise HTTPException(404, "Delivery not found")
+    review_id = db.scalar(select(DeliveryEvent.id).where(
+        DeliveryEvent.delivery_id == delivery.id, DeliveryEvent.event_type == "PROVIDER_CANCEL_REVIEW"
+    ).limit(1))
+    review_pending = review_id or grab_webhook_log.cancellation_on_hold(db, delivery.id)
+    if event.disposition == "LEGACY":
+        old_review = db.get(DeliveryEvent, review_id) if review_id else None
+        if not (old_review and status == "CANCELLED" and str((old_review.metadata_json or {}).get("event_id")) == event_id
+                and delivery.status != "CANCELLED"):
+            record("LEGACY_UNVERIFIED", update=False)
+            return {"message": "reconciliation_required", "status": delivery.status}
+        event.payload_digest = digest
+    retry_cancellation = event.disposition == "CANCEL_RECONCILIATION" and delivery.status != "CANCELLED"
+    if event.disposition not in {"NEW", "UNKNOWN_BOOKING", "LEGACY"} and not retry_cancellation:
+        record("DUPLICATE", update=False)
+        if event.disposition in {"RECONCILIATION", "MANUAL_CONFLICT"}:
+            return {"message": "reconciliation_required", "status": delivery.status}
+        return {"message": "duplicate"}
+    status_map = {
+        "ASSIGNED": "DRIVER_ASSIGNED", "DRIVER_ASSIGNED": "DRIVER_ASSIGNED",
+        "PICKED_UP": "PICKED_UP", "IN_TRANSIT": "DELIVERING", "DELIVERING": "DELIVERING",
+        "COMPLETED": "DELIVERED", "DELIVERED": "DELIVERED", "CANCELLED": "CANCELLED",
+    }
+    mapped = status_map.get(status)
+    if not mapped:
+        record("UNKNOWN_STATUS")
+        return {"message": "ignored", "status": delivery.status}
+    if delivery.status in {"DELIVERED", "CANCELLED", "FAILED", "RETURN_PENDING"}:
+        record("TERMINAL")
+        return {"message": "ignored", "status": delivery.status}
+    rank = {"DRIVER_ASSIGNED": 1, "PICKED_UP": 2, "DELIVERING": 3, "DELIVERED": 4}
+    if mapped in rank and rank.get(delivery.status, 0) > rank[mapped]:
+        record("STALE")
+        return {"message": "ignored", "status": delivery.status}
+    if review_pending and mapped != "CANCELLED":
+        record("RECONCILIATION")
+        return {"message": "reconciliation_required", "status": delivery.status}
+    if mapped == delivery.status and not any(fields[k] and fields[k] != getattr(delivery, k)
+                                              for k in ("driver_name", "driver_phone", "tracking_url")):
+        record("UNCHANGED")
+        return {"message": "ignored", "status": delivery.status}
+    job = db.scalar(select(DeliveryJob).where(DeliveryJob.delivery_id == delivery.id).with_for_update())
+    if job and job.driver_id is not None:
+        # An independently assigned local driver is another source of parcel and cash evidence.
+        record("MANUAL_CONFLICT")
+        return {"message": "reconciliation_required", "status": delivery.status}
+    message = "processed"
+    if mapped == "CANCELLED":
+        try:
+            # A late stock/ledger guard can fail after earlier updates. Keep all
+            # those updates inside the savepoint and preserve the provider notice.
+            with db.begin_nested():
+                _cancel_parcel(db, order, parcel, None, "PROVIDER_CANCELLED")
+        except (HTTPException, DriverWorkflowError, InventoryReservationError) as error:
+            if isinstance(error, HTTPException) and error.status_code != 409:
+                raise
+            if job and not review_id:
+                db.add(DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id,
+                                     event_type="PROVIDER_CANCEL_REVIEW", from_status=job.status, to_status=job.status,
+                                     metadata_json={"provider_status": "CANCELLED", "event_id": event_id,
+                                                    "reason": getattr(error, "code", None) or getattr(error, "detail", None)}))
+            message = "reconciliation_required"
+    elif mapped:
+        delivery.status = mapped
+        if mapped in {"PICKED_UP", "DELIVERING"}:
+            parcel.status = "DELIVERING"
+        elif mapped == "DELIVERED":
+            parcel.status = "DELIVERED"
+        db.flush()
+        statuses = db.scalars(select(SellerOrder.status).where(SellerOrder.order_id == order.id)).all()
+        aggregate = aggregate_order_status(statuses)
+        if order and aggregate:
+            order.status = aggregate
+    if event_id and message == "processed":
+        delivery.last_webhook_id = event_id
+    for key in ("driver_name", "driver_phone", "tracking_url"):
+        if message == "processed" and fields.get(key):
+            setattr(delivery, key, fields[key])
+    record("APPLIED" if message == "processed" else "CANCEL_RECONCILIATION")
+    if delivery.job and (message == "processed" or not review_pending):
+        _publish_delivery_update(delivery.job)
+    return {"message": message, "status": delivery.status}

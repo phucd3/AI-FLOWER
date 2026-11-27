@@ -1,0 +1,504 @@
+"""Seller proceeds and independently reconciled manual payouts."""
+
+import hmac
+import json
+import re
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field, SecretStr, StringConstraints
+from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased, selectinload
+
+from app.api.routes import _acquire_sqlite_write_lock
+from app.auth import current_user
+from app.config import settings
+from app.database import get_db
+from app.models import (
+    Delivery, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerBankAccount, SellerFinanceEvent,
+    SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
+)
+from app.services import financial_reconciliation as reconciliation
+from app.services import seller_finance_service as finance
+
+router = APIRouter()
+Reference = Annotated[str, StringConstraints(to_lower=True, pattern=r"^[A-Za-z][A-Za-z0-9._:-]{5,99}$")]
+PayoutAmount = Annotated[int, Field(gt=0, le=999_999_999_999, strict=True)]
+Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
+Reason = Literal["BENEFICIARY_MISMATCH", "INELIGIBLE", "BANK_REJECTED", "UNEXECUTED_CONFIRMED", "DUPLICATE_REQUEST"]
+
+
+class BankDetails(BaseModel):
+    bank_code: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,20}$")]
+    account_number: SecretStr
+    account_holder: SecretStr
+
+
+class VerifyBankIn(BankDetails):
+    evidence_ref: Reference
+
+
+class WithdrawIn(BaseModel):
+    bank_account_id: Annotated[int, Field(gt=0)]
+    amount: PayoutAmount
+
+
+class WithdrawalReviewIn(BaseModel):
+    status: Literal["APPROVED", "PROCESSING", "PAID", "REJECTED", "FAILED"]
+    evidence_ref: Reference | None = None
+    reason: Reason | None = None
+    amount: PayoutAmount | None = None
+    beneficiary_last_four: Annotated[str, StringConstraints(pattern=r"^[0-9]{4}$")] | None = None
+
+
+class SettlementIn(BaseModel):
+    custody: Literal["PLATFORM", "DIRECT"]
+    evidence_ref: Reference
+    shipping_cost: Money
+    confirmed_amount: Money
+
+
+class CaseBase(BaseModel):
+    reason: Literal["CARRIER_INVOICE", "CUSTOMER_RETURN", "GOODWILL", "WRONG_ITEM", "EXTERNAL_RECOVERY", "OTHER_VERIFIED"]
+    evidence_ref: Reference
+
+
+class ShippingCaseIn(CaseBase):
+    kind: Literal["SHIPPING"]
+    actual: Money
+
+
+class RefundCaseIn(CaseBase):
+    kind: Literal["REFUND"]
+    goods: Money
+    freight: Money
+    seller_share: Money
+    channel: Literal["WALLET", "COD", "PAYOS"]
+    funded_by: Literal["PLATFORM", "SELLER"]
+
+
+class DebtCaseIn(CaseBase):
+    kind: Literal["REFUND_DEBT", "COMMISSION_DEBT"]
+    amount: Money
+
+
+CaseIn = Annotated[ShippingCaseIn | RefundCaseIn | DebtCaseIn, Field(discriminator="kind")]
+
+
+class CaseDecisionIn(BaseModel):
+    status: Literal["APPLIED", "REJECTED"]
+    reason: Literal["EVIDENCE_VERIFIED", "EVIDENCE_REJECTED", "DUPLICATE_CASE", "NOT_EXECUTED"]
+    evidence_ref: Reference
+    movement_ref: Reference | None = None
+    verified_amount: Money | None = None
+
+
+def require_enabled():
+    if not (settings.seller_finance_enabled or settings.academic_demo) or settings.recovery_mode:
+        raise HTTPException(503, "Ví doanh thu chưa khả dụng")
+
+
+def seller_actor(user: User, db: Session) -> Seller:
+    if user.role != "SELLER":
+        raise HTTPException(403, "Thiếu quyền Seller")
+    require_enabled()
+    seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
+    if not seller:
+        raise HTTPException(403, "Seller chưa có hồ sơ")
+    return seller
+
+
+def admin_actor(user: User):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Thiếu quyền Admin")
+    require_enabled()
+    if settings.financial_reconciliation_enabled and not reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền đối soát tài chính")
+
+
+def reconciliation_actor(user):
+    admin_actor(user)
+    if not reconciliation.enabled():
+        raise HTTPException(503, "Hồ sơ đối soát tài chính chưa khả dụng")
+
+
+def bank_cipher():
+    try:
+        return Fernet(settings.seller_bank_encryption_key.get_secret_value().encode("ascii"))
+    except (UnicodeError, ValueError) as exc:
+        raise HTTPException(503, "Chưa cấu hình khóa bảo vệ tài khoản thụ hưởng") from exc
+
+
+def beneficiary_details(payload):
+    number = payload.account_number.get_secret_value().strip()
+    holder = " ".join(payload.account_holder.get_secret_value().upper().split())
+    if not re.fullmatch(r"[0-9]{6,26}", number) or not 2 <= len(holder) <= 120:
+        raise HTTPException(422, "Thông tin tài khoản thụ hưởng không hợp lệ")
+    if not all(char.isalpha() or char in " .'-" for char in holder):
+        raise HTTPException(422, "Tên người thụ hưởng không hợp lệ")
+    serialized = json.dumps([payload.bank_code, number, holder], ensure_ascii=False).encode("utf-8")
+    return number[-4:], serialized
+
+
+def bank_view(bank):
+    return {"id": bank.id, "bank_code": bank.bank_code, "masked_number": f"••••{bank.last_four}",
+            "last_four": bank.last_four, "verified": bool(bank.verified_at)}
+
+
+def withdrawal_view(row):
+    return {"id": row.id, "amount": str(row.amount), "status": row.status,
+            "bank": bank_view(row.bank_account), "created_at": row.created_at}
+
+
+def audit_view(row, *, admin=False):
+    result = {"action": row.action, "reason": row.reason_code, "created_at": row.created_at}
+    if admin:
+        result.update(actor_id=row.actor_id, evidence_ref=row.evidence_ref)
+    return result
+
+
+def ledger_view(row):
+    return {"type": row.tx_type, "reference": row.reference_id, "amount": str(row.amount),
+            "available_after": str(row.balance_after), "created_at": row.created_at}
+
+
+def settlement_view(row, *, admin=False):
+    result = {"seller_order_id": row.seller_order_id, "custody": row.custody, "created_at": row.created_at}
+    result.update({key: str(getattr(row, key)) for key in
+                   ("goods", "commission", "shipping_charge", "shipping_cost", "seller_net", "credit")})
+    if admin:
+        result.update(evidence_ref=row.evidence_ref, reviewed_by=row.reviewed_by)
+    return result
+
+
+def write_lock(db):
+    _acquire_sqlite_write_lock(db, "Đang xử lý giao dịch doanh thu. Vui lòng thử lại.")
+
+
+def commit_conflict_safe(db, operation):
+    try:
+        row = operation()
+        db.commit()
+        return row
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Mã chứng từ hoặc giao dịch đã được sử dụng") from None
+
+
+def timeline(db, subject, subject_id, *, admin=False):
+    events = db.scalars(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == subject, SellerFinanceEvent.subject_id == str(subject_id))
+        .order_by(SellerFinanceEvent.id))
+    return [audit_view(row, admin=admin) for row in events]
+
+
+@router.get("/seller/finance")
+def revenue(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    if settings.academic_demo:
+        return {
+            "recognized_net": "0.00",
+            "recognized_outside_platform": "0.00",
+            "pending_estimate": "0.00",
+            "available": "0.00",
+            "reserved": "0.00",
+            "withdrawn": "0.00",
+            "refund_recovered": "0.00",
+            "reconciliation_difference": "0.00",
+            "currency": "VND",
+            "withdrawal_min": settings.seller_withdrawal_min_vnd,
+            "withdrawal_max": settings.seller_withdrawal_max_vnd,
+            "beneficiary_encryption_configured": bool(settings.seller_bank_encryption_key.get_secret_value()),
+        }
+    result = finance.seller_summary(db, seller)
+    result.update(currency="VND", withdrawal_min=settings.seller_withdrawal_min_vnd,
+                  withdrawal_max=settings.seller_withdrawal_max_vnd,
+                  beneficiary_encryption_configured=bool(settings.seller_bank_encryption_key.get_secret_value()))
+    if reconciliation.enabled():
+        result.update(refund_debt=str(reconciliation.seller_obligation(db, seller.id, "REFUND")),
+                      commission_debt=str(reconciliation.seller_obligation(db, seller.id, "COMMISSION")),
+                      payout_blocked=reconciliation.exposure_blocks_payout(db, seller.id))
+    return result
+
+
+@router.get("/seller/finance/history")
+def history(limit: Annotated[int, Query(ge=1, le=100)] = 50, offset: Annotated[int, Query(ge=0)] = 0,
+            user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    ledger = db.scalars(select(WalletTransaction).join(Wallet).where(
+        Wallet.user_id == seller.user_id, WalletTransaction.tx_type.in_(finance.SELLER_MOVEMENTS))
+        .order_by(WalletTransaction.id.desc()).offset(offset).limit(limit))
+    settlements = db.scalars(select(SellerSettlement).join(SellerOrder).where(SellerOrder.seller_id == seller.id)
+                             .order_by(SellerSettlement.created_at.desc(), SellerSettlement.seller_order_id.desc())
+                             .offset(offset).limit(limit))
+    sibling = aliased(SellerOrder)
+    one_parcel = select(func.count(sibling.id)).where(sibling.order_id == SellerOrder.order_id).scalar_subquery() == 1
+    prefix = literal("order:") + cast(SellerOrder.order_id, String)
+    refunds = db.execute(
+        select(SellerOrder.id, WalletTransaction.amount, WalletTransaction.created_at)
+        .select_from(SellerOrder)
+        .join(Order, Order.id == SellerOrder.order_id)
+        .join(Wallet, Wallet.user_id == Order.customer_id)
+        .join(WalletTransaction, WalletTransaction.wallet_id == Wallet.id)
+        .outerjoin(Delivery, Delivery.seller_order_id == SellerOrder.id)
+        .outerjoin(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+        .where(SellerOrder.seller_id == seller.id, WalletTransaction.tx_type == "REFUND",
+               WalletTransaction.status == "COMPLETED", or_(
+                   WalletTransaction.reference_id == prefix + ":seller-cancel:" + cast(SellerOrder.id, String),
+                   WalletTransaction.reference_id == prefix + ":delivery:" + cast(DeliveryJob.id, String),
+                   one_parcel & (WalletTransaction.reference_id == cast(Order.id, String)),
+               ))
+        .order_by(WalletTransaction.id.desc()).offset(offset).limit(limit)
+    )
+    return {"ledger": [ledger_view(row) for row in ledger], "settlements": [settlement_view(row) for row in settlements],
+            "refunds": [{"seller_order_id": parcel, "amount": str(amount), "created_at": created}
+                        for parcel, amount, created in refunds]}
+
+
+@router.get("/seller/finance/bank-accounts")
+def seller_banks(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    rows = db.scalars(select(SellerBankAccount).where(SellerBankAccount.seller_id == seller.id)
+                      .order_by(SellerBankAccount.id.desc()).limit(100))
+    return [bank_view(row) for row in rows]
+
+
+@router.post("/seller/finance/bank-accounts", status_code=201)
+def add_bank(payload: BankDetails, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    mask, details = beneficiary_details(payload)
+    row = SellerBankAccount(seller_id=seller.id, bank_code=payload.bank_code, last_four=mask,
+                            encrypted_details=bank_cipher().encrypt(details))
+    db.add(row)
+    db.flush()
+    finance.event(db, user.id, "BANK", row.id, "SUBMITTED")
+    db.commit()
+    return bank_view(row)
+
+
+@router.get("/admin/finance/bank-accounts")
+def admin_banks(pending: bool = True, offset: Annotated[int, Query(ge=0)] = 0,
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    admin_actor(user)
+    query = select(SellerBankAccount)
+    if pending:
+        query = query.where(SellerBankAccount.verified_at.is_(None))
+    rows = db.scalars(query.order_by(SellerBankAccount.id.desc()).offset(offset).limit(100))
+    return [{**bank_view(row), "seller_id": row.seller_id} for row in rows]
+
+
+@router.post("/admin/finance/bank-accounts/{bank_id}/verify")
+def verify_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    admin_actor(user)
+    write_lock(db)
+    row = db.scalar(select(SellerBankAccount).where(SellerBankAccount.id == bank_id).with_for_update())
+    if not row:
+        raise HTTPException(404, "Không tìm thấy tài khoản")
+    if row.verified_at:
+        raise HTTPException(409, "Tài khoản đã được xác minh")
+    _, details = beneficiary_details(payload)
+    try:
+        registered = bank_cipher().decrypt(row.encrypted_details)
+    except InvalidToken:
+        raise HTTPException(409, "Không thể kiểm tra bản ghi thụ hưởng") from None
+    if not hmac.compare_digest(details, registered):
+        raise HTTPException(409, "Thông tin từ chứng từ không khớp tài khoản đã đăng ký")
+    row.verified_at, row.verified_by = finance.utc_now(), user.id
+    finance.event(db, user.id, "BANK", row.id, "VERIFIED", evidence=payload.evidence_ref)
+    db.commit()
+    return bank_view(row)
+
+
+@router.get("/seller/finance/withdrawals")
+def seller_withdrawals(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
+                       db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    rows = db.scalars(select(SellerWithdrawal).join(Wallet).options(selectinload(SellerWithdrawal.bank_account))
+                      .where(Wallet.user_id == seller.user_id)
+                      .order_by(SellerWithdrawal.created_at.desc(), SellerWithdrawal.id.desc()).offset(offset).limit(100))
+    return [{**withdrawal_view(row), "history": timeline(db, "WITHDRAWAL", row.id)} for row in rows]
+
+
+@router.post("/seller/finance/withdrawals", status_code=201)
+def create_withdrawal(payload: WithdrawIn, key: Annotated[str, Header(alias="Idempotency-Key")],
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = seller_actor(user, db)
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{8,80}", key):
+        raise HTTPException(422, "Idempotency-Key không hợp lệ")
+    write_lock(db)
+    row = commit_conflict_safe(db, lambda: finance.request_withdrawal(
+        db, seller, payload.bank_account_id, Decimal(payload.amount), key))
+    return withdrawal_view(row)
+
+
+@router.get("/admin/finance/withdrawals")
+def admin_withdrawals(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)):
+    admin_actor(user)
+    rows = db.scalars(select(SellerWithdrawal).options(selectinload(SellerWithdrawal.bank_account))
+                      .order_by(SellerWithdrawal.created_at.desc(), SellerWithdrawal.id.desc()).offset(offset).limit(100))
+    return [{**withdrawal_view(row), "seller_id": row.bank_account.seller_id,
+             "history": timeline(db, "WITHDRAWAL", row.id, admin=True)} for row in rows]
+
+
+@router.post("/admin/finance/withdrawals/{withdrawal_id}/review")
+def review(withdrawal_id: str, payload: WithdrawalReviewIn, user: User = Depends(current_user),
+           db: Session = Depends(get_db)):
+    admin_actor(user)
+    write_lock(db)
+    row = commit_conflict_safe(db, lambda: finance.review_withdrawal(db, withdrawal_id, user.id, payload))
+    return {**withdrawal_view(row), "history": timeline(db, "WITHDRAWAL", row.id, admin=True)}
+
+
+@router.get("/admin/finance/settlements")
+def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
+                          db: Session = Depends(get_db)):
+    admin_actor(user)
+    rows = db.scalars(select(SellerOrder).where(SellerOrder.status == "DELIVERED",
+                     ~select(SellerSettlement.seller_order_id).where(
+                         SellerSettlement.seller_order_id == SellerOrder.id).exists())
+                      .order_by(SellerOrder.id.desc()).offset(offset).limit(100))
+    return [{"seller_order_id": row.id, "seller_id": row.seller_id, "order_id": row.order_id,
+             "goods": str(row.subtotal), "commission": str(row.commission_amount),
+             "shipping_charge": str(row.delivery.delivery_fee) if row.delivery else None,
+             "payment_method": row.order.payment.method if row.order.payment else None,
+             "payment_status": row.order.payment_status} for row in rows]
+
+
+@router.post("/admin/finance/settlements/{parcel_id}")
+def settle(parcel_id: int, payload: SettlementIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    admin_actor(user)
+    write_lock(db)
+    row = commit_conflict_safe(db, lambda: finance.reconcile_parcel(
+        db, parcel_id, user.id, payload.custody, payload.evidence_ref, payload.shipping_cost, payload.confirmed_amount))
+    return settlement_view(row, admin=True)
+
+
+@router.get("/admin/finance/settlements/history")
+def settlement_history(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
+                       db: Session = Depends(get_db)):
+    admin_actor(user)
+    rows = db.scalars(select(SellerSettlement).order_by(SellerSettlement.created_at.desc(),
+                     SellerSettlement.seller_order_id.desc()).offset(offset).limit(100))
+    return [settlement_view(row, admin=True) for row in rows]
+
+
+@router.get("/admin/finance/sellers/{seller_id}")
+def review_seller(seller_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    admin_actor(user)
+    seller = db.get(Seller, seller_id)
+    if not seller:
+        raise HTTPException(404, "Không tìm thấy Seller")
+    ledger = db.scalars(select(WalletTransaction).join(Wallet).where(Wallet.user_id == seller.user_id,
+                        WalletTransaction.tx_type.in_(finance.SELLER_MOVEMENTS))
+                        .order_by(WalletTransaction.id.desc()).limit(50))
+    summary = finance.seller_summary(db, seller)
+    if reconciliation.enabled():
+        summary.update(refund_debt=str(reconciliation.seller_obligation(db, seller_id, "REFUND")),
+                       commission_debt=str(reconciliation.seller_obligation(db, seller_id, "COMMISSION")))
+    return {"seller_id": seller_id, "summary": summary,
+            "ledger": [ledger_view(row) for row in ledger]}
+
+
+def case_view(row, seller_id, order_id, shop_id):
+    return dict(id=row.id, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
+                shop_id=shop_id,
+                kind=row.kind, status=row.status, reason=row.reason_code, evidence_ref=row.evidence_ref,
+                details=row.details, outcome=row.outcome, movement_ref=row.movement_ref,
+                submitted_by=row.submitted_by, reviewed_by=row.reviewed_by, created_at=row.created_at,
+                reviewed_at=row.reviewed_at)
+
+
+@router.get("/admin/finance/reconciliation")
+def reconciliation_cases(status: Literal["PENDING", "APPLIED", "REJECTED"] | None = None,
+                         kind: Literal["SHIPPING", "REFUND", "REFUND_DEBT", "COMMISSION_DEBT"] | None = None,
+                         shop_id: Annotated[int, Query(gt=0)] | None = None,
+                         offset: Annotated[int, Query(ge=0)] = 0,
+                         user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    query = select(FinancialCase, SellerOrder.seller_id, SellerOrder.order_id, SellerOrder.shop_id).join(SellerOrder)
+    if status:
+        query = query.where(FinancialCase.status == status)
+    if kind:
+        query = query.where(FinancialCase.kind == kind)
+    if shop_id:
+        query = query.where(SellerOrder.shop_id == shop_id)
+    rows = db.execute(query.order_by(FinancialCase.created_at.desc(), FinancialCase.id.desc()).offset(offset).limit(100))
+    return [case_view(*row) for row in rows]
+
+
+@router.get("/admin/finance/reconciliation/{case_id}")
+def reconciliation_detail(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    row = db.get(FinancialCase, case_id)
+    if not row:
+        raise HTTPException(404, "Không tìm thấy hồ sơ")
+    parcel = db.get(SellerOrder, row.parcel_id)
+    result = case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+    result["history"] = timeline(db, "RECONCILE", row.id, admin=True)
+    return result
+
+
+@router.post("/admin/finance/parcels/{parcel_id}/reconciliation", status_code=201)
+def submit_reconciliation(parcel_id: int, payload: CaseIn,
+                          key: Annotated[str, Header(alias="Idempotency-Key")],
+                          user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{8,80}", key):
+        raise HTTPException(422, "Idempotency-Key không hợp lệ")
+    write_lock(db)
+    values = {name: str(value.quantize(finance.CENT)) if isinstance(value, Decimal) else value
+              for name, value in payload.model_dump(exclude={"kind", "reason", "evidence_ref"}).items()}
+    row = commit_conflict_safe(db, lambda: reconciliation.submit_case(
+        db, parcel_id, payload.kind, user.id, key, payload.reason, payload.evidence_ref, values))
+    parcel = db.get(SellerOrder, row.parcel_id)
+    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+
+
+@router.post("/admin/finance/reconciliation/{case_id}/decision")
+def review_reconciliation(case_id: str, payload: CaseDecisionIn,
+                          user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    if (payload.status == "APPLIED") != (payload.reason == "EVIDENCE_VERIFIED"):
+        raise HTTPException(422, "Lý do không khớp quyết định")
+    write_lock(db)
+    amount = payload.verified_amount.quantize(finance.CENT) if payload.verified_amount is not None else None
+    row = commit_conflict_safe(db, lambda: reconciliation.decide_case(
+        db, case_id, user.id, payload.status, payload.reason, payload.evidence_ref, payload.movement_ref, amount))
+    parcel = db.get(SellerOrder, row.parcel_id)
+    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+
+
+@router.get("/admin/finance/obligations")
+def obligations(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
+                db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    balance = func.sum(SellerObligationEntry.amount)
+    rows = db.execute(select(SellerObligationEntry.parcel_id, SellerOrder.seller_id, SellerOrder.shop_id,
+                             SellerOrder.order_id, SellerSettlement.custody, Payment.method,
+                             SellerObligationEntry.kind, balance)
+        .select_from(SellerObligationEntry)
+        .join(SellerOrder, SellerOrder.id == SellerObligationEntry.parcel_id)
+        .join(Order, Order.id == SellerOrder.order_id)
+        .join(Payment, Payment.order_id == Order.id)
+        .outerjoin(SellerSettlement, SellerSettlement.seller_order_id == SellerOrder.id)
+        .group_by(SellerObligationEntry.parcel_id, SellerOrder.seller_id, SellerOrder.shop_id,
+                  SellerOrder.order_id, SellerSettlement.custody, Payment.method, SellerObligationEntry.kind)
+        .having(balance != 0).order_by(SellerOrder.seller_id, SellerOrder.shop_id,
+                                       SellerObligationEntry.parcel_id, SellerObligationEntry.kind)
+        .offset(offset).limit(100))
+    return [dict(parcel_id=parcel, seller_id=seller, shop_id=shop, order_id=order, custody=custody,
+                 payment_method=method, kind=kind, amount=str(amount))
+            for parcel, seller, shop, order, custody, method, kind, amount in rows]
+
+
+@router.get("/admin/finance/sellers/{seller_id}/ledger-integrity")
+def ledger_integrity(seller_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    seller = db.get(Seller, seller_id)
+    if not seller:
+        raise HTTPException(404, "Không tìm thấy Seller")
+    return reconciliation.audit_seller_ledger(db, seller)

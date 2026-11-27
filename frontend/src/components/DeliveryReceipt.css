@@ -1,0 +1,7 @@
+.receiptDetails, .receiptQueue { margin: 12px 0; padding: 12px; border: 1px solid var(--c-border); border-radius: 10px; }
+.receiptDetails > summary, .receiptLine summary { cursor: pointer; font-weight: 650; }
+.receiptDetails > div, .receiptLine, .receiptLeg { margin-top: 12px; }
+.receiptLeg { border-left: 2px solid var(--c-border); padding-left: 12px; }
+.receiptForm { display: grid; gap: 8px; margin-block: 12px; max-width: 32rem; }
+.receiptForm label { display: grid; gap: 4px; }
+.receiptForm input, .receiptForm select, .receiptForm textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }

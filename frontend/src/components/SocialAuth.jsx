@@ -1,0 +1,120 @@
+import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { ACADEMIC_DEMO, api } from '../services/api'
+import './socialAuth.css'
+
+const labels = { google: 'Google', facebook: 'Facebook' }
+const resultText = {
+  linked: 'Đã liên kết tài khoản đăng nhập.',
+  link_required: 'Hãy xác minh tài khoản AI FLOWer hiện có bằng email và mật khẩu. Sau đó, vào Cài đặt → Đăng nhập liên kết để thêm phương thức đăng nhập vừa chọn.',
+  signup_unavailable: 'Tài khoản Google này chưa thể tạo tài khoản AI FLOWer. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
+  link_email_conflict: 'Email Google này thuộc một tài khoản AI FLOWer khác. Hãy đăng nhập và xác minh tài khoản AI FLOWer có email đó trước khi liên kết.',
+  conflict: 'Tài khoản nhà cung cấp này đã được liên kết. Hãy chọn tài khoản khác.',
+  invalid: 'Yêu cầu đăng nhập đã hết hạn hoặc đã dùng. Hãy bắt đầu lại.',
+  failed: 'Xác thực bị hủy hoặc chưa hoàn tất. Bạn có thể thử lại.',
+  disabled: 'Nhà cung cấp đăng nhập chưa khả dụng.',
+}
+
+async function begin(provider, action, password) {
+  const result = await api.startSocial(provider, { action, password })
+  const url = new URL(result.authorization_url)
+  const destination = provider === 'google'
+    ? url.hostname === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth'
+    : url.hostname === 'www.facebook.com' && /^\/v\d+\.\d+\/dialog\/oauth$/.test(url.pathname)
+  if (!destination || url.protocol !== 'https:' || url.port || url.username || url.password) {
+    throw new Error('Địa chỉ xác thực không hợp lệ.')
+  }
+  window.location.assign(url.href)
+}
+
+function SocialResult() {
+  const { search } = useLocation()
+  const result = new URLSearchParams(search).get('social')
+  return Object.hasOwn(resultText, result) && <p className="socialResult" role={result === 'linked' ? 'status' : 'alert'}>{resultText[result]}</p>
+}
+
+export function SocialLogin({ disabled, registering = false }) {
+  const [providers, setProviders] = useState([])
+  const [active, setActive] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!ACADEMIC_DEMO) return
+    let mounted = true
+    api.socialProviders().then(result => { if (mounted) setProviders(result.providers) }).catch(() => {})
+    const resetAfterBack = event => { if (event.persisted) setActive('') }
+    window.addEventListener('pageshow', resetAfterBack)
+    return () => {
+      mounted = false
+      window.removeEventListener('pageshow', resetAfterBack)
+    }
+  }, [])
+  const login = async provider => {
+    setActive(provider)
+    setError('')
+    try { await begin(provider, 'login') }
+    catch (err) { setActive(''); setError(err.message) }
+  }
+  return <>
+    <SocialResult />
+    {providers.length > 0 && <div className="socialAuth" aria-label="Phương thức đăng nhập khác">
+      <div className="socialButtons">
+        {providers.filter(provider => Object.hasOwn(labels, provider)).map(provider =>
+          <button type="button" className={provider === 'google' ? 'googleSignIn' : 'secondary'}
+            key={provider} disabled={disabled || Boolean(active)} aria-busy={active === provider}
+            onClick={() => login(provider)}>
+            {provider === 'google' && <img src="/brand/google/g-logo.png" alt="" width="18" height="18" />}
+            {active === provider ? `Đang mở ${labels[provider]}…` : `${registering ? 'Tiếp tục với' : 'Đăng nhập bằng'} ${labels[provider]}`}
+          </button>)}
+      </div>
+      {error && <p className="socialResult" role="alert">{error}</p>}
+      <div className="socialDivider">{registering ? 'Hoặc đăng ký bằng email' : 'Hoặc dùng email'}</div>
+    </div>}
+  </>
+}
+
+export function SocialConnections() {
+  const [data, setData] = useState(null)
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!ACADEMIC_DEMO) return
+    let mounted = true
+    api.socialLinks().then(result => { if (mounted) setData(result) }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
+  const change = async (provider, linked) => {
+    if (busy || !password) return
+    setBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      if (linked) {
+        await api.unlinkSocial(provider, password)
+        setData(await api.socialLinks())
+        setMessage(`Đã hủy liên kết ${labels[provider]}.`)
+      } else await begin(provider, 'link', password)
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false); setPassword('') }
+  }
+  if (!data?.providers.length) return null
+  return <section className="dataCard socialConnections">
+    <h2>Đăng nhập liên kết</h2>
+    <p>Xác nhận mật khẩu hiện tại để liên kết hoặc hủy liên kết.</p>
+    <SocialResult />
+    <label>Mật khẩu xác nhận liên kết
+      <input type="password" autoComplete="current-password" value={password} maxLength={72}
+        onChange={event => setPassword(event.target.value)} />
+    </label>
+    <div className="socialButtons">
+      {[...new Set([...data.providers, ...data.linked])].filter(provider => Object.hasOwn(labels, provider)).map(provider => {
+        const linked = data.linked.includes(provider)
+        return <button type="button" className="secondary" disabled={busy || !password} key={provider}
+          onClick={() => change(provider, linked)}>{linked ? 'Hủy liên kết' : 'Liên kết'} {labels[provider]}</button>
+      })}
+    </div>
+    {message && <p className="socialResult" role="status">{message}</p>}
+    {error && <p className="socialResult" role="alert">{error}</p>}
+  </section>
+}

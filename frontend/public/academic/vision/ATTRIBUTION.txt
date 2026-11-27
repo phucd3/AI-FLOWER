@@ -1,0 +1,11 @@
+TensorFlow Flower Photos · Creative Commons Attribution 2.0
+License: https://creativecommons.org/licenses/by/2.0/
+Dataset: https://storage.googleapis.com/download.tensorflow.org/example_images/flower_photos.tgz
+
+roses-09.jpg (renamed, original JPEG unchanged):
+roses/14001990976_bd2da42dbc.jpg by Jean L.
+https://www.flickr.com/photos/yourcastlesdecor/14001990976/
+
+tulips-10.jpg (renamed, original JPEG unchanged):
+tulips/112428665_d8f3632f36_n.jpg by liz west
+https://www.flickr.com/photos/calliope/112428665/

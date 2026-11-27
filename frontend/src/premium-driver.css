@@ -1,0 +1,955 @@
+/* =================================================================
+   AI-FLOWER – DRIVER DASHBOARD PREMIUM STYLES
+   Mobile-first. Sage green accent. Loads after premium.css.
+   Do NOT edit premium.css.
+================================================================= */
+
+/* ── Dashboard Shell ───────────────────────────────────────────── */
+.driverDashboard {
+  min-height: 100dvh;
+  background: var(--c-leaf);
+  padding: 0;
+  font-family: var(--font-body);
+}
+
+/* ── Driver Header ─────────────────────────────────────────────── */
+.driverHeader {
+  background: linear-gradient(135deg, var(--c-botanical) 0%, #2d5240 60%, var(--c-sage) 100%);
+  padding: 48px 20px 24px;
+  color: #fff;
+  position: relative;
+  overflow: hidden;
+}
+
+.driverHeader::before {
+  content: '';
+  position: absolute;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.07) 0%, transparent 70%);
+  right: -60px;
+  top: -80px;
+  pointer-events: none;
+}
+
+.driverHeader::after {
+  content: '';
+  position: absolute;
+  width: 160px;
+  height: 160px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(82,121,111,.25) 0%, transparent 70%);
+  left: -40px;
+  bottom: -50px;
+  pointer-events: none;
+}
+
+.driverHeaderInner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.driverHeaderInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.driverHeaderLabel {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: rgba(255,255,255,.6);
+  text-transform: uppercase;
+}
+
+.driverHeaderName {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  margin: 0;
+}
+
+.driverStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid rgba(255,255,255,.25);
+  backdrop-filter: blur(8px);
+}
+
+.driverStatusBadge.available {
+  background: rgba(46,125,82,.35);
+  color: #A8F0C6;
+  border-color: rgba(168,240,198,.3);
+}
+
+.driverStatusBadge.busy {
+  background: rgba(178,106,0,.35);
+  color: #FFD580;
+  border-color: rgba(255,213,128,.3);
+}
+
+.driverStatusBadge.offline {
+  background: rgba(255,255,255,.12);
+  color: rgba(255,255,255,.65);
+}
+
+.driverStatusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.driverStatusBadge.available .driverStatusDot {
+  animation: gpsOnlinePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes gpsOnlinePulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: .4; }
+}
+
+/* ── GPS Banner ─────────────────────────────────────────────────── */
+.driverGpsBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.driverGpsBanner.gps-available  { background: var(--c-success-bg); color: var(--c-success); }
+.driverGpsBanner.gps-permission { background: var(--c-danger-bg); color: var(--c-danger); }
+.driverGpsBanner.gps-timeout    { background: var(--c-warning-bg); color: var(--c-warning); }
+.driverGpsBanner.gps-error      { background: var(--c-danger-bg); color: var(--c-danger); }
+.driverGpsBanner.gps-offline    { background: var(--c-surface-subtle); color: var(--c-muted); }
+.driverGpsBanner.gps-unsupported{ background: var(--c-surface-subtle); color: var(--c-muted); }
+.driverGpsBanner.gps-waiting    { background: var(--c-info-bg); color: var(--c-info); }
+
+.driverGpsBanner small {
+  margin-left: auto;
+  font-weight: 400;
+  color: inherit;
+  opacity: .75;
+}
+
+/* ── Tabs ───────────────────────────────────────────────────────── */
+.driverTabs {
+  display: flex;
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  box-shadow: 0 2px 8px rgba(30,57,42,.06);
+}
+
+.driverTabs::-webkit-scrollbar { display: none; }
+
+.driverTabBtn {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 12px 18px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-muted);
+  border: none;
+  background: none;
+  border-bottom: 3px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 56px;
+  min-height: 48px;
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+
+.driverTabBtn svg { opacity: .6; transition: opacity var(--t-fast); }
+
+.driverTabBtn:hover {
+  color: var(--c-sage);
+  background: var(--c-sage-light);
+}
+
+.driverTabBtn.active {
+  color: var(--c-sage);
+  border-bottom-color: var(--c-sage);
+}
+
+.driverTabBtn.active svg { opacity: 1; }
+
+/* ── Page scroll area ───────────────────────────────────────────── */
+.driverBody {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+/* ── Error / Notice ─────────────────────────────────────────────── */
+.driverError {
+  background: var(--c-danger-bg);
+  border: 1px solid rgba(192,57,43,.2);
+  color: var(--c-danger);
+  border-radius: var(--r-md);
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: flowerRise .3s var(--ease-spring);
+}
+
+/* ── Availability Toggle ────────────────────────────────────────── */
+.driverToolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btnAvailable {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px 20px;
+  border-radius: var(--r-lg);
+  font-size: 14px;
+  font-weight: 700;
+  min-height: 48px;
+  cursor: pointer;
+  border: none;
+  transition: transform var(--t-fast), box-shadow var(--t-fast), background var(--t-fast), opacity var(--t-fast);
+}
+
+.btnAvailable.goOnline {
+  background: linear-gradient(135deg, var(--c-sage) 0%, var(--c-botanical) 100%);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(82,121,111,.35);
+}
+
+.btnAvailable.goOnline:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(82,121,111,.45);
+}
+
+.btnAvailable.goOffline {
+  background: var(--c-surface);
+  color: var(--c-sage);
+  border: 1.5px solid var(--c-sage);
+}
+
+.btnAvailable.goOffline:hover:not(:disabled) {
+  background: var(--c-sage-light);
+  transform: translateY(-1px);
+}
+
+.btnAvailable:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+.btnRefresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 18px;
+  border-radius: var(--r-lg);
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 48px;
+  cursor: pointer;
+  border: 1.5px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
+}
+
+.btnRefresh:hover:not(:disabled) {
+  background: var(--c-sage-light);
+  border-color: var(--c-sage);
+  color: var(--c-sage);
+  transform: translateY(-1px);
+}
+
+.btnRefresh:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ── Stats Row ──────────────────────────────────────────────────── */
+.driverStatsRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.driverStatCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: var(--shadow-card);
+}
+
+.driverStatCard small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--c-muted);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}
+
+.driverStatCard strong {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--c-botanical);
+  letter-spacing: -0.02em;
+}
+
+/* ── Section heading ────────────────────────────────────────────── */
+.driverSectionHead {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Empty state ────────────────────────────────────────────────── */
+.driverEmpty {
+  text-align: center;
+  padding: 32px 20px;
+  color: var(--c-muted);
+  font-size: 14px;
+  background: var(--c-surface);
+  border-radius: var(--r-xl);
+  border: 1px dashed var(--c-border);
+}
+
+.driverEmpty svg { opacity: .4; margin-bottom: 8px; display: block; margin-inline: auto; }
+
+/* ── Active Job Card (HIGH VISIBILITY) ──────────────────────────── */
+.activeJobCard {
+  background: var(--c-surface);
+  border: 2px solid var(--c-sage);
+  border-radius: var(--r-2xl);
+  box-shadow: 0 8px 32px rgba(82,121,111,.18), var(--shadow-card);
+  overflow: hidden;
+  animation: flowerRise .4s var(--ease-spring);
+}
+
+.activeJobBadge {
+  background: linear-gradient(90deg, var(--c-sage) 0%, var(--c-botanical) 100%);
+  color: #fff;
+  padding: 10px 20px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.activeJobBody {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.activeJobTitle {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--c-botanical);
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+
+/* ── Progress Bar (3-step) ──────────────────────────────────────── */
+.deliveryProgress {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0 4px;
+}
+
+.dpStep {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  position: relative;
+}
+
+.dpStep:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 15px;
+  left: 50%;
+  right: -50%;
+  height: 3px;
+  background: var(--c-border);
+  transition: background var(--t-mid);
+}
+
+.dpStep.done:not(:last-child)::after,
+.dpStep.active:not(:last-child)::after {
+  background: var(--c-sage);
+}
+
+.dpDot {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 800;
+  border: 2.5px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  transition: all var(--t-mid);
+  position: relative;
+  z-index: 1;
+}
+
+.dpStep.done .dpDot {
+  background: var(--c-sage);
+  border-color: var(--c-sage);
+  color: #fff;
+}
+
+.dpStep.active .dpDot {
+  background: var(--c-surface);
+  border-color: var(--c-sage);
+  border-width: 3px;
+  color: var(--c-sage);
+  box-shadow: 0 0 0 4px rgba(82,121,111,.18);
+}
+
+.dpLabel {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--c-muted);
+  text-align: center;
+  white-space: nowrap;
+  transition: color var(--t-fast);
+}
+
+.dpStep.done .dpLabel,
+.dpStep.active .dpLabel {
+  color: var(--c-sage);
+}
+
+/* ── Job Info Grid ──────────────────────────────────────────────── */
+.jobInfoGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.jobInfoItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.jobInfoItem small {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--c-muted);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}
+
+.jobInfoItem span {
+  font-size: 13px;
+  color: var(--c-body);
+  line-height: 1.4;
+}
+
+.jobInfoItem b {
+  font-size: 15px;
+  color: var(--c-botanical);
+  font-weight: 800;
+}
+
+.jobInfoItem.fullWidth {
+  grid-column: 1 / -1;
+}
+
+/* ── OTP Input ──────────────────────────────────────────────────── */
+.otpBox {
+  background: var(--c-leaf);
+  border: 1.5px solid var(--c-sage);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.otpLabel {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-sage);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.otpDigits {
+  display: flex;
+  gap: 8px;
+}
+
+.otpDigitInput {
+  flex: 1;
+  height: 52px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--c-botanical);
+  background: var(--c-surface);
+  border: 2px solid var(--c-border);
+  border-radius: var(--r-md);
+  outline: none;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.otpDigitInput::-webkit-inner-spin-button,
+.otpDigitInput::-webkit-outer-spin-button { -webkit-appearance: none; }
+
+.otpDigitInput:focus {
+  border-color: var(--c-sage);
+  box-shadow: 0 0 0 3px rgba(82,121,111,.2);
+}
+
+/* Hidden input fallback */
+.otpFallbackInput {
+  width: 100%;
+  height: 56px;
+  text-align: center;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 8px;
+  color: var(--c-botanical);
+  background: var(--c-surface);
+  border: 2px solid var(--c-border);
+  border-radius: var(--r-md);
+  outline: none;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.otpFallbackInput:focus {
+  border-color: var(--c-sage);
+  box-shadow: 0 0 0 3px rgba(82,121,111,.2);
+}
+
+/* ── Action Buttons ─────────────────────────────────────────────── */
+.driverActions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btnAction {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 20px;
+  border-radius: var(--r-lg);
+  font-size: 15px;
+  font-weight: 800;
+  min-height: 52px;
+  cursor: pointer;
+  border: none;
+  transition: transform var(--t-fast), box-shadow var(--t-fast), opacity var(--t-fast), background var(--t-fast);
+  letter-spacing: .01em;
+}
+
+.btnAction.primary {
+  background: linear-gradient(135deg, var(--c-sage) 0%, var(--c-botanical) 100%) !important;
+  color: #fff !important;
+  box-shadow: 0 4px 16px rgba(82,121,111,.35);
+}
+
+.btnAction.primary:hover:not(:disabled) {
+  transform: translateY(-2px) !important;
+  box-shadow: 0 8px 24px rgba(82,121,111,.45) !important;
+}
+
+.btnAction.danger {
+  background: var(--c-surface);
+  color: var(--c-danger);
+  border: 1.5px solid rgba(192,57,43,.3);
+}
+
+.btnAction.danger:hover:not(:disabled) {
+  background: var(--c-danger-bg);
+  transform: translateY(-1px);
+}
+
+.btnAction:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+/* ── Standard Job Card ──────────────────────────────────────────── */
+.jobCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+  transition: box-shadow var(--t-mid), transform var(--t-mid);
+  animation: flowerRise .35s var(--ease-spring);
+}
+
+.jobCard:hover {
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-2px);
+}
+
+.jobCardHead {
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--c-border);
+  gap: 8px;
+}
+
+.jobCardId {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--c-botanical);
+}
+
+.jobStatusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+
+.jobStatusPill.delivered  { background: var(--c-success-bg); color: var(--c-success); }
+.jobStatusPill.active     { background: var(--c-info-bg); color: var(--c-info); }
+.jobStatusPill.pending    { background: var(--c-warning-bg); color: var(--c-warning); }
+.jobStatusPill.failed     { background: var(--c-danger-bg); color: var(--c-danger); }
+.jobStatusPill.default    { background: var(--c-sage-light); color: var(--c-sage); }
+
+.jobCardBody {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jobCardRow {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.jobCardRow svg { flex-shrink: 0; margin-top: 2px; color: var(--c-sage); }
+
+.jobCardText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.jobCardText small { font-size: 10px; font-weight: 700; color: var(--c-muted); letter-spacing: .5px; text-transform: uppercase; }
+.jobCardText span  { font-size: 13px; color: var(--c-body); line-height: 1.4; }
+.jobCardText b     { font-size: 14px; color: var(--c-botanical); font-weight: 800; }
+
+.jobCardFooter {
+  padding: 12px 16px;
+  border-top: 1px solid var(--c-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.earningBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--c-success);
+  background: var(--c-success-bg);
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+}
+
+.distanceBadge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-muted);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ── Earnings Tab ───────────────────────────────────────────────── */
+.earningsSummaryCard {
+  background: linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%);
+  border-radius: var(--r-2xl);
+  padding: 24px 20px;
+  color: #fff;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 16px;
+  box-shadow: 0 8px 32px rgba(30,57,42,.25);
+}
+
+.earningStat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  text-align: center;
+}
+
+.earningStat small {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .8px;
+  opacity: .7;
+  text-transform: uppercase;
+}
+
+.earningStat strong {
+  font-size: 20px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: -0.02em;
+}
+
+.earningsHint {
+  font-size: 11px;
+  color: var(--c-muted);
+  background: var(--c-sage-light);
+  border-radius: var(--r-md);
+  padding: 10px 14px;
+  font-style: italic;
+}
+
+.earningEntryCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.earningEntryCard .entryId {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--c-botanical);
+  flex: 1;
+}
+
+.earningEntryCard .entryFee {
+  font-size: 12px;
+  color: var(--c-muted);
+}
+
+.earningEntryCard .entryDriver {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--c-success);
+}
+
+/* ── History Tab ────────────────────────────────────────────────── */
+.historyCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.historyCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.historyDate {
+  font-size: 11px;
+  color: var(--c-muted);
+}
+
+/* ── Profile Tab ────────────────────────────────────────────────── */
+.driverProfileCard {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-2xl);
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+}
+
+.driverAvatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--c-sage-light), var(--c-leaf));
+  border: 3px solid var(--c-sage);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  color: var(--c-botanical);
+}
+
+.driverProfileName {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--c-botanical);
+  margin: 0;
+}
+
+.driverProfileMeta {
+  font-size: 13px;
+  color: var(--c-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.driverProfileMeta span {
+  background: var(--c-sage-light);
+  border-radius: var(--r-pill);
+  padding: 3px 10px;
+  color: var(--c-sage);
+  font-weight: 600;
+}
+
+.driverGpsNote {
+  font-size: 12px;
+  color: var(--c-muted);
+  background: var(--c-leaf);
+  border-radius: var(--r-md);
+  padding: 10px 14px;
+  line-height: 1.6;
+}
+
+/* ── Loading ────────────────────────────────────────────────────── */
+.driverLoadingScreen {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--c-leaf);
+}
+
+.driverLoadingCard {
+  background: var(--c-surface);
+  border-radius: var(--r-2xl);
+  padding: 40px 32px;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.driverSpinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid var(--c-sage-light);
+  border-top-color: var(--c-sage);
+  border-radius: 50%;
+  animation: driverSpin .8s linear infinite;
+}
+
+@keyframes driverSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Responsive: tablet and up ──────────────────────────────────── */
+@media (min-width: 480px) {
+  .driverHeaderName { font-size: 30px; }
+  .driverActions { flex-direction: row; }
+  .driverStatsRow { grid-template-columns: repeat(4, 1fr); }
+  .earningsSummaryCard { padding: 28px 24px; }
+}
+
+@media (min-width: 640px) {
+  .driverBody { padding: 20px; }
+}
+
+/* ── Reduced motion ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .driverSpinner,
+  .driverStatusDot,
+  .activeJobCard,
+  .jobCard {
+    animation: none !important;
+    transition: none !important;
+  }
+}

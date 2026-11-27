@@ -1,0 +1,375 @@
+"""Reviewed exceptions to seller settlement. All writes join the caller's transaction."""
+
+from decimal import Decimal
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+
+from app.config import settings
+from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
+from app.services import cod_service as cod
+from app.services.wallet_service import get_or_create_wallet, total_refunded
+
+ZERO = Decimal("0.00")
+DEBT_TYPES = {"REFUND_DEBT": "REFUND", "COMMISSION_DEBT": "COMMISSION"}
+
+
+def enabled():
+    return settings.seller_finance_enabled and settings.financial_reconciliation_enabled and not settings.recovery_mode
+
+
+def can_review(user):
+    return user.role == "ADMIN" and user.id in settings.financial_admin_user_ids
+
+
+def lock_parcel(db, parcel_id):
+    order_id = db.scalar(select(SellerOrder.order_id).where(SellerOrder.id == parcel_id))
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise HTTPException(404, "Không tìm thấy kiện hàng")
+    return order, db.get(SellerOrder, parcel_id)
+
+
+def active_cases(db, parcel_id, kind, statuses=("PENDING", "APPLIED")):
+    return list(db.scalars(select(FinancialCase).where(
+        FinancialCase.parcel_id == parcel_id, FinancialCase.kind == kind, FinancialCase.status.in_(statuses))))
+
+
+def approved_shipping(db, parcel_id, quoted, actual):
+    if not enabled():
+        return actual == quoted
+    cases = active_cases(db, parcel_id, "SHIPPING")
+    if not cases:
+        return actual == quoted
+    case, = cases
+    return (case.status == "APPLIED" and Decimal(case.details["quoted"]) == quoted
+            and Decimal(case.details["actual"]) == actual)
+
+
+def approved_refunds(db, parcel_id):
+    return active_cases(db, parcel_id, "REFUND", ("APPLIED",))
+
+
+def pre_settlement_refunds(db, order, parcel):
+    if active_cases(db, parcel.id, "REFUND", ("PENDING",)):
+        raise HTTPException(409, "Đang có hồ sơ hoàn tiền của kiện")
+    if order.payment.status == "PARTIALLY_REFUNDED":
+        wallet_id = db.scalar(select(Wallet.id).where(Wallet.user_id == order.customer_id))
+        refunds = list(db.scalars(select(WalletTransaction).where(
+            WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type == "REFUND",
+            WalletTransaction.status == "COMPLETED",
+            WalletTransaction.reference_id.in_(legacy_parcel_refs(order, parcel)))))
+        if refunds:
+            raise HTTPException(409, "Kiện có refund cũ chưa xác minh được phân bổ")
+        if not (wallet_id and total_refunded(db, wallet_id, order.id)) and not external_refunded(db, order.id):
+            raise HTTPException(409, "Thiếu chứng từ của trạng thái đã hoàn một phần")
+    refunds = approved_refunds(db, parcel.id)
+    return sum_detail(refunds, "seller_share"), sum_detail(refunds, "goods")
+
+
+def sum_detail(cases, name):
+    return sum((Decimal(case.details[name]) for case in cases), ZERO)
+
+
+def obligation(db, parcel_id, kind):
+    return db.scalar(select(func.coalesce(func.sum(SellerObligationEntry.amount), ZERO)).where(
+        SellerObligationEntry.parcel_id == parcel_id, SellerObligationEntry.kind == kind))
+
+
+def assessed_commission(db, parcel_id):
+    return db.scalar(select(func.coalesce(func.sum(SellerObligationEntry.amount), ZERO)).where(
+        SellerObligationEntry.parcel_id == parcel_id, SellerObligationEntry.kind == "COMMISSION",
+        SellerObligationEntry.source_ref == f"settlement:{parcel_id}"))
+
+
+def seller_obligation(db, seller_id, kind):
+    return db.scalar(select(func.coalesce(func.sum(SellerObligationEntry.amount), ZERO)).join(SellerOrder)
+                     .where(SellerOrder.seller_id == seller_id, SellerObligationEntry.kind == kind))
+
+
+def post_obligation(db, parcel_id, kind, amount, source, actor):
+    if amount:
+        db.add(SellerObligationEntry(parcel_id=parcel_id, kind=kind, amount=amount, source_ref=source, actor_id=actor))
+
+
+def exposure_blocks_payout(db, seller_id):
+    return enabled() and (
+        seller_obligation(db, seller_id, "REFUND") > ZERO
+        or db.scalar(select(FinancialCase.id).join(SellerOrder).where(
+            SellerOrder.seller_id == seller_id, FinancialCase.kind == "REFUND",
+            FinancialCase.status == "PENDING").limit(1)) is not None
+    )
+
+
+def external_refunded(db, order_id):
+    if not enabled():
+        return ZERO
+    cases = db.scalars(select(FinancialCase).join(SellerOrder).where(
+        SellerOrder.order_id == order_id, FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED"))
+    return sum((Decimal(case.details["goods"]) + Decimal(case.details["freight"])
+                for case in cases if case.details["channel"] != "WALLET"), ZERO)
+
+
+def external_pending(db, order_id):
+    if not enabled():
+        return ZERO
+    cases = db.scalars(select(FinancialCase).join(SellerOrder).where(
+        SellerOrder.order_id == order_id, FinancialCase.kind == "REFUND", FinancialCase.status == "PENDING"))
+    return sum((Decimal(case.details["goods"]) + Decimal(case.details["freight"])
+                for case in cases if case.details["channel"] != "WALLET"), ZERO)
+
+
+def legacy_parcel_refs(order, parcel):
+    return [str(order.id), f"order:{order.id}:seller-cancel:{parcel.id}",
+            f"order:{order.id}:delivery:{parcel.delivery.job.id}"]
+
+
+def validate_refund(db, order, parcel, details, *, excluding=None):
+    """The order is locked before reading any historic customer credit or applied case."""
+    payment = order.payment
+    if (parcel.status != "DELIVERED" or not parcel.delivery or not parcel.delivery.job
+            or parcel.delivery.job.status != "DELIVERED" or not parcel.delivery.job.delivered_at):
+        raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
+    if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
+        raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
+    if (payment.status not in {"PAID", "PARTIALLY_REFUNDED"}
+            or payment.status != order.payment_status):
+        raise HTTPException(409, "Thanh toán chưa được xác minh hoặc đã hoàn hết")
+    if details["channel"] != payment.method:
+        raise HTTPException(409, "Chứng từ không khớp kênh thanh toán")
+    buyer_wallet_id = db.scalar(select(Wallet.id).where(Wallet.user_id == order.customer_id))
+    ledger_paid = ZERO
+    if payment.method == "WALLET":
+        debit = db.scalar(select(WalletTransaction).where(
+            WalletTransaction.wallet_id == buyer_wallet_id, WalletTransaction.tx_type == "PAYMENT",
+            WalletTransaction.status == "COMPLETED", WalletTransaction.reference_id == str(order.id)))
+        if not debit or debit.amount != payment.amount or not payment.paid_at or not payment.transaction_code:
+            raise HTTPException(409, "Không tìm thấy bút toán thanh toán Wallet khớp")
+        ledger_paid = debit.amount
+        parcel_paid = parcel.subtotal + parcel.delivery.delivery_fee
+    elif payment.method == "COD":
+        collected = cod.confirmed_collections(db, order.id)
+        ledger_paid = min(payment.amount, sum(collected.values(), ZERO))
+        parcel_paid = collected.get(parcel.id, ZERO)
+        if not payment.paid_at or not payment.transaction_code or ledger_paid != cod.payable_amount(order):
+            raise HTTPException(409, "Cần đối soát toàn bộ COD còn phải thu trước khi hoàn")
+    else:
+        if not payment.paid_at or not payment.transaction_code or payment.amount != order.total_amount:
+            raise HTTPException(409, "Thiếu giao dịch payOS đã xác minh")
+        ledger_paid = payment.amount
+        parcel_paid = parcel.subtotal + parcel.delivery.delivery_fee
+
+    settlement = db.get(SellerSettlement, parcel.id)
+    direct = payment.method == "COD" and (
+        settlement.custody == "DIRECT" if settlement else cod.open_cash_handoff(parcel.delivery.job))
+    if details["funded_by"] == "SELLER" and not direct:
+        raise HTTPException(409, "Chỉ ghi nhận Seller hoàn trực tiếp đối với COD nhận ngoài nền tảng")
+    if direct and not settlement and details["funded_by"] != "SELLER":
+        raise HTTPException(409, "Cần xác minh phân bổ COD trực tiếp trước khi nền tảng ghi nhận hoàn tiền")
+
+    if db.scalar(select(WalletTransaction.id).where(
+        WalletTransaction.wallet_id == buyer_wallet_id, WalletTransaction.tx_type == "REFUND",
+        WalletTransaction.status == "COMPLETED",
+        WalletTransaction.reference_id.in_(legacy_parcel_refs(order, parcel))).limit(1)) is not None:
+        raise HTTPException(409, "Kiện hoặc toàn đơn đã hoàn theo luồng cũ; cần xác minh phân bổ trước khi hoàn thêm")
+
+    same = [case for case in active_cases(db, parcel.id, "REFUND") if case.id != excluding]
+    other_pending = list(db.scalars(select(FinancialCase).join(SellerOrder).where(
+        SellerOrder.order_id == order.id, FinancialCase.kind == "REFUND", FinancialCase.status == "PENDING")))
+    other_pending = [case for case in other_pending if case.id != excluding]
+    prior = total_refunded(db, buyer_wallet_id, order.id) if buyer_wallet_id else ZERO
+    prior += external_refunded(db, order.id)
+    reserved = sum_detail(other_pending, "goods") + sum_detail(other_pending, "freight")
+    goods, freight, share = (Decimal(details[key]) for key in ("goods", "freight", "seller_share"))
+    if (goods + freight <= ZERO or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
+            or freight + sum_detail(same, "freight") > parcel.delivery.delivery_fee
+            or share + sum_detail(same, "seller_share") > parcel.subtotal - parcel.commission_amount
+            or goods + freight + sum_detail(same, "goods") + sum_detail(same, "freight") > parcel_paid
+            or prior + reserved + goods + freight > ledger_paid):
+        raise HTTPException(409, "Khoản hoàn hoặc phân bổ vượt số tiền đã thu/còn có thể hoàn")
+    return ledger_paid, prior, settlement
+
+
+def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
+    from app.services import seller_finance_service as finance
+
+    order, parcel = lock_parcel(db, parcel_id)
+    details = dict(values)
+    if not parcel.delivery:
+        raise HTTPException(409, "Kiện chưa có thông tin giao")
+    if kind == "SHIPPING":
+        quoted = Decimal(parcel.delivery.delivery_fee)
+        if quoted < ZERO:
+            raise HTTPException(409, "Thiếu phí giao đã báo")
+        details.update(quoted=str(quoted), difference=str(Decimal(details["actual"]) - quoted))
+    prior = db.scalar(select(FinancialCase).where(FinancialCase.parcel_id == parcel.id,
+                                                 FinancialCase.kind == kind, FinancialCase.request_key == key))
+    if prior:
+        if (prior.details == details and prior.reason_code == reason and prior.evidence_ref == evidence
+                and prior.submitted_by == actor):
+            return prior
+        raise HTTPException(409, "Idempotency-Key đã được dùng với nội dung khác")
+    if kind == "SHIPPING":
+        if not Decimal(details["difference"]) or active_cases(db, parcel.id, kind):
+            raise HTTPException(409, "Không có chênh lệch hoặc đã có hồ sơ cho kiện")
+    elif kind == "REFUND":
+        # Match the withdrawal wallet lock even during intake. A hold either
+        # precedes the new exception intact or observes its pending exposure.
+        seller = db.get(Seller, parcel.seller_id)
+        get_or_create_wallet(db, seller.user_id, lock=True)
+        validate_refund(db, order, parcel, details)
+    elif not ZERO < Decimal(details["amount"]) <= obligation(db, parcel.id, DEBT_TYPES[kind]):
+        raise HTTPException(409, "Số tiền vượt công nợ hiện tại của kiện")
+    row = FinancialCase(id=uuid4().hex, parcel_id=parcel.id, kind=kind, status="PENDING",
+                        request_key=key, submitted_by=actor, reason_code=reason, evidence_ref=evidence, details=details)
+    db.add(row)
+    finance.event(db, actor, "RECONCILE", row.id, "PENDING", evidence=evidence, reason=reason)
+    db.flush()
+    return row
+
+
+def apply_refund(db, order, parcel, row, actor):
+    from app.services import seller_finance_service as finance
+
+    details = row.details
+    paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
+    amount = Decimal(details["goods"]) + Decimal(details["freight"])
+    share = Decimal(details["seller_share"])
+    buyer_entry_id = None
+    if order.payment.method == "WALLET":
+        wallet = get_or_create_wallet(db, order.customer_id, lock=True)
+        wallet.balance += amount
+        buyer_entry = WalletTransaction(wallet_id=wallet.id, tx_type="REFUND", amount=amount,
+            balance_after=wallet.balance, reference_id=f"order:{order.id}:finance-refund:{row.id}",
+            idempotency_key=f"finance-refund:{row.id}", status="COMPLETED",
+            description=f"Hoàn tiền theo hồ sơ #{row.id}")
+        db.add(buyer_entry)
+        db.flush()
+        buyer_entry_id = buyer_entry.id
+    withheld = debt = commission_reduced = ZERO
+    if settled:
+        if share and details["funded_by"] == "PLATFORM":
+            seller = db.get(Seller, parcel.seller_id)
+            wallet = get_or_create_wallet(db, seller.user_id, lock=True)
+            if settled.custody == "PLATFORM":
+                balance = finance.available(db, wallet.id)
+                withheld = min(max(balance, ZERO), share)
+                if withheld:
+                    finance.movement(db, wallet, finance.REFUND_RECOVERY, row.id, withheld, balance - withheld)
+            debt = share - withheld
+            post_obligation(db, parcel.id, "REFUND", debt, row.id, actor)
+        if settled.custody == "DIRECT":
+            commission_reduced = min(Decimal(details["goods"]) - share, obligation(db, parcel.id, "COMMISSION"))
+            post_obligation(db, parcel.id, "COMMISSION", -commission_reduced, row.id, actor)
+    status = "REFUNDED" if prior + amount == paid else "PARTIALLY_REFUNDED"
+    order.payment.status = order.payment_status = status
+    return {"amount": str(amount), "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
+            "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
+            "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,
+            "commission_review": bool(settled and settled.custody == "DIRECT"
+                                      and Decimal(details["goods"]) - share > commission_reduced)}
+
+
+def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, verified_amount):
+    from app.services import seller_finance_service as finance
+
+    parcel_id = db.scalar(select(FinancialCase.parcel_id).where(FinancialCase.id == case_id))
+    if parcel_id is None:
+        raise HTTPException(404, "Không tìm thấy hồ sơ")
+    order, parcel = lock_parcel(db, parcel_id)
+    row = db.get(FinancialCase, case_id, populate_existing=True)
+    decision = {"reason": reason, "evidence_ref": evidence, "verified_amount": str(verified_amount) if verified_amount is not None else None}
+    if row.status == target and row.reviewed_by == actor and row.movement_ref == movement_ref:
+        if (row.outcome or {}).get("decision") == decision:
+            return row
+    if row.status != "PENDING":
+        raise HTTPException(409, "Hồ sơ đã được xử lý")
+    if actor == row.submitted_by:
+        raise HTTPException(409, "Người duyệt phải khác người lập hồ sơ")
+    outcome = {"decision": decision}
+    if target == "REJECTED":
+        if movement_ref or verified_amount is not None:
+            raise HTTPException(422, "Từ chối hồ sơ chưa thực hiện không được kèm giao dịch đã chi")
+    elif row.kind == "REFUND":
+        external = row.details["channel"] != "WALLET"
+        gross = Decimal(row.details["goods"]) + Decimal(row.details["freight"])
+        if verified_amount != gross or bool(movement_ref) != external:
+            raise HTTPException(409, "Thiếu số tiền xác minh hoặc chứng từ hoàn tiền đúng kênh")
+        if movement_ref and order.payment.transaction_code and movement_ref == order.payment.transaction_code.lower():
+            raise HTTPException(409, "Không dùng giao dịch thu tiền làm chứng từ hoàn")
+        outcome.update(apply_refund(db, order, parcel, row, actor))
+    elif row.kind in DEBT_TYPES:
+        kind = DEBT_TYPES[row.kind]
+        amount = Decimal(row.details["amount"])
+        if not movement_ref or amount != verified_amount or amount > obligation(db, parcel.id, kind):
+            raise HTTPException(409, "Chứng từ công nợ không khớp hoặc vượt số còn phải thu")
+        seller = db.get(Seller, parcel.seller_id)
+        get_or_create_wallet(db, seller.user_id, lock=True)
+        post_obligation(db, parcel.id, kind, -amount, row.id, actor)
+        outcome.update(amount=str(amount), action="EXTERNAL_RECOVERY")
+    else:
+        if movement_ref or verified_amount is not None:
+            raise HTTPException(409, "Duyệt cước chỉ ghi nhận chênh lệch, không ghi giao dịch")
+        outcome.update(action="RECORD_ONLY")
+    row.status, row.reviewed_by, row.reviewed_at = target, actor, finance.utc_now()
+    row.movement_ref, row.outcome = movement_ref, outcome
+    finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)
+    db.flush()
+    return row
+
+def audit_seller_ledger(db, seller):
+    """Read one serialized Seller account and match movements to their business records."""
+    from app.models import SellerWithdrawal
+    from app.services import seller_finance_service as finance
+
+    wallet = db.scalar(select(Wallet).where(Wallet.user_id == seller.user_id).with_for_update())
+    expected = {}
+    errors = []
+    for row in db.scalars(select(SellerSettlement).join(SellerOrder).where(SellerOrder.seller_id == seller.id)):
+        if row.credit:
+            expected[(finance.CREDIT, str(row.seller_order_id))] = (row.credit, row.ledger_id)
+        elif row.ledger_id:
+            errors.append({"code": "ZERO_CREDIT_LINK", "reference": str(row.seller_order_id)})
+    if wallet:
+        for row in db.scalars(select(SellerWithdrawal).where(SellerWithdrawal.wallet_id == wallet.id)):
+            expected[(finance.HOLD, row.id)] = (row.amount, None)
+            if row.status == "PAID":
+                expected[(finance.PAYOUT, row.id)] = (row.amount, None)
+            elif row.status in {"FAILED", "REJECTED"}:
+                expected[(finance.RELEASE, row.id)] = (row.amount, None)
+    for row in db.scalars(select(FinancialCase).join(SellerOrder).where(
+            SellerOrder.seller_id == seller.id, FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED")):
+        recovered = Decimal(row.outcome["recovered_from_wallet"])
+        if recovered:
+            expected[(finance.REFUND_RECOVERY, row.id)] = (recovered, None)
+        buyer_id = row.outcome["buyer_ledger_id"]
+        if row.details["channel"] == "WALLET":
+            order_id, buyer = db.execute(select(Order.id, Order.customer_id).join(SellerOrder)
+                                         .where(SellerOrder.id == row.parcel_id)).one()
+            entry = db.get(WalletTransaction, buyer_id) if buyer_id else None
+            if (not entry or entry.tx_type != "REFUND" or entry.status != "COMPLETED"
+                    or entry.wallet.user_id != buyer or entry.reference_id != f"order:{order_id}:finance-refund:{row.id}"
+                    or entry.amount != Decimal(row.outcome["amount"])):
+                errors.append({"code": "BUYER_REFUND_LINK", "reference": row.id})
+    running = ZERO
+    rows = list(db.scalars(select(WalletTransaction).where(
+        WalletTransaction.wallet_id == wallet.id, WalletTransaction.tx_type.in_(finance.SELLER_MOVEMENTS))
+        .order_by(WalletTransaction.id))) if wallet else []
+    for entry in rows:
+        key = (entry.tx_type, entry.reference_id)
+        registered = expected.pop(key, None)
+        if (not registered or registered[0] != entry.amount or (registered[1] is not None and registered[1] != entry.id)
+                or entry.status != "COMPLETED" or entry.amount <= ZERO or entry.idempotency_key != f"{key[0]}:{key[1]}"):
+            errors.append({"code": "UNEXPECTED_MOVEMENT", "reference": str(entry.id)})
+        if entry.tx_type in (finance.CREDIT, finance.RELEASE):
+            running += entry.amount
+        elif entry.tx_type in (finance.HOLD, finance.REFUND_RECOVERY):
+            running -= entry.amount
+        if running != entry.balance_after or running < ZERO:
+            errors.append({"code": "RUNNING_BALANCE", "reference": str(entry.id)})
+    for kind, reference in sorted(expected):
+        errors.append({"code": f"MISSING_{kind}", "reference": reference})
+    if Decimal(finance.seller_summary(db, seller)["reconciliation_difference"]) != ZERO:
+        errors.append({"code": "CONTROL_TOTAL", "reference": str(seller.id)})
+    return {"verified": not errors, "movement_count": len(rows), "issues": errors}

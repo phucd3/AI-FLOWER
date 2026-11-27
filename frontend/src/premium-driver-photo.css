@@ -1,0 +1,141 @@
+/* ── Photo Upload Panel ───────────────────────────────────────── */
+.photoUploadPanel {
+  background: var(--c-surface, #fff);
+  border: 2px dashed var(--c-primary, #6b7280);
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 12px;
+}
+.photoUploadHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  margin-bottom: 12px;
+  color: var(--c-text);
+}
+.photoCount {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--c-muted);
+  background: var(--c-bg-alt, #f3f4f6);
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+.photoCount.ready {
+  color: var(--c-success, #16a34a);
+  background: #dcfce7;
+}
+.photoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.photoThumb {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid var(--c-border, #e5e7eb);
+}
+.photoThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.photoThumb.uploading { opacity: 0.6; }
+.photoThumb.error { border-color: var(--c-danger, #dc2626); }
+.photoOverlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+.photoOverlay.error { background: rgba(220,38,38,0.6); font-size: 1.2rem; }
+.photoSpinner {
+  width: 24px;
+  height: 24px;
+  border: 3px solid rgba(255,255,255,0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: photoSpin 0.8s linear infinite;
+}
+@keyframes photoSpin { to { transform: rotate(360deg); } }
+.photoDelete {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  background: rgba(0,0,0,0.6);
+  color: #fff;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.photoDelete:hover { background: var(--c-danger, #dc2626); }
+.photoAddBtn {
+  aspect-ratio: 1;
+  border-radius: 8px;
+  border: 2px dashed var(--c-border, #d1d5db);
+  background: var(--c-bg-alt, #f9fafb);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--c-muted);
+  font-size: 0.72rem;
+  transition: border-color 0.2s, background 0.2s;
+}
+.photoAddBtn:hover {
+  border-color: var(--c-primary, #6b7280);
+  background: var(--c-surface, #fff);
+  color: var(--c-text);
+}
+.photoUploadError {
+  font-size: 0.8rem;
+  color: var(--c-danger, #dc2626);
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  background: #fef2f2;
+  border-radius: 6px;
+}
+/* Responsive: tighten grid on small screens */
+@media (max-width: 480px) {
+  .photoGrid {
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+    gap: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .photoSpinner { animation: none; opacity: 0.6; }
+}
+.driverGeofenceStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+.driverGeofenceStatus.isReady { background: #e8f5ed; color: #17683b; }
+.driverGeofenceStatus.isBlocked { background: #fff4e5; color: #8a4b08; }
+.driverGeofenceStatus span { flex: 1; }
+.driverGeofenceStatus button { flex: 0 0 auto; padding: 7px 10px; font-size: 0.78rem; }
+@media (max-width: 390px) {
+  .driverGeofenceStatus { align-items: flex-start; flex-wrap: wrap; }
+  .driverGeofenceStatus button { margin-left: 24px; }
+}

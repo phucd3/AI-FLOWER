@@ -1,0 +1,28 @@
+{
+  "name": "ai-flower-marketplace-frontend",
+  "private": true,
+  "version": "3.5.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:lan": "vite --config vite.config.lan-demo.js",
+    "dev:ecommerce-demo": "vite --port 5174 --open /ecommerce-demo.html",
+    "build": "vite build",
+    "preview": "vite preview",
+    "smoke": "node smoke.mjs",
+    "test:eligibility": "node --test test/aiEligibility.test.js",
+    "test:mis-analytics": "node --test test/misAnalytics.test.js",
+    "test:ecommerce-demo": "node --test test/ecomerceDemo.test.js"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "react-router-dom": "latest",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "playwright": "1.58.2"
+  }
+}
