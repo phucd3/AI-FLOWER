@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { BarChart3, CalendarDays, Download, Search, FileText } from 'lucide-react'
 import { api } from '../services/api'
 
 const METRICS = [
@@ -64,32 +65,48 @@ export default function CommercialMIS() {
     finally { setBusy(false) }
   }
 
-  return <section className="admin-card" aria-labelledby="commercial-mis-title">
-    <div className="admin-card-header"><h2 id="commercial-mis-title">MIS thương mại</h2></div>
+  return <section className="admin-card commercial-mis" aria-labelledby="commercial-mis-title" aria-busy={busy}>
+    <div className="admin-card-header">
+      <div className="mis-heading">
+        <span className="mis-heading-icon" aria-hidden="true"><BarChart3 size={22} /></span>
+        <div><h2 className="admin-card-title" id="commercial-mis-title">MIS thương mại</h2><p className="admin-card-sub">Phân tích đơn hàng, dòng tiền, giao nhận và hiệu quả AI theo kỳ.</p></div>
+      </div>
+      {report && <button type="button" className="admin-btn admin-btn-secondary mis-action" disabled={busy} onClick={download}><Download size={17} aria-hidden="true" /> Xuất CSV</button>}
+    </div>
     <div className="admin-card-body">
-      <form onSubmit={load}>
-        <label>Ngày bắt đầu (giờ Việt Nam) <input type="date" required value={start} onChange={event => setStart(event.target.value)} /></label>{' '}
-        <label>Ngày kết thúc (không gồm) <input type="date" required value={end} onChange={event => setEnd(event.target.value)} /></label>{' '}
-        <button type="submit" className="admin-btn admin-btn-primary" disabled={busy}>Xem báo cáo</button>
+      <form className="mis-filter" onSubmit={load}>
+        <label className="mis-field"><span><CalendarDays size={15} aria-hidden="true" /> Ngày bắt đầu (giờ Việt Nam)</span><input type="date" required value={start} onChange={event => setStart(event.target.value)} /></label>
+        <label className="mis-field"><span><CalendarDays size={15} aria-hidden="true" /> Ngày kết thúc (không gồm)</span><input type="date" required value={end} onChange={event => setEnd(event.target.value)} /></label>
+        <button type="submit" className="admin-btn admin-btn-primary mis-action" disabled={busy}><Search size={17} aria-hidden="true" /> {busy ? 'Đang xử lý…' : 'Xem báo cáo'}</button>
+        <p className="mis-hint">Chọn khoảng từ 1 đến 93 ngày. Ngày kết thúc không được tính vào báo cáo.</p>
       </form>
-      {error && <p role="alert">{error}</p>}
-      {busy && <p role="status">Đang xử lý…</p>}
+      {error && <p className="mis-error" role="alert">{error}</p>}
+      {busy && <p className="mis-hint" role="status">Đang xử lý…</p>}
+      {!report && !busy && !error && <div className="mis-empty"><FileText size={22} aria-hidden="true" /><div><strong>Chưa chọn kỳ báo cáo</strong><p>Chọn khoảng ngày và bấm Xem báo cáo để phân tích dữ liệu thực tế.</p></div></div>}
       {report && <>
-        <p>{report.data_mode} · {report.from} đến trước {report.to_exclusive} (giờ Việt Nam)</p>
-        {report.orders_by_source?.length > 0 && <section aria-label="Nguồn đơn và tiền thu">
+        <div className="mis-report-header"><span className="mis-mode">{report.data_mode}</span><span>{report.from} đến trước {report.to_exclusive} (giờ Việt Nam)</span></div>
+        {report.orders_by_source?.length > 0 && <section className="mis-section" aria-label="Nguồn đơn và tiền thu">
           <h3>Nguồn đơn và tiền thu COD/payOS</h3>
-          <ul>{report.orders_by_source.map(row => <li key={row.source}>
-            <strong>{SOURCE_LABELS[row.source] ?? row.source}</strong> · {row.orders} đơn · Thu trước hoàn {Number(row.gross_external_collections_vnd).toLocaleString('vi-VN')} ₫
-          </li>)}</ul>
+          <div className="mis-source-grid">{report.orders_by_source.map(row => <div className="mis-source" key={row.source}>
+            <strong>{SOURCE_LABELS[row.source] ?? row.source}</strong><span>{Number(row.orders).toLocaleString('vi-VN')} đơn</span><small>Thu trước hoàn: {Number(row.gross_external_collections_vnd).toLocaleString('vi-VN')} ₫</small>
+          </div>)}</div>
         </section>}
-        <dl>{METRICS.map(([key, label]) => <div key={key}>
-          <dt>{label}</dt><dd>{report.metrics[key] == null ? '—' : <>{Number(report.metrics[key]).toLocaleString('vi-VN')}{key.endsWith('_vnd') ? ' ₫' : key.endsWith('_pct') ? '%' : ''}</>}</dd>
-        </div>)}</dl>
-        {BREAKDOWNS.map(([key, label, dimension, metric]) => report[key].length > 0 && <details key={key}>
-          <summary>{label}</summary>
-          <ul>{report[key].map(row => <li key={row[dimension]}>{row[dimension]} · {row[metric]}</li>)}</ul>
-        </details>)}
-        <button type="button" className="admin-btn admin-btn-secondary" disabled={busy} onClick={download}>Xuất CSV</button>
+        {[
+          ['Đơn hàng và khách hàng', METRICS.slice(0, 10)],
+          ['Dòng tiền và đối soát', METRICS.slice(10, 12).concat(METRICS.slice(13, 17))],
+          ['Kho hàng, giao nhận và đánh giá', METRICS.slice(12, 13).concat(METRICS.slice(17, 22))],
+          ['Hiệu quả tư vấn AI', METRICS.slice(22)],
+        ].map(([title, items]) => <section className="mis-section" key={title}><h3>{title}</h3>
+          <dl className="mis-metrics">{items.map(([key, label]) => <div className="mis-metric" key={key}>
+            <dt>{label}</dt><dd>{report.metrics[key] == null ? '—' : <>{Number(report.metrics[key]).toLocaleString('vi-VN')}{key.endsWith('_vnd') ? ' ₫' : key.endsWith('_pct') ? '%' : ''}</>}</dd>
+          </div>)}</dl>
+        </section>)}
+        <section className="mis-section"><h3>Chi tiết vận hành</h3>
+          <div className="mis-breakdowns">{BREAKDOWNS.map(([key, label, dimension, metric]) => <details className="mis-detail" key={key}>
+            <summary>{label}</summary>
+            {report[key]?.length ? <div className="mis-detail-scroll"><table><thead><tr><th scope="col">Đối tượng</th><th scope="col">Số lượng</th></tr></thead><tbody>{report[key].map(row => <tr key={row[dimension]}><td>{row[dimension]}</td><td>{Number(row[metric]).toLocaleString('vi-VN')}</td></tr>)}</tbody></table></div> : <p className="mis-hint">Chưa có dữ liệu trong kỳ.</p>}
+          </details>)}</div>
+        </section>
       </>}
     </div>
   </section>
