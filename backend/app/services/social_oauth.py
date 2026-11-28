@@ -50,7 +50,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def credential(provider):
-    if not settings.academic_demo or settings.recovery_mode:
+    if not settings.protected_storefront or settings.recovery_mode:
         return None
     if provider == 'google' and settings.social_google_enabled:
         client = settings.social_google_client_id.strip()

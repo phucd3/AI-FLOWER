@@ -47,7 +47,13 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
+    commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
+    commercial_proxy_secret: SecretStr = SecretStr("")
+    commercial_terms_version: str = Field(default="", max_length=32)
+    commercial_terms_url: str = ""
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
+    commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
+    commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
     recovery_mode: bool = False
     academic_proxy_secret: SecretStr = SecretStr("")
@@ -203,6 +209,10 @@ class Settings(BaseSettings):
         return self.app_env.strip().casefold() == "commercial_live"
 
     @property
+    def protected_storefront(self) -> bool:
+        return self.academic_demo or self.commercial_live
+
+    @property
     def academic_demo(self) -> bool:
         return self.app_env.strip().casefold() == "academic_demo"
 
@@ -252,6 +262,35 @@ class Settings(BaseSettings):
             raise ValueError("Commercial mode requires explicit storefront origins and a dedicated media path")
         if self.social_google_signup_enabled or self.social_facebook_enabled:
             raise ValueError("Commercial mode disables legacy social signup and Facebook")
+        secret = self.commercial_proxy_secret.get_secret_value()
+        if (not 32 <= len(secret) <= 256 or not secret.isascii() or not secret.isalnum()
+                or _has_repeated_pattern(secret) or secret in {
+                    self.jwt_secret.get_secret_value(), self.delivery_otp_secret.get_secret_value(),
+                    self.delivery_otp_legacy_secret.get_secret_value(), self.academic_proxy_secret.get_secret_value(),
+                }):
+            raise ValueError("Commercial mode requires an independent ingress secret")
+        if not 1 <= self.jwt_expire_minutes <= 30 or any(urlsplit(origin).port is not None for origin in self.frontend_origins):
+            raise ValueError("Commercial mode requires short sessions and default HTTPS storefront ports")
+        if self.public_registration_enabled and (
+            self.email_provider != "resend" or not self.email_from.strip() or not self.resend_api_key.get_secret_value().strip()
+            or not 1 <= self.otp_expire_minutes <= 30 or not 30 <= self.otp_resend_seconds <= 300
+        ):
+            raise ValueError("Commercial public registration requires Resend and safe OTP settings")
+        if self.social_google_enabled and (
+            self.social_google_redirect_origin not in self.frontend_origins
+            or not self.social_google_client_id.endswith(".apps.googleusercontent.com")
+            or not self.social_google_client_secret.get_secret_value().strip()
+        ):
+            raise ValueError("Commercial Google OAuth requires a configured client and exact storefront origin")
+        if self.social_google_public_signup_enabled and not self.social_google_enabled:
+            raise ValueError("Commercial Google signup requires Google OAuth")
+        if self.public_registration_enabled or self.social_google_public_signup_enabled:
+            terms = urlsplit(self.commercial_terms_url)
+            if (not self.commercial_terms_version.strip() or f"{terms.scheme}://{terms.netloc}" not in self.frontend_origins
+                    or terms.path in {"", "/"}):
+                raise ValueError("Commercial signup requires approved versioned terms on a storefront origin")
+        if self.grab_webhook_secret.get_secret_value():
+            raise ValueError("Commercial mode disables Grab callbacks")
         if self.road_distance_provider not in {"disabled", "vietmap"}:
             raise ValueError("Commercial routing must be disabled or use VIETMAP")
         if self.road_distance_provider == "vietmap" and (
@@ -263,6 +302,11 @@ class Settings(BaseSettings):
             or not self.commercial_pilot_customer_ids or any(user_id <= 0 for user_id in self.commercial_pilot_customer_ids)
         ):
             raise ValueError("Commercial checkout requires live routing, the delivery calendar and a pilot allowlist")
+        if self.commercial_checkout_enabled and (
+            self.commercial_pilot_total_vnd is None or self.commercial_pilot_customer_daily_vnd is None
+            or self.commercial_pilot_customer_daily_vnd > self.commercial_pilot_total_vnd
+        ):
+            raise ValueError("Commercial checkout requires aggregate and daily customer exposure limits")
         if self.payos_reconciliation_enabled and not all(
             value.get_secret_value().strip() for value in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
         ):
@@ -273,9 +317,10 @@ class Settings(BaseSettings):
             or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
         ):
             raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
-        if (self.ai_embedding_url or self.ai_gemini_llm_enabled or self.ai_gemini_vision_enabled
-                or self.ai_gemini_seller_copilot_enabled):
-            raise ValueError("Commercial generation and non-Gemini embedding endpoints are unavailable")
+        if self.ai_embedding_url or self.ai_gemini_vision_enabled or self.ai_gemini_seller_copilot_enabled:
+            raise ValueError("Commercial vision, seller copilot and non-Gemini embedding endpoints are unavailable")
+        if self.ai_gemini_llm_enabled and not self.ai_gemini_api_key.get_secret_value().strip():
+            raise ValueError("Commercial advice requires a configured Gemini generation key")
         if self.ai_gemini_embedding_enabled and (
             self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"
             or self.ai_embedding_version != EMBEDDING_NAMESPACE or self.ai_embedding_dimensions != 1536
@@ -291,7 +336,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_academic_demo_settings(self) -> "Settings":
         if not self.academic_demo:
-            if self.public_registration_enabled or self.social_google_public_signup_enabled:
+            if not self.commercial_live and (self.public_registration_enabled or self.social_google_public_signup_enabled):
                 raise ValueError("Public onboarding requires the dedicated Academic environment")
             return self
         if self.social_google_public_signup_enabled and not self.social_google_enabled:

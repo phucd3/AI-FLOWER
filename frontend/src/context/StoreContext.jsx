@@ -1,6 +1,6 @@
 import { reviewRating } from '../services/reviewRating'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { ACADEMIC_DEMO, api, clearToken, getToken, setToken, TOKEN_KEY } from '../services/api'
+import { ACADEMIC_DEMO, COOKIE_SESSION, api, clearToken, getToken, setToken, TOKEN_KEY } from '../services/api'
 import { absoluteMedia } from '../services/media'
 import { academicCatalogImage } from '../utils/academicCatalog'
 import { toast } from '../utils/toast'
@@ -18,10 +18,10 @@ export function StoreProvider({children}){
      if (active) setError(error.message)
    })
    const token = getToken()
-   if (!token && !ACADEMIC_DEMO) setLoading(false)
+   if (!token && !COOKIE_SESSION) setLoading(false)
    else api.me().then(account => {
      if (active && getToken() === token) {
-       if (ACADEMIC_DEMO) setToken()
+       if (COOKIE_SESSION) setToken()
        setUser(account)
      }
    }).catch(() => {
@@ -57,7 +57,7 @@ export function StoreProvider({children}){
      localStorage.removeItem('flowerai_remember_email')
      resetSession()
    }
-   if (ACADEMIC_DEMO) {
+   if (COOKIE_SESSION) {
      return api.logout().then(finish).catch(error => {
        if (error.status === 401) finish()
        else toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')

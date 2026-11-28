@@ -1,0 +1,97 @@
+"""Fixtures valid only on the disposable commercial TEST database."""
+
+import os
+import runpy
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from threading import Barrier
+
+from app.api import onboarding
+from app.auth import hash_password
+from app.commercial_runtime import pilot_capacity_available, verify_provenance
+from app.config import settings
+from app.database import SessionLocal, engine
+from app.models import Category, DeliverySlot, DeliveryZone, DriverProfile, InventoryBatch, Order, Product, ProductVariant, Seller, Shop, User
+
+
+def guard():
+    if not settings.commercial_live or settings.commercial_data_mode != "TEST":
+        raise RuntimeError("A commercial test fixture cannot run outside TEST")
+    verify_provenance(engine, "TEST")
+
+
+def seed():
+    guard()
+    with SessionLocal.begin() as db:
+        for role in ("CUSTOMER", "SELLER", "DRIVER", "ADMIN"):
+            db.add(User(full_name=f"Fixture {role}", role=role, email=f"{role.lower()}@example.org",
+                        password_hash=hash_password(os.environ[f"FIXTURE_{role}_PASSWORD"]),
+                        status="ACTIVE", email_verified_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        db.flush()
+        db.add(DriverProfile(user_id=3, full_name="Fixture Driver", phone="0900000001", vehicle_type="MOTORBIKE",
+                             status="AVAILABLE", current_lat=Decimal("10.773"), current_lng=Decimal("106.70"),
+                             location_updated_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        seller = Seller(user_id=2, business_name="Fixture Seller", verification_status="APPROVED")
+        shop = Shop(seller=seller, name="Fixture Flower Shop", address="Fixture pickup", city="Hồ Chí Minh", district="Quận 1",
+                    latitude=Decimal("10.774"), longitude=Decimal("106.70"), delivery_radius_km=12,
+                    express_radius_km=8, opening_time="07:00", closing_time="21:00")
+        product = Product(shop=shop, category=Category(name="Fixture Flowers"), name="Fixture Rose", base_price=180000)
+        variant = ProductVariant(product=product, sku="TEST-ROSE", name="Fixture bouquet", price=180000, stock_quantity=10)
+        db.add_all([DeliverySlot(shop=shop, time_slot="17:00-18:00", capacity=10),
+                    DeliveryZone(shop=shop, zone_name="Fixture Zone", radius_km=12, pricing_modifier=1),
+                    InventoryBatch(variant=variant, batch_code="TEST-ROSE", quantity=10, available_quantity=10,
+                                   expires_at=datetime.now(timezone.utc).date().replace(year=2099))])
+
+
+def install():
+    from app.api import routes
+    from app.services.road_distance_service import MotorcycleRoute
+    guard()
+
+    def mail(email, code, _purpose):
+        if email not in {"browser-pilot@example.org", "pending-seller@example.org", "pending-driver@example.org"}:
+            raise AssertionError("Unexpected fixture recipient")
+        Path("/tmp/fixture-commercial-otp").write_text(code, encoding="ascii")
+
+    onboarding.send_otp_email = mail
+    runpy.run_path(str(Path(__file__).with_name("social_provider_fixture.py")))
+
+    class RouteFixture:
+        def route(self, *coordinates, departure_at=None):
+            return MotorcycleRoute(coordinates[:2], coordinates[2:], Decimal(2000), Decimal(780), "VIETMAP", datetime.now(timezone.utc))
+
+    routes._road_distance_provider = RouteFixture
+
+
+def prove_exposure():
+    guard()
+    barrier = Barrier(2)
+    with SessionLocal.begin() as db:
+        customers = [User(full_name="Exposure fixture", email=f"exposure-{i}@example.org", role="CUSTOMER", password_hash="unused")
+                     for i in range(2)]
+        db.add_all(customers)
+        db.flush()
+        ids = [customer.id for customer in customers]
+
+    def place(customer_id):
+        with SessionLocal.begin() as db:
+            barrier.wait(timeout=10)
+            amount = Decimal("60")
+            if not pilot_capacity_available(db, amount, customer_id, base + 100, 100):
+                return False
+            db.add(Order(customer_id=customer_id, total_amount=amount, shipping_address="Fixture", recipient_name="Fixture",
+                         recipient_phone="0000000000", requested_delivery_date=datetime.now(timezone.utc).date(), status="CANCELLED"))
+            return True
+
+    from sqlalchemy import func, select
+
+    with SessionLocal.begin() as db:
+        base = db.scalar(select(func.coalesce(func.sum(Order.total_amount), 0)))
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        assert sorted(threads.map(place, ids)) == [False, True]
+    with SessionLocal.begin() as db:
+        assert not pilot_capacity_available(db, Decimal("41"), ids[0], base + 100, 100)
+        assert not pilot_capacity_available(db, Decimal("51"), ids[1], base + 1_000, 50)
+    print("PASS PostgreSQL locks serialize concurrent exposures and cancelled orders do not recycle capacity")

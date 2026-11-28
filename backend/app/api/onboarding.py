@@ -25,6 +25,10 @@ from app.services.email_service import EmailDeliveryError, send_otp_email
 router = APIRouter()
 PURPOSE = "PUBLIC_VERIFY_EMAIL"
 TERMS_VERSION = "academic-2026-11"
+
+
+def current_terms_version():
+    return settings.commercial_terms_version if settings.commercial_live else TERMS_VERSION
 TTL = timedelta(hours=24)
 PENDING_USER = "PENDING_REVIEW"
 
@@ -64,7 +68,7 @@ def checked_details(payload: RegisterIn):
             or password != payload.confirm_password):
         raise HTTPException(422, "Mật khẩu phải khớp, có ít nhất 12 ký tự gồm chữ và ký tự khác, tối đa 72 byte.")
     if (len(payload.full_name.strip()) < 2 or not payload.accept_terms
-            or payload.terms_version != TERMS_VERSION or any(len(value) < 2 for value in values.values())):
+            or payload.terms_version != current_terms_version() or any(len(value) < 2 for value in values.values())):
         raise HTTPException(422, "Vui lòng điền đầy đủ hồ sơ và đồng ý điều khoản hiện hành.")
     if "phone" in values:
         phone = values["phone"].replace(" ", "").replace("-", "")
@@ -74,7 +78,7 @@ def checked_details(payload: RegisterIn):
                 and 8 <= len(phone.removeprefix("+")) <= 15):
             raise HTTPException(422, "Số điện thoại không hợp lệ.")
         values["phone"] = phone
-    return dict(values, full_name=payload.full_name.strip(), role=payload.role, terms_version=TERMS_VERSION)
+    return dict(values, full_name=payload.full_name.strip(), role=payload.role, terms_version=current_terms_version())
 
 
 def latest_otp(db, email):

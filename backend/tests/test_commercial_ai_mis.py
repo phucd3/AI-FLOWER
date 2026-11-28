@@ -13,8 +13,9 @@ from app.commercial_runtime import EMBEDDING_NAMESPACE
 from app.config import settings
 from app.database import Base
 from app.models import Order, OrderItem, Payment, SellerOrder, User
-from app.schemas import AISearchIn
+from app.schemas import AIChatOut, AIProductCard, AISearchIn
 from app.services import academic_gemini
+from app.services.intent_model import IntentModelError
 from test_academic_gemini import demo_rose
 from test_commercial_runtime import commercial_settings
 from test_full_demo_acceptance import demo_db  # pytest fixture
@@ -66,8 +67,9 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
                     created_at=datetime(2026, 11, 26))
         db.add(user)
         db.flush()
-        for method, price, day in [("COD", 90, 26), ("PAYOS", 80, 27), ("WALLET", 70, 27), ("DEMO", 900, 27), ("COD", 1, 28)]:
-            when = datetime(2026, 11, day)
+        for method, price, day, hour in [("COD", 90, 25, 17), ("PAYOS", 80, 27, 0), ("WALLET", 70, 27, 1),
+                                         ("DEMO", 900, 27, 0), ("COD", 1, 27, 17)]:
+            when = datetime(2026, 11, day, hour)
             order = Order(customer_id=user.id, total_amount=price, status="DELIVERED", created_at=when,
                           shipping_address="Private", recipient_name="Private", recipient_phone="Private",
                           requested_delivery_date=when.date(), payment=Payment(method=method, amount=price,
@@ -85,7 +87,8 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
         response = Response()
         result = commercial_mis.overview(start, end, response, user=admin, db=db)
         assert response.headers["cache-control"] == "no-store"
-        assert result["data_mode"] == "LIVE"
+        assert result["data_mode"] == "TEST"
+        assert result["timezone"] == "Asia/Ho_Chi_Minh"
         assert result["metrics"]["orders"] == 3
         assert result["metrics"]["new_customer_accounts"] == 1
         assert result["metrics"]["repeat_buyers_in_period"] == 1
@@ -98,9 +101,34 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
         assert result["top_products"] == [{"product_id": 1, "units": 3}]
         csv_response = commercial_mis.overview(start, end, Response(), format="csv", user=admin, db=db)
         assert b"gross_external_collections_vnd,170" in csv_response.body and b"Private" not in csv_response.body
+        assert b"\r\nTEST," in csv_response.body and b"\r\nLIVE," not in csv_response.body
         with pytest.raises(HTTPException, match="93 days"):
             commercial_mis.overview(start, start, Response(), user=admin, db=db)
         monkeypatch.setattr(settings, "app_env", "academic_demo")
         with pytest.raises(HTTPException) as unavailable:
             commercial_mis.overview(start, end, Response(), user=admin, db=db)
         assert unavailable.value.status_code == 404
+
+
+def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_gemini_llm_enabled", True)
+    cards = [AIProductCard(id=i, shop_id=1, name=f"Mẫu hoa {i}", base_price=180000, min_price=180000,
+                           stock_quantity=3 if i < 3 else 0, eligible_to_order=i < 3,
+                           flower_type="Hoa hồng", color="Đỏ", description="email@example.org") for i in range(1, 4)]
+    result = AIChatOut(intent="RECOMMENDATION", reply="Fallback", products=cards)
+    parsed = {"normalized": "tang me email@example.org", "flower_type": "Hoa hồng", "budget_max": 250000}
+    calls = []
+    monkeypatch.setattr(academic_gemini, "_generate", lambda *args: calls.append(args) or 2)
+    ranked = academic_gemini.commercial_advice(result, parsed)
+    assert ranked.products[0].id == 2 and ranked.products[0].base_price == 180000
+    assert ranked.retrieval_mode == "gemini_catalog_advice"
+    assert "email@example.org" not in calls[0][1] and "Mẫu hoa" not in calls[0][1]
+    monkeypatch.setattr(academic_gemini, "_generate", lambda *_: 3)
+    assert academic_gemini.commercial_advice(result, parsed) is result
+
+    def throttled(*_):
+        raise IntentModelError("offline")
+
+    monkeypatch.setattr(academic_gemini, "_generate", throttled)
+    assert academic_gemini.commercial_advice(result, parsed) is result

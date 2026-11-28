@@ -5,7 +5,7 @@ import {
   Store, User, Phone, Ruler, DollarSign, ChevronRight,
   History, LayoutDashboard, Briefcase, ShieldCheck
 } from 'lucide-react'
-import { api } from '../services/api'
+import { COMMERCIAL_LIVE, api } from '../services/api'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
@@ -89,6 +89,7 @@ function progressStep(status) {
 
 /* ── Photo Upload Panel (replaces OTP) ──────────────────────────── */
 function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'delivery' }) {
+  const [otp, setOtp] = useState('')
   const jobId = job.id
   const [photos, setPhotos] = useState([])   // { id, url, name, uploading, error }
   const [readingPhotos, setReadingPhotos] = useState(true)
@@ -205,7 +206,7 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
         await onCompleted()
       } else {
         const coordinates = await updateGpsStatus()
-        await api.driverComplete(jobId, coordinates)
+        await api.driverComplete(jobId, { ...coordinates, ...(COMMERCIAL_LIVE ? { otp } : {}) })
         onCompleted()
       }
     } catch (err) {
@@ -218,7 +219,8 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
 
   const uploadedCount = photos.filter(p => !p.uploading && !p.error && typeof p.id === 'number').length
   const needsAdvance = mode === 'pickup' && Number(job.cod?.goods_amount) > 0 && !job.cod.advance_reported
-  const canComplete = uploadedCount >= MIN && !completing && !needsAdvance
+  const needsOTP = COMMERCIAL_LIVE && mode === 'delivery'
+  const canComplete = uploadedCount >= MIN && !completing && !needsAdvance && (!needsOTP || /^[0-9]{6}$/.test(otp))
 
   return (
     <div className="photoUploadPanel">
@@ -236,6 +238,8 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
           <button type="button" className="btnAction secondary" onClick={() => updateGpsStatus().catch(err => setGpsStatus(err.message))}>Cập nhật GPS</button>
         </div>
       )}
+      {needsOTP && <label>Mã giao hàng từ người nhận <input value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+        inputMode="numeric" autoComplete="off" maxLength={6} /></label>}
       {mode === 'failed_call' && (
         <div className="driverGeofenceStatus" style={{ display: 'grid', gap: 8 }}>
           <label>Lý do giao thất bại<select value={failedReason} onChange={e => setFailedReason(e.target.value)}>

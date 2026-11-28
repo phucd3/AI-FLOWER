@@ -20,6 +20,8 @@ def commercial_settings(**updates):
         app_env="commercial_live", database_url="postgresql://flower_commercial_api:fixture@db.railway.internal/ai_flower_commercial",
         jwt_secret=token_hex(32), delivery_otp_secret=token_hex(32), delivery_otp_legacy_secret=token_hex(32),
         media_root=commercial_runtime.MEDIA_PATH, cors_frontend_origins="https://pilot.example.com",
+        commercial_proxy_secret=token_hex(24), jwt_expire_minutes=30,
+        commercial_pilot_total_vnd=500_000, commercial_pilot_customer_daily_vnd=200_000,
     )
     return Settings(_env_file=None, **{**values, **updates})
 
@@ -31,7 +33,7 @@ def commercial_settings(**updates):
     ({"road_distance_provider": "mock"}, "must be disabled or use VIETMAP"),
     ({"commercial_checkout_enabled": True}, "pilot allowlist"),
     ({"payos_enabled": True}, "explicit pilot allowlist"),
-    ({"public_registration_enabled": True}, "dedicated Academic environment"),
+    ({"public_registration_enabled": True}, "requires Resend"),
 ])
 def test_commercial_settings_fail_closed(change, message):
     with pytest.raises(ValidationError, match=message):
@@ -49,6 +51,18 @@ def test_checkout_and_registration_reject_before_accessing_database(monkeypatch)
     with pytest.raises(HTTPException) as error:
         routes.register(None, db=None)
     assert error.value.status_code == 404
+
+
+def test_commercial_registration_requires_versioned_terms_and_reuses_onboarding(monkeypatch):
+    email = {"public_registration_enabled": True, "email_provider": "resend", "email_from": "qa@example.org",
+             "resend_api_key": "fixture"}
+    with pytest.raises(ValidationError, match="approved versioned terms"):
+        commercial_settings(**email)
+    config = commercial_settings(**email, commercial_terms_version="pilot-fixture-v1",
+                                 commercial_terms_url="https://pilot.example.com/legal")
+    monkeypatch.setattr(routes, "settings", config)
+    monkeypatch.setattr(routes.onboarding, "begin_registration", lambda db, payload: "web flow reached")
+    assert routes.register(SimpleNamespace(email="user@example.org"), db=None) == "web flow reached"
 
 
 def test_payos_pilot_checks_identity_and_amount(monkeypatch):

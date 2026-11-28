@@ -74,7 +74,7 @@ def _cleanup_location_history():
     db = SessionLocal()
     try:
         count = cleanup_expired_locations(db)
-        if settings.academic_demo:
+        if settings.protected_storefront:
             purge_rate_buckets(db)
             if settings.public_registration_enabled:
                 purge_registrations(db)
@@ -114,6 +114,7 @@ async def lifespan(app):
         verify_schema_ready()
     if settings.commercial_live:
         commercial_runtime.verify_ledger(engine)
+        commercial_runtime.verify_provenance(engine, settings.commercial_data_mode)
     if settings.academic_demo:
         from app.railway_academic import verify_runtime
         verify_runtime(engine)
@@ -131,17 +132,19 @@ async def lifespan(app):
 
 api_app=FastAPI(
     title="AI Flower Marketplace API", version="3.5.0", lifespan=lifespan,
-    openapi_url=None if settings.academic_demo else "/openapi.json",
+    openapi_url=None if settings.protected_storefront else "/openapi.json",
 )
 
 @api_app.middleware("http")
-async def enforce_academic_ingress(request, call_next):
-    if not settings.academic_demo or not request.url.path.startswith(("/api/", "/media/")):
+async def enforce_storefront_ingress(request, call_next):
+    if not settings.protected_storefront or not request.url.path.startswith(("/api/", "/media/")):
         return await call_next(request)
     try:
         if not proxy_authenticated(request.headers):
-            raise HTTPException(403, "Academic ingress required")
+            raise HTTPException(403, "Storefront ingress required" if settings.commercial_live else "Academic ingress required")
         path = request.url.path.rstrip("/")
+        if settings.commercial_live and path == "/api/v1/webhooks/grabexpress":
+            raise HTTPException(404, "Webhook unavailable")
         if (request.method not in READ_METHODS and path not in WEBHOOKS
                 and not storefront_origin_matches(request)):
             raise HTTPException(403, "Invalid request origin")
@@ -221,7 +224,7 @@ if settings.commercial_live:
 @api_app.get("/")
 def root():
     result = {"name": "AI Flower Marketplace API", "version": "3.5.0"}
-    if not settings.academic_demo:
+    if not settings.protected_storefront:
         result["docs"] = "/docs"
     return result
 @api_app.get("/health")
@@ -251,7 +254,7 @@ api_app.middleware_stack = CORSMiddleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-if settings.academic_demo:
+if settings.protected_storefront:
     api_app.middleware_stack = TrustedHostMiddleware(
         api_app.middleware_stack,
         allowed_hosts=[

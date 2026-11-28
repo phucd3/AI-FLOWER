@@ -1,6 +1,7 @@
 """Identity checks for the isolated commercial Railway deployment."""
 
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from sqlalchemy import text
 
 DATABASE = "ai_flower_commercial"
 RUNTIME_ROLE = "flower_commercial_api"
+MIGRATION_ROLE = "flower_commercial_migrator"
 MEDIA_PATH = Path("/srv/ai-flower-commercial-media")
 EMBEDDING_NAMESPACE = "gemini-retrieval-commercial-v1"
 
@@ -58,3 +60,33 @@ def verify_ledger(engine):
         """))
         if contaminated:
             raise RuntimeError("Commercial database contains demo payments or wallet top-ups")
+
+
+def verify_provenance(engine, mode):
+    with engine.connect() as connection:
+        actual, can_write = connection.execute(text("""
+            SELECT data_mode, has_table_privilege(current_user, 'public.commercial_provenance', 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+            FROM public.commercial_provenance
+        """)).one()
+    if actual != mode or can_write:
+        raise RuntimeError("Commercial database provenance must match its configured mode and be read-only to runtime")
+
+
+def pilot_capacity_available(db, amount, customer_id, total_cap, customer_daily_cap):
+    if not total_cap or not customer_daily_cap or amount <= 0:
+        return False
+    from sqlalchemy import case, func, select
+
+    from app.models import Order
+
+    # Held until checkout commits or rolls back, across all workers and customers.
+    db.execute(text("SELECT pg_advisory_xact_lock(414914069, 1)"))
+    now_vn = datetime.now(timezone(timedelta(hours=7)))
+    since = now_vn.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+    daily = case(((Order.customer_id == customer_id) & (Order.created_at >= since)
+                  & (Order.created_at < since + timedelta(days=1)), Order.total_amount), else_=0)
+    total, daily_total = db.execute(select(
+        func.coalesce(func.sum(Order.total_amount), 0), func.coalesce(func.sum(daily), 0),
+    )).one()
+    # Fail closed even for cancelled/refunded orders, so a refund never recycles the pilot allowance.
+    return total + amount <= total_cap and daily_total + amount <= customer_daily_cap
