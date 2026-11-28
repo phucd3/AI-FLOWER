@@ -6,6 +6,7 @@
 			wrap json
 			fields {
 				request>headers>X-Academic-Proxy-Key delete
+				request>headers>X-Commercial-Proxy-Key delete
 				request>uri query {
 					delete code
 					delete state
@@ -41,11 +42,16 @@ http://:{$PORT:8080} {
 			header_up X-Forwarded-Proto https
 			header_up -X-Forwarded-For
 			header_up X-Academic-Proxy-Key {env.ACADEMIC_PROXY_SECRET}
+			header_up X-Commercial-Proxy-Key {env.COMMERCIAL_PROXY_SECRET}
 			header_up X-Academic-Client-IP {client_ip}
 		}
 	}
 
 	handle /assets/* {
+		file_server
+	}
+	@standalone_demo path /mis-demo.html /ecommerce-demo.html
+	handle @standalone_demo {
 		file_server
 	}
 

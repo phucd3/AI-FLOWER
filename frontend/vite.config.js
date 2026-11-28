@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const frontendRoot = fileURLToPath(new URL('.', import.meta.url))
+const commercial = process.env.VITE_COMMERCIAL_LIVE === 'true'
 
 export default defineConfig({
   plugins: [react()],
@@ -35,8 +36,10 @@ export default defineConfig({
     rollupOptions: {
       input: {
         storefront: resolve(frontendRoot, 'index.html'),
-        misDemo: resolve(frontendRoot, 'mis-demo.html'),
-        ecommerceDemo: resolve(frontendRoot, 'ecommerce-demo.html'),
+        ...(!commercial && {
+          misDemo: resolve(frontendRoot, 'mis-demo.html'),
+          ecommerceDemo: resolve(frontendRoot, 'ecommerce-demo.html'),
+        }),
       },
     },
   },

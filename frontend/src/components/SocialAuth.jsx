@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { ACADEMIC_DEMO, api } from '../services/api'
+import { COOKIE_SESSION, api } from '../services/api'
 import './socialAuth.css'
 
 const labels = { google: 'Google', facebook: 'Facebook' }
@@ -39,7 +39,7 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
   const [active, setActive] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
-    if (!ACADEMIC_DEMO) return
+    if (!COOKIE_SESSION) return
     let mounted = true
     api.socialProviders().then(result => { if (mounted) setProviders(result.providers) }).catch(() => {})
     const resetAfterBack = event => { if (event.persisted) setActive('') }
@@ -87,7 +87,7 @@ export function SocialConnections() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
-    if (!ACADEMIC_DEMO) return
+    if (!COOKIE_SESSION) return
     let mounted = true
     api.socialLinks().then(result => { if (mounted) setData(result) }).catch(() => {})
     return () => { mounted = false }

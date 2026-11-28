@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, CheckCircle2, Clock3, CreditCard, MapPin, Package, Truck, AlertTriangle } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
-import { ACADEMIC_DEMO, api, API_BASE, getToken } from '../services/api'
+import { COMMERCIAL_LIVE, COOKIE_SESSION, api, API_BASE, getToken } from '../services/api'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import DeliveryReceipt from '../components/DeliveryReceipt'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
@@ -199,6 +199,7 @@ export default function OrderDetail() {
   const [order, setOrder] = useState(null)
   const [error, setError] = useState('')
   const [deliveryPhotos, setDeliveryPhotos] = useState([])
+  const [deliveryCodes, setDeliveryCodes] = useState([])
   const [realtime, setRealtime] = useState('connecting')
 
   useEffect(() => {
@@ -207,6 +208,12 @@ export default function OrderDetail() {
       try {
         const result = await api.order(id)
         if (live) setOrder(result)
+        if (COMMERCIAL_LIVE) {
+          try {
+            const data = await api.customerDeliveryOTP(id)
+            if (live) setDeliveryCodes(data.jobs.filter(job => job.otp_code))
+          } catch (_) { if (live) setDeliveryCodes([]) }
+        }
         if (getCustomerOrderProgress(result).isDelivered) {
           try {
             const photos = await api.customerDeliveryPhotos(id)
@@ -249,7 +256,7 @@ export default function OrderDetail() {
 
       try {
         const wsUrl = buildWsUrl()
-        socket = new WebSocket(wsUrl, ACADEMIC_DEMO ? ['flowerai'] : ['flowerai', token])
+        socket = new WebSocket(wsUrl, COOKIE_SESSION ? ['flowerai'] : ['flowerai', token])
         socket.onopen = () => { if (active) setRealtime('connected') }
         socket.onclose = () => {
           if (!active) return
@@ -349,6 +356,10 @@ export default function OrderDetail() {
         {/* Progress card */}
         <div className="customerOrderProgressCard" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '20px 24px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', marginBottom: 24 }}>
           <OrderTimeline status={progress.timelineStatus} deliveryLabel={progress.deliveryLabel} />
+          {deliveryCodes.length > 0 && <section aria-label="Mã xác nhận giao hàng">
+            <p>Chỉ cung cấp mã cho tài xế sau khi đã kiểm tra kiện hàng.</p>
+            {deliveryCodes.map(job => <p key={job.job_id}>Chuyến #{job.job_id} · Mã giao hàng <strong>{job.otp_code}</strong></p>)}
+          </section>}
           <DeliveryReceipt role="CUSTOMER" id={order.id} />
         </div>
 

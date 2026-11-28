@@ -6,7 +6,7 @@ import AuthField from '../components/AuthField'
 import PasswordField from '../components/PasswordField'
 import OtpInput from '../components/OtpInput'
 import { SocialLogin } from '../components/SocialAuth'
-import { ACADEMIC_DEMO, api } from '../services/api'
+import { ACADEMIC_DEMO, COMMERCIAL_LIVE, COOKIE_SESSION, api } from '../services/api'
 import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
 import { authMessage } from '../utils/authMessages'
@@ -52,7 +52,7 @@ export default function Register() {
   const minimumPassword = publicEmail ? 12 : 6
   const roles = publicEmail ? [...ROLES, DRIVER] : ROLES
   useEffect(() => {
-    if (!ACADEMIC_DEMO) return
+    if (!COOKIE_SESSION) return
     let active = true
     api.registrationOptions().then(data => { if (active) setOptions(data) }).catch(() => {})
     return () => { active = false }
@@ -229,7 +229,7 @@ export default function Register() {
   return <AuthShell
     badge="TẠO TÀI KHOẢN FLOWERAI"
     title="Bắt đầu hành trình trao gửi yêu thương."
-    text={publicEmail ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa trong môi trường Academic Demo.' : ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
+    text={COMMERCIAL_LIVE ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa.' : publicEmail ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa trong môi trường Academic Demo.' : ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
     points={ACADEMIC_DEMO ? [POINTS[0], POINTS[2]] : POINTS}
     quote={ACADEMIC_DEMO ? undefined : { text: 'Gian hàng của tôi lên đơn đều nhờ khách tìm thấy hoa qua gợi ý AI.', author: 'Han River Flowers · Hải Châu, Đà Nẵng' }}
     tabs={TABS}
@@ -338,18 +338,18 @@ export default function Register() {
             </div>}
           </div>
           {needsTerms && <section className="authBlock">
-            <details>
+            {COMMERCIAL_LIVE ? <p><a href={options?.terms_url} target="_blank" rel="noopener noreferrer">Điều khoản và chính sách bảo mật</a></p> : <details>
               <summary>Điều khoản và chính sách bảo mật Academic Demo</summary>
               <p>AI FLOWer là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
               <p>Chúng tôi dùng tên, email và thông tin hồ sơ để xác thực, quản lý tài khoản và xét duyệt vai trò. Quản trị viên có thể xem hồ sơ Seller và Driver. Không cung cấp giấy tờ định danh hoặc thông tin thanh toán thật.</p>
               {form.role === 'SELLER' && <p>Người bán chịu trách nhiệm về thông tin cửa hàng và nội dung đăng tải. Quản trị viên phải duyệt hồ sơ trước khi mở gian hàng.</p>}
               {form.role === 'DRIVER' && <p>Tài xế chịu trách nhiệm về thông tin phương tiện và khu vực hoạt động. Quản trị viên phải duyệt hồ sơ trước khi nhận chuyến.</p>}
-            </details>
+            </details>}
             <label><input type="checkbox" checked={form.accept_terms} required={publicEmail}
               onChange={event => set('accept_terms', event.target.checked)} /> Tôi đồng ý với điều khoản và chính sách bảo mật{form.role === 'SELLER' ? ' dành cho người bán' : form.role === 'DRIVER' ? ' dành cho tài xế' : ''}.</label>
           </section>}
           {error && <div className="authNotice" role="alert">{error}</div>}
-          <button className="authSubmit" disabled={saving}>
+          <button className="authSubmit" disabled={saving || (COMMERCIAL_LIVE && !publicEmail)}>
             {saving ? <Loader2 size={16} className="authSpin" /> : <Sparkles size={16} />}
             <span>{saving ? 'Đang tạo tài khoản...' : 'Đăng ký & nhận mã OTP'}</span>
           </button>

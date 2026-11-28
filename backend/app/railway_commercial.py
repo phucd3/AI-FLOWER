@@ -1,0 +1,168 @@
+"""One-shot, idempotent bootstrap for an empty isolated commercial database."""
+
+import argparse
+import os
+from pathlib import Path
+
+from email_validator import EmailNotValidError, validate_email
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from app import commercial_runtime as target
+from app.auth import hash_password
+from app.config import _has_repeated_pattern, settings
+from app.database import Base
+from app.onboarding_models import ONBOARDING_TABLES
+from app.schema_upgrade import upgrade_schema
+from app.social_models import SOCIAL_TABLES
+
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+
+def migrate_order_provenance(connection):
+    connection.exec_driver_sql("""
+        CREATE TABLE IF NOT EXISTS public.commercial_order_origin (
+            order_id integer PRIMARY KEY REFERENCES public.orders(id),
+            data_mode text NOT NULL,
+            source text NOT NULL,
+            CHECK ((data_mode = 'TEST' AND source = 'TEST') OR
+                   (data_mode = 'LIVE' AND source IN ('LIVE_OWNER_PILOT', 'LIVE_CUSTOMER'))),
+            FOREIGN KEY (data_mode) REFERENCES public.commercial_provenance(data_mode)
+        )
+    """)
+    connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_order_origin TO {target.RUNTIME_ROLE}")
+
+
+def provision_first_admin(connection, mode, email, password):
+    bootstrap(connection, mode)
+    try:
+        email = validate_email(email, check_deliverability=False).normalized.lower()
+    except EmailNotValidError:
+        raise RuntimeError("Invalid commercial Admin email") from None
+    if (len(email) > 255 or not 32 <= len(password) <= 72 or not password.isascii() or not password.isalnum()
+            or _has_repeated_pattern(password) or len(set(password)) < 12):
+        raise RuntimeError("Use an independently generated alphanumeric Admin password of 32 to 72 characters")
+    if connection.scalar(text("SELECT EXISTS (SELECT 1 FROM public.users WHERE role = 'ADMIN')")):
+        raise RuntimeError("Initial commercial Admin is already provisioned")
+    if connection.scalar(text("SELECT EXISTS (SELECT 1 FROM public.users WHERE lower(email) = :email)"), {"email": email}):
+        raise RuntimeError("Commercial Admin email must not belong to an existing account")
+    connection.execute(text("""
+        INSERT INTO public.users (email, password_hash, full_name, role, status)
+        VALUES (:email, :password_hash, 'Commercial Administrator', 'ADMIN', 'ACTIVE')
+    """), {"email": email, "password_hash": hash_password(password)})
+
+
+def verify_migration_target(connection):
+    identity = connection.exec_driver_sql("""
+        SELECT current_database(), current_user, session_user, current_setting('server_version_num')::int / 10000,
+               d.datdba = r.oid,
+               NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls),
+               (SELECT extversion FROM pg_extension WHERE extname = 'vector')
+        FROM pg_database d JOIN pg_roles r ON r.rolname = current_user WHERE d.datname = current_database()
+    """).one()
+    if identity != (target.DATABASE, target.MIGRATION_ROLE, target.MIGRATION_ROLE, 16, True, True, "0.8.7"):
+        raise RuntimeError("Commercial migration requires the isolated database owner without elevated attributes, PostgreSQL 16 and pgvector 0.8.7")
+
+
+def bootstrap(connection, mode):
+    verify_migration_target(connection)
+    if mode not in {"TEST", "LIVE"}:
+        raise RuntimeError("Explicit TEST or LIVE provenance is required")
+    connection.exec_driver_sql("SET LOCAL lock_timeout = '15s'")
+    connection.exec_driver_sql("SELECT pg_advisory_xact_lock(414914069, 2)")
+    if connection.exec_driver_sql("SELECT to_regclass('public.commercial_provenance')").scalar():
+        actual = connection.exec_driver_sql("SELECT data_mode FROM public.commercial_provenance").scalar_one()
+        if actual != mode:
+            raise RuntimeError("Commercial data mode cannot be relabeled")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
+        migrate_order_provenance(connection)
+        return
+    if connection.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')").scalar():
+        raise RuntimeError("Commercial bootstrap requires an empty application schema")
+    upgrade_schema(connection=connection)
+    Base.metadata.create_all(connection, tables=[*SOCIAL_TABLES, *ONBOARDING_TABLES])
+    for filename in ("20261124_seller_finance_delivery_calendar.up.sql", "20261125_financial_reconciliation.up.sql"):
+        script = (MIGRATIONS / filename).read_text(encoding="utf-8")
+        # These migrations have their own top-level transaction when run in psql.
+        # The PostgreSQL function bodies use BEGIN without a semicolon.
+        lines = script.rstrip().splitlines()
+        if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
+            raise RuntimeError("Unexpected commercial migration transaction wrapper")
+        connection.exec_driver_sql("\n".join(line for line in lines if line not in {"BEGIN;", "COMMIT;"}))
+    connection.exec_driver_sql("CREATE UNIQUE INDEX uq_academic_users_email_lower ON public.users (lower(email))")
+    connection.exec_driver_sql("""
+        CREATE TABLE public.academic_rate_buckets (
+            scope varchar(100) NOT NULL, subject char(64) NOT NULL, window_end bigint NOT NULL,
+            hits integer NOT NULL CHECK (hits > 0), PRIMARY KEY (scope, subject, window_end)
+        )
+    """)
+    connection.exec_driver_sql("CREATE INDEX ix_academic_rate_buckets_expiry ON public.academic_rate_buckets (window_end)")
+    connection.exec_driver_sql(f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql(f"REVOKE ALL ON DATABASE {target.DATABASE} FROM PUBLIC, {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql(f"GRANT CONNECT ON DATABASE {target.DATABASE} TO {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {target.RUNTIME_ROLE}")
+    for names, forbidden in (
+        ("academic_oauth_attempts, academic_social_identities", "UPDATE"),
+        ("academic_onboarding", "DELETE"),
+        ("academic_onboarding_decisions", "UPDATE, DELETE"),
+        ("seller_finance_events, seller_obligation_entries", "UPDATE, DELETE"),
+        ("financial_cases", "DELETE"),
+    ):
+        connection.exec_driver_sql(f"REVOKE {forbidden} ON {names} FROM {target.RUNTIME_ROLE}")
+    for filename in ("20261122_external_checkout.up.sql", "20261123_payos_routing_quote.up.sql"):
+        sql = (MIGRATIONS / filename).read_text(encoding="utf-8").replace("flower_staging_api", target.RUNTIME_ROLE)
+        connection.exec_driver_sql(sql)
+    connection.exec_driver_sql("""
+        CREATE TABLE public.commercial_provenance (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            data_mode text NOT NULL CHECK (data_mode IN ('TEST','LIVE'))
+        )
+    """)
+    connection.execute(text("INSERT INTO public.commercial_provenance(data_mode) VALUES (:mode)"), {"mode": mode})
+    connection.exec_driver_sql(f"GRANT SELECT ON public.commercial_provenance TO {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql("CREATE UNIQUE INDEX uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
+    migrate_order_provenance(connection)
+    connection.exec_driver_sql("""
+        CREATE TABLE public.commercial_ai_advice (
+            customer_id integer NOT NULL REFERENCES public.users(id),
+            created_at timestamp NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+            gemini_used boolean NOT NULL
+        )
+    """)
+    connection.exec_driver_sql("CREATE INDEX commercial_ai_advice_activity ON public.commercial_ai_advice (created_at, customer_id)")
+    connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_ai_advice TO {target.RUNTIME_ROLE}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="bootstrap", choices=("preflight", "bootstrap", "provision-first-admin"))
+    action = parser.parse_args().action
+    if not settings.commercial_live or os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":
+        raise SystemExit("Use the isolated commercial migration service")
+    target.verify_environment()
+    url = make_url(os.environ["COMMERCIAL_MIGRATION_DATABASE_URL"])
+    runtime_url = make_url(settings.database_url)
+    if (url.get_backend_name() != "postgresql" or url.host != runtime_url.host or url.port not in (None, 5432)
+            or url.database != target.DATABASE or url.username != target.MIGRATION_ROLE or not url.password or url.query):
+        raise SystemExit("Commercial migration DSN does not match the gated database")
+    engine = create_engine(url.set(drivername="postgresql+psycopg"), hide_parameters=True)
+    try:
+        with engine.begin() as connection:
+            if action == "preflight":
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                verify_migration_target(connection)
+            elif action == "provision-first-admin":
+                provision_first_admin(connection, settings.commercial_data_mode, os.getenv("COMMERCIAL_INITIAL_ADMIN_EMAIL", ""),
+                                      os.getenv("COMMERCIAL_INITIAL_ADMIN_PASSWORD", ""))
+            else:
+                bootstrap(connection, settings.commercial_data_mode)
+    finally:
+        engine.dispose()
+    print({"preflight": "Commercial migration preflight verified", "bootstrap": "Commercial bootstrap verified",
+           "provision-first-admin": "Commercial Admin provisioned"}[action])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,7 @@
 from pathlib import Path
 from decimal import Decimal
 import json
+import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -47,7 +48,17 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
+    commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
+    commercial_proxy_secret: SecretStr = SecretStr("")
+    commercial_terms_version: str = Field(default="", max_length=32)
+    commercial_terms_url: str = ""
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
+    commercial_owner_pilot_only: bool = True
+    commercial_owner_customer_ids: set[int] = Field(default_factory=set)
+    commercial_owner_signup_roles: dict[str, Literal["CUSTOMER", "SELLER", "DRIVER"]] = Field(default_factory=dict, max_length=50)
+    commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
+    commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
+    commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
     recovery_mode: bool = False
     academic_proxy_secret: SecretStr = SecretStr("")
@@ -166,6 +177,20 @@ class Settings(BaseSettings):
             raise ValueError("SOCIAL_GOOGLE_SIGNUP_ALLOWLIST must be a JSON array of exact email addresses") from None
         return normalized
 
+    @field_validator("commercial_owner_signup_roles")
+    @classmethod
+    def normalize_owner_signup_roles(cls, entries):
+        normalized = {}
+        for email, role in entries.items():
+            try:
+                key = validate_email(email.strip(), check_deliverability=False).normalized.lower()
+            except EmailNotValidError:
+                raise ValueError("Owner signup requires valid, distinct email addresses") from None
+            if key in normalized or len(key) > 255:
+                raise ValueError("Owner signup requires valid, distinct email addresses")
+            normalized[key] = role
+        return normalized
+
     @field_validator("jwt_secret", "delivery_otp_secret", "delivery_otp_legacy_secret")
     @classmethod
     def validate_signing_secrets(cls, value: SecretStr) -> SecretStr:
@@ -201,6 +226,10 @@ class Settings(BaseSettings):
     @property
     def commercial_live(self) -> bool:
         return self.app_env.strip().casefold() == "commercial_live"
+
+    @property
+    def protected_storefront(self) -> bool:
+        return self.academic_demo or self.commercial_live
 
     @property
     def academic_demo(self) -> bool:
@@ -242,7 +271,7 @@ class Settings(BaseSettings):
             if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
             return self
-        from app.commercial_runtime import DATABASE, MEDIA_PATH, RUNTIME_ROLE
+        from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, RUNTIME_ROLE
 
         url = make_url(self.database_url)
         if (url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
@@ -252,6 +281,40 @@ class Settings(BaseSettings):
             raise ValueError("Commercial mode requires explicit storefront origins and a dedicated media path")
         if self.social_google_signup_enabled or self.social_facebook_enabled:
             raise ValueError("Commercial mode disables legacy social signup and Facebook")
+        secret = self.commercial_proxy_secret.get_secret_value()
+        if (not 32 <= len(secret) <= 256 or not secret.isascii() or not secret.isalnum()
+                or _has_repeated_pattern(secret) or secret in {
+                    self.jwt_secret.get_secret_value(), self.delivery_otp_secret.get_secret_value(),
+                    self.delivery_otp_legacy_secret.get_secret_value(), self.academic_proxy_secret.get_secret_value(),
+                }):
+            raise ValueError("Commercial mode requires an independent ingress secret")
+        if not 1 <= self.jwt_expire_minutes <= 30 or any(urlsplit(origin).port is not None for origin in self.frontend_origins):
+            raise ValueError("Commercial mode requires short sessions and default HTTPS storefront ports")
+        if self.public_registration_enabled and (
+            self.email_provider != "resend" or not self.email_from.strip() or not self.resend_api_key.get_secret_value().strip()
+            or not 1 <= self.otp_expire_minutes <= 30 or not 30 <= self.otp_resend_seconds <= 300
+        ):
+            raise ValueError("Commercial public registration requires Resend and safe OTP settings")
+        if self.social_google_enabled and (
+            self.social_google_redirect_origin not in self.frontend_origins
+            or not self.social_google_client_id.endswith(".apps.googleusercontent.com")
+            or not self.social_google_client_secret.get_secret_value().strip()
+        ):
+            raise ValueError("Commercial Google OAuth requires a configured client and exact storefront origin")
+        if self.social_google_public_signup_enabled and not self.social_google_enabled:
+            raise ValueError("Commercial Google signup requires Google OAuth")
+        if self.public_registration_enabled or self.social_google_public_signup_enabled:
+            terms = urlsplit(self.commercial_terms_url)
+            if (not self.commercial_terms_version.strip() or f"{terms.scheme}://{terms.netloc}" not in self.frontend_origins
+                    or terms.path in {"", "/"}):
+                raise ValueError("Commercial signup requires approved versioned terms on a storefront origin")
+            if self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only:
+                if not self.commercial_owner_signup_roles:
+                    raise ValueError("Owner-only live signup requires approved email-to-role mappings")
+                if self.social_google_public_signup_enabled and "CUSTOMER" not in self.commercial_owner_signup_roles.values():
+                    raise ValueError("Owner-only Google signup requires an approved Customer email")
+        if self.grab_webhook_secret.get_secret_value():
+            raise ValueError("Commercial mode disables Grab callbacks")
         if self.road_distance_provider not in {"disabled", "vietmap"}:
             raise ValueError("Commercial routing must be disabled or use VIETMAP")
         if self.road_distance_provider == "vietmap" and (
@@ -263,6 +326,17 @@ class Settings(BaseSettings):
             or not self.commercial_pilot_customer_ids or any(user_id <= 0 for user_id in self.commercial_pilot_customer_ids)
         ):
             raise ValueError("Commercial checkout requires live routing, the delivery calendar and a pilot allowlist")
+        if self.commercial_checkout_enabled and (
+            self.commercial_pilot_total_vnd is None or self.commercial_pilot_customer_daily_vnd is None
+            or self.commercial_pilot_customer_daily_vnd > self.commercial_pilot_total_vnd
+        ):
+            raise ValueError("Commercial checkout requires aggregate and daily customer exposure limits")
+        if any(customer_id <= 0 for customer_id in self.commercial_owner_customer_ids):
+            raise ValueError("Commercial Owner accounts must have valid Customer IDs")
+        if (self.commercial_data_mode == "LIVE" and self.commercial_checkout_enabled
+                and self.commercial_owner_pilot_only
+                and not self.commercial_pilot_customer_ids <= self.commercial_owner_customer_ids):
+            raise ValueError("Owner-only live checkout requires its entire allowlist to be confirmed Owner accounts")
         if self.payos_reconciliation_enabled and not all(
             value.get_secret_value().strip() for value in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
         ):
@@ -273,12 +347,30 @@ class Settings(BaseSettings):
             or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
         ):
             raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
+        if self.ai_embedding_url:
+            raise ValueError("Commercial non-Gemini embedding endpoints are unavailable")
+        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled)) and not self.ai_gemini_api_key.get_secret_value().strip():
+            raise ValueError("Commercial generation requires a configured Gemini key")
+        if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in self.commercial_vision_image_sha256):
+            raise ValueError("Commercial Vision requires lowercase SHA-256 digests")
+        if self.ai_gemini_vision_enabled and (not self.commercial_owner_customer_ids or not self.commercial_vision_image_sha256):
+            raise ValueError("Commercial Vision requires approved images and Owner Customer accounts")
+        if self.ai_gemini_embedding_enabled and (
+            self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"
+            or self.ai_embedding_version != EMBEDDING_NAMESPACE or self.ai_embedding_dimensions != 1536
+            or not self.ai_embedding_api_key.get_secret_value().strip() or not 0 < self.ai_embedding_timeout_seconds <= 5
+        ):
+            raise ValueError("Commercial embedding requires its approved Gemini profile and namespace")
+        if self.ai_semantic_search_enabled and (not self.ai_gemini_embedding_enabled or self.ai_embedding_min_cosine is None):
+            raise ValueError("Commercial semantic search requires Gemini and a calibrated cutoff")
+        if self.ai_hybrid_retrieval and not self.ai_semantic_search_enabled:
+            raise ValueError("Commercial hybrid search requires semantic search")
         return self
 
     @model_validator(mode="after")
     def validate_academic_demo_settings(self) -> "Settings":
         if not self.academic_demo:
-            if self.public_registration_enabled or self.social_google_public_signup_enabled:
+            if not self.commercial_live and (self.public_registration_enabled or self.social_google_public_signup_enabled):
                 raise ValueError("Public onboarding requires the dedicated Academic environment")
             return self
         if self.social_google_public_signup_enabled and not self.social_google_enabled:

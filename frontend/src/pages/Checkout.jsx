@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, ShieldCheck, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
-import { ACADEMIC_DEMO, api } from '../services/api'
+import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
@@ -64,7 +64,7 @@ export default function Checkout() {
   const [district, setDistrict] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
   const [slot, setSlot] = useState('17:00-18:00')
-  const [method, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : 'WALLET')
+  const [method, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
   const [note, setNote] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)

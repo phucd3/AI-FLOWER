@@ -29,8 +29,9 @@ READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 def proxy_authenticated(headers) -> bool:
-    supplied = headers.getlist("x-academic-proxy-key")
-    secret = settings.academic_proxy_secret.get_secret_value()
+    scope = "commercial" if settings.commercial_live else "academic"
+    supplied = headers.getlist(f"x-{scope}-proxy-key")
+    secret = (settings.commercial_proxy_secret if settings.commercial_live else settings.academic_proxy_secret).get_secret_value()
     return bool(secret and len(supplied) == 1 and hmac.compare_digest(supplied[0].encode(), secret.encode()))
 
 
@@ -75,14 +76,15 @@ def _consume(scope: str, subject: str, limit: int, seconds: int) -> None:
 
 
 def limit_identity(scope: str, email: str, limit: int, seconds: int) -> None:
-    if settings.academic_demo:
+    if settings.protected_storefront:
         _consume(f"auth-account:{scope}", email.strip().casefold(), limit, seconds)
 
 
 def limit_otp_delivery(email: str) -> None:
     if settings.public_registration_enabled:
         _consume("otp-delivery:email", email.casefold(), 5, 1800)
-        _consume("otp-delivery:global", "academic", settings.public_registration_otp_daily_limit, 86400)
+        _consume("otp-delivery:global", "commercial" if settings.commercial_live else "academic",
+                 settings.public_registration_otp_daily_limit, 86400)
 
 
 def limit_request(request: Request, ip: str) -> None:

@@ -46,7 +46,7 @@ def _session_from_token(token: str):
 
 
 def request_token(request: Request, bearer: str | None = Depends(oauth2)) -> str:
-    token = request.cookies.get(ACADEMIC_SESSION) if settings.academic_demo else bearer
+    token = request.cookies.get(ACADEMIC_SESSION) if settings.protected_storefront else bearer
     if not token:
         raise HTTPException(401, "Authentication required")
     return token

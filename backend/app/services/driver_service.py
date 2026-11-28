@@ -109,8 +109,8 @@ def _matching_delivery_otp(job: DeliveryJob) -> str:
     raise DriverWorkflowError("OTP_KEY_MISMATCH", "Delivery OTP is unavailable", 409)
 
 
-def _set_delivery_otp(job: DeliveryJob) -> None:
-    job.otp_expires_at = _utcnow() + OTP_TTL
+def _set_delivery_otp(job: DeliveryJob, ttl: timedelta = OTP_TTL) -> None:
+    job.otp_expires_at = _utcnow() + ttl
     code = _otp_for(job)
     job.otp_hash = hashlib.sha256(code.encode()).hexdigest()
     job.otp_attempts = 0

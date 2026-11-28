@@ -6,7 +6,13 @@ COPY index.html mis-demo.html ecommerce-demo.html vite.config.js ./
 COPY public ./public
 COPY src ./src
 ARG VITE_ACADEMIC_DEMO=false
-RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO npm run build
+ARG VITE_COMMERCIAL_LIVE=false
+ARG VITE_COMMERCIAL_TERMS_APPROVED=false
+ARG VITE_COMMERCIAL_OPERATOR_NAME
+ARG VITE_COMMERCIAL_OPERATOR_ADDRESS
+ARG VITE_COMMERCIAL_SUPPORT_EMAIL
+RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO VITE_COMMERCIAL_LIVE=$VITE_COMMERCIAL_LIVE npm run build \
+    && if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then rm -rf /app/dist/academic; fi
 
 FROM caddy:2.11-alpine
 COPY Caddyfile /etc/caddy/Caddyfile

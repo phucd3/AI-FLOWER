@@ -1,10 +1,12 @@
 import { API_BASE, evidenceURL } from './media'
 
 export const ACADEMIC_DEMO = import.meta.env?.VITE_ACADEMIC_DEMO === 'true'
+export const COMMERCIAL_LIVE = !ACADEMIC_DEMO && import.meta.env?.VITE_COMMERCIAL_LIVE === 'true'
+export const COOKIE_SESSION = ACADEMIC_DEMO || COMMERCIAL_LIVE
 let academicSession = null
 
 export function authHeaders(headers = {}) {
-  const token = ACADEMIC_DEMO ? null : getToken()
+  const token = COOKIE_SESSION ? null : getToken()
   return token ? { ...headers, Authorization: `Bearer ${token}` } : headers
 }
 
@@ -20,10 +22,10 @@ export async function fetchAuthorizedDeliveryPhoto(url) {
 async function request(path, options = {}) {
   const token = getToken()
   const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
-  const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || ACADEMIC_DEMO) ? { cache: 'no-store' } : {})})
+  const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/auth/login') && token && localStorage.getItem('flowerai_token') === token) {
+    if (res.status === 401 && !path.startsWith('/auth/login') && token && getToken() === token) {
       clearToken()
       window.dispatchEvent(new Event('flowerai-session-expired'))
     }
@@ -58,6 +60,13 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 }
 
 export const api = {
+  commercialMIS: (start, end) => request(`/admin/mis/overview?${new URLSearchParams({ start, end })}`),
+  commercialMISCSV: async (start, end) => {
+    const query = new URLSearchParams({ start, end, format: 'csv' })
+    const response = await fetch(`${API_BASE}/admin/mis/overview?${query}`, { headers: authHeaders(), cache: 'no-store' })
+    if (!response.ok) throw new Error('Không thể tải dữ liệu MIS.')
+    return response.blob()
+  },
   socialProviders: () => request('/auth/social/providers'),
   registrationOptions: () => request('/auth/social/registration'),
   onboardingStatus: () => request('/auth/onboarding'),
@@ -74,7 +83,7 @@ export const api = {
   async changePassword(body) {
     const previous = getToken()
     const result = await request('/auth/change-password', {method: 'POST', body: JSON.stringify(body)})
-    if ((ACADEMIC_DEMO || result.access_token) && previous === getToken()) setToken(result.access_token)
+    if ((COOKIE_SESSION || result.access_token) && previous === getToken()) setToken(result.access_token)
     return result
   },
   register: body => request('/auth/register',{method:'POST',body:JSON.stringify(body)}),
@@ -163,6 +172,7 @@ export const api = {
   driverPickedUp: id => request(`/drivers/jobs/${id}/picked-up`,{method:'POST'}),
   driverArrivedCustomer: id => request(`/drivers/jobs/${id}/arrived-customer`,{method:'POST'}),
   driverComplete: (id, coordinates) => request(`/drivers/jobs/${id}/complete`,{method:'POST',body:JSON.stringify(coordinates || {})}),
+  customerDeliveryOTP: id => request(`/orders/${id}/delivery-otp`),
   driverUploadPhoto: (id, file, fields) => uploadFile(`/drivers/jobs/${id}/photos`, file, fields || {}),
   driverCODAdvance: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-advance`, file, {amount}, 'evidence_file'),
   driverCODCollection: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-collection`, file, {amount}, 'evidence_file'),
@@ -241,9 +251,9 @@ export const api = {
 }
 
 export const TOKEN_KEY = 'flowerai_token'
-export function getToken() { return ACADEMIC_DEMO ? academicSession : localStorage.getItem(TOKEN_KEY) }
+export function getToken() { return COOKIE_SESSION ? academicSession : localStorage.getItem(TOKEN_KEY) }
 export function setToken(token) {
-  if (ACADEMIC_DEMO) {
+  if (COOKIE_SESSION) {
     localStorage.removeItem(TOKEN_KEY)
     academicSession = Symbol('session')
   } else localStorage.setItem(TOKEN_KEY, token)

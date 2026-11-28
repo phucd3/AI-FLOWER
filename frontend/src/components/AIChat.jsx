@@ -97,6 +97,7 @@ export default function AIChat({ full = false }) {
             {m.text && <div className="msgText">{m.text}</div>}
             {m.retrievalMode && <small className="retrievalMode">
               {m.retrievalMode === 'gemini_vision_attributes' ? 'Gemini nhận diện thuộc tính ảnh mẫu' :
+                m.retrievalMode === 'gemini_catalog_advice' ? 'Gemini tư vấn từ catalog đã kiểm tra' :
                 m.retrievalMode === 'gemini_card' ? 'Lời chúc do Gemini soạn' :
                 ['image_palette', 'color_fallback'].includes(m.retrievalMode) ? 'Gợi ý theo tông màu ảnh' :
                 m.semanticEnabled ? 'Tìm kiếm ngữ nghĩa' : 'Tìm kiếm theo từ khóa và bộ lọc'}

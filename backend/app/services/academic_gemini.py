@@ -3,6 +3,7 @@
 from collections import deque
 from functools import lru_cache
 from hashlib import sha256
+import json
 from threading import Lock
 from time import monotonic
 
@@ -37,6 +38,15 @@ def controlled_document(product):
         return None
     matches = {variant.sku for variant in product.variants if variant.is_active and variant.sku in DEMO_DOCUMENTS}
     return DEMO_DOCUMENTS[next(iter(matches))] if len(matches) == 1 else None
+
+
+def controlled_commercial_document(product):
+    if product.flower_type not in FLOWERS or product.color not in COLORS:
+        return None
+    attributes = [product.flower_type, product.color]
+    if product.occasion in OCCASIONS:
+        attributes.append(product.occasion)
+    return "Bó hoa " + " ".join(attributes)
 
 
 class GenerationBudget:
@@ -92,6 +102,8 @@ def _generate(mode, *values):
             return provider.analyze_evaluation_image(*values)
         if mode == "card":
             return provider.draft_evaluation_card_message(*values).message
+        if mode == "catalog_advice":
+            return provider.choose_catalog_option(values[0])
         if mode == "seller":
             flower, color = values
             return provider.draft_evaluation_seller_copy(SellerProductFacts(
@@ -116,8 +128,20 @@ def approved_vision(image, content_type):
         return None
 
 
+def approved_commercial_vision(image, content_type, customer_id):
+    if (not settings.commercial_live or not settings.ai_gemini_vision_enabled or settings.recovery_mode
+            or customer_id not in settings.commercial_owner_customer_ids
+            or content_type not in {"image/jpeg", "image/png", "image/webp"}
+            or sha256(image).hexdigest() not in settings.commercial_vision_image_sha256):
+        return None
+    try:
+        return _generate("vision", image, content_type)
+    except (IntentModelError, ValueError):
+        return None
+
+
 def academic_card(occasion, recipient):
-    if not settings.academic_demo or not settings.ai_gemini_llm_enabled:
+    if not settings.protected_storefront or not settings.ai_gemini_llm_enabled or settings.recovery_mode:
         return None
     if occasion not in {"birthday", "graduation", "wedding", "thanks"} or recipient not in {
         "mother", "friend", "partner", "colleague",
@@ -127,6 +151,43 @@ def academic_card(occasion, recipient):
         return _generate("card", occasion, recipient)
     except (IntentModelError, ValueError):
         return None
+
+
+def commercial_advice(result, context):
+    if (not settings.commercial_live or not settings.ai_gemini_llm_enabled or settings.recovery_mode
+            or result.intent not in {"PRODUCT_SEARCH", "RECOMMENDATION", "SHOPPING_ASSIST"}):
+        return result
+    eligible = [card for card in result.products if card.eligible_to_order is True and card.stock_quantity and card.min_price is not None][:8]
+    if len(eligible) < 2:
+        return result
+    audience = next((key for phrase, key in (("me", "mother"), ("nguoi yeu", "partner"),
+                    ("dong nghiep", "colleague"), ("cho ban", "friend"))
+                    if f" {phrase} " in f" {context['normalized']} "), None)
+    style = next((label for phrase, label in (("toi gian", "tối giản"), ("ruc ro", "rực rỡ"),
+                  ("trang nha", "trang nhã"), ("co dien", "cổ điển"))
+                  if f" {phrase} " in f" {context['normalized']} "), None)
+    request = {
+        "preferences": controlled_query(context), "recipient": audience, "style_preference": style,
+        "budget_min_vnd": int(context["budget_min"]) if context.get("budget_min") is not None else None,
+        "budget_max_vnd": int(context["budget_max"]) if context.get("budget_max") is not None else None,
+        "options": [{"option": index, "attributes": controlled_query(card.model_dump()),
+                     "min_price_vnd": str(card.min_price), "available_units": int(card.stock_quantity),
+                     "requested_units": card.selected_variant_order_quantity or card.requested_quantity or 1}
+                    for index, card in enumerate(eligible, 1)],
+    }
+    try:
+        selected = _generate("catalog_advice", json.dumps(request, ensure_ascii=False, separators=(",", ":")))
+        if type(selected) is not int or not 1 <= selected <= len(eligible):
+            return result
+    except (IntentModelError, ValueError):
+        return result
+    chosen = eligible[selected - 1]
+    variant = f" Bạn có thể chọn biến thể {chosen.selected_variant_name}." if chosen.selected_variant_name else ""
+    return result.model_copy(update={
+        "reply": f"Trong các mẫu còn hàng đáp ứng yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}",
+        "products": [chosen, *(card for card in result.products if card.id != chosen.id)],
+        "retrieval_mode": "gemini_catalog_advice",
+    })
 
 
 def academic_occasion(context):
@@ -143,7 +204,7 @@ def academic_occasion(context):
 
 
 def academic_seller_hints(flower, color):
-    if (not settings.academic_demo or not settings.ai_gemini_seller_copilot_enabled
+    if (not settings.protected_storefront or not settings.ai_gemini_seller_copilot_enabled or settings.recovery_mode
             or flower not in FLOWERS or color not in COLORS):
         return []
     try:

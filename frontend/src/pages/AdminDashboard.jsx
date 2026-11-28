@@ -3,7 +3,8 @@ import { AdminOnboarding } from '../components/Onboarding'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
+import CommercialMIS from '../components/CommercialMIS'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import DeliveryReceipt, { ReceiptQueue } from '../components/DeliveryReceipt'
 import { deliveryPhotoPhaseLabel } from '../utils/deliveryPhotoPhase'
@@ -289,6 +290,8 @@ export default function AdminDashboard() {
           </button>
         </div>
       </div>
+
+      {COMMERCIAL_LIVE && <CommercialMIS />}
 
       {/* KPI Cards Strip */}
       {available.summary && summary && (

@@ -144,6 +144,11 @@ class CardMessageDraft(BaseModel):
     message: str = Field(min_length=3, max_length=200)
 
 
+class AdviceSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    preferred_option: int = Field(ge=1, le=8)
+
+
 class IntentProvider(Protocol):
     def extract(self, message: str, previous_user_turns: tuple[str, ...] = ()) -> FlowerIntent: ...
 
@@ -193,6 +198,14 @@ class GeminiIntentProvider:
         if any(not 0 < len(value.strip()) <= 64 for value in result.flowers + result.excluded_flowers):
             raise IntentModelError("Intent provider returned invalid flower filters")
         return result
+
+    def choose_catalog_option(self, sanitized_payload: str) -> int:
+        return self._generate(
+            AdviceSelection,
+            "Chọn một số thứ tự từ các phương án đủ điều kiện đã cho, ưu tiên phù hợp dịp, người nhận và ngân sách. "
+            "Chỉ xuất preferred_option từ danh sách. Không tạo sản phẩm, văn bản, giá hoặc tồn kho mới.",
+            [{"text": sanitized_payload}],
+        ).preferred_option
 
     def analyze_evaluation_image(self, image: bytes, content_type: str) -> FlowerVision:
         self.last_usage = {}

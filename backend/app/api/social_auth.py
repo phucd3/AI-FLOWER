@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.academic_limits import limit_identity
-from app.api.onboarding import TERMS_VERSION, canonical, lock_email
+from app.api.onboarding import canonical, current_terms_version, lock_email, owner_signup_permitted
 from app.onboarding_models import Onboarding
 from app.auth import ACADEMIC_SESSION, _session_from_token, create_token, current_user, hash_password, set_academic_session, verify_password
 from app.config import settings
@@ -106,7 +106,8 @@ def registration_options(request: Request, response: Response):
             'otp_resend_seconds': settings.otp_resend_seconds,
             'google_public': settings.social_google_public_signup_enabled and 'google' in providers_for_host(request),
             'google_test': settings.social_google_signup_enabled and 'google' in providers_for_host(request),
-            'terms_version': TERMS_VERSION}
+            'terms_version': current_terms_version(),
+            'terms_url': settings.commercial_terms_url if settings.commercial_live else None}
 
 
 @router.get('/links')
@@ -132,14 +133,14 @@ def start(provider: Provider, payload: StartIn, request: Request, response: Resp
     elif user is not None:
         raise HTTPException(409, 'Hãy đăng xuất trước khi đổi tài khoản')
     if payload.action == 'register' and (provider != 'google' or not settings.social_google_public_signup_enabled
-                                         or payload.terms_version != TERMS_VERSION):
-        raise HTTPException(403, 'Đăng ký Google yêu cầu đồng ý điều khoản Academic hiện hành')
+                                         or payload.terms_version != current_terms_version()):
+        raise HTTPException(403, 'Đăng ký Google yêu cầu đồng ý điều khoản hiện hành')
     state, browser, nonce = (token_urlsafe(32) for _ in range(3))
     verifier = token_urlsafe(48)
     db.execute(delete(OAuthAttempt).where(OAuthAttempt.expires_at <= now()))
     db.add(OAuthAttempt(state_digest=oauth.digest(state), browser_digest=oauth.digest(browser), provider=provider,
                         client_id=config.client_id, nonce=nonce, verifier=verifier,
-                        registration_terms=TERMS_VERSION if payload.action == 'register' else None,
+                        registration_terms=current_terms_version() if payload.action == 'register' else None,
                         user_id=user.id if user else None, expires_at=now() + timedelta(seconds=LIFETIME),
                         session_digest=oauth.digest(request.cookies[ACADEMIC_SESSION]) if user else None))
     db.commit()
@@ -184,10 +185,12 @@ def create_google_customer(db, profile, registration_terms=None):
     if not email:
         raise Rejected('verify_email_first' if registration_terms else 'signup_unavailable')
     normalized = canonical(email)
+    if not owner_signup_permitted(normalized, "CUSTOMER"):
+        raise Rejected("signup_unavailable")
     lock_email(db, normalized)
     if db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is not None:
         raise Rejected('link_required')
-    public = settings.social_google_public_signup_enabled and registration_terms == TERMS_VERSION
+    public = settings.social_google_public_signup_enabled and registration_terms == current_terms_version()
     allowed_test = settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
     if not (public or allowed_test):
         raise Rejected('signup_unavailable')
@@ -199,7 +202,7 @@ def create_google_customer(db, profile, registration_terms=None):
     db.flush()
     db.add(Cart(user_id=user.id))
     if public:
-        db.add(Onboarding(user_id=user.id, status='APPROVED', terms_version=TERMS_VERSION,
+        db.add(Onboarding(user_id=user.id, status='APPROVED', terms_version=current_terms_version(),
                           details={'role': 'CUSTOMER', 'method': 'google'}))
     return user
 

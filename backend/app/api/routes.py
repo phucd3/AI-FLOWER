@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, R
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import EmailStr
-from sqlalchemy import and_, func, not_, or_, select, update
+from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.auth import ACADEMIC_SESSION, session_user, current_user, create_token, hash_password, set_academic_session, verify_password
@@ -77,6 +77,7 @@ from app.services.email_service import EmailDeliveryError, send_otp_email
 from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
 from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver,
     complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
+    _set_delivery_otp,
     ensure_delivery_job, prepare_live_dispatch, record_transition, reject_job, report_failed_delivery)
 from app.services.delivery_geofence import (DELIVERY_PHOTO_MIN_DISTANCE_METERS, GeofenceValidationError,
     haversine_distance_meters, require_minimum_distance, validate_coordinates)
@@ -95,6 +96,7 @@ from app.api.payos_routes import router as payos_router
 from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
 )
+from app.commercial_runtime import order_origin
 from app.services.payment_attempts import record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
@@ -199,7 +201,7 @@ async def delivery_stream(websocket: WebSocket, order_id: int):
     try:
         protocols = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
         token = next((value for value in protocols if value and value != "flowerai"), "")
-        if settings.academic_demo:
+        if settings.protected_storefront:
             if not (proxy_authenticated(websocket.headers) and storefront_origin_matches(websocket)):
                 await websocket.close(code=4403)
                 return
@@ -425,6 +427,8 @@ def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, tar
                 raise DriverWorkflowError("PICKUP_PHOTOS_REQUIRED", f"Cần tải lên ít nhất {MIN_DELIVERY_PHOTOS} ảnh đơn hàng trước khi rời shop. Hiện có: {pickup_photo_count}/{MIN_DELIVERY_PHOTOS}.")
             _require_cod_advance(job)
         record_transition(db, job, target, user.id, event_type=event_type)
+        if settings.commercial_live and target == "ARRIVED_AT_CUSTOMER":
+            _set_delivery_otp(job, timedelta(minutes=15))
         if target == "PICKED_UP":
             job.picked_up_at = _legacy_utc_now()
             record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id)
@@ -457,7 +461,7 @@ def driver_arrived_customer(job_id: int, user: User = Depends(current_user), db:
 
 @router.post("/drivers/jobs/{job_id}/complete")
 def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Complete delivery using photo evidence (replaces OTP)."""
+    """Require photo evidence and, for the commercial profile, customer confirmation by OTP."""
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
     if job.driver_id != profile.id:
@@ -466,7 +470,13 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
         latitude = payload.get("latitude") if isinstance(payload, dict) else None
         longitude = payload.get("longitude") if isinstance(payload, dict) else None
         distance_meters = _delivery_photo_distance(job, latitude, longitude)
-        complete_job_with_photos(db, job, profile, user.id)
+        if settings.commercial_live:
+            code = payload.get("otp") if isinstance(payload, dict) else None
+            if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                raise DriverWorkflowError("OTP_REQUIRED", "Cần mã giao hàng gồm 6 chữ số", 422)
+            complete_job(db, job, profile, user.id, code)
+        else:
+            complete_job_with_photos(db, job, profile, user.id)
         db.add(DeliveryEvent(
             delivery_id=job.delivery_id,
             delivery_job_id=job.id,
@@ -484,7 +494,10 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
         db.rollback()
         raise HTTPException(409, str(exc))
     except DriverWorkflowError as exc:
-        db.rollback()
+        if settings.commercial_live and exc.code in {"OTP_INVALID", "OTP_LOCKED"}:
+            db.commit()  # Persist a bad attempt before returning an error.
+        else:
+            db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
     return _driver_job_payload(job)
@@ -1451,14 +1464,16 @@ def customer_delivery_otp(order_id: int, user: User = Depends(current_user), db:
     response = []
     for job in jobs:
         code = None
-        if job.otp_hash and job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"}:
+        show_code = (job.status == "ARRIVED_AT_CUSTOMER" if settings.commercial_live
+                     else job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"})
+        if job.otp_hash and show_code:
             try:
                 code = customer_otp(job)
             except DriverWorkflowError:
                 code = None
         response.append({"job_id": job.id, "status": job.status, "otp_code": code,
                          "expires_at": job.otp_expires_at})
-    return {"development_only": True, "jobs": response}
+    return {"development_only": not settings.commercial_live, "jobs": response}
 
 def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
     now = _legacy_utc_now()
@@ -1698,7 +1713,7 @@ def _require_academic_mailbox(email: str) -> None:
 
 @router.post("/auth/register", status_code=202)
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
-    if settings.commercial_live:
+    if settings.commercial_live and not settings.public_registration_enabled:
         raise HTTPException(404, "Registration unavailable")
     limit_identity("register", str(payload.email), 3, 900)
     if settings.public_registration_enabled:
@@ -1824,7 +1839,7 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
     if user.status != "ACTIVE" and not (settings.public_registration_enabled and user.status == onboarding.PENDING_USER):
         raise HTTPException(403, "Vui lòng xác thực email trước khi đăng nhập.")
     token = create_token(user)
-    if settings.academic_demo:
+    if settings.protected_storefront:
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
         set_academic_session(response, token)
         return response
@@ -1849,7 +1864,7 @@ def logout(user: User = Depends(session_user), db: Session = Depends(get_db)):
         raise HTTPException(401, "Phiên đã hết hiệu lực.")
     db.commit()
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
-    if settings.academic_demo:
+    if settings.protected_storefront:
         response.delete_cookie(ACADEMIC_SESSION, path="/", secure=True, httponly=True, samesite="lax")
     return response
 
@@ -1878,7 +1893,7 @@ def change_password(payload: ChangePasswordIn, user: User = Depends(current_user
     user.session_version = uuid4().hex
     token = create_token(user)
     db.commit()
-    if settings.academic_demo:
+    if settings.protected_storefront:
         set_academic_session(response, token)
         return {"message": "Mật khẩu đã được cập nhật."}
     return {"message": "Mật khẩu đã được cập nhật.", "access_token": token, "token_type": "bearer"}
@@ -3185,6 +3200,20 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Customer role required")
     ctx = _parse_ai_context(payload.message, payload.conversation)
+    result = _search_catalog(payload, user, db, ctx)
+    result = academic_gemini.commercial_advice(result, ctx)
+    if settings.commercial_live and result.products and db.get_bind().dialect.name == "postgresql":
+        try:
+            db.execute(text("INSERT INTO public.commercial_ai_advice (customer_id, gemini_used) VALUES (:id, :gemini)"),
+                       {"id": user.id, "gemini": result.retrieval_mode == "gemini_catalog_advice"})
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            logger.warning("Commercial advice attribution could not be recorded")
+    return result
+
+
+def _search_catalog(payload, user, db, ctx):
     if "y nghia" in ctx["current_norm"]:
         meaning = {
             "Hoa hồng": "Hoa hồng thường tượng trưng cho tình yêu và sự trân trọng.",
@@ -3230,12 +3259,13 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
     suggestion = academic_gemini.academic_occasion(ctx) if fallback.products else None
     if suggestion:
         fallback = fallback.model_copy(update={"reply": fallback.reply + f" Bạn có thể cân nhắc dịp {suggestion.lower()}."})
-    provider = configured_embedding_provider() if not settings.academic_demo or settings.ai_semantic_search_enabled else None
+    managed_embeddings = settings.academic_demo or settings.commercial_live
+    provider = configured_embedding_provider() if not managed_embeddings or settings.ai_semantic_search_enabled else None
     if not provider:
         return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
 
     try:
-        if settings.academic_demo:
+        if managed_embeddings:
             query_text = academic_gemini.controlled_query(ctx)
             if not query_text:
                 return fallback
@@ -3291,6 +3321,8 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
         quantity_requirement = ctx["quantity_requirement"]
         for product in ordered:
             if settings.academic_demo and academic_gemini.controlled_document(product) is None:
+                continue
+            if settings.commercial_live and academic_gemini.controlled_commercial_document(product) is None and product.id in similarities:
                 continue
             variants = [variant for variant in product.variants if variant.is_active]
             quantity_decision = _quantity_eligibility(
@@ -3423,6 +3455,8 @@ def reindex_product_embeddings(limit: int = 100, offset: int = 0,
         raise HTTPException(403, "Admin role required")
     if limit < 1 or limit > 500 or offset < 0:
         raise HTTPException(422, "limit must be 1..500 and offset must be non-negative")
+    if settings.commercial_live and limit > min(settings.ai_gemini_embedding_rpm, settings.ai_embedding_daily_limit):
+        raise HTTPException(422, "Batch exceeds the commercial embedding request budget")
     provider = configured_embedding_provider()
     if not provider:
         raise HTTPException(503, "Embedding provider is not configured")
@@ -3438,8 +3472,12 @@ def reindex_product_embeddings(limit: int = 100, offset: int = 0,
     indexed = unchanged = 0
     try:
         for product in products:
-            document = (academic_gemini.controlled_document(product) if settings.academic_demo
-                        else product_embedding_document(product))
+            if settings.academic_demo:
+                document = academic_gemini.controlled_document(product)
+            elif settings.commercial_live:
+                document = academic_gemini.controlled_commercial_document(product)
+            else:
+                document = product_embedding_document(product)
             if not document:
                 continue
             if upsert_product_embedding(db, product.id, document, provider):
@@ -3498,7 +3536,7 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
         return AIChatOut(intent="DELIVERY_CLARIFICATION",
                          reply="Hãy nhắn ngày và khung giờ giao cụ thể để mình kiểm tra lịch cửa hàng.")
     vision = None
-    if request is not None and settings.academic_demo and settings.ai_gemini_vision_enabled:
+    if request is not None and settings.protected_storefront and settings.ai_gemini_vision_enabled:
         token = request.cookies.get(ACADEMIC_SESSION)
         if token:
             try:
@@ -3506,7 +3544,10 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
             except HTTPException:
                 principal = None
             if principal is not None and principal.role == "CUSTOMER":
-                vision = await run_in_threadpool(academic_gemini.approved_vision, raw, file.content_type)
+                if settings.commercial_live:
+                    vision = await run_in_threadpool(academic_gemini.approved_commercial_vision, raw, file.content_type, principal.id)
+                else:
+                    vision = await run_in_threadpool(academic_gemini.approved_vision, raw, file.content_type)
     if vision is not None and vision.flowers_present != "yes":
         return AIChatOut(intent="NO_MATCH", retrieval_mode="gemini_vision_attributes",
                          reply="Gemini chưa xác nhận được hoa từ ảnh mẫu này. Bạn có thể tìm theo mô tả.")
@@ -3800,6 +3841,7 @@ def seller_ai_product_copy(payload: ProductAICopyIn, user: User = Depends(curren
         description=f"{payload.name} là mẫu {flower_type} {color} cho {occasion}. Lựa chọn biến thể: {variants}. Giá, tồn và lịch giao cần được kiểm tra trước khi đặt.",
         tags=[flower_type, color, occasion, "hoa tươi"],
         highlights=hints or ["Kiểm tra giá và tồn của từng biến thể", "Xác nhận khung giao trước khi đặt"],
+        generation_mode="gemini_seller_hints" if hints else "deterministic_fallback",
     )
 
 @router.post("/products/{product_id}/reviews", response_model=ReviewOut, status_code=201)
@@ -4514,6 +4556,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(400, "Idempotency-Key must contain between 1 and 200 characters")
     else:
         idempotency_key = None
+    if settings.commercial_live and idempotency_key is None:
+        raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
     request_hash = hashlib.sha256(json.dumps(
         payload.model_dump(mode="json", exclude={"delivery_quote_token", "expected_total"}), sort_keys=True, separators=(",", ":")
     ).encode("utf-8")).hexdigest()
@@ -4768,6 +4812,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     ):
         raise HTTPException(409, "CHECKOUT_TOTAL_CHANGED")
 
+    if settings.commercial_live:
+        from app.commercial_runtime import pilot_capacity_available
+
+        if not pilot_capacity_available(db, total, customer_id, settings.commercial_pilot_total_vnd,
+                                        settings.commercial_pilot_customer_daily_vnd):
+            raise HTTPException(409, "COMMERCIAL_PILOT_EXPOSURE_LIMIT")
+
     try:
         for shop in sorted(checkout_shops.values(), key=lambda item: item.id):
             reserve_delivery_slot_capacity(
@@ -4807,6 +4858,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     initial_payment_status = "PAID" if is_wallet else "UNPAID"
     order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
+    if settings.commercial_live:
+        source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
+        db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source) VALUES (:id, :mode, :source)"),
+                   {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
     if voucher:
         voucher.used_count += 1
         db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))

@@ -104,6 +104,7 @@ class ProductAICopyOut(BaseModel):
     description: str
     tags: list[str] = Field(default_factory=list)
     highlights: list[str] = Field(default_factory=list)
+    generation_mode: str = "deterministic_fallback"
 
 
 
