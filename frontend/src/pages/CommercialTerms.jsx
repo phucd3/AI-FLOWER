@@ -1,3 +1,5 @@
+import { commercialTermsPublication } from '../utils/commercialTerms'
+
 const CONTENT = [
   ['Phạm vi Owner Pilot', [
     'AI FLOWer vận hành thương mại tại aiflower.id.vn. Trong giai đoạn Owner Pilot, chỉ các tài khoản do Owner kiểm soát và được cấp quyền mới tham gia. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
@@ -17,17 +19,12 @@ const CONTENT = [
   ['Lưu giữ, chia sẻ và quyền của người dùng', [
     'AI FLOWer giới hạn quyền truy cập theo vai trò. Nhà cung cấp hạ tầng và dịch vụ được sử dụng theo từng mục đích nêu trên. Dữ liệu có thể được xử lý tại các khu vực đặt hạ tầng của nhà cung cấp. Người dùng được thông báo về phạm vi áp dụng trước khi chức năng liên quan được mở cho pilot.',
     'Hồ sơ đăng ký chưa xác minh hết hiệu lực sau 24 giờ. Job dọn dữ liệu xóa hồ sơ hết hạn và bản ghi OTP đăng ký đã hết hạn quá 24 giờ khi luồng đăng ký đang bật. Ngưỡng lưu giữ mẫu vị trí tài xế là 30 ngày. Job chạy mỗi 24 giờ và giữ mẫu của tài xế còn chuyến hoạt động. Mẫu quá hạn đủ điều kiện được dọn vào lần chạy tiếp theo.',
-    'Hồ sơ đơn hàng, chứng từ giao nhận và dữ liệu thanh toán phục vụ đối soát, giải quyết khiếu nại và nghĩa vụ lưu trữ. Thời hạn cụ thể cho từng nhóm hồ sơ này cần được xác nhận trước khi công bố điều khoản.',
     'Người dùng có thể yêu cầu thông tin về xử lý dữ liệu, truy cập, chỉnh sửa, xóa, hạn chế xử lý hoặc rút lại sự đồng ý khi áp dụng. Hãy gửi yêu cầu qua kênh hỗ trợ bên dưới và chỉ cung cấp thông tin cần thiết để xác minh. AI FLOWer sẽ giải thích phạm vi xử lý được yêu cầu và các hồ sơ cần giữ theo nghĩa vụ áp dụng.',
   ]],
 ]
 
 export default function CommercialTerms() {
-  const operator = import.meta.env.VITE_COMMERCIAL_OPERATOR_NAME?.trim()
-  const address = import.meta.env.VITE_COMMERCIAL_OPERATOR_ADDRESS?.trim()
-  const support = import.meta.env.VITE_COMMERCIAL_SUPPORT_EMAIL?.trim()
-  const validContact = support && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(support)
-  const approved = import.meta.env.VITE_COMMERCIAL_TERMS_APPROVED === 'true' && operator && address && validContact
+  const { operator, address, support, validSupport, periods, approved } = commercialTermsPublication(import.meta.env)
 
   return <main className="page" style={{ maxWidth: 820 }}>
     <article aria-labelledby="commercial-terms-title" style={{ lineHeight: 1.65, overflowWrap: 'anywhere' }}>
@@ -39,10 +36,21 @@ export default function CommercialTerms() {
         {paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
       </section>)}
       <section>
+        <h2>Thời hạn lưu hồ sơ giao dịch</h2>
+        {approved ? <>
+          <ul>
+            <li>Hồ sơ đơn hàng được lưu {periods.orders} tháng kể từ khi đơn được đóng.</li>
+            <li>Ảnh và chứng từ giao nhận được lưu {periods.evidence} tháng kể từ khi giao nhận kết thúc.</li>
+            <li>Hồ sơ thanh toán, hoàn tiền và đối soát được lưu {periods.payments} tháng kể từ khi hoàn tất đối soát.</li>
+          </ul>
+          <p>Khi hết hạn, bên vận hành xem xét xóa hoặc ẩn danh hồ sơ. Hồ sơ có thể được giữ lâu hơn nếu cần giải quyết khiếu nại đang mở hoặc đáp ứng nghĩa vụ lưu giữ áp dụng.</p>
+        </> : <p>Thời hạn lưu hồ sơ đơn hàng, chứng từ giao nhận và thanh toán đang chờ Owner xác nhận.</p>}
+      </section>
+      <section>
         <h2>Bên vận hành và hỗ trợ</h2>
         <p>{operator || 'Tên bên vận hành chờ xác nhận'}</p>
         <p>{address || 'Địa chỉ liên hệ chờ xác nhận'}</p>
-        {validContact ? <p><a href={`mailto:${support}`}>{support}</a></p> : <p>Địa chỉ email hỗ trợ và tiếp nhận yêu cầu dữ liệu chờ xác nhận.</p>}
+        {validSupport ? <p><a href={`mailto:${support}`}>{support}</a></p> : <p>Địa chỉ email hỗ trợ và tiếp nhận yêu cầu dữ liệu chờ xác nhận.</p>}
         <p>Nếu cần yêu cầu hỗ trợ, hãy gửi mã đơn và mô tả ngắn. Giữ bí mật mật khẩu, mã OTP và thông tin thẻ.</p>
       </section>
     </article>

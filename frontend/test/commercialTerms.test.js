@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { commercialTermsPublication } from '../src/utils/commercialTerms.js'
+
+const release = {
+  VITE_COMMERCIAL_TERMS_APPROVED: 'true',
+  VITE_COMMERCIAL_OPERATOR_NAME: 'Test Operator',
+  VITE_COMMERCIAL_OPERATOR_ADDRESS: 'Test address',
+  VITE_COMMERCIAL_SUPPORT_EMAIL: 'support@example.test',
+  VITE_COMMERCIAL_ORDERS_RETENTION_MONTHS: '12',
+  VITE_COMMERCIAL_DELIVERY_EVIDENCE_RETENTION_MONTHS: '3',
+  VITE_COMMERCIAL_PAYMENTS_RETENTION_MONTHS: '24',
+}
+
+test('approval and all public policy fields are required to publish', () => {
+  assert.deepEqual(commercialTermsPublication(release).periods, { orders: 12, evidence: 3, payments: 24 })
+  assert.equal(commercialTermsPublication(release).approved, true)
+  for (const field of Object.keys(release)) {
+    assert.equal(commercialTermsPublication({ ...release, [field]: '' }).approved, false, field)
+  }
+})
+
+test('an invalid contact or retention period leaves the terms in draft', () => {
+  assert.equal(commercialTermsPublication({ ...release, VITE_COMMERCIAL_SUPPORT_EMAIL: 'invalid' }).approved, false)
+  for (const duration of ['0', '-1', '1.5', '1e3', '9007199254740993']) {
+    const candidate = { ...release, VITE_COMMERCIAL_PAYMENTS_RETENTION_MONTHS: duration }
+    assert.equal(commercialTermsPublication(candidate).approved, false, duration)
+  }
+})
