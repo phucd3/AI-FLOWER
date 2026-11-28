@@ -384,7 +384,7 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
-        {COMMERCIAL_LIVE && tab === 'overview' && <CommercialMIS />}
+        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS /></div>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'reviews' && <ReviewManagement admin />}
