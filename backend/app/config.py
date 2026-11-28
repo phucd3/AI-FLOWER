@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_pilot_only: bool = True
     commercial_owner_customer_ids: set[int] = Field(default_factory=set)
+    commercial_owner_signup_roles: dict[str, Literal["CUSTOMER", "SELLER", "DRIVER"]] = Field(default_factory=dict, max_length=50)
     commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
@@ -176,6 +177,20 @@ class Settings(BaseSettings):
             raise ValueError("SOCIAL_GOOGLE_SIGNUP_ALLOWLIST must be a JSON array of exact email addresses") from None
         return normalized
 
+    @field_validator("commercial_owner_signup_roles")
+    @classmethod
+    def normalize_owner_signup_roles(cls, entries):
+        normalized = {}
+        for email, role in entries.items():
+            try:
+                key = validate_email(email.strip(), check_deliverability=False).normalized.lower()
+            except EmailNotValidError:
+                raise ValueError("Owner signup requires valid, distinct email addresses") from None
+            if key in normalized or len(key) > 255:
+                raise ValueError("Owner signup requires valid, distinct email addresses")
+            normalized[key] = role
+        return normalized
+
     @field_validator("jwt_secret", "delivery_otp_secret", "delivery_otp_legacy_secret")
     @classmethod
     def validate_signing_secrets(cls, value: SecretStr) -> SecretStr:
@@ -293,6 +308,11 @@ class Settings(BaseSettings):
             if (not self.commercial_terms_version.strip() or f"{terms.scheme}://{terms.netloc}" not in self.frontend_origins
                     or terms.path in {"", "/"}):
                 raise ValueError("Commercial signup requires approved versioned terms on a storefront origin")
+            if self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only:
+                if not self.commercial_owner_signup_roles:
+                    raise ValueError("Owner-only live signup requires approved email-to-role mappings")
+                if self.social_google_public_signup_enabled and "CUSTOMER" not in self.commercial_owner_signup_roles.values():
+                    raise ValueError("Owner-only Google signup requires an approved Customer email")
         if self.grab_webhook_secret.get_secret_value():
             raise ValueError("Commercial mode disables Grab callbacks")
         if self.road_distance_provider not in {"disabled", "vietmap"}:

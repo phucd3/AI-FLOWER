@@ -78,6 +78,23 @@ def test_owner_only_live_and_indexed_order_sources():
         commercial_runtime.order_origin("DEMO", 1, {1})
 
 
+def test_owner_signup_admits_only_approved_email_and_role_before_otp(monkeypatch):
+    options = dict(commercial_data_mode="LIVE", public_registration_enabled=True,
+                   email_provider="resend", email_from="verified@example.org", resend_api_key="fixture",
+                   commercial_terms_version="owner-pilot-2026-11-v1", commercial_terms_url="https://pilot.example.com/terms")
+    with pytest.raises(ValidationError, match="email-to-role"):
+        commercial_settings(**options)
+    with pytest.raises(ValidationError):
+        commercial_settings(**options, commercial_owner_signup_roles={"admin@example.org": "ADMIN"})
+    config = commercial_settings(**options, commercial_owner_signup_roles={"OWNER@example.org": "CUSTOMER"})
+    monkeypatch.setattr(routes.onboarding, "settings", config)
+    assert routes.onboarding.owner_signup_permitted("owner@example.org", "CUSTOMER")
+    assert not routes.onboarding.owner_signup_permitted("owner@example.org", "SELLER")
+    with pytest.raises(HTTPException) as blocked:
+        routes.onboarding.begin_registration(None, SimpleNamespace(email="outsider@example.org", role="CUSTOMER"))
+    assert blocked.value.status_code == 403
+
+
 def test_payos_pilot_checks_identity_and_amount(monkeypatch):
     config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1, 2},
                                  road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True,

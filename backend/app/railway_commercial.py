@@ -52,12 +52,20 @@ def provision_first_admin(connection, mode, email, password):
     """), {"email": email, "password_hash": hash_password(password)})
 
 
-def bootstrap(connection, mode):
+def verify_migration_target(connection):
     identity = connection.exec_driver_sql("""
-        SELECT current_database(), current_user, session_user, current_setting('server_version_num')::int / 10000
+        SELECT current_database(), current_user, session_user, current_setting('server_version_num')::int / 10000,
+               d.datdba = r.oid,
+               NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls),
+               (SELECT extversion FROM pg_extension WHERE extname = 'vector')
+        FROM pg_database d JOIN pg_roles r ON r.rolname = current_user WHERE d.datname = current_database()
     """).one()
-    if identity != (target.DATABASE, target.MIGRATION_ROLE, target.MIGRATION_ROLE, 16):
-        raise RuntimeError("Unexpected commercial migration target")
+    if identity != (target.DATABASE, target.MIGRATION_ROLE, target.MIGRATION_ROLE, 16, True, True, "0.8.7"):
+        raise RuntimeError("Commercial migration requires the isolated database owner without elevated attributes, PostgreSQL 16 and pgvector 0.8.7")
+
+
+def bootstrap(connection, mode):
+    verify_migration_target(connection)
     if mode not in {"TEST", "LIVE"}:
         raise RuntimeError("Explicit TEST or LIVE provenance is required")
     connection.exec_driver_sql("SET LOCAL lock_timeout = '15s'")
@@ -129,7 +137,7 @@ def bootstrap(connection, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="bootstrap", choices=("bootstrap", "provision-first-admin"))
+    parser.add_argument("action", nargs="?", default="bootstrap", choices=("preflight", "bootstrap", "provision-first-admin"))
     action = parser.parse_args().action
     if not settings.commercial_live or os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":
         raise SystemExit("Use the isolated commercial migration service")
@@ -142,14 +150,18 @@ def main():
     engine = create_engine(url.set(drivername="postgresql+psycopg"), hide_parameters=True)
     try:
         with engine.begin() as connection:
-            if action == "provision-first-admin":
+            if action == "preflight":
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                verify_migration_target(connection)
+            elif action == "provision-first-admin":
                 provision_first_admin(connection, settings.commercial_data_mode, os.getenv("COMMERCIAL_INITIAL_ADMIN_EMAIL", ""),
                                       os.getenv("COMMERCIAL_INITIAL_ADMIN_PASSWORD", ""))
             else:
                 bootstrap(connection, settings.commercial_data_mode)
     finally:
         engine.dispose()
-    print("Commercial Admin provisioned" if action == "provision-first-admin" else "Commercial bootstrap verified")
+    print({"preflight": "Commercial migration preflight verified", "bootstrap": "Commercial bootstrap verified",
+           "provision-first-admin": "Commercial Admin provisioned"}[action])
 
 
 if __name__ == "__main__":

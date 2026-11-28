@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.academic_limits import limit_identity
-from app.api.onboarding import canonical, current_terms_version, lock_email
+from app.api.onboarding import canonical, current_terms_version, lock_email, owner_signup_permitted
 from app.onboarding_models import Onboarding
 from app.auth import ACADEMIC_SESSION, _session_from_token, create_token, current_user, hash_password, set_academic_session, verify_password
 from app.config import settings
@@ -185,6 +185,8 @@ def create_google_customer(db, profile, registration_terms=None):
     if not email:
         raise Rejected('verify_email_first' if registration_terms else 'signup_unavailable')
     normalized = canonical(email)
+    if not owner_signup_permitted(normalized, "CUSTOMER"):
+        raise Rejected("signup_unavailable")
     lock_email(db, normalized)
     if db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is not None:
         raise Rejected('link_required')

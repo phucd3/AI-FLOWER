@@ -41,6 +41,12 @@ def canonical(email):
     return str(email).lower()
 
 
+def owner_signup_permitted(email, role):
+    if settings.commercial_live and settings.commercial_data_mode == "LIVE" and settings.commercial_owner_pilot_only:
+        return settings.commercial_owner_signup_roles.get(canonical(email)) == role
+    return True
+
+
 def lock_email(db, email):
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                {"key": f"academic-registration:{email}"})
@@ -111,8 +117,10 @@ def issue_otp(db, pending, current):
 
 
 def begin_registration(db, payload):
-    details = checked_details(payload)
     email = canonical(payload.email)
+    if not owner_signup_permitted(email, payload.role):
+        raise HTTPException(403, "Email hoặc vai trò chưa được duyệt cho đợt thử nghiệm.")
+    details = checked_details(payload)
     lock_email(db, email)
     if duplicate_email(db, email):
         raise HTTPException(409, "Email đã có tài khoản. Hãy đăng nhập hoặc khôi phục mật khẩu.")
@@ -133,7 +141,8 @@ def resend_registration(db, email, password):
     lock_email(db, email)
     pending = db.get(PendingRegistration, email)
     current = now()
-    if pending and pending.expires_at > current and password_matches(password, pending.password_hash):
+    if (pending and pending.expires_at > current and owner_signup_permitted(email, pending.details["role"])
+            and password_matches(password, pending.password_hash)):
         issue_otp(db, pending, current)
     return {"message": "Nếu yêu cầu còn hiệu lực, mã OTP sẽ được gửi lại."}
 
@@ -145,7 +154,7 @@ def verify_registration(db, email, code, password):
     otp = latest_otp(db, email)
     current = now()
     if (not pending or pending.expires_at <= current or not otp or otp.consumed_at is not None
-            or otp.expires_at <= current):
+            or otp.expires_at <= current or not owner_signup_permitted(email, pending.details["role"])):
         raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
     if otp.attempts >= 5:
         raise HTTPException(429, "Bạn đã nhập sai OTP quá số lần cho phép.")

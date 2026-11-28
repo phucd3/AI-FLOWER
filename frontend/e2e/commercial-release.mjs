@@ -57,6 +57,12 @@ function checked(result, status = 200) {
 
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
+  await page.goto(origin + '/terms')
+  await page.getByRole('heading', { name: 'Điều khoản thương mại và quyền riêng tư' }).waitFor()
+  await page.getByText('Bản dự thảo chờ Owner duyệt.').waitFor()
+  for (const demo of ['/mis-demo.html', '/ecommerce-demo.html', '/academic/catalog/rose.webp']) {
+    assert.equal(await page.evaluate(async path => (await fetch(path)).status, demo), 404)
+  }
   await page.goto(origin + '/register')
   await page.getByRole('radio', { name: /Tài xế/ }).waitFor()
   await page.getByRole('button', { name: 'Tiếp tục với Google' }).waitFor()

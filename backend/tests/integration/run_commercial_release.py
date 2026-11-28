@@ -85,12 +85,16 @@ def main():
                            f"CREATE ROLE flower_commercial_api LOGIN PASSWORD '{runtime}';\n"
                            f"CREATE DATABASE {DB} OWNER flower_commercial_migrator;\n").encode())
         docker(*psql, "-d", DB, data=b"CREATE EXTENSION vector;")
+        preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
+        assert b"Commercial migration preflight verified" in preflight.stdout
+        assert docker(*psql, "-d", DB, data=b"SELECT count(*) FROM pg_tables WHERE schemaname='public';").stdout.strip() == b"0"
         for i in range(2):
             job = container(f"{pg}-job-{i}", api_image, "python", "-m", "app.railway_commercial", values=jobs)
             assert b"Commercial bootstrap verified" in job.stdout
         assert docker(*psql, "-d", DB, data=b"SELECT data_mode FROM commercial_provenance;").stdout.strip() == b"TEST"
         relabel = container(f"{pg}-relabel", api_image, "python", "-m", "app.railway_commercial",
-                            values={**jobs, "COMMERCIAL_DATA_MODE": "LIVE"}, check=False)
+                            values={**jobs, "COMMERCIAL_DATA_MODE": "LIVE", "PUBLIC_REGISTRATION_ENABLED": "false",
+                                    "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "false"}, check=False)
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
         container(f"{api}-fixtures", api_image, "python", "-c", 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()',
