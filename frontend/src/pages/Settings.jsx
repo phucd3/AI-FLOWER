@@ -111,7 +111,7 @@ export default function Settings() {
 
   return <main className="page settingsPage">
     <div className="settingsHero">
-      <div><span className="eyebrow">TÀI KHOẢN FLOWERAI</span><h1>Cài đặt</h1><p>Quản lý hồ sơ, bảo mật và địa chỉ giao hoa của bạn.</p></div>
+      <div><span className="eyebrow">TÀI KHOẢN AI FLOWER</span><h1>Cài đặt</h1><p>Quản lý hồ sơ, bảo mật và địa chỉ giao hoa của bạn.</p></div>
       <div className="settingsAccount"><span className="settingsAvatar"><UserRound size={23}/></span><div><b>{user?.full_name}</b><span>{user?.email ? maskEmail(user.email) : ''}</span></div><span className="settingsRole">{user?.role === 'CUSTOMER' ? 'Khách hàng' : user?.role}</span></div>
     </div>
 

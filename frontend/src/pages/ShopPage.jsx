@@ -17,7 +17,7 @@ const normalizeProduct = (p, i = 0) => ({
   ...p,
   image_url: absoluteMedia(p.image_url),
   image_urls: (p.image_urls || []).map(absoluteMedia),
-  shop: p.shop_name || 'FlowerAI Seller',
+  shop: p.shop_name || 'AI FLOWER Seller',
   emoji: p.emoji || fallbackEmoji[i % fallbackEmoji.length],
   rating: reviewRating(p),
   reviews: p.review_count || 0,
@@ -72,7 +72,7 @@ export default function ShopPage() {
       <div className="shopHeroBody">
         <div className="shopAvatar">{logo ? <img src={logo} alt={shop.name} /> : <Store size={26} />}</div>
         <div className="shopHeroText">
-          <span className="eyebrow">CỬA HÀNG TRÊN FLOWERAI</span>
+          <span className="eyebrow">CỬA HÀNG TRÊN AI FLOWER</span>
           <h1>{shop.name}</h1>
           <p>{shop.tagline || shop.description || 'Tươi mỗi ngày, giao kỹ trong ngày.'}</p>
           <div className="shopHeroMeta">

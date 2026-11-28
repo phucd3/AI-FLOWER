@@ -139,7 +139,7 @@ async def lifespan(app):
                 pass
 
 api_app=FastAPI(
-    title="AI Flower Marketplace API", version="3.5.0", lifespan=lifespan,
+    title="AI FLOWER Marketplace API", version="3.5.0", lifespan=lifespan,
     openapi_url=None if settings.protected_storefront else "/openapi.json",
 )
 
@@ -231,7 +231,7 @@ if settings.commercial_live:
     api_app.include_router(commercial_mis_router, prefix="/api/v1")
 @api_app.get("/")
 def root():
-    result = {"name": "AI Flower Marketplace API", "version": "3.5.0"}
+    result = {"name": "AI FLOWER Marketplace API", "version": "3.5.0"}
     if not settings.protected_storefront:
         result["docs"] = "/docs"
     return result

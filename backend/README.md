@@ -1,4 +1,4 @@
-# AI Flower Marketplace Backend v1.9
+# AI FLOWER Marketplace Backend v1.9
 
 FastAPI + PostgreSQL backend for a multi-vendor flower marketplace.
 
@@ -141,7 +141,7 @@ Provide DATABASE_URL and three distinct runtime signing secrets through the appr
 - Customer can send a selected product + variant + quantity + add-ons directly into the customer ↔ shop chat.
 - Seller can turn a shared product into a quote with a final per-item price.
 - Customer can accept a pending quote; the agreed price is stored as a custom cart price and the item is added to the cart.
-- Customer is then sent to the normal FlowerAI checkout flow, so address/payment/order data stays inside the marketplace.
+- Customer is then sent to the normal AI FLOWER checkout flow, so address/payment/order data stays inside the marketplace.
 - Product/quote messages are restricted to products belonging to the conversation's shop.
 - The existing product-only chat policy remains enforced on normal text messages.
 - No database reset is required; run `migrate_v1_8.sql` on an existing PostgreSQL volume, or let `Base.metadata.create_all` create missing columns only on a fresh database. For an existing database, use the migration file.

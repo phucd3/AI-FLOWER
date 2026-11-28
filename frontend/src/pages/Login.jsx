@@ -61,14 +61,14 @@ export default function Login() {
   return <AuthShell
     badge="CHÀO MỪNG TRỞ LẠI"
     title="Đăng nhập để tiếp tục hành trình trao hoa."
-    text="Theo dõi đơn hoa, nhận tư vấn từ FlowerAI và trò chuyện trực tiếp với nhà vườn — tất cả trong một tài khoản."
+    text="Theo dõi đơn hoa, nhận tư vấn từ AI FLOWER và trò chuyện trực tiếp với nhà vườn — tất cả trong một tài khoản."
     points={POINTS}
     quote={{ text: 'Chốt bó hoa sinh nhật cho mẹ chỉ trong một cuộc chat với shop.', author: 'Ngọc Anh · Quận 3, TP.HCM' }}
     tabs={TABS}
   >
     <div className={`authCard${shaking ? ' isShaking' : ''}`}>
       <div className="authHead">
-        <span className="eyebrow">FLOWERAI ACCOUNT</span>
+        <span className="eyebrow">AI FLOWER ACCOUNT</span>
         <h1>Đăng nhập</h1>
         <p>Đăng nhập để xem giỏ hoa, đơn mua và kênh người bán của bạn.</p>
       </div>

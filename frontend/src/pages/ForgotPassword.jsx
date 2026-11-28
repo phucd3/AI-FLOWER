@@ -45,7 +45,7 @@ export default function ForgotPassword() {
     setSaving(true)
     try {
       await api.forgotPassword(form.email.trim())
-      setInfo('Nếu email tồn tại trong FlowerAI, mã khôi phục đã được gửi tới hộp thư của bạn.')
+      setInfo('Nếu email tồn tại trong AI FLOWER, mã khôi phục đã được gửi tới hộp thư của bạn.')
       setStep('reset')
       setResendSeconds(RESEND_SECONDS)
     } catch (requestError) {
@@ -93,7 +93,7 @@ export default function ForgotPassword() {
   return <AuthShell
     badge="KHÔI PHỤC TÀI KHOẢN"
     title="Lấy lại quyền truy cập chỉ trong vài bước."
-    text="FlowerAI gửi mã OTP 6 số tới email đã đăng ký để bạn đặt lại mật khẩu an toàn và tiếp tục theo dõi đơn hoa."
+    text="AI FLOWER gửi mã OTP 6 số tới email đã đăng ký để bạn đặt lại mật khẩu an toàn và tiếp tục theo dõi đơn hoa."
     points={POINTS}
     quote={{ text: 'Quên mật khẩu mà vẫn lấy lại tài khoản trong chưa đầy một phút.', author: 'Minh Quân · Cầu Giấy, Hà Nội' }}
   >

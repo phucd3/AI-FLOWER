@@ -7,7 +7,7 @@ import AIProductCard from './AIProductCard'
 
 const HISTORY_KEY = 'flowerai_ai_history_v1'
 const MAX_HISTORY = 8
-const WELCOME = 'Xin chào 🌸 Mình là AI Flower Assistant. Hãy nói loại hoa, màu sắc, dịp tặng hoặc ngân sách. Mình sẽ tìm sản phẩm trực tiếp từ marketplace cho bạn.'
+const WELCOME = 'Xin chào 🌸 Mình là AI FLOWER Assistant. Hãy nói loại hoa, màu sắc, dịp tặng hoặc ngân sách. Mình sẽ tìm sản phẩm trực tiếp từ marketplace cho bạn.'
 const loadHistory = () => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') } catch { return [] } }
 const cleanMessages = messages => messages.map(({ image, ...m }) => m)
 
@@ -120,7 +120,7 @@ export default function AIChat({ full = false }) {
       <div className="chatPanel">
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>
-          <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI Flower Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
+          <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
           <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
           {compact && <button className="continueChat" title="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
           {compact && <button className="close" onClick={() => setOpen(false)}><X size={18}/></button>}

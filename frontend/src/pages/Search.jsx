@@ -54,7 +54,7 @@ export default function SearchPage() {
       <div className="pageHeader">
         <span className="eyebrow"><Sparkles size={13} /> KHÁM PHÁ MARKETPLACE</span>
         <h1>Tìm bó hoa phù hợp</h1>
-        <p>Gõ điều bạn mong muốn, FlowerAI sẽ giúp bạn tìm nhanh hơn.</p>
+        <p>Gõ điều bạn mong muốn, AI FLOWER sẽ giúp bạn tìm nhanh hơn.</p>
       </div>
 
       {/* Search bar */}

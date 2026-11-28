@@ -1,4 +1,4 @@
-# AI Flower Marketplace Frontend v1.3
+# AI FLOWER Marketplace Frontend v1.3
 
 React + Vite frontend connected to Backend v1.3.
 

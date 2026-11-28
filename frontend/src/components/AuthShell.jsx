@@ -30,7 +30,7 @@ export default function AuthShell({ badge, title, text, points = [], quote, tabs
         >{petal.glyph}</span>)}
       </div>
       <div className="authVisualInner">
-        <Link className="authBrand" to="/"><span>🌸</span><div><b>FlowerAI</b><small>Marketplace</small></div></Link>
+        <Link className="authBrand" to="/"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
         <span className="authBadge"><Sparkles size={14} /> {badge}</span>
         <h1 className="authVisualTitle">{title}</h1>
         <p className="authVisualText">{text}</p>

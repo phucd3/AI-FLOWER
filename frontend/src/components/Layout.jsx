@@ -107,7 +107,7 @@ export default function Layout({ children }) {
   if (isBackOffice) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
       <div className="backOfficeTopbar">
-        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>FlowerAI</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Driver Platform' : 'Trung tâm người bán'}</small></div></Link>
+        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Driver Platform' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
           <Link to="/seller">Tổng quan</Link>
           <Link to="/seller?tab=shop">Thông tin shop</Link>
@@ -126,7 +126,7 @@ export default function Layout({ children }) {
 
   return <div className={`app${commercialClass}`}>
     <header className={scrolled ? 'isScrolled' : ''}>
-      <Link to="/" className="brand"><span>🌸</span><div><b>FlowerAI</b><small>Marketplace</small></div></Link>
+      <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
       <nav className="mainNav" aria-label="Điều hướng chính">
         {NAV_LINKS.map(link => <NavLink key={link.to} to={link.to} end={link.end}>{link.label}</NavLink>)}
         {roleLink && <NavLink to={roleLink.to}>{roleLink.icon} {roleLink.label}</NavLink>}
@@ -194,7 +194,7 @@ export default function Layout({ children }) {
     {menuOpen && <div className="drawerBackdrop" onClick={closeDrawer} aria-hidden="true" />}
     <aside id="mobileMenu" className={`mobileDrawer${menuOpen ? ' isOpen' : ''}`} ref={drawerRef} role={menuOpen ? 'dialog' : undefined} aria-modal={menuOpen || undefined} aria-label="Menu điều hướng">
       <div className="drawerHead">
-        <Link to="/" className="brand" onClick={() => setMenuOpen(false)}><span>🌸</span><div><b>FlowerAI</b><small>Marketplace</small></div></Link>
+        <Link to="/" className="brand" onClick={() => setMenuOpen(false)}><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
         <button type="button" className="drawerClose" onClick={closeDrawer} aria-label="Đóng menu"><X size={18} /></button>
       </div>
       <form className="drawerSearch" onSubmit={submitSearch} role="search">
@@ -241,7 +241,7 @@ export default function Layout({ children }) {
     <footer className="siteFooter">
       <div className="siteFooterInner">
         <div className="siteFooterBrand">
-          <Link to="/" className="brand"><span>🌸</span><div><b>FlowerAI</b><small>Marketplace</small></div></Link>
+          <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
           <p>Marketplace hoa tươi ứng dụng AI: tìm đúng bó hoa, đúng dịp, giao đúng khung giờ.</p>
         </div>
         <div className="siteFooterCol">
@@ -266,12 +266,12 @@ export default function Layout({ children }) {
         <div className="siteFooterCol">
           <b>Hỗ trợ</b>
           <Link to="/messages">Chat cùng nhà vườn</Link>
-          <Link to="/ai">Hỏi FlowerAI</Link>
+          <Link to="/ai">Hỏi AI FLOWER</Link>
           <span>Thanh toán &amp; giao hoa mô phỏng cho bản demo</span>
         </div>
       </div>
       <div className="siteFooterBar">
-        <small>© 2026 FlowerAI · AI-powered flower commerce</small>
+        <small>© 2026 AI FLOWER · AI-powered flower commerce</small>
         <small>Làm cho những người yêu hoa Việt Nam 🌸</small>
       </div>
     </footer>

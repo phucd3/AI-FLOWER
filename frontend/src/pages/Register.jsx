@@ -227,7 +227,7 @@ export default function Register() {
   }
 
   return <AuthShell
-    badge="TẠO TÀI KHOẢN FLOWERAI"
+    badge="TẠO TÀI KHOẢN AI FLOWER"
     title="Bắt đầu hành trình trao gửi yêu thương."
     text={COMMERCIAL_LIVE ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa.' : publicEmail ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa trong môi trường Academic Demo.' : ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
     points={ACADEMIC_DEMO ? [POINTS[0], POINTS[2]] : POINTS}
@@ -236,7 +236,7 @@ export default function Register() {
   >
     <div className={`authCard${shaking ? ' isShaking' : ''}`}>
       <div className="authHead">
-        <span className="eyebrow">FLOWERAI ACCOUNT</span>
+        <span className="eyebrow">AI FLOWER ACCOUNT</span>
         <h1>{step === 'form' ? 'Tạo tài khoản' : 'Xác thực email'}</h1>
         <p>{step === 'form' ? 'Nhập email của bạn để nhận mã xác thực 6 số.' : 'Nhập mã 6 số vừa được gửi tới email của bạn để kích hoạt tài khoản.'}</p>
       </div>
@@ -340,7 +340,7 @@ export default function Register() {
           {needsTerms && <section className="authBlock">
             {COMMERCIAL_LIVE ? <p><a href={options?.terms_url} target="_blank" rel="noopener noreferrer">Điều khoản và chính sách bảo mật</a></p> : <details>
               <summary>Điều khoản và chính sách bảo mật Academic Demo</summary>
-              <p>AI FLOWer là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
+              <p>AI FLOWER là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
               <p>Chúng tôi dùng tên, email và thông tin hồ sơ để xác thực, quản lý tài khoản và xét duyệt vai trò. Quản trị viên có thể xem hồ sơ Seller và Driver. Không cung cấp giấy tờ định danh hoặc thông tin thanh toán thật.</p>
               {form.role === 'SELLER' && <p>Người bán chịu trách nhiệm về thông tin cửa hàng và nội dung đăng tải. Quản trị viên phải duyệt hồ sơ trước khi mở gian hàng.</p>}
               {form.role === 'DRIVER' && <p>Tài xế chịu trách nhiệm về thông tin phương tiện và khu vực hoạt động. Quản trị viên phải duyệt hồ sơ trước khi nhận chuyến.</p>}

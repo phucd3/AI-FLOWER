@@ -17,7 +17,7 @@ class EmailDeliveryError(Exception):
 
 
 def send_otp_email(recipient: str, code: str, purpose: str) -> None:
-    subject = "Mã xác thực FlowerAI" if purpose in {"VERIFY_EMAIL", "PUBLIC_VERIFY_EMAIL"} else "Mã khôi phục tài khoản FlowerAI"
+    subject = "Mã xác thực AI FLOWER" if purpose in {"VERIFY_EMAIL", "PUBLIC_VERIFY_EMAIL"} else "Mã khôi phục tài khoản AI FLOWER"
     body = (
         f"Mã OTP của bạn là: {code}\n\n"
         f"Mã có hiệu lực trong {settings.otp_expire_minutes} phút. "

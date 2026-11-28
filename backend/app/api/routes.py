@@ -1635,7 +1635,7 @@ def _validate_product_chat_content(content: str) -> str | None:
     if re.search(r"\b(?:phuong|quan|huyen|thi xa)\s+\d+[a-zA-Z]?\b", compact):
         return PRODUCT_CHAT_POLICY
 
-    # Block requests to move the conversation/payment outside FlowerAI.
+    # Block requests to move the conversation/payment outside AI FLOWER.
     off_platform_terms = [
         "chuyen khoan truc tiep", "chuyen khoan cho shop", "stk", "so tai khoan",
         "tai khoan ngan hang", "thanh toan ngoai", "thanh toan rieng",
@@ -3767,7 +3767,7 @@ def accept_quote(conversation_id: int, message_id: int, user: User = Depends(cur
     else: db.add(CartItem(cart_id=cart.id, product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity or 1, option_ids=option_ids, custom_unit_price=custom_base))
     msg.quote_status = "ACCEPTED"
     conv.last_message_at = _legacy_utc_now()
-    confirmation = Message(conversation_id=conv.id, sender_id=user.id, content="Tôi đã xác nhận báo giá và thêm sản phẩm vào giỏ để thanh toán trên FlowerAI.", message_type="SYSTEM", product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity, option_ids=option_ids, unit_price=msg.unit_price)
+    confirmation = Message(conversation_id=conv.id, sender_id=user.id, content="Tôi đã xác nhận báo giá và thêm sản phẩm vào giỏ để thanh toán trên AI FLOWER.", message_type="SYSTEM", product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity, option_ids=option_ids, unit_price=msg.unit_price)
     db.add(confirmation); db.commit()
     return {"message": "Đã xác nhận báo giá và thêm sản phẩm vào giỏ.", "cart_item_id": item.id if item else None, "quote_message_id": msg.id}
 
