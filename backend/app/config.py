@@ -46,6 +46,9 @@ class Settings(BaseSettings):
         return self.app_env.strip().lower() in {"demo", "test", "integration-test", "academic_demo"} or self.academic_demo
 
     app_env: str = "development"
+    commercial_checkout_enabled: bool = False
+    commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
+    commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
     recovery_mode: bool = False
     academic_proxy_secret: SecretStr = SecretStr("")
     academic_signup_domain: str = ""
@@ -193,7 +196,11 @@ class Settings(BaseSettings):
 
     @property
     def production(self) -> bool:
-        return self.app_env.strip().casefold() in {"production", "prod"}
+        return self.app_env.strip().casefold() in {"production", "prod"} or self.commercial_live
+
+    @property
+    def commercial_live(self) -> bool:
+        return self.app_env.strip().casefold() == "commercial_live"
 
     @property
     def academic_demo(self) -> bool:
@@ -227,6 +234,45 @@ class Settings(BaseSettings):
                     or url.path or url.query or url.fragment or port == 443
                     or origin != f"https://{url.netloc.lower()}" or "*" in origin):
                 raise ValueError("Production CORS entries must be canonical HTTPS origins")
+        return self
+
+    @model_validator(mode="after")
+    def validate_commercial_settings(self) -> "Settings":
+        if not self.commercial_live:
+            if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
+                raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
+            return self
+        from app.commercial_runtime import DATABASE, MEDIA_PATH, RUNTIME_ROLE
+
+        url = make_url(self.database_url)
+        if (url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
+                or not (url.host or "").endswith(".railway.internal") or url.port not in (None, 5432) or url.query):
+            raise ValueError("Commercial mode requires its private PostgreSQL database and runtime role")
+        if not self.frontend_origins or self.media_root != MEDIA_PATH:
+            raise ValueError("Commercial mode requires explicit storefront origins and a dedicated media path")
+        if self.social_google_signup_enabled or self.social_facebook_enabled:
+            raise ValueError("Commercial mode disables legacy social signup and Facebook")
+        if self.road_distance_provider not in {"disabled", "vietmap"}:
+            raise ValueError("Commercial routing must be disabled or use VIETMAP")
+        if self.road_distance_provider == "vietmap" and (
+            not self.vietmap_api_key.get_secret_value().strip() or self.vietmap_api_base_url != "https://maps.vietmap.vn"
+        ):
+            raise ValueError("Commercial VIETMAP requires a key and the official endpoint")
+        if self.commercial_checkout_enabled and (
+            self.road_distance_provider != "vietmap" or not self.delivery_calendar_enabled
+            or not self.commercial_pilot_customer_ids or any(user_id <= 0 for user_id in self.commercial_pilot_customer_ids)
+        ):
+            raise ValueError("Commercial checkout requires live routing, the delivery calendar and a pilot allowlist")
+        if self.payos_reconciliation_enabled and not all(
+            value.get_secret_value().strip() for value in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
+        ):
+            raise ValueError("Commercial payOS reconciliation requires merchant credentials")
+        if self.payos_enabled and (
+            not self.payos_reconciliation_enabled or not self.commercial_checkout_enabled
+            or not self.payos_pilot_customer_ids or not set(self.payos_pilot_customer_ids) <= self.commercial_pilot_customer_ids
+            or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
+        ):
+            raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
         return self
 
     @model_validator(mode="after")

@@ -1,0 +1,84 @@
+from decimal import Decimal
+from secrets import token_hex
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException, Response
+from pydantic import ValidationError
+from sqlalchemy import create_engine, text
+
+from app import commercial_runtime
+from app.api import routes
+from app.config import Settings, settings
+from app.main import cors_allowed_origins
+from app.services import payos_orders
+
+
+def commercial_settings(**updates):
+    values = dict(
+        app_env="commercial_live", database_url="postgresql://flower_commercial_api:fixture@db.railway.internal/ai_flower_commercial",
+        jwt_secret=token_hex(32), delivery_otp_secret=token_hex(32), delivery_otp_legacy_secret=token_hex(32),
+        media_root=commercial_runtime.MEDIA_PATH, cors_frontend_origins="https://pilot.example.com",
+    )
+    return Settings(_env_file=None, **{**values, **updates})
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"database_url": "postgresql://flower_academic_api:fixture@db.railway.internal/ai_flower_academic_demo"}, "private PostgreSQL"),
+    ({"media_root": "/tmp/media"}, "dedicated media"),
+    ({"demo_otp_sink_enabled": True}, "demo OTP"),
+    ({"road_distance_provider": "mock"}, "must be disabled or use VIETMAP"),
+    ({"commercial_checkout_enabled": True}, "pilot allowlist"),
+    ({"payos_enabled": True}, "explicit pilot allowlist"),
+    ({"public_registration_enabled": True}, "dedicated Academic environment"),
+])
+def test_commercial_settings_fail_closed(change, message):
+    with pytest.raises(ValidationError, match=message):
+        commercial_settings(**change)
+
+
+def test_checkout_and_registration_reject_before_accessing_database(monkeypatch):
+    config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1},
+                                 road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True)
+    assert config.production and not config.demo_wallet_topup_enabled
+    assert cors_allowed_origins(config.app_env, config.frontend_origins) == ["https://pilot.example.com"]
+    monkeypatch.setattr(routes, "settings", config)
+    with pytest.raises(HTTPException, match="COMMERCIAL_CHECKOUT_UNAVAILABLE"):
+        routes.checkout(None, Response(), user=SimpleNamespace(role="CUSTOMER", id=2), db=None)
+    with pytest.raises(HTTPException) as error:
+        routes.register(None, db=None)
+    assert error.value.status_code == 404
+
+
+def test_payos_pilot_checks_identity_and_amount(monkeypatch):
+    config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1, 2},
+                                 road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True,
+                                 payos_enabled=True, payos_reconciliation_enabled=True, payos_pilot_customer_ids=[1],
+                                 commercial_payos_max_order_vnd=20000, payos_frontend_origin="https://pilot.example.com",
+                                 payos_api_key="fixture", payos_client_id="fixture", payos_checksum_key="fixture")
+    monkeypatch.setattr(payos_orders, "settings", config)
+    monkeypatch.setattr(payos_orders, "payos_schema_exists", lambda _: True)
+    monkeypatch.setattr(payos_orders, "payos_routing_schema_exists", lambda _: True)
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "commercial-live")
+    for scope in ("PROJECT", "ENVIRONMENT"):
+        value = str(uuid4())
+        monkeypatch.setenv(f"RAILWAY_{scope}_ID", value)
+        monkeypatch.setenv(f"FLOWER_COMMERCIAL_{scope}_ID", value)
+    assert payos_orders.checkout_available(None, 1)
+    assert not payos_orders.checkout_available(None, 2)
+    assert payos_orders.checkout_amount_allowed(Decimal("20000"))
+    assert not payos_orders.checkout_amount_allowed(Decimal("20001"))
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "academic-demo")
+    assert not payos_orders.reconciliation_available()
+
+
+@pytest.mark.parametrize("table, column, value", [("payments", "method", "DEMO"), ("wallet_transactions", "tx_type", "TOPUP")])
+def test_restore_of_demo_ledger_blocks_commercial_start(table, column, value):
+    with create_engine("sqlite://").begin() as connection:
+        connection.execute(text("CREATE TABLE payments (method TEXT)"))
+        connection.execute(text("CREATE TABLE wallet_transactions (tx_type TEXT)"))
+        commercial_runtime.verify_ledger(connection.engine)
+        connection.execute(text(f"INSERT INTO {table} ({column}) VALUES (:value)"), {"value": value})
+        with pytest.raises(RuntimeError, match="contains demo payments or wallet top-ups"):
+            commercial_runtime.verify_ledger(connection.engine)

@@ -92,7 +92,9 @@ from app.services.vector_search_service import semantic_candidate_ids, upsert_pr
 from app.services import academic_gemini
 from app.services.vision_retrieval import describe_vision, rank_vision_attributes
 from app.api.payos_routes import router as payos_router
-from app.services.payos_orders import LINK_LIFETIME, checkout_available as payos_checkout_available, slot_start, whole_vnd
+from app.services.payos_orders import (
+    LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
+)
 from app.services.payment_attempts import record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
@@ -1696,6 +1698,8 @@ def _require_academic_mailbox(email: str) -> None:
 
 @router.post("/auth/register", status_code=202)
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
+    if settings.commercial_live:
+        raise HTTPException(404, "Registration unavailable")
     limit_identity("register", str(payload.email), 3, 900)
     if settings.public_registration_enabled:
         return onboarding.begin_registration(db, payload)
@@ -4500,6 +4504,10 @@ def _checkout_replay(db, user, key, request_hash, response):
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
+    if settings.commercial_live and (
+        not settings.commercial_checkout_enabled or user.id not in settings.commercial_pilot_customer_ids
+    ):
+        raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
     if idempotency_key is not None and isinstance(idempotency_key, str):
         idempotency_key = idempotency_key.strip()
         if not idempotency_key or len(idempotency_key) > 200:
@@ -4738,6 +4746,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
 
     if is_payos:
+        if not checkout_amount_allowed(total):
+            raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
         if len(shop_groups) != 1:
             raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
         try:

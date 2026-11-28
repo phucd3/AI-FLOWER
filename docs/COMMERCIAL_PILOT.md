@@ -1,0 +1,7 @@
+# Pilot thương mại tách biệt
+
+`APP_ENV=commercial_live` chỉ chạy trên Railway environment `commercial-live`, với ID project và environment đã ghim qua `FLOWER_COMMERCIAL_PROJECT_ID` và `FLOWER_COMMERCIAL_ENVIRONMENT_ID`. Dùng PostgreSQL 16 trong mạng riêng, database `ai_flower_commercial`, role runtime `flower_commercial_api` và volume media `/srv/ai-flower-commercial-media`. Role runtime cần quyền ứng dụng và không được giữ quyền schema CREATE, role membership hoặc ownership của quan hệ. Chuẩn bị schema bằng quyền migration riêng. Không dùng dữ liệu, số dư, media hoặc tài khoản demo làm dữ liệu thương mại.
+
+Giữ `COMMERCIAL_CHECKOUT_ENABLED=false`, `PAYOS_ENABLED=false` và `PAYOS_RECONCILIATION_ENABLED=false` trong smoke đầu. Chỉ bật checkout pilot với `COMMERCIAL_PILOT_CUSTOMER_IDS`, `DELIVERY_CALENDAR_ENABLED=true` và bộ cấu hình VIETMAP chính thức. Với payOS, xác minh migration ledger, routing quote, webhook có chữ ký và đối soát trước khi bật tạo link. Bắt buộc chọn `PAYOS_PILOT_CUSTOMER_IDS` thuộc danh sách checkout, `COMMERCIAL_PAYOS_MAX_ORDER_VND` và `PAYOS_FRONTEND_ORIGIN` khớp CORS. Sử dụng merchant dành cho pilot đã được Owner duyệt.
+
+Khi cần ngừng nhận đơn, tắt `PAYOS_ENABLED` và `COMMERCIAL_CHECKOUT_ENABLED`. Giữ `PAYOS_RECONCILIATION_ENABLED` nếu còn link hoặc giao dịch cần đối soát. Giữ nguyên database và ledger. Public Registration vẫn cần migration và chính sách ingress riêng trước khi bật trên môi trường này. Thử provider trong môi trường cô lập trước khi chuyển traffic.
