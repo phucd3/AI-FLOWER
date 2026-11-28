@@ -291,7 +291,6 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {COMMERCIAL_LIVE && <CommercialMIS />}
 
       {/* KPI Cards Strip */}
       {available.summary && summary && (
@@ -343,7 +342,7 @@ export default function AdminDashboard() {
       )}
 
       {/* Tab Navigation */}
-      <nav className="admin-tabs">
+      <nav className="admin-tabs" aria-label="Điều hướng quản trị">
         {[
           { key: 'overview', label: 'Tổng quan & AI Copilot', icon: <Store size={15} />, count: null },
           { key: 'deliveries', label: 'Vận đơn & Tuyến giao', icon: <Truck size={15} />, count: available.jobs ? jobs.length : null },
@@ -359,6 +358,7 @@ export default function AdminDashboard() {
             key={t.key}
             type="button"
             className={`admin-tab-btn ${tab === t.key ? 'active' : ''}`}
+            aria-pressed={tab === t.key}
             onClick={() => setTab(t.key)}
           >
             {t.icon}
@@ -384,6 +384,7 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
+        {COMMERCIAL_LIVE && tab === 'overview' && <CommercialMIS />}
 
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'reviews' && <ReviewManagement admin />}
