@@ -9,6 +9,8 @@ import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
 
+const commercialClass = import.meta.env.VITE_COMMERCIAL_LIVE === 'true' ? ' commercial-ui' : ''
+
 const NAV_LINKS = [
   { to: '/', label: 'Trang chủ', end: true },
   { to: '/search', label: 'Khám phá' },
@@ -103,7 +105,7 @@ export default function Layout({ children }) {
   }
 
   if (isBackOffice) {
-    return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}`}>
+    return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
       <div className="backOfficeTopbar">
         <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>FlowerAI</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Driver Platform' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
@@ -122,7 +124,7 @@ export default function Layout({ children }) {
     </div>
   }
 
-  return <div className="app">
+  return <div className={`app${commercialClass}`}>
     <header className={scrolled ? 'isScrolled' : ''}>
       <Link to="/" className="brand"><span>🌸</span><div><b>FlowerAI</b><small>Marketplace</small></div></Link>
       <nav className="mainNav" aria-label="Điều hướng chính">

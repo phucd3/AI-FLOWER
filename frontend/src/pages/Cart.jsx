@@ -15,6 +15,12 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
     catch (err) { setError(err.message || 'Không thể cập nhật số lượng.') }
     finally { setUpdating(false) }
   }
+  const remove = async () => {
+    setUpdating(true); setError('')
+    try { await onRemove(item.cartId) }
+    catch (err) { setError(err.message || 'Không thể xóa sản phẩm khỏi giỏ.') }
+    finally { setUpdating(false) }
+  }
   const itemTotal = (item.price + item.selectedOptions.reduce((sum, o) => sum + o.price, 0)) * item.quantity
   const stockLimited = item.selectedVariant.availability_type === 'IN_STOCK'
   const canIncrease = !stockLimited || item.quantity < item.selectedVariant.stock_quantity
@@ -23,7 +29,7 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
   const displayImage = item.image_url || storeVariant?.image_urls?.[0] || storeProduct?.image_url || storeProduct?.image_urls?.[0] || null
 
   return (
-    <article style={{
+    <article className="cartLine" aria-busy={updating} style={{
       display: 'flex', gap: 16, padding: '20px', borderRadius: 16, background: 'var(--c-surface)',
       border: `1px solid ${selected ? 'var(--c-border)' : 'var(--c-border)'}`,
       boxShadow: selected ? 'var(--shadow-card)' : 'none',
@@ -37,7 +43,7 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
       </label>
 
       {/* Product image */}
-      <Link to={`/product/${item.productId}`}
+      <Link to={`/product/${item.productId}`} className="cartLineImage"
         style={{ display: 'block', width: 90, height: 90, borderRadius: 12, overflow: 'hidden', background: 'var(--c-canvas)', border: '1px solid var(--c-border)', flexShrink: 0, position: 'relative', textDecoration: 'none' }}>
         {displayImage ? (
           <img src={displayImage} alt={item.name}
@@ -47,15 +53,15 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
         ) : (
           <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 36 }}>{item.emoji || '🌸'}</span>
         )}
-        <button aria-label={`Lưu ${item.name}`} onClick={e => { e.preventDefault(); e.stopPropagation() }}
+        <button className="cartLineSave" aria-label={`Lưu ${item.name}`} onClick={e => { e.preventDefault(); e.stopPropagation() }}
           style={{ position: 'absolute', top: 4, right: 4, width: 24, height: 24, borderRadius: '50%', background: 'rgba(255,255,255,0.9)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-primary)' }}>
           <Heart size={12} />
         </button>
       </Link>
 
       {/* Product info */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="cartLineBody" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <span style={{ fontSize: '0.78rem', color: 'var(--c-sage)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
             <Sparkles size={11} /> {item.shop}
           </span>
@@ -75,24 +81,24 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: '0.78rem', color: 'var(--c-muted)' }}>Số lượng</span>
             <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--c-border)', borderRadius: 8, overflow: 'hidden' }}>
-              <button type="button" disabled={updating || item.quantity <= 1} onClick={() => updateQuantity(item.quantity - 1)}
+              <button type="button" aria-label={`Giảm số lượng ${item.name}`} disabled={updating || item.quantity <= 1} onClick={() => updateQuantity(item.quantity - 1)}
                 style={{ width: 28, height: 28, background: 'var(--c-canvas)', border: 'none', cursor: item.quantity <= 1 ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-text)', opacity: item.quantity <= 1 ? 0.4 : 1 }}>
                 <Minus size={12} />
               </button>
               <b style={{ minWidth: 32, textAlign: 'center', fontSize: '0.9rem', color: 'var(--c-text)' }}>{item.quantity}</b>
-              <button type="button" disabled={updating || !canIncrease} onClick={() => updateQuantity(item.quantity + 1)}
+              <button type="button" aria-label={`Tăng số lượng ${item.name}`} disabled={updating || !canIncrease} onClick={() => updateQuantity(item.quantity + 1)}
                 style={{ width: 28, height: 28, background: 'var(--c-canvas)', border: 'none', cursor: !canIncrease ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-text)', opacity: !canIncrease ? 0.4 : 1 }}>
                 <Plus size={12} />
               </button>
             </div>
           </div>
-          {error && <small style={{ color: '#e53e3e', fontSize: '0.78rem' }}>{error}</small>}
-          <strong style={{ marginLeft: 'auto', fontSize: '1.05rem', color: 'var(--c-primary)', fontWeight: 800 }}>{money(itemTotal)}</strong>
-          <button onClick={() => onRemove(item.cartId)}
+          <strong className="cartLinePrice" style={{ marginLeft: 'auto', fontSize: '1.05rem', color: 'var(--c-primary)', fontWeight: 800 }}>{money(itemTotal)}</strong>
+          <button type="button" disabled={updating} onClick={remove}
             style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '5px 10px', borderRadius: 8, border: '1px solid #fed7d7', background: '#fff5f5', color: '#c53030', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, transition: 'all 0.2s' }}>
             <Trash2 size={13} /> Xoá
           </button>
         </div>
+        {error && <small role="alert" style={{ color: '#a32937', fontSize: '0.78rem' }}>{error}</small>}
       </div>
     </article>
   )
@@ -236,7 +242,7 @@ export default function Cart() {
 
               </div>
 
-              {message && <small style={{ color: '#c53030', fontSize: '0.82rem', background: '#fff5f5', padding: '8px 12px', borderRadius: 8, display: 'block' }}>{message}</small>}
+              {message && <small role="alert" style={{ color: '#c53030', fontSize: '0.82rem', background: '#fff5f5', padding: '8px 12px', borderRadius: 8, display: 'block' }}>{message}</small>}
               
 
               {/* Summary rows */}

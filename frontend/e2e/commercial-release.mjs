@@ -55,6 +55,64 @@ function checked(result, status = 200) {
   return result.data
 }
 
+const viewports = [360, 390, 768, 1024, 1440, 1920]
+
+async function assertFits(page, label) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+  assert(overflow <= 1, `${label} overflows by ${overflow}px at ${page.viewportSize().width}px`)
+}
+
+async function openScreen(page, path, selector, width) {
+  await page.setViewportSize({ width, height: 900 })
+  await page.goto(origin + path)
+  await page.locator(selector).waitFor()
+  await assertFits(page, path)
+}
+
+async function checkWidths(page, label, interact) {
+  for (const width of viewports) {
+    await page.setViewportSize({ width, height: 900 })
+    await assertFits(page, label)
+    if (interact) await interact()
+  }
+}
+
+async function checkResponsiveScreens(customer, accounts, productId) {
+  for (const [path, selector] of [
+    [`/product/${productId}`, '.productDetailPage .productDetailOverview h1'], ['/cart', '.cartLine'],
+    ['/checkout', '.checkoutPage .customerSummary'], ['/wallet', '.walletPage h1'],
+  ]) {
+    await openScreen(customer, path, selector, viewports[0])
+    await checkWidths(customer, path, path === '/wallet' ? async () => {
+      await customer.getByRole('button', { name: 'Xem trước nạp tiền' }).click()
+      const dialog = customer.getByRole('dialog')
+      const bounds = await dialog.boundingBox()
+      assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= customer.viewportSize().width)
+      const submit = dialog.getByRole('button', { name: 'Tiếp tục thanh toán' })
+      assert(await submit.isDisabled())
+      await dialog.getByRole('button', { name: 'Hủy' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    } : undefined)
+  }
+  const seller = accounts.SELLER
+  await openScreen(seller, '/seller', '.sellerCenter h1', viewports[0])
+  await checkWidths(seller, 'Seller overview')
+  for (const name of ['Sản phẩm', 'Tồn kho', 'Ví doanh thu']) {
+    await seller.getByRole('tab', { name, exact: true }).click()
+    await checkWidths(seller, `Seller ${name}`)
+  }
+  const driver = accounts.DRIVER
+  await openScreen(driver, '/driver', '.driverDashboard .driverTabs', viewports[0])
+  await checkWidths(driver, 'Driver jobs')
+  const admin = accounts.ADMIN
+  await openScreen(admin, '/admin', '#commercial-mis-title', viewports[0])
+  for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát Seller/]) {
+    await admin.locator('.admin-tabs').getByRole('button', { name }).click()
+    await checkWidths(admin, `Admin ${name}`)
+  }
+  console.log(`PASS commercial screens fit viewports ${viewports.join(', ')}px`)
+}
+
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
   await page.goto(origin + '/terms')
@@ -95,6 +153,7 @@ try {
     assert.equal(checked(await request(accounts.ADMIN, path, 'PUT', { fingerprint, evidence_reference: 'fixture only' })).verified, true)
   }
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
+  await checkResponsiveScreens(page, accounts, product.id)
   const date = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
   const quote = checked(await request(page, `/delivery-quote?address_id=${address.id}&delivery_date=${date}&delivery_type=STANDARD`))
   assert(quote.eligible, JSON.stringify(quote))
@@ -158,6 +217,23 @@ try {
   assert.equal(mis.orders_by_source[0].source, 'TEST')
   assert.equal(mis.orders_by_source[0].orders, 1)
   assert.equal(Number(mis.orders_by_source[0].gross_external_collections_vnd), Number(order.total_amount))
+  const admin = accounts.ADMIN
+  await openScreen(admin, '/admin', '#commercial-mis-title', 360)
+  const filter = admin.locator('.mis-filter')
+  await filter.locator('input[type=date]').nth(0).fill(today)
+  await filter.locator('input[type=date]').nth(1).fill(tomorrow)
+  await filter.getByRole('button', { name: 'Xem báo cáo' }).click()
+  const orderChart = admin.getByRole('region', { name: 'Số đơn đã đặt' })
+  await orderChart.getByText('TEST', { exact: true }).waitFor()
+  assert.equal(await orderChart.locator('strong').textContent(), String(mis.orders_by_source[0].orders))
+  const paymentChart = admin.getByRole('region', { name: 'Tiền thu COD và payOS trước hoàn' })
+  const expectedPayment = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(order.total_amount)
+  assert.equal(await paymentChart.locator('strong').textContent(), expectedPayment)
+  await checkWidths(admin, 'Admin MIS report')
+  await admin.locator('.admin-tabs').getByRole('button', { name: /Toàn bộ Đơn hàng/ }).click()
+  await orderChart.waitFor({ state: 'hidden' })
+  await admin.locator('.admin-tabs').getByRole('button', { name: /Tổng quan & AI Copilot/ }).click()
+  await orderChart.getByText('TEST', { exact: true }).waitFor()
   const csv = await accounts.ADMIN.evaluate(async ({ today, tomorrow }) => {
     const query = new URLSearchParams({ start: today, end: tomorrow, format: 'csv' })
     const response = await fetch(`/api/v1/admin/mis/overview?${query}`)

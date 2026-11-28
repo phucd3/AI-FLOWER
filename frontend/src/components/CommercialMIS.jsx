@@ -33,6 +33,25 @@ const SOURCE_LABELS = {
   LIVE_UNATTRIBUTED: 'LIVE · chưa rõ nguồn',
 }
 
+const number = new Intl.NumberFormat('vi-VN')
+const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' })
+
+function MetricChart({ title, rows, metric, format }) {
+  const displayRows = rows.filter(row => row[metric] != null && Number.isFinite(Number(row[metric])))
+  const max = Math.max(0, ...displayRows.map(row => Number(row[metric])))
+  return <section className="mis-chart" aria-label={title}>
+    <h4>{title}</h4>
+    {displayRows.length ? <ul>{displayRows.map(row => {
+      const value = Number(row[metric])
+      const width = max > 0 ? `${Math.max(0, value) / max * 100}%` : '0%'
+      return <li key={row.source}>
+        <div className="mis-chart-label"><span>{SOURCE_LABELS[row.source] ?? row.source}</span><strong>{format.format(value)}</strong></div>
+        <div className="mis-chart-track" aria-hidden="true"><span style={{ width }} /></div>
+      </li>
+    })}</ul> : <p className="mis-hint">Chưa có dữ liệu trong kỳ.</p>}
+  </section>
+}
+
 export default function CommercialMIS() {
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
@@ -44,7 +63,6 @@ export default function CommercialMIS() {
     event.preventDefault()
     setBusy(true)
     setError('')
-    setReport(null)
     try { setReport(await api.commercialMIS(start, end)) }
     catch { setError('Không thể tải báo cáo. Kiểm tra khoảng ngày từ 1 đến 93 ngày và quyền Admin.') }
     finally { setBusy(false) }
@@ -85,12 +103,13 @@ export default function CommercialMIS() {
       {!report && !busy && !error && <div className="mis-empty"><FileText size={22} aria-hidden="true" /><div><strong>Chưa chọn kỳ báo cáo</strong><p>Chọn khoảng ngày và bấm Xem báo cáo để phân tích dữ liệu thực tế.</p></div></div>}
       {report && <>
         <div className="mis-report-header"><span className="mis-mode">{report.data_mode}</span><span>{report.from} đến trước {report.to_exclusive} (giờ Việt Nam)</span></div>
-        {report.orders_by_source?.length > 0 && <section className="mis-section" aria-label="Nguồn đơn và tiền thu">
-          <h3>Nguồn đơn và tiền thu COD/payOS</h3>
-          <div className="mis-source-grid">{report.orders_by_source.map(row => <div className="mis-source" key={row.source}>
-            <strong>{SOURCE_LABELS[row.source] ?? row.source}</strong><span>{Number(row.orders).toLocaleString('vi-VN')} đơn</span><small>Thu trước hoàn: {Number(row.gross_external_collections_vnd).toLocaleString('vi-VN')} ₫</small>
-          </div>)}</div>
-        </section>}
+        <section className="mis-section" aria-labelledby="mis-charts-title">
+          <h3 id="mis-charts-title">Đơn hàng và tiền thu theo nguồn</h3>
+          <div className="mis-charts">
+            <MetricChart title="Số đơn đã đặt" rows={report.orders_by_source ?? []} metric="orders" format={number} />
+            <MetricChart title="Tiền thu COD và payOS trước hoàn" rows={report.orders_by_source ?? []} metric="gross_external_collections_vnd" format={currency} />
+          </div>
+        </section>
         {[
           ['Đơn hàng và khách hàng', METRICS.slice(0, 10)],
           ['Dòng tiền và đối soát', METRICS.slice(10, 12).concat(METRICS.slice(13, 17))],

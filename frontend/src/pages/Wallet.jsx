@@ -26,6 +26,7 @@ export default function Wallet() {
   const [wallet, setWallet] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showTopup, setShowTopup] = useState(false);
@@ -49,10 +50,10 @@ export default function Wallet() {
   };
   const loadData = async () => {
     try {
-      setLoading(true);
+      setLoading(true); setLoadError('');
       const [w, txs] = await Promise.all([api.getMyWallet(), api.getWalletTransactions()]);
       setWallet(w); setTransactions(txs);
-    } catch (err) { setError(err.message || 'Không thể tải thông tin ví'); }
+    } catch { setLoadError('Không thể tải thông tin ví và lịch sử giao dịch.'); }
     finally { setLoading(false); }
   };
 
@@ -113,14 +114,18 @@ export default function Wallet() {
         </div>
 
         {/* Alerts */}
+        {loadError && <div className="settingsNotice" role="alert">
+          <span>{loadError}</span>
+          <button type="button" className="secondary smallBtn" onClick={loadData}>Tải lại thông tin ví</button>
+        </div>}
         {error && (
-          <div style={{ padding: '12px 16px', background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 10, color: '#c53030', marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem' }}>
+          <div role="alert" style={{ padding: '12px 16px', background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 10, color: '#c53030', marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem' }}>
             {error}
             <button type="button" aria-label="Đóng thông báo" onClick={() => setError('')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#c53030' }}><X size={16}/></button>
           </div>
         )}
         {success && (
-          <div style={{ padding: '12px 16px', background: '#f0fff4', border: '1px solid #9ae6b4', borderRadius: 10, color: '#276749', marginBottom: 16, fontSize: '0.9rem', fontWeight: 600 }}>
+          <div role="status" style={{ padding: '12px 16px', background: '#f0fff4', border: '1px solid #9ae6b4', borderRadius: 10, color: '#276749', marginBottom: 16, fontSize: '0.9rem', fontWeight: 600 }}>
             ✓ {success}
           </div>
         )}
@@ -135,11 +140,11 @@ export default function Wallet() {
               <div className="walletBalanceHeading">
                 <span style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'rgba(255,255,255,0.7)', fontWeight: 600 }}>Số dư khả dụng</span>
                 <span style={{ background: 'rgba(255,255,255,0.2)', backdropFilter: 'blur(8px)', padding: '3px 12px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, color: '#fff' }}>
-                  {wallet?.is_active ? '● HOẠT ĐỘNG' : '○ ĐÃ KHÓA'}
+                  {loading || loadError || !wallet ? '—' : wallet.is_active ? '● HOẠT ĐỘNG' : '○ ĐÃ KHÓA'}
                 </span>
               </div>
               <div style={{ fontSize: 'clamp(2rem, 5vw, 3rem)', fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', marginBottom: 16, lineHeight: 1 }}>
-                {loading ? '...' : money(wallet?.balance)}
+                {loading ? '…' : loadError || wallet?.balance == null ? '—' : money(wallet.balance)}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <div style={{ width: 32, height: 32, borderRadius: '50%', background: 'rgba(255,255,255,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -179,16 +184,16 @@ export default function Wallet() {
               <h2 style={{ margin: 0, fontSize: '1.2rem', fontFamily: 'var(--font-display)', color: 'var(--c-botanical)' }}>Biến động số dư</h2>
             </div>
             <span style={{ background: 'var(--c-primary-light)', color: 'var(--c-primary)', padding: '4px 14px', borderRadius: 20, fontSize: '0.82rem', fontWeight: 700 }}>
-              {transactions.length} giao dịch
+              {loading || loadError ? '—' : `${transactions.length} giao dịch`}
             </span>
           </div>
 
           {loading ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: 'var(--c-muted)' }}>
+            <div role="status" style={{ padding: '48px', textAlign: 'center', color: 'var(--c-muted)' }}>
               <div style={{ marginBottom: 12 }}>⏳</div>
               <p>Đang tải lịch sử giao dịch...</p>
             </div>
-          ) : transactions.length === 0 ? (
+          ) : loadError ? null : transactions.length === 0 ? (
             <div style={{ padding: '64px 24px', textAlign: 'center' }}>
               <CreditCard size={48} style={{ color: 'var(--c-border)', marginBottom: 16 }} />
               <p style={{ color: 'var(--c-muted)', fontSize: '1rem' }}>Chưa có giao dịch nào trong ví.</p>

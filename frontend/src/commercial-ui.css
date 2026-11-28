@@ -1,0 +1,99 @@
+.commercial-ui {
+  --font-body: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-display: var(--font-body);
+  --c-primary: #853c51;
+  --c-primary-hover: #6c2f41;
+  --c-primary-light: #f9edf0;
+  --c-canvas: #faf8f7;
+  --c-border: #e7dddf;
+  --commercial-ink: #2e2529;
+  --commercial-accent: #853c51;
+  --commercial-teal: #226b58;
+  font-family: var(--font-body);
+  color: var(--commercial-ink);
+}
+
+.commercial-ui :is(.admin-page, .sellerCenter, .driverDashboard, h1, h2, h3, h4, option) {
+  font-family: var(--font-body);
+}
+
+.commercial-ui :is(.backOfficeContent, .admin-card, .admin-card-body, .mis-section, .driverJobGrid > *, .customerSplitLayout > *, .productDetailOverview > *, .inventoryShell, .inventoryShell > *, fieldset) {
+  min-inline-size: 0;
+}
+
+.commercial-ui :is(.backOfficeTopbar, .admin-card-header, .sellerToolbar, .driverActions, .sellerHeroActions) {
+  flex-wrap: wrap;
+}
+
+.commercial-ui .backOfficeTopbar {
+  background: #fff;
+  border-block-end: 1px solid var(--c-border);
+}
+
+.commercial-ui .backOfficeTopbar .brand :is(b, small) { color: var(--commercial-accent); }
+.commercial-ui .backOfficeActions { min-inline-size: 0; }
+.commercial-ui :is(.admin-tabs, .sellerTabBar, .driverTabs) { max-inline-size: 100%; }
+
+.commercial-ui :is(.primary, .admin-btn-primary) {
+  background: var(--commercial-accent) !important;
+  color: white !important;
+}
+
+.commercial-ui :is(.primary, .admin-btn-primary):enabled:hover { background: var(--c-primary-hover) !important; }
+.commercial-ui :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--commercial-accent);
+  outline-offset: 2px;
+}
+
+.commercial-ui :is(.admin-table-wrap, .mis-detail-scroll, .sellerProductTableWrap, .stockOverviewTableWrap) {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.commercial-ui dialog[open] {
+  max-inline-size: calc(100% - 24px);
+  max-block-size: calc(100dvh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.commercial-ui :is(.admin-card-title, .driverJobGrid span, .walletPage h1, .checkoutPage h1, .productDetailPage h1, .sellerCenter .sectionTitle) {
+  overflow-wrap: anywhere;
+}
+
+.commercial-ui .cartLineBody { min-inline-size: 0; overflow-wrap: anywhere; }
+.commercial-ui .cartLineSave { display: none !important; }
+
+.mis-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 12px;
+}
+
+.mis-chart {
+  min-inline-size: 0;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--c-border);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.mis-chart h4 { margin: 0 0 14px; font-size: 0.9rem; }
+.mis-chart ul { display: grid; gap: 13px; list-style: none; margin: 0; padding: 0; }
+.mis-chart-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 0.82rem; overflow-wrap: anywhere; }
+.mis-chart-label strong { font-variant-numeric: tabular-nums; }
+.mis-chart-track { block-size: 8px; margin-block-start: 5px; border-radius: 999px; background: #f2edef; }
+.mis-chart-track > span { display: block; block-size: 100%; border-radius: inherit; background: var(--commercial-accent); }
+.mis-chart + .mis-chart .mis-chart-track > span { background: var(--commercial-teal); }
+
+@media (max-width: 600px) {
+  .commercial-ui .backOfficeTopbar { gap: 8px 12px; }
+  .commercial-ui .backOfficeActions > span { overflow: hidden; text-overflow: ellipsis; }
+  .commercial-ui .backOfficeActions > button { flex-shrink: 0; }
+  .commercial-ui :is(.admin-tabs button, .sellerTabBar button, .driverTabs button, .mis-action) { min-block-size: 44px; }
+  .commercial-ui :is(.checkoutPage, .walletPage, .cartPage, .productDetailPage) { padding-inline: 16px; }
+  .commercial-ui .cartLine { gap: 9px !important; padding: 12px !important; }
+  .commercial-ui .cartLineImage { inline-size: 50px !important; block-size: 50px !important; }
+  .commercial-ui .cartLinePrice { margin-inline-start: 0 !important; }
+}
