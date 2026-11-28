@@ -33,7 +33,7 @@ def reconciliation_available() -> bool:
         return False
     try:
         if settings.commercial_live:
-            commercial_runtime.verify_environment()
+            commercial_runtime.verify_environment(reuse_staging=settings.commercial_railway_reuse_staging)
         else:
             verify_environment()
     except RuntimeError:

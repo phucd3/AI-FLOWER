@@ -40,6 +40,64 @@ def test_commercial_settings_fail_closed(change, message):
         commercial_settings(**change)
 
 
+def test_staging_reuse_requires_explicit_private_database_and_media():
+    options = {
+        "commercial_railway_reuse_staging": True,
+        "database_url": "postgresql://flower_commercial_api:fixture@pgvector.railway.internal/ai_flower_commercial",
+        "media_root": commercial_runtime.REUSED_MEDIA_PATH,
+    }
+    assert commercial_settings(**options).commercial_railway_reuse_staging
+    with pytest.raises(ValidationError, match="approved private PostgreSQL service"):
+        commercial_settings(**{**options, "database_url": options["database_url"].replace("pgvector", "other")})
+    with pytest.raises(ValidationError, match="dedicated media"):
+        commercial_settings(**{**options, "media_root": commercial_runtime.STAGING_MOUNT})
+
+
+def test_staging_reuse_pins_environment_and_service_identity(monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "staging")
+    for scope in ("PROJECT", "ENVIRONMENT"):
+        value = str(uuid4())
+        monkeypatch.setenv(f"RAILWAY_{scope}_ID", value)
+        monkeypatch.setenv(f"FLOWER_COMMERCIAL_{scope}_ID", value)
+    backend_id, migration_id = str(uuid4()), str(uuid4())
+    monkeypatch.setenv("FLOWER_COMMERCIAL_BACKEND_SERVICE_ID", backend_id)
+    monkeypatch.setenv("FLOWER_COMMERCIAL_MIGRATION_SERVICE_ID", migration_id)
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", "AI-FLOWER")
+    monkeypatch.setenv("RAILWAY_SERVICE_ID", backend_id)
+    commercial_runtime.verify_environment(reuse_staging=True)
+    with pytest.raises(RuntimeError, match="environment name"):
+        commercial_runtime.verify_environment()
+    with pytest.raises(RuntimeError, match="service name"):
+        commercial_runtime.verify_environment(reuse_staging=True, migration=True)
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", "flower-staging-migration")
+    with pytest.raises(RuntimeError, match="service identity"):
+        commercial_runtime.verify_environment(reuse_staging=True, migration=True)
+    monkeypatch.setenv("RAILWAY_SERVICE_ID", migration_id)
+    commercial_runtime.verify_environment(reuse_staging=True, migration=True)
+
+
+def test_reused_media_requires_real_subdirectory_on_original_mount(monkeypatch, tmp_path):
+    mount = tmp_path / "mount"
+    media = mount / "delivery_photos" / "commercial-live"
+    media.mkdir(parents=True)
+    monkeypatch.setattr(commercial_runtime, "STAGING_MOUNT", mount)
+    monkeypatch.setattr(commercial_runtime, "REUSED_MEDIA_PATH", media)
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", str(mount))
+    mount_line = f"42 1 8:1 / {mount} rw - ext4 /dev/test rw"
+    monkeypatch.setattr(commercial_runtime.Path, "read_text", lambda _: mount_line)
+    commercial_runtime.verify_storage(reuse_staging=True)
+    monkeypatch.setattr(commercial_runtime.Path, "read_text", lambda _: f"{mount_line}\n43 42 8:1 / {media} rw")
+    with pytest.raises(RuntimeError, match="real directory"):
+        commercial_runtime.verify_storage(reuse_staging=True)
+    monkeypatch.setattr(commercial_runtime.Path, "read_text", lambda _: mount_line)
+    media.rmdir()
+    sibling = tmp_path / "old-media"
+    sibling.mkdir()
+    media.symlink_to(sibling, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="real directory"):
+        commercial_runtime.verify_storage(reuse_staging=True)
+
+
 def test_checkout_and_registration_reject_before_accessing_database(monkeypatch):
     config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1},
                                  road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True)

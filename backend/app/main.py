@@ -15,6 +15,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from pathlib import Path
 from app.schema_upgrade import verify_schema_ready
+from app.config import settings
+from app import commercial_runtime
+
+if settings.commercial_railway_reuse_staging:
+    # Routes initialize media directories at import time.
+    commercial_runtime.verify_environment(reuse_staging=True)
+    commercial_runtime.verify_storage(reuse_staging=True)
+
 from app.api.onboarding import purge_registrations, router as onboarding_router
 from app.api.commercial_mis import router as commercial_mis_router
 from app.api.routes import router
@@ -23,8 +31,6 @@ from app.api.seller_finance import router as seller_finance_router
 from app.api.social_auth import router as social_auth_router
 from app.database import SessionLocal
 from app.database import engine
-from app.config import settings
-from app import commercial_runtime
 from app.academic_limits import (
     READ_METHODS, WEBHOOKS, client_network, limit_request, proxy_authenticated, purge_rate_buckets,
     storefront_origin_matches,
@@ -107,9 +113,10 @@ async def lifespan(app):
         verify_target()
         install_write_guard(engine)
     if settings.commercial_live:
-        commercial_runtime.verify_environment()
-        commercial_runtime.verify_storage()
-        commercial_runtime.verify_database(engine)
+        reuse = settings.commercial_railway_reuse_staging
+        commercial_runtime.verify_environment(reuse_staging=reuse)
+        commercial_runtime.verify_storage(reuse_staging=reuse)
+        commercial_runtime.verify_database(engine, reuse_staging=reuse)
     if "sqlite" not in settings.database_url:
         verify_schema_ready()
     if settings.commercial_live:

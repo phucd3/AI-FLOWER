@@ -48,6 +48,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
+    commercial_railway_reuse_staging: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)
@@ -268,16 +269,21 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
         if not self.commercial_live:
+            if self.commercial_railway_reuse_staging:
+                raise ValueError("Reusing the staging infrastructure requires APP_ENV=commercial_live")
             if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
             return self
-        from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, RUNTIME_ROLE
+        from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, REUSED_DATABASE_HOST, REUSED_MEDIA_PATH, RUNTIME_ROLE
 
         url = make_url(self.database_url)
-        if (url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
+        if (url.get_backend_name() != "postgresql" or url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
                 or not (url.host or "").endswith(".railway.internal") or url.port not in (None, 5432) or url.query):
             raise ValueError("Commercial mode requires its private PostgreSQL database and runtime role")
-        if not self.frontend_origins or self.media_root != MEDIA_PATH:
+        if self.commercial_railway_reuse_staging and url.host != REUSED_DATABASE_HOST:
+            raise ValueError("Staging reuse requires the approved private PostgreSQL service")
+        expected_media = REUSED_MEDIA_PATH if self.commercial_railway_reuse_staging else MEDIA_PATH
+        if not self.frontend_origins or self.media_root != expected_media:
             raise ValueError("Commercial mode requires explicit storefront origins and a dedicated media path")
         if self.social_google_signup_enabled or self.social_facebook_enabled:
             raise ValueError("Commercial mode disables legacy social signup and Facebook")

@@ -12,7 +12,7 @@ ARG VITE_COMMERCIAL_OPERATOR_NAME
 ARG VITE_COMMERCIAL_OPERATOR_ADDRESS
 ARG VITE_COMMERCIAL_SUPPORT_EMAIL
 RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO VITE_COMMERCIAL_LIVE=$VITE_COMMERCIAL_LIVE npm run build \
-    && if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then rm -rf /app/dist/academic; fi
+    && if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then rm -rf /app/dist/academic /app/dist/mis-demo.html /app/dist/ecommerce-demo.html; fi
 
 FROM caddy:2.11-alpine
 COPY Caddyfile /etc/caddy/Caddyfile

@@ -11,14 +11,24 @@ DATABASE = "ai_flower_commercial"
 RUNTIME_ROLE = "flower_commercial_api"
 MIGRATION_ROLE = "flower_commercial_migrator"
 MEDIA_PATH = Path("/srv/ai-flower-commercial-media")
+STAGING_MOUNT = Path("/srv/ai-flower-media")
+REUSED_MEDIA_PATH = STAGING_MOUNT / "delivery_photos" / "commercial-live"
+REUSED_DATABASE_HOST = "pgvector.railway.internal"
 EMBEDDING_NAMESPACE = "gemini-retrieval-commercial-v1"
 
 
-def verify_environment():
-    if os.environ.get("RAILWAY_ENVIRONMENT_NAME") != "commercial-live":
-        raise RuntimeError("Expected the dedicated commercial Railway environment")
-    for scope in ("PROJECT", "ENVIRONMENT"):
-        expected = os.environ.get(f"FLOWER_COMMERCIAL_{scope}_ID", "")
+def verify_environment(*, reuse_staging=False, migration=False):
+    environment = "staging" if reuse_staging else "commercial-live"
+    if os.environ.get("RAILWAY_ENVIRONMENT_NAME") != environment:
+        raise RuntimeError("Commercial Railway environment name mismatch")
+    identities = {"PROJECT": "PROJECT", "ENVIRONMENT": "ENVIRONMENT"}
+    if reuse_staging:
+        service = "flower-staging-migration" if migration else "AI-FLOWER"
+        if os.environ.get("RAILWAY_SERVICE_NAME") != service:
+            raise RuntimeError("Commercial Railway service name mismatch")
+        identities["SERVICE"] = "MIGRATION_SERVICE" if migration else "BACKEND_SERVICE"
+    for scope, configured in identities.items():
+        expected = os.environ.get(f"FLOWER_COMMERCIAL_{configured}_ID", "")
         try:
             identifier = UUID(expected)
         except ValueError:
@@ -27,15 +37,42 @@ def verify_environment():
             raise RuntimeError(f"Commercial Railway {scope.lower()} identity mismatch")
 
 
-def verify_storage():
-    if os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") != str(MEDIA_PATH):
-        raise RuntimeError("Commercial media requires its dedicated Railway volume")
-    mounts = Path("/proc/self/mountinfo").read_text().splitlines()
-    if not any(line.split()[4] == str(MEDIA_PATH) for line in mounts) or not os.access(MEDIA_PATH, os.W_OK | os.X_OK):
+def verify_storage(*, reuse_staging=False):
+    mount, media = (STAGING_MOUNT, REUSED_MEDIA_PATH) if reuse_staging else (MEDIA_PATH, MEDIA_PATH)
+    if os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") != str(mount):
+        raise RuntimeError("Commercial media volume mount path mismatch")
+    mount_points = {Path(line.split()[4]) for line in Path("/proc/self/mountinfo").read_text().splitlines()}
+    if mount not in mount_points or not os.access(media, os.W_OK | os.X_OK):
         raise RuntimeError("Commercial media volume is missing or unwritable")
+    if reuse_staging:
+        nested_mount = any(point != mount and point.is_relative_to(mount) and media.is_relative_to(point)
+                           for point in mount_points)
+        if media.resolve() != media or not media.is_dir() or media.stat().st_dev != mount.stat().st_dev or nested_mount:
+            raise RuntimeError("Commercial media must be a real directory on the reused volume")
 
 
-def verify_database(engine):
+def verify_reused_database_acl(connection):
+    unauthorized = connection.execute(text("""
+        SELECT has_database_privilege(r.oid, d.oid, 'CONNECT')
+        FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_database d
+        WHERE (d.datname = 'ai_flower_staging' AND r.rolname IN (:runtime, :migrator))
+           OR (d.datname = :commercial AND r.rolname IN ('flower_staging_api', 'flower_staging_migrator'))
+    """), {"runtime": RUNTIME_ROLE, "migrator": MIGRATION_ROLE, "commercial": DATABASE}).scalars().all()
+    if len(unauthorized) != 4 or any(unauthorized):
+        raise RuntimeError("Staging and commercial roles must be denied CONNECT to each other's databases")
+    public_grants = connection.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_database d
+            CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) acl
+            WHERE d.datname = :commercial AND acl.grantee = 0
+              AND acl.privilege_type IN ('CONNECT', 'TEMPORARY', 'CREATE')
+        )
+    """), {"commercial": DATABASE})
+    if public_grants:
+        raise RuntimeError("The commercial database grants privileges to PUBLIC")
+
+
+def verify_database(engine, *, reuse_staging=False):
     with engine.connect() as connection:
         identity = connection.execute(text("""
             SELECT current_database(), current_user, session_user,
@@ -50,6 +87,10 @@ def verify_database(engine):
         """)).one()
         if identity != (DATABASE, RUNTIME_ROLE, RUNTIME_ROLE, 16, False):
             raise RuntimeError("Unexpected commercial database, PostgreSQL version or runtime privileges")
+        if reuse_staging:
+            verify_reused_database_acl(connection)
+            if connection.scalar(text("SELECT has_database_privilege(current_user, current_database(), 'TEMP')")):
+                raise RuntimeError("Commercial runtime must not have TEMP privilege on the reused server")
 
 
 def verify_ledger(engine):

@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+import argparse
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +19,7 @@ DB = "ai_flower_commercial"
 MEMBERS = ("CUSTOMER", "SELLER", "DRIVER", "ADMIN")
 
 
-def main():
+def main(reuse_staging=False):
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -43,11 +44,14 @@ def main():
         return docker("run", "--rm", "--pull", "never", "--network", network_name, "--name", name,
                       *environment, *flags, image, *command, values=values, check=check)
 
+    host = "pgvector.railway.internal" if reuse_staging else "db.railway.internal"
+    mount_path = "/srv/ai-flower-media" if reuse_staging else "/srv/ai-flower-commercial-media"
+    media_path = f"{mount_path}/delivery_photos/commercial-live" if reuse_staging else mount_path
     env = {
         "APP_ENV": "commercial_live", "COMMERCIAL_DATA_MODE": "TEST", "RAILWAY_ENVIRONMENT_NAME": "commercial-live",
-        "DATABASE_URL": f"postgresql://flower_commercial_api:{runtime}@db.railway.internal/{DB}",
+        "DATABASE_URL": f"postgresql://flower_commercial_api:{runtime}@{host}/{DB}",
         "CORS_FRONTEND_ORIGINS": ORIGIN, "JWT_EXPIRE_MINUTES": "30",
-        "MEDIA_ROOT": "/srv/ai-flower-commercial-media", "RAILWAY_VOLUME_MOUNT_PATH": "/srv/ai-flower-commercial-media",
+        "MEDIA_ROOT": media_path, "RAILWAY_VOLUME_MOUNT_PATH": mount_path,
         "PUBLIC_REGISTRATION_ENABLED": "true", "EMAIL_PROVIDER": "resend", "EMAIL_FROM": "qa@example.org",
         "RESEND_API_KEY": "fixture-only", "SOCIAL_GOOGLE_ENABLED": "true", "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "true",
         "SOCIAL_GOOGLE_CLIENT_ID": "fixture.apps.googleusercontent.com", "SOCIAL_GOOGLE_CLIENT_SECRET": "fixture-only",
@@ -60,19 +64,27 @@ def main():
     for scope in ("PROJECT", "ENVIRONMENT"):
         env[f"RAILWAY_{scope}_ID"] = env[f"FLOWER_COMMERCIAL_{scope}_ID"] = str(uuid4())
     jobs = {**env, "RAILWAY_SERVICE_NAME": "flower-commercial-migration",
-            "COMMERCIAL_MIGRATION_DATABASE_URL": f"postgresql://flower_commercial_migrator:{migrator}@db.railway.internal/{DB}"}
+            "COMMERCIAL_MIGRATION_DATABASE_URL": f"postgresql://flower_commercial_migrator:{migrator}@{host}/{DB}"}
+    if reuse_staging:
+        env.update(RAILWAY_ENVIRONMENT_NAME="staging", COMMERCIAL_RAILWAY_REUSE_STAGING="true",
+                   RAILWAY_SERVICE_NAME="AI-FLOWER")
+        env["RAILWAY_SERVICE_ID"] = env["FLOWER_COMMERCIAL_BACKEND_SERVICE_ID"] = str(uuid4())
+        jobs.update(RAILWAY_ENVIRONMENT_NAME="staging", COMMERCIAL_RAILWAY_REUSE_STAGING="true",
+                    RAILWAY_SERVICE_NAME="flower-staging-migration")
+        jobs["RAILWAY_SERVICE_ID"] = jobs["FLOWER_COMMERCIAL_MIGRATION_SERVICE_ID"] = str(uuid4())
     env.update(COMMERCIAL_CHECKOUT_ENABLED="true", COMMERCIAL_PILOT_CUSTOMER_IDS="[5]",
                COMMERCIAL_PILOT_TOTAL_VND="1000000", COMMERCIAL_PILOT_CUSTOMER_DAILY_VND="500000",
                DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
+    media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
 
     docker("network", "create", "--internal", network)
     try:
         docker("network", "create", edge)
         docker("volume", "create", media)
         container(pg, "pgvector/pgvector:0.8.7-pg16-trixie", flags=(
-            "-d", "--network-alias", "db.railway.internal", "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid",
+            "-d", "--network-alias", host, "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid",
         ), values={"POSTGRES_PASSWORD": secrets.token_hex(24)})
         for _ in range(40):
             if not docker("exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", check=False).returncode:
@@ -85,6 +97,30 @@ def main():
                            f"CREATE ROLE flower_commercial_api LOGIN PASSWORD '{runtime}';\n"
                            f"CREATE DATABASE {DB} OWNER flower_commercial_migrator;\n").encode())
         docker(*psql, "-d", DB, data=b"CREATE EXTENSION vector;")
+        if reuse_staging:
+            staging_password = secrets.token_hex(24)
+            docker(*psql, data=f"""
+                CREATE ROLE flower_staging_api LOGIN PASSWORD '{staging_password}';
+                CREATE ROLE flower_staging_migrator NOLOGIN;
+                CREATE DATABASE ai_flower_staging OWNER flower_staging_migrator;
+                REVOKE CONNECT, TEMPORARY ON DATABASE ai_flower_staging FROM PUBLIC;
+                GRANT CONNECT ON DATABASE ai_flower_staging TO flower_staging_api, flower_staging_migrator;
+            """.encode())
+            blocked = container(f"{pg}-open-acl", api_image, "python", "-m", "app.railway_commercial", "preflight",
+                                values=jobs, check=False)
+            assert blocked.returncode and b"denied CONNECT" in blocked.stderr
+            docker(*psql, data=f"REVOKE ALL ON DATABASE {DB} FROM PUBLIC; GRANT CONNECT ON DATABASE {DB} TO flower_commercial_api;".encode())
+            denied = docker("exec", "-e", "PGPASSWORD", pg, "psql", "-h", "127.0.0.1", "-d", "ai_flower_staging",
+                            "-U", "flower_commercial_api", "-c", "SELECT 1",
+                            values={"PGPASSWORD": runtime}, check=False)
+            assert denied.returncode and b"CONNECT privilege" in denied.stderr
+            denied = docker("exec", "-e", "PGPASSWORD", pg, "psql", "-h", "127.0.0.1", "-d", DB,
+                            "-U", "flower_staging_api", "-c", "SELECT 1",
+                            values={"PGPASSWORD": staging_password}, check=False)
+            assert denied.returncode and b"CONNECT privilege" in denied.stderr
+            container(f"{api}-media", api_image, "sh", "-ec", f"mkdir -p {media_path}; printf old > {mount_path}/old.txt",
+                      flags=media_mount)
+            print("PASS PostgreSQL rejects cross-database access and commercial preflight rejects unsafe ACLs", flush=True)
         preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
         assert b"Commercial migration preflight verified" in preflight.stdout
         assert docker(*psql, "-d", DB, data=b"SELECT count(*) FROM pg_tables WHERE schemaname='public';").stdout.strip() == b"0"
@@ -104,11 +140,22 @@ def main():
         assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
         repeated_admin = container(f"{api}-admin-repeat", api_image, *args, values=admin, check=False)
         assert repeated_admin.returncode and b"already provisioned" in repeated_admin.stderr
+        if reuse_staging:
+            schema = ("python", "-m", "app.railway_commercial", "check-schema")
+            check = container(f"{api}-schema", api_image, *schema, values=env)
+            assert b"Commercial runtime schema verified" in check.stdout
+            denied = container(f"{api}-schema-credentials", api_image, *schema,
+                               values={**env, "COMMERCIAL_MIGRATION_DATABASE_URL": "not-a-dsn"}, check=False)
+            assert denied.returncode and b"must not receive" in denied.stderr
+            denied = container(f"{api}-legacy-credentials", api_image, *schema,
+                               values={**env, "STAGING_MIGRATION_DATABASE_URL": "not-a-dsn"}, check=False)
+            assert denied.returncode and b"legacy staging migration credential" in denied.stderr
+            print("PASS commercial pre-deploy validates PostgreSQL without the volume or migration credentials", flush=True)
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
         def start_api():
-            container(api, api_image, "python", "-c", command, values=env, flags=("-d", "--network-alias", "api", "--mount",
-                      f"type=volume,source={media},target=/srv/ai-flower-commercial-media", *fixture))
+            container(api, api_image, "python", "-c", command, values=env,
+                      flags=("-d", "--network-alias", "api", *media_mount, *fixture))
             for _ in range(35):
                 probe = docker("exec", api, "python", "-c", "from urllib.request import urlopen,Request; "
                                "print(urlopen(Request('http://127.0.0.1:8000/ready',headers={'Host':'healthcheck.railway.app'}),timeout=1).status)", check=False)
@@ -140,11 +187,13 @@ def main():
         assert denied.returncode and b"permission denied" in denied.stderr
         print("PASS order provenance is immutable to the runtime and TEST remains TEST", flush=True)
         photo = docker(*psql, "-d", DB, data=b"SELECT file_path FROM delivery_photos ORDER BY id LIMIT 1;").stdout.decode().strip()
-        assert photo.startswith("/srv/ai-flower-commercial-media/")
+        assert photo.startswith(f"{media_path}/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()
         docker("stop", "-t", "2", api)
         start_api()
         assert hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest() == before
+        if reuse_staging:
+            assert docker("exec", api, "cat", f"{mount_path}/old.txt").stdout == b"old"
         print("PASS media evidence bytes and database records survive Backend replacement", flush=True)
         proof = container(f"{api}-exposure", api_image, "python", "-c",
                           'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["prove_exposure"]()',
@@ -159,4 +208,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reuse-staging", action="store_true")
+    main(parser.parse_args().reuse_staging)

@@ -11,9 +11,9 @@ from sqlalchemy.engine import make_url
 from app import commercial_runtime as target
 from app.auth import hash_password
 from app.config import _has_repeated_pattern, settings
-from app.database import Base
+from app.database import Base, engine as runtime_engine
 from app.onboarding_models import ONBOARDING_TABLES
-from app.schema_upgrade import upgrade_schema
+from app.schema_upgrade import upgrade_schema, verify_schema_ready
 from app.social_models import SOCIAL_TABLES
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
@@ -33,8 +33,8 @@ def migrate_order_provenance(connection):
     connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_order_origin TO {target.RUNTIME_ROLE}")
 
 
-def provision_first_admin(connection, mode, email, password):
-    bootstrap(connection, mode)
+def provision_first_admin(connection, mode, email, password, *, reuse_staging=False):
+    bootstrap(connection, mode, reuse_staging=reuse_staging)
     try:
         email = validate_email(email, check_deliverability=False).normalized.lower()
     except EmailNotValidError:
@@ -52,7 +52,7 @@ def provision_first_admin(connection, mode, email, password):
     """), {"email": email, "password_hash": hash_password(password)})
 
 
-def verify_migration_target(connection):
+def verify_migration_target(connection, *, reuse_staging=False):
     identity = connection.exec_driver_sql("""
         SELECT current_database(), current_user, session_user, current_setting('server_version_num')::int / 10000,
                d.datdba = r.oid,
@@ -62,10 +62,19 @@ def verify_migration_target(connection):
     """).one()
     if identity != (target.DATABASE, target.MIGRATION_ROLE, target.MIGRATION_ROLE, 16, True, True, "0.8.7"):
         raise RuntimeError("Commercial migration requires the isolated database owner without elevated attributes, PostgreSQL 16 and pgvector 0.8.7")
+    if reuse_staging:
+        target.verify_reused_database_acl(connection)
+        if connection.exec_driver_sql("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_auth_members
+                WHERE member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+            )
+        """).scalar():
+            raise RuntimeError("Commercial migrator on the reused server must not be a member of other roles")
 
 
-def bootstrap(connection, mode):
-    verify_migration_target(connection)
+def bootstrap(connection, mode, *, reuse_staging=False):
+    verify_migration_target(connection, reuse_staging=reuse_staging)
     if mode not in {"TEST", "LIVE"}:
         raise RuntimeError("Explicit TEST or LIVE provenance is required")
     connection.exec_driver_sql("SET LOCAL lock_timeout = '15s'")
@@ -137,11 +146,29 @@ def bootstrap(connection, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="bootstrap", choices=("preflight", "bootstrap", "provision-first-admin"))
+    parser.add_argument("action", nargs="?", default="bootstrap",
+                        choices=("preflight", "bootstrap", "provision-first-admin", "check-schema"))
     action = parser.parse_args().action
-    if not settings.commercial_live or os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":
+    if not settings.commercial_live:
+        raise SystemExit("Commercial commands require APP_ENV=commercial_live")
+    reuse = settings.commercial_railway_reuse_staging
+    migration = action != "check-schema"
+    target.verify_environment(reuse_staging=reuse, migration=migration)
+    if reuse and os.getenv("STAGING_MIGRATION_DATABASE_URL"):
+        raise SystemExit("The commercial deployment must not receive the legacy staging migration credential")
+    if not migration:
+        if any(os.getenv(name) for name in ("COMMERCIAL_MIGRATION_DATABASE_URL", "COMMERCIAL_INITIAL_ADMIN_EMAIL",
+                                           "COMMERCIAL_INITIAL_ADMIN_PASSWORD")):
+            raise SystemExit("Commercial API must not receive migration or initial Admin credentials")
+        target.verify_database(runtime_engine, reuse_staging=reuse)
+        verify_schema_ready()
+        target.verify_ledger(runtime_engine)
+        target.verify_provenance(runtime_engine, settings.commercial_data_mode)
+        target.verify_order_provenance(runtime_engine)
+        print("Commercial runtime schema verified")
+        return
+    if not reuse and os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":
         raise SystemExit("Use the isolated commercial migration service")
-    target.verify_environment()
     url = make_url(os.environ["COMMERCIAL_MIGRATION_DATABASE_URL"])
     runtime_url = make_url(settings.database_url)
     if (url.get_backend_name() != "postgresql" or url.host != runtime_url.host or url.port not in (None, 5432)
@@ -152,12 +179,12 @@ def main():
         with engine.begin() as connection:
             if action == "preflight":
                 connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-                verify_migration_target(connection)
+                verify_migration_target(connection, reuse_staging=reuse)
             elif action == "provision-first-admin":
                 provision_first_admin(connection, settings.commercial_data_mode, os.getenv("COMMERCIAL_INITIAL_ADMIN_EMAIL", ""),
-                                      os.getenv("COMMERCIAL_INITIAL_ADMIN_PASSWORD", ""))
+                                      os.getenv("COMMERCIAL_INITIAL_ADMIN_PASSWORD", ""), reuse_staging=reuse)
             else:
-                bootstrap(connection, settings.commercial_data_mode)
+                bootstrap(connection, settings.commercial_data_mode, reuse_staging=reuse)
     finally:
         engine.dispose()
     print({"preflight": "Commercial migration preflight verified", "bootstrap": "Commercial bootstrap verified",
