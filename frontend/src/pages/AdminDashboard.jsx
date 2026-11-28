@@ -1,5 +1,5 @@
 import ReviewManagement from '../components/ReviewManagement'
-import { AdminOnboarding } from '../components/Onboarding'
+import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText } from 'lucide-react'
 import { useEffect, useState } from 'react'
