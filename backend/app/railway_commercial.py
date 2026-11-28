@@ -1,19 +1,55 @@
 """One-shot, idempotent bootstrap for an empty isolated commercial database."""
 
+import argparse
 import os
 from pathlib import Path
 
+from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from app import commercial_runtime as target
-from app.config import settings
+from app.auth import hash_password
+from app.config import _has_repeated_pattern, settings
 from app.database import Base
 from app.onboarding_models import ONBOARDING_TABLES
 from app.schema_upgrade import upgrade_schema
 from app.social_models import SOCIAL_TABLES
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+
+def migrate_order_provenance(connection):
+    connection.exec_driver_sql("""
+        CREATE TABLE IF NOT EXISTS public.commercial_order_origin (
+            order_id integer PRIMARY KEY REFERENCES public.orders(id),
+            data_mode text NOT NULL,
+            source text NOT NULL,
+            CHECK ((data_mode = 'TEST' AND source = 'TEST') OR
+                   (data_mode = 'LIVE' AND source IN ('LIVE_OWNER_PILOT', 'LIVE_CUSTOMER'))),
+            FOREIGN KEY (data_mode) REFERENCES public.commercial_provenance(data_mode)
+        )
+    """)
+    connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_order_origin TO {target.RUNTIME_ROLE}")
+
+
+def provision_first_admin(connection, mode, email, password):
+    bootstrap(connection, mode)
+    try:
+        email = validate_email(email, check_deliverability=False).normalized.lower()
+    except EmailNotValidError:
+        raise RuntimeError("Invalid commercial Admin email") from None
+    if (len(email) > 255 or not 32 <= len(password) <= 72 or not password.isascii() or not password.isalnum()
+            or _has_repeated_pattern(password) or len(set(password)) < 12):
+        raise RuntimeError("Use an independently generated alphanumeric Admin password of 32 to 72 characters")
+    if connection.scalar(text("SELECT EXISTS (SELECT 1 FROM public.users WHERE role = 'ADMIN')")):
+        raise RuntimeError("Initial commercial Admin is already provisioned")
+    if connection.scalar(text("SELECT EXISTS (SELECT 1 FROM public.users WHERE lower(email) = :email)"), {"email": email}):
+        raise RuntimeError("Commercial Admin email must not belong to an existing account")
+    connection.execute(text("""
+        INSERT INTO public.users (email, password_hash, full_name, role, status)
+        VALUES (:email, :password_hash, 'Commercial Administrator', 'ADMIN', 'ACTIVE')
+    """), {"email": email, "password_hash": hash_password(password)})
 
 
 def bootstrap(connection, mode):
@@ -30,6 +66,8 @@ def bootstrap(connection, mode):
         actual = connection.exec_driver_sql("SELECT data_mode FROM public.commercial_provenance").scalar_one()
         if actual != mode:
             raise RuntimeError("Commercial data mode cannot be relabeled")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
+        migrate_order_provenance(connection)
         return
     if connection.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')").scalar():
         raise RuntimeError("Commercial bootstrap requires an empty application schema")
@@ -76,6 +114,8 @@ def bootstrap(connection, mode):
     """)
     connection.execute(text("INSERT INTO public.commercial_provenance(data_mode) VALUES (:mode)"), {"mode": mode})
     connection.exec_driver_sql(f"GRANT SELECT ON public.commercial_provenance TO {target.RUNTIME_ROLE}")
+    connection.exec_driver_sql("CREATE UNIQUE INDEX uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
+    migrate_order_provenance(connection)
     connection.exec_driver_sql("""
         CREATE TABLE public.commercial_ai_advice (
             customer_id integer NOT NULL REFERENCES public.users(id),
@@ -88,6 +128,9 @@ def bootstrap(connection, mode):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="bootstrap", choices=("bootstrap", "provision-first-admin"))
+    action = parser.parse_args().action
     if not settings.commercial_live or os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":
         raise SystemExit("Use the isolated commercial migration service")
     target.verify_environment()
@@ -99,10 +142,14 @@ def main():
     engine = create_engine(url.set(drivername="postgresql+psycopg"), hide_parameters=True)
     try:
         with engine.begin() as connection:
-            bootstrap(connection, settings.commercial_data_mode)
+            if action == "provision-first-admin":
+                provision_first_admin(connection, settings.commercial_data_mode, os.getenv("COMMERCIAL_INITIAL_ADMIN_EMAIL", ""),
+                                      os.getenv("COMMERCIAL_INITIAL_ADMIN_PASSWORD", ""))
+            else:
+                bootstrap(connection, settings.commercial_data_mode)
     finally:
         engine.dispose()
-    print("Commercial bootstrap verified")
+    print("Commercial Admin provisioned" if action == "provision-first-admin" else "Commercial bootstrap verified")
 
 
 if __name__ == "__main__":

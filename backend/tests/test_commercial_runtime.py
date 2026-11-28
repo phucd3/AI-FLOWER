@@ -65,6 +65,19 @@ def test_commercial_registration_requires_versioned_terms_and_reuses_onboarding(
     assert routes.register(SimpleNamespace(email="user@example.org"), db=None) == "web flow reached"
 
 
+def test_owner_only_live_and_indexed_order_sources():
+    options = dict(commercial_data_mode="LIVE", commercial_checkout_enabled=True, commercial_pilot_customer_ids={1, 2},
+                   road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True)
+    with pytest.raises(ValidationError, match="confirmed Owner accounts"):
+        commercial_settings(commercial_owner_customer_ids={1}, **options)
+    assert commercial_settings(commercial_owner_customer_ids={1, 2}, **options).commercial_owner_pilot_only
+    assert commercial_runtime.order_origin("LIVE", 1, {1}) == "LIVE_OWNER_PILOT"
+    assert commercial_runtime.order_origin("LIVE", 2, {1}) == "LIVE_CUSTOMER"
+    assert commercial_runtime.order_origin("TEST", 1, {1}) == "TEST"
+    with pytest.raises(ValueError):
+        commercial_runtime.order_origin("DEMO", 1, {1})
+
+
 def test_payos_pilot_checks_identity_and_amount(monkeypatch):
     config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1, 2},
                                  road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True,

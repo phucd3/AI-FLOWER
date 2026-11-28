@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -132,3 +133,25 @@ def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):
 
     monkeypatch.setattr(academic_gemini, "_generate", throttled)
     assert academic_gemini.commercial_advice(result, parsed) is result
+
+
+def test_commercial_vision_allowlist_and_seller_hints_are_controlled(monkeypatch):
+    image = b"owner-fixture"
+    digest = sha256(image).hexdigest()
+    with pytest.raises(ValidationError, match="approved images and Owner Customer accounts"):
+        commercial_settings(ai_gemini_vision_enabled=True, ai_gemini_api_key="fixture")
+    commercial_settings(ai_gemini_vision_enabled=True, ai_gemini_api_key="fixture",
+                        commercial_owner_customer_ids={7}, commercial_vision_image_sha256={digest})
+    for key, value in (('app_env', 'commercial_live'), ('ai_gemini_vision_enabled', True),
+                       ('ai_gemini_seller_copilot_enabled', True), ('commercial_owner_customer_ids', {7}),
+                       ('commercial_vision_image_sha256', {digest})):
+        monkeypatch.setattr(settings, key, value)
+    calls = []
+    monkeypatch.setattr(academic_gemini, "_generate", lambda *args: calls.append(args) or ["review_stock", "untrusted claim"])
+    assert academic_gemini.approved_commercial_vision(image, "image/png", 8) is None
+    assert academic_gemini.approved_commercial_vision(image + b"changed", "image/png", 7) is None
+    assert calls == []
+    assert academic_gemini.approved_commercial_vision(image, "image/png", 7)
+    assert academic_gemini.academic_seller_hints("Hoa hồng", "Đỏ") == ["Đối chiếu tồn kho của từng biến thể trước khi đăng."]
+    assert academic_gemini.academic_seller_hints("email@example.org", "Đỏ") == []
+    assert calls == [("vision", image, "image/png"), ("seller", "Hoa hồng", "Đỏ")]

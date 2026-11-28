@@ -528,6 +528,7 @@ function ProductEditor({ product, onSaved, onCancel }) {
   const [mediaError, setMediaError] = useState('')
   const [mediaTarget, setMediaTarget] = useState(null)
   const [copyError, setCopyError] = useState('')
+  const [copyHints, setCopyHints] = useState(null)
   const saveLock = useRef(false)
   const busy = saving || imageUploading || videoUploading || generatingCopy
 
@@ -656,9 +657,11 @@ function ProductEditor({ product, onSaved, onCancel }) {
 
   const generateCopy = async () => {
     setGeneratingCopy(true); setCopyError('')
+    setCopyHints(null)
     try {
       const result = await api.sellerAiProductCopy({ name: form.name, flower_type: form.flower_type, color: form.color, occasion: form.occasion, variant_names: form.variants.map(v => v.name).filter(Boolean) })
       update('description', result.description)
+      if (result.highlights?.length) setCopyHints({ mode: result.generation_mode, items: result.highlights })
     } catch {
       setCopyError('Chưa tạo được mô tả. Bạn có thể thử lại hoặc nhập mô tả trực tiếp.')
     } finally {
@@ -693,6 +696,10 @@ function ProductEditor({ product, onSaved, onCancel }) {
                 </button>
               </div>
               {copyError && <p className="formError" role="alert">{copyError}</p>}
+              {copyHints && <section aria-label={copyHints.mode === 'gemini_seller_hints' ? 'Gợi ý Gemini' : 'Gợi ý theo mẫu'}>
+                <p>{copyHints.mode === 'gemini_seller_hints' ? 'Gợi ý Gemini' : 'Gợi ý theo mẫu'}</p>
+                <ul>{copyHints.items.map(item => <li key={item}>{item}</li>)}</ul>
+              </section>}
             </div>
           </section>
           <section className="dataCard editorSection">

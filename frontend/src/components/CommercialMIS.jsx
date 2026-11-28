@@ -27,6 +27,11 @@ const BREAKDOWNS = [
   ['driver_deliveries', 'Kiện đã giao theo Driver', 'driver_id', 'deliveries'],
 ]
 
+const SOURCE_LABELS = {
+  TEST: 'TEST', LIVE_OWNER_PILOT: 'LIVE OWNER PILOT', LIVE_CUSTOMER: 'LIVE CUSTOMER',
+  LIVE_UNATTRIBUTED: 'LIVE · chưa rõ nguồn',
+}
+
 export default function CommercialMIS() {
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
@@ -71,6 +76,12 @@ export default function CommercialMIS() {
       {busy && <p role="status">Đang xử lý…</p>}
       {report && <>
         <p>{report.data_mode} · {report.from} đến trước {report.to_exclusive} (giờ Việt Nam)</p>
+        {report.orders_by_source?.length > 0 && <section aria-label="Nguồn đơn và tiền thu">
+          <h3>Nguồn đơn và tiền thu COD/payOS</h3>
+          <ul>{report.orders_by_source.map(row => <li key={row.source}>
+            <strong>{SOURCE_LABELS[row.source] ?? row.source}</strong> · {row.orders} đơn · Thu trước hoàn {Number(row.gross_external_collections_vnd).toLocaleString('vi-VN')} ₫
+          </li>)}</ul>
+        </section>}
         <dl>{METRICS.map(([key, label]) => <div key={key}>
           <dt>{label}</dt><dd>{report.metrics[key] == null ? '—' : <>{Number(report.metrics[key]).toLocaleString('vi-VN')}{key.endsWith('_vnd') ? ' ₫' : key.endsWith('_pct') ? '%' : ''}</>}</dd>
         </div>)}</dl>

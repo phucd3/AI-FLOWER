@@ -19,6 +19,29 @@ EXTERNAL_METHODS = ("COD", "PAYOS")
 CAPTURED_STATUSES = ("PAID", "PARTIALLY_REFUNDED", "REFUNDED")
 BREAKDOWN_LIMIT = 20
 VN_OFFSET = timedelta(hours=7)
+ORDER_SOURCES = {"TEST": ("TEST",), "LIVE": ("LIVE_OWNER_PILOT", "LIVE_CUSTOMER", "LIVE_UNATTRIBUTED")}
+
+
+def source_breakdown(db, since, until):
+    mode = settings.commercial_data_mode
+    rows = {source: {"source": source, "orders": 0, "placed_order_value_vnd": "0", "gross_external_collections_vnd": "0"}
+            for source in ORDER_SOURCES[mode]}
+    result = db.execute(text("""
+        SELECT coalesce(origin.source, :unattributed) AS source,
+               count(*) FILTER (WHERE o.created_at >= :since AND o.created_at < :until) AS orders,
+               coalesce(sum(o.total_amount) FILTER (WHERE o.created_at >= :since AND o.created_at < :until), 0) AS placed,
+               coalesce(sum(p.amount) FILTER (WHERE p.method IN ('COD', 'PAYOS')
+                   AND p.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
+                   AND p.paid_at >= :since AND p.paid_at < :until), 0) AS collected
+        FROM public.orders o JOIN public.payments p ON p.order_id = o.id
+        LEFT JOIN public.commercial_order_origin origin ON origin.order_id = o.id
+        WHERE p.method IN ('COD', 'PAYOS', 'WALLET')
+            AND ((o.created_at >= :since AND o.created_at < :until) OR (p.paid_at >= :since AND p.paid_at < :until))
+        GROUP BY 1
+    """), {"unattributed": "TEST" if mode == "TEST" else "LIVE_UNATTRIBUTED", "since": since, "until": until})
+    for source, orders, placed, collected in result:
+        rows[source].update(orders=orders, placed_order_value_vnd=str(placed), gross_external_collections_vnd=str(collected))
+    return list(rows.values())
 
 
 def report(db: Session, start: date, end: date):
@@ -130,6 +153,7 @@ def report(db: Session, start: date, end: date):
             "ai_gemini_advice_queries": gemini_queries,
         },
         "order_status_counts": by_status, "orders_by_day": by_day,
+        "orders_by_source": source_breakdown(db, since, until) if is_postgres else [],
         "seller_parcels": [{"seller_id": key, "parcels": value} for key, value in sellers],
         "top_products": [{"product_id": key, "units": value} for key, value in products],
         "driver_deliveries": [{"driver_id": key, "deliveries": value} for key, value in drivers],
@@ -162,6 +186,9 @@ def overview(start: date, end: date, response: Response, format: str = "json",
     for row in result["orders_by_day"]:
         csv_output.writerow((*period, row["date"], "orders", row["orders"]))
         csv_output.writerow((*period, row["date"], "placed_order_value_vnd", row["placed_order_value_vnd"]))
+    for row in result["orders_by_source"]:
+        for metric in ("orders", "placed_order_value_vnd", "gross_external_collections_vnd"):
+            csv_output.writerow((*period, row["source"], metric, row[metric]))
     for rows, dimension, metric in (
         (result["seller_parcels"], "seller_id", "parcels"),
         (result["top_products"], "product_id", "units"),

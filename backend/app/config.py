@@ -1,6 +1,7 @@
 from pathlib import Path
 from decimal import Decimal
 import json
+import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -52,6 +53,9 @@ class Settings(BaseSettings):
     commercial_terms_version: str = Field(default="", max_length=32)
     commercial_terms_url: str = ""
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
+    commercial_owner_pilot_only: bool = True
+    commercial_owner_customer_ids: set[int] = Field(default_factory=set)
+    commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
@@ -307,6 +311,12 @@ class Settings(BaseSettings):
             or self.commercial_pilot_customer_daily_vnd > self.commercial_pilot_total_vnd
         ):
             raise ValueError("Commercial checkout requires aggregate and daily customer exposure limits")
+        if any(customer_id <= 0 for customer_id in self.commercial_owner_customer_ids):
+            raise ValueError("Commercial Owner accounts must have valid Customer IDs")
+        if (self.commercial_data_mode == "LIVE" and self.commercial_checkout_enabled
+                and self.commercial_owner_pilot_only
+                and not self.commercial_pilot_customer_ids <= self.commercial_owner_customer_ids):
+            raise ValueError("Owner-only live checkout requires its entire allowlist to be confirmed Owner accounts")
         if self.payos_reconciliation_enabled and not all(
             value.get_secret_value().strip() for value in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
         ):
@@ -317,10 +327,14 @@ class Settings(BaseSettings):
             or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
         ):
             raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
-        if self.ai_embedding_url or self.ai_gemini_vision_enabled or self.ai_gemini_seller_copilot_enabled:
-            raise ValueError("Commercial vision, seller copilot and non-Gemini embedding endpoints are unavailable")
-        if self.ai_gemini_llm_enabled and not self.ai_gemini_api_key.get_secret_value().strip():
-            raise ValueError("Commercial advice requires a configured Gemini generation key")
+        if self.ai_embedding_url:
+            raise ValueError("Commercial non-Gemini embedding endpoints are unavailable")
+        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled)) and not self.ai_gemini_api_key.get_secret_value().strip():
+            raise ValueError("Commercial generation requires a configured Gemini key")
+        if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in self.commercial_vision_image_sha256):
+            raise ValueError("Commercial Vision requires lowercase SHA-256 digests")
+        if self.ai_gemini_vision_enabled and (not self.commercial_owner_customer_ids or not self.commercial_vision_image_sha256):
+            raise ValueError("Commercial Vision requires approved images and Owner Customer accounts")
         if self.ai_gemini_embedding_enabled and (
             self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"
             or self.ai_embedding_version != EMBEDDING_NAMESPACE or self.ai_embedding_dimensions != 1536

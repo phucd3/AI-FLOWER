@@ -115,6 +115,7 @@ async def lifespan(app):
     if settings.commercial_live:
         commercial_runtime.verify_ledger(engine)
         commercial_runtime.verify_provenance(engine, settings.commercial_data_mode)
+        commercial_runtime.verify_order_provenance(engine)
     if settings.academic_demo:
         from app.railway_academic import verify_runtime
         verify_runtime(engine)

@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import string
 import subprocess
 import tempfile
 import time
@@ -22,6 +23,7 @@ def main():
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
     passwords = {role: secrets.token_hex(16) for role in MEMBERS}
+    passwords["ADMIN"] = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(48))
     api_image = os.getenv("COMMERCIAL_TEST_API_IMAGE", "ai-flower-commercial-api:blockers")
     web_image = os.getenv("COMMERCIAL_TEST_WEB_IMAGE", "ai-flower-commercial-web:blockers")
 
@@ -93,6 +95,11 @@ def main():
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
         container(f"{api}-fixtures", api_image, "python", "-c", 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()',
                   values=env, flags=fixture)
+        admin = {**jobs, "COMMERCIAL_INITIAL_ADMIN_EMAIL": "admin@example.org", "COMMERCIAL_INITIAL_ADMIN_PASSWORD": passwords["ADMIN"]}
+        args = ("python", "-m", "app.railway_commercial", "provision-first-admin")
+        assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
+        repeated_admin = container(f"{api}-admin-repeat", api_image, *args, values=admin, check=False)
+        assert repeated_admin.returncode and b"already provisioned" in repeated_admin.stderr
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
         def start_api():
@@ -122,6 +129,12 @@ def main():
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
                            input=json.dumps(passwords), text=True, check=True, timeout=120)
+        recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source FROM commercial_order_origin;").stdout.strip()
+        assert recorded == b"TEST:TEST"
+        denied = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_api; UPDATE commercial_order_origin SET source='LIVE_CUSTOMER';",
+                         check=False)
+        assert denied.returncode and b"permission denied" in denied.stderr
+        print("PASS order provenance is immutable to the runtime and TEST remains TEST", flush=True)
         photo = docker(*psql, "-d", DB, data=b"SELECT file_path FROM delivery_photos ORDER BY id LIMIT 1;").stdout.decode().strip()
         assert photo.startswith("/srv/ai-flower-commercial-media/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()

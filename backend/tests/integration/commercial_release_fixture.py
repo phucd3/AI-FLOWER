@@ -25,7 +25,7 @@ def guard():
 def seed():
     guard()
     with SessionLocal.begin() as db:
-        for role in ("CUSTOMER", "SELLER", "DRIVER", "ADMIN"):
+        for role in ("CUSTOMER", "SELLER", "DRIVER"):
             db.add(User(full_name=f"Fixture {role}", role=role, email=f"{role.lower()}@example.org",
                         password_hash=hash_password(os.environ[f"FIXTURE_{role}_PASSWORD"]),
                         status="ACTIVE", email_verified_at=datetime.now(timezone.utc).replace(tzinfo=None)))

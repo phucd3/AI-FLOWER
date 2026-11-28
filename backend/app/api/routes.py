@@ -96,6 +96,7 @@ from app.api.payos_routes import router as payos_router
 from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
 )
+from app.commercial_runtime import order_origin
 from app.services.payment_attempts import record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
@@ -3535,7 +3536,7 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
         return AIChatOut(intent="DELIVERY_CLARIFICATION",
                          reply="Hãy nhắn ngày và khung giờ giao cụ thể để mình kiểm tra lịch cửa hàng.")
     vision = None
-    if request is not None and settings.academic_demo and settings.ai_gemini_vision_enabled:
+    if request is not None and settings.protected_storefront and settings.ai_gemini_vision_enabled:
         token = request.cookies.get(ACADEMIC_SESSION)
         if token:
             try:
@@ -3543,7 +3544,10 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
             except HTTPException:
                 principal = None
             if principal is not None and principal.role == "CUSTOMER":
-                vision = await run_in_threadpool(academic_gemini.approved_vision, raw, file.content_type)
+                if settings.commercial_live:
+                    vision = await run_in_threadpool(academic_gemini.approved_commercial_vision, raw, file.content_type, principal.id)
+                else:
+                    vision = await run_in_threadpool(academic_gemini.approved_vision, raw, file.content_type)
     if vision is not None and vision.flowers_present != "yes":
         return AIChatOut(intent="NO_MATCH", retrieval_mode="gemini_vision_attributes",
                          reply="Gemini chưa xác nhận được hoa từ ảnh mẫu này. Bạn có thể tìm theo mô tả.")
@@ -3837,6 +3841,7 @@ def seller_ai_product_copy(payload: ProductAICopyIn, user: User = Depends(curren
         description=f"{payload.name} là mẫu {flower_type} {color} cho {occasion}. Lựa chọn biến thể: {variants}. Giá, tồn và lịch giao cần được kiểm tra trước khi đặt.",
         tags=[flower_type, color, occasion, "hoa tươi"],
         highlights=hints or ["Kiểm tra giá và tồn của từng biến thể", "Xác nhận khung giao trước khi đặt"],
+        generation_mode="gemini_seller_hints" if hints else "deterministic_fallback",
     )
 
 @router.post("/products/{product_id}/reviews", response_model=ReviewOut, status_code=201)
@@ -4853,6 +4858,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     initial_payment_status = "PAID" if is_wallet else "UNPAID"
     order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
+    if settings.commercial_live:
+        source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
+        db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source) VALUES (:id, :mode, :source)"),
+                   {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
     if voucher:
         voucher.used_count += 1
         db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))

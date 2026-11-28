@@ -148,6 +148,17 @@ try {
   assert.equal(Number(mis.metrics.gross_external_collections_vnd), Number(order.total_amount))
   assert.equal(Number(mis.metrics.reconciled_cod_cash_vnd), Number(order.total_amount))
   assert.equal(mis.metrics.reviews_submitted, 1)
+  assert.equal(mis.orders_by_source.length, 1)
+  assert.equal(mis.orders_by_source[0].source, 'TEST')
+  assert.equal(mis.orders_by_source[0].orders, 1)
+  assert.equal(Number(mis.orders_by_source[0].gross_external_collections_vnd), Number(order.total_amount))
+  const csv = await accounts.ADMIN.evaluate(async ({ today, tomorrow }) => {
+    const query = new URLSearchParams({ start: today, end: tomorrow, format: 'csv' })
+    const response = await fetch(`/api/v1/admin/mis/overview?${query}`)
+    if (!response.ok) throw new Error('Admin CSV request failed')
+    return response.text()
+  }, { today, tomorrow })
+  assert(csv.includes(`${today},${tomorrow},TEST,orders,1`))
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
 
   for (const entry of [

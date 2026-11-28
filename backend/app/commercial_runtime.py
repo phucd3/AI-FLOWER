@@ -72,6 +72,26 @@ def verify_provenance(engine, mode):
         raise RuntimeError("Commercial database provenance must match its configured mode and be read-only to runtime")
 
 
+def verify_order_provenance(engine):
+    with engine.connect() as connection:
+        select_ok, insert_ok, can_rewrite = connection.execute(text("""
+            SELECT has_table_privilege(current_user, 'public.commercial_order_origin', 'SELECT'),
+                   has_table_privilege(current_user, 'public.commercial_order_origin', 'INSERT'),
+                   has_table_privilege(current_user, 'public.commercial_order_origin', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+                OR has_any_column_privilege(current_user, 'public.commercial_order_origin', 'UPDATE')
+        """)).one()
+    if not select_ok or not insert_ok or can_rewrite:
+        raise RuntimeError("Commercial runtime requires append-only order provenance")
+
+
+def order_origin(mode, customer_id, owner_customer_ids):
+    if mode == "TEST":
+        return "TEST"
+    if mode != "LIVE":
+        raise ValueError("Unknown commercial database provenance")
+    return "LIVE_OWNER_PILOT" if customer_id in owner_customer_ids else "LIVE_CUSTOMER"
+
+
 def pilot_capacity_available(db, amount, customer_id, total_cap, customer_daily_cap):
     if not total_cap or not customer_daily_cap or amount <= 0:
         return False
