@@ -90,7 +90,7 @@ export default function EcommerceDemo() {
         <div className="demoBrand" onClick={() => goTo('shop')}>
           <span className="brandEmoji">🌸</span>
           <div>
-            <b>FlowerAI</b>
+            <b>AI FLOWER</b>
             <small>E-Commerce Demo</small>
           </div>
         </div>
@@ -139,7 +139,7 @@ export default function EcommerceDemo() {
       )}
 
       <footer className="demoFooter">
-        <div>🌸 FlowerAI E-Commerce Demo · {DEMO_DISCLAIMER}</div>
+        <div>🌸 AI FLOWER E-Commerce Demo · {DEMO_DISCLAIMER}</div>
         <div style={{ marginTop: 4 }}>Dữ liệu mô phỏng · Không kết nối Backend · Không ghi Database</div>
       </footer>
     </div>
@@ -628,7 +628,7 @@ function CheckoutView({ cart, total, onBack, onShop }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 const AI_WELCOME = {
   role: 'ai',
-  text: 'Xin chào! 🌸 Mình là AI Flower Assistant (Demo). Hãy kể cho mình nghe:\n\n• Bạn muốn tặng hoa cho **ai**?\n• Dịp **gì** (sinh nhật, tình yêu, khai trương…)?\n• **Ngân sách** khoảng bao nhiêu?\n\nMình sẽ gợi ý bó hoa phù hợp nhất cho bạn!',
+  text: 'Xin chào! 🌸 Mình là AI FLOWER Assistant (Demo). Hãy kể cho mình nghe:\n\n• Bạn muốn tặng hoa cho **ai**?\n• Dịp **gì** (sinh nhật, tình yêu, khai trương…)?\n• **Ngân sách** khoảng bao nhiêu?\n\nMình sẽ gợi ý bó hoa phù hợp nhất cho bạn!',
   products: [],
 }
 
@@ -684,7 +684,7 @@ function AIView({ onOpenProduct, onAddToCart }) {
       <div className="demoAIPage">
         {/* Left: Intro */}
         <div className="demoAIIntro">
-          <div className="demoAIBadge">🤖 AI Flower Assistant</div>
+          <div className="demoAIBadge">🤖 AI FLOWER Assistant</div>
           <h1>Tìm đúng bó hoa<br /><em>cho đúng người.</em></h1>
           <p>
             Nói cho AI biết bạn muốn tặng hoa cho ai, nhân dịp gì và ngân sách bao nhiêu.
@@ -713,7 +713,7 @@ function AIView({ onOpenProduct, onAddToCart }) {
           <div className="demoAIChatHead">
             <div className="demoAIAvatar">🌸</div>
             <div>
-              <b>FlowerAI Assistant</b>
+              <b>AI FLOWER Assistant</b>
               <small>Tư vấn hoa thông minh</small>
             </div>
             <div className="demoAIChatBadge">DEMO MODE</div>

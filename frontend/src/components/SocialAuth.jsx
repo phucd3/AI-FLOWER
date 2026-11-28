@@ -6,10 +6,10 @@ import './socialAuth.css'
 const labels = { google: 'Google', facebook: 'Facebook' }
 const resultText = {
   linked: 'Đã liên kết tài khoản đăng nhập.',
-  link_required: 'Hãy xác minh tài khoản AI FLOWer hiện có bằng email và mật khẩu. Sau đó, vào Cài đặt → Đăng nhập liên kết để thêm phương thức đăng nhập vừa chọn.',
+  link_required: 'Hãy xác minh tài khoản AI FLOWER hiện có bằng email và mật khẩu. Sau đó, vào Cài đặt → Đăng nhập liên kết để thêm phương thức đăng nhập vừa chọn.',
   verify_email_first: 'Hãy đăng ký hoặc xác thực email bằng OTP, sau đó đăng nhập và liên kết Google trong Cài đặt.',
-  signup_unavailable: 'Tài khoản Google này chưa đủ điều kiện tạo tài khoản AI FLOWer. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
-  link_email_conflict: 'Email Google này thuộc một tài khoản AI FLOWer khác. Hãy đăng nhập và xác minh tài khoản AI FLOWer có email đó trước khi liên kết.',
+  signup_unavailable: 'Tài khoản Google này chưa đủ điều kiện tạo tài khoản AI FLOWER. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
+  link_email_conflict: 'Email Google này thuộc một tài khoản AI FLOWER khác. Hãy đăng nhập và xác minh tài khoản AI FLOWER có email đó trước khi liên kết.',
   conflict: 'Tài khoản nhà cung cấp này đã được liên kết. Hãy chọn tài khoản khác.',
   invalid: 'Yêu cầu đăng nhập đã hết hạn hoặc đã dùng. Hãy bắt đầu lại.',
   failed: 'Xác thực bị hủy hoặc chưa hoàn tất. Bạn có thể thử lại.',

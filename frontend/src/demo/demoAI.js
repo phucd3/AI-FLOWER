@@ -1,5 +1,5 @@
 /**
- * AI-FLOWER DEMO — Simulated AI Flower Assistant (rule-based)
+ * AI-FLOWER DEMO — Simulated AI FLOWER Assistant (rule-based)
  * SIMULATED AI — NOT CONNECTED TO LIVE AI MODEL
  * Zero external API calls. Zero cost. Zero database writes.
  */
@@ -81,7 +81,7 @@ const RECIPIENT_LABELS = {
 }
 
 const RESPONSE_TEMPLATES = {
-  greeting: () => `Xin chào! 🌸 Mình là AI Flower Assistant (Demo). Mình sẽ giúp bạn tìm bó hoa phù hợp dựa trên dịp, người nhận và ngân sách. Hãy cho mình biết:\n\n• Bạn muốn tặng hoa cho **ai**?\n• Dịp **gì** (sinh nhật, tình yêu, khai trương…)?\n• **Ngân sách** khoảng bao nhiêu?\n\n*(Lưu ý: Đây là AI mô phỏng demo — không kết nối model AI thật)*`,
+  greeting: () => `Xin chào! 🌸 Mình là AI FLOWER Assistant (Demo). Mình sẽ giúp bạn tìm bó hoa phù hợp dựa trên dịp, người nhận và ngân sách. Hãy cho mình biết:\n\n• Bạn muốn tặng hoa cho **ai**?\n• Dịp **gì** (sinh nhật, tình yêu, khai trương…)?\n• **Ngân sách** khoảng bao nhiêu?\n\n*(Lưu ý: Đây là AI mô phỏng demo — không kết nối model AI thật)*`,
   found: (count, occasion, budget) => {
     const parts = []
     if (occasion) parts.push(`dịp **${OCCASION_LABELS[occasion] || occasion}**`)

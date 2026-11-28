@@ -7,7 +7,7 @@ const MESSAGES = {
   'Incorrect username or password': 'Email hoặc mật khẩu không đúng. Vui lòng kiểm tra lại.',
   'Email already exists': 'Email này đã được đăng ký. Hãy đăng nhập hoặc khôi phục mật khẩu.',
   'Forbidden': 'Bạn không có quyền thực hiện thao tác này.',
-  'Failed to fetch': 'Không kết nối được tới máy chủ FlowerAI. Vui lòng thử lại.',
+  'Failed to fetch': 'Không kết nối được tới máy chủ AI FLOWER. Vui lòng thử lại.',
 }
 
 export function authMessage(error) {

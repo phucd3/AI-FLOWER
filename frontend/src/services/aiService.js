@@ -66,7 +66,7 @@ export function enrichProducts(rawProducts, conversation = []) {
       ...p,
       image_url: absoluteMedia(p.image_url) || (ACADEMIC_DEMO ? academicCatalogImage(p) : null),
       image_urls: (p.image_urls || []).map(absoluteMedia),
-      shop: p.shop_name || 'FlowerAI Seller',
+      shop: p.shop_name || 'AI FLOWER Seller',
       shopCity: p.shop_city || '',
       shopDistrict: p.shop_district || '',
       price: Number(p.base_price || 0),
