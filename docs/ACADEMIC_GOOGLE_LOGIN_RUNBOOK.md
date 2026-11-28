@@ -1,4 +1,4 @@
-# Google Login trên AI FLOWer Academic Demo
+# Google Login trên AI FLOWER Academic Demo
 
 Bản này hợp nhất Social Login RC 20261124.7 với hotfix tên miền RC 20261124.5. Phạm vi triển khai là Railway project `thriving-freedom`, environment `academic-demo`, backend `AI-FLOWER` và storefront Academic. Chờ Owner duyệt trước khi áp dụng biến, migration hoặc triển khai.
 

@@ -63,7 +63,7 @@ Frontend build dùng `VITE_API_BASE=/api/v1`. Caddy chuyển `/api`, `/media`, `
 
 ### Email OTP trên Railway Trial
 
-Đặt `EMAIL_PROVIDER=resend`, `EMAIL_FROM` và `RESEND_API_KEY` trong Variables của service FastAPI staging. Seal API key và cấp quyền Sending access giới hạn vào domain đã xác minh. `EMAIL_FROM` có dạng `FlowerAI <otp@domain-da-xac-minh>`. Resend gửi qua HTTPS trên cổng 443. SMTP vẫn là mặc định cho môi trường đã cấu hình SMTP, với `MAIL_FROM` là tên biến sender cũ. [Railway outbound networking](https://docs.railway.com/networking/outbound-networking) · [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+Đặt `EMAIL_PROVIDER=resend`, `EMAIL_FROM` và `RESEND_API_KEY` trong Variables của service FastAPI staging. Seal API key và cấp quyền Sending access giới hạn vào domain đã xác minh. `EMAIL_FROM` có dạng `AI FLOWER <otp@domain-da-xac-minh>`. Resend gửi qua HTTPS trên cổng 443. SMTP vẫn là mặc định cho môi trường đã cấu hình SMTP, với `MAIL_FROM` là tên biến sender cũ. [Railway outbound networking](https://docs.railway.com/networking/outbound-networking) · [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
 
 Để gửi tới người dùng staging, xác minh domain hoặc subdomain do dự án quản lý trong Resend bằng các bản ghi DNS Resend cung cấp. Sender `onboarding@resend.dev` chỉ dùng thử với email của tài khoản Resend. Giữ `DEMO_OTP_SINK_ENABLED=false`. Sau khi deploy được duyệt, kiểm đăng ký, gửi lại, xác minh và đặt lại mật khẩu bằng hộp thư thử được phép. Khi Resend từ chối, đối chiếu status trong log ứng dụng với dashboard Resend. [Resend domains](https://resend.com/docs/dashboard/domains/introduction) · [Giới hạn sender test](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain)
 

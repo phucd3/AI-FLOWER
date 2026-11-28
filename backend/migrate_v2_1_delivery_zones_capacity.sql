@@ -1,6 +1,6 @@
 -- migrate_v2_1_delivery_zones_capacity.sql
 -- PostgreSQL migration for delivery_zones and delivery_capacity tables
--- Part of AI-FLOWER Sprint 2: Delivery Database Configuration
+-- Part of AI FLOWER Sprint 2: Delivery Database Configuration
 -- Idempotent: safe to run multiple times (ON CONFLICT DO NOTHING)
 
 -- ============================================================

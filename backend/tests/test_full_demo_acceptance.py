@@ -1,4 +1,4 @@
-"""AI-FLOWER – Full Demo Acceptance End-to-End Test Suite.
+"""AI FLOWER – Full Demo Acceptance End-to-End Test Suite.
 
 Exercises every user journey required by the Project Owner for the Final Demo:
 1. Customer:

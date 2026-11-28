@@ -532,7 +532,7 @@ export default function OrderDetail() {
                         const updated = await api.cancelOrder(order.id)
                         setOrder(updated)
                         alert(updated.payment_status === 'REFUNDED'
-                          ? 'Đã hủy đơn và hoàn tiền về Ví AI-FLOWER.'
+                          ? 'Đã hủy đơn và hoàn tiền về Ví AI FLOWER.'
                           : 'Đã hủy đơn hàng.')
                       } catch (err) {
                         alert(err.message || 'Không thể hủy đơn hàng')

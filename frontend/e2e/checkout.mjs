@@ -163,7 +163,7 @@ try {
       voucher = await standardVoucher.json()
       await page.getByText('Giảm giá voucher (FLOWER25)', {exact:true}).waitFor()
     }
-    await page.getByRole('radio', {name: method === 'COD' ? /Thanh toán tiền mặt/ : /Ví điện tử AI-FLOWER/}).check()
+    await page.getByRole('radio', {name: method === 'COD' ? /Thanh toán tiền mặt/ : /Ví điện tử AI FLOWER/}).check()
     const confirm = page.getByRole('button', {name:/Xác nhận đặt hàng/})
     if (method === 'WALLET') voucher = await checkUnusableQuoteAndSlots(confirm)
     await checkLayout('Checkout', confirm)

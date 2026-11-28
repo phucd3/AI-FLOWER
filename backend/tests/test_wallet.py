@@ -1,4 +1,4 @@
-"""Tests for Wallet feature in AI-FLOWER marketplace.
+"""Tests for Wallet feature in AI FLOWER marketplace.
 
 Verifies:
 - Wallet auto-creation on query.

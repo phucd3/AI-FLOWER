@@ -124,7 +124,7 @@ export default function MISDemoDashboard() {
           <li><strong>Giá trị đơn hoàn tất:</strong> Chỉ cộng `total_amount` của đơn đạt đồng thời hai trạng thái `DELIVERED` và `PAID`.</li>
           <li><strong>Giá trị đơn trung bình (AOV):</strong> Chia giá trị nhóm hoàn tất cho đúng số đơn trong nhóm đó, không chia cho toàn bộ đơn đặt hàng.</li>
           <li><strong>Đơn chưa thanh toán / COD chờ đối soát:</strong> Không được ghi nhận vào doanh số hoàn tất cho đến khi có xác nhận thanh toán.</li>
-          <li><strong>Cảnh báo minh bạch:</strong> Toàn bộ dữ liệu hiển thị trên trang này là <em>SIMULATED DEMO DATA — NOT REAL TRANSACTIONS</em>, không phản ánh kết quả kinh doanh thực tế của AI-FLOWER.</li>
+          <li><strong>Cảnh báo minh bạch:</strong> Toàn bộ dữ liệu hiển thị trên trang này là <em>SIMULATED DEMO DATA — NOT REAL TRANSACTIONS</em>, không phản ánh kết quả kinh doanh thực tế của AI FLOWER.</li>
         </ul>
       </section>
 

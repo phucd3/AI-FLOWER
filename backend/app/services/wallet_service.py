@@ -1,4 +1,4 @@
-"""Wallet service for AI-FLOWER marketplace.
+"""Wallet service for AI FLOWER marketplace.
 
 Manages customer wallet balances, top-ups, checkout debits, cancellation refunds,
 and audit transaction ledgers with idempotency protection.

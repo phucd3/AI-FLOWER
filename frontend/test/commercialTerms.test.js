@@ -27,3 +27,11 @@ test('an invalid contact or retention period leaves the terms in draft', () => {
     assert.equal(commercialTermsPublication(candidate).approved, false, duration)
   }
 })
+
+test('the approved operator displays the current brand with its original contact details', () => {
+  const operator = 'Test Operator – Ai FlowER'
+  const settings = { ...release, VITE_COMMERCIAL_OPERATOR_NAME: operator }
+  assert.equal(commercialTermsPublication(settings).operator, 'Test Operator – AI FLOWER')
+  assert.equal(commercialTermsPublication(settings).support, release.VITE_COMMERCIAL_SUPPORT_EMAIL)
+  assert.equal(settings.VITE_COMMERCIAL_OPERATOR_NAME, operator)
+})

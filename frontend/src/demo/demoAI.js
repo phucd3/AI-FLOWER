@@ -1,5 +1,5 @@
 /**
- * AI-FLOWER DEMO — Simulated AI FLOWER Assistant (rule-based)
+ * AI FLOWER DEMO — Simulated AI FLOWER Assistant (rule-based)
  * SIMULATED AI — NOT CONNECTED TO LIVE AI MODEL
  * Zero external API calls. Zero cost. Zero database writes.
  */

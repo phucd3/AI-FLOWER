@@ -118,7 +118,7 @@ export function buildItems(role, payload) {
       id: `message-${conversation.id}-${conversation.last_message_at || unread}`,
       kind: 'message',
       status: 'MESSAGE',
-      title: `${unread} tin nhắn mới từ ${from || 'người dùng FlowerAI'}`,
+      title: `${unread} tin nhắn mới từ ${from || 'người dùng AI FLOWER'}`,
       detail: conversation.last_message || 'Mở hộp thư để xem nội dung',
       at: conversation.last_message_at,
       to: '/messages',

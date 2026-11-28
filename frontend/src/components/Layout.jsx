@@ -15,7 +15,7 @@ const NAV_LINKS = [
   { to: '/', label: 'Trang chủ', end: true },
   { to: '/search', label: 'Khám phá' },
   { to: '/sellers', label: 'Cửa hàng' },
-  { to: '/wallet', label: 'Ví AI-FLOWER' },
+  { to: '/wallet', label: 'Ví AI FLOWER' },
   { to: '/ai', label: 'AI Assistant' },
 ]
 
@@ -171,7 +171,7 @@ export default function Layout({ children }) {
             <Link to="/profile" role="menuitem" onClick={() => profileMenu.close()}>Tài khoản của tôi</Link>
             {user.role === 'CUSTOMER' && <Link to="/settings" role="menuitem" onClick={() => profileMenu.close()}>Cài đặt tài khoản</Link>}
             <Link to="/profile?tab=orders" role="menuitem" onClick={() => profileMenu.close()}>Đơn mua</Link>
-            {user.role === 'CUSTOMER' && <Link to="/wallet" role="menuitem" onClick={() => profileMenu.close()}>Ví AI-FLOWER</Link>}
+            {user.role === 'CUSTOMER' && <Link to="/wallet" role="menuitem" onClick={() => profileMenu.close()}>Ví AI FLOWER</Link>}
             {roleLink && <Link to={roleLink.to} role="menuitem" onClick={() => profileMenu.close()}>{roleLink.icon} {roleLink.label}</Link>}
             <Link to="/messages" role="menuitem" onClick={() => profileMenu.close()}>Tin nhắn</Link>
             <button type="button" role="menuitem" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15} /> Đăng xuất</button>

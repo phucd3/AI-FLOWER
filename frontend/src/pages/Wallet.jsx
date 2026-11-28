@@ -101,7 +101,7 @@ export default function Wallet() {
         <div className="walletHeading">
           <div>
             <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>VÍ ĐIỆN TỬ</span>
-            <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2rem, 4vw, 2.8rem)', color: 'var(--c-botanical)', margin: 0 }}>Ví AI-FLOWER</h1>
+            <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2rem, 4vw, 2.8rem)', color: 'var(--c-botanical)', margin: 0 }}>Ví AI FLOWER</h1>
             <p style={{ color: 'var(--c-muted)', marginTop: 6 }}>Thanh toán tức thì và nhận hoàn tiền tự động khi hủy đơn hàng.</p>
           </div>
           <div className="walletHeadingActions">
@@ -255,7 +255,7 @@ export default function Wallet() {
             <div style={{ background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <WalletIcon size={22} style={{ color: '#fff' }} />
-                <h2 id="wallet-topup-title" style={{ margin: 0, color: '#fff', fontFamily: 'var(--font-display)', fontSize: '1.2rem' }}>Nạp tiền vào Ví AI-FLOWER</h2>
+                <h2 id="wallet-topup-title" style={{ margin: 0, color: '#fff', fontFamily: 'var(--font-display)', fontSize: '1.2rem' }}>Nạp tiền vào Ví AI FLOWER</h2>
               </div>
               <button type="button" aria-label="Đóng" autoFocus disabled={busy} onClick={closeTopup} className="walletTopupClose" style={{ background: 'rgba(255,255,255,0.15)', border: 'none', borderRadius: '50%', width: 32, height: 32, cursor: 'pointer', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <X size={16} />

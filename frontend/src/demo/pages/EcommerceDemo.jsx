@@ -1,5 +1,5 @@
 /**
- * AI-FLOWER E-COMMERCE DEMO
+ * AI FLOWER E-COMMERCE DEMO
  * Self-contained SPA — No backend, No auth, No database writes.
  * All data is simulated demo data.
  * SIMULATED DEMO DATA — NOT REAL PRODUCTS OR TRANSACTIONS

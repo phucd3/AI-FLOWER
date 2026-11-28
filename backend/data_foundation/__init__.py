@@ -1,1 +1,1 @@
-"""Read-only data foundation prototype for AI-FLOWER."""
+"""Read-only data foundation prototype for AI FLOWER."""

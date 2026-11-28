@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import smtplib
 from contextlib import closing
 from email.message import EmailMessage
@@ -14,6 +15,16 @@ EMAIL_DELIVERY_FAILED = "Không thể gửi email OTP."
 
 class EmailDeliveryError(Exception):
     pass
+
+
+def _brand_sender(sender: str) -> str:
+    display_name, separator, mailbox = sender.rpartition("<")
+    if not separator and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", sender):
+        return f"AI FLOWER <{sender}>"
+    if not separator or not mailbox.endswith(">"):
+        return sender
+    display_name = re.sub(r"\b(?:ai[ -]flower|flowerai)\b", "AI FLOWER", display_name, flags=re.IGNORECASE)
+    return f"{display_name}{separator}{mailbox}"
 
 
 def send_otp_email(recipient: str, code: str, purpose: str) -> None:
@@ -36,7 +47,7 @@ def _send_resend(recipient: str, subject: str, body: str) -> None:
         logger.warning("Resend OTP delivery is missing an API key or sender.")
         raise EmailDeliveryError("Email OTP chưa được cấu hình Resend.")
 
-    payload = json.dumps({"from": sender, "to": [recipient], "subject": subject, "text": body})
+    payload = json.dumps({"from": _brand_sender(sender), "to": [recipient], "subject": subject, "text": body})
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -66,7 +77,7 @@ def _send_smtp(recipient: str, subject: str, body: str) -> None:
     try:
         message = EmailMessage()
         message["Subject"] = subject
-        message["From"] = sender
+        message["From"] = _brand_sender(sender)
         message["To"] = recipient
         message.set_content(body)
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:

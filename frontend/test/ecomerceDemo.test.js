@@ -1,5 +1,5 @@
 /**
- * AI-FLOWER E-COMMERCE DEMO — Unit Tests
+ * AI FLOWER E-COMMERCE DEMO — Unit Tests
  * Tests for demo catalog, cart logic, and AI rule engine.
  * No backend connection. No database interaction.
  */

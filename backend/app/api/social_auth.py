@@ -195,7 +195,7 @@ def create_google_customer(db, profile, registration_terms=None):
     if not (public or allowed_test):
         raise Rejected('signup_unavailable')
     name = ' '.join(profile.name.split())[:120]
-    user = User(email=normalized, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWer',
+    user = User(email=normalized, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWER',
                 password_hash=hash_password(token_urlsafe(48)), session_version=uuid4().hex,
                 role='CUSTOMER', status='ACTIVE', email_verified_at=now())
     db.add(user)

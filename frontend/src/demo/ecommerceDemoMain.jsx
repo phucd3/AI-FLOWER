@@ -1,5 +1,5 @@
 /**
- * AI-FLOWER E-COMMERCE DEMO — Main Entry
+ * AI FLOWER E-COMMERCE DEMO — Main Entry
  * Self-contained React app. No backend. No auth. No database writes.
  */
 import { StrictMode } from 'react'

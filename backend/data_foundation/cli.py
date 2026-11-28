@@ -35,7 +35,7 @@ def synthetic(folder: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Read-only AI-FLOWER file-based data foundation prototype")
+    parser = argparse.ArgumentParser(description="Read-only AI FLOWER file-based data foundation prototype")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("synthetic"); p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("extract"); p.add_argument("--source", type=Path, required=True); p.add_argument("--out", type=Path, required=True); p.add_argument("--tables", nargs="+"); p.add_argument("--since")

@@ -144,7 +144,7 @@ try {
 
     const duplicate = await socialLogin('google', { subject: 'new-provider-id', email: 'AcAdEmIc-CuStOmEr@example.com' }, reason('link_required'))
     assert.equal((await request(duplicate.page, '/auth/me')).status, 401)
-    await duplicate.page.getByRole('alert').filter({ hasText: 'xác minh tài khoản AI FLOWer hiện có' }).waitFor()
+    await duplicate.page.getByRole('alert').filter({ hasText: 'xác minh tài khoản AI FLOWER hiện có' }).waitFor()
     await duplicate.context.close()
     for (const [email, test] of [['unapproved@gmail.com', 'role'], ['unverified@example.com', 'email'],
       ['external@example.com', 'external']]) {
@@ -224,7 +224,7 @@ try {
     await competing.page.getByRole('button', { name: 'Liên kết Google', exact: true }).click()
     await wrongAccountTransport()
     await wrongAccount
-    await competing.page.getByRole('alert').filter({ hasText: 'thuộc một tài khoản AI FLOWer khác' }).waitFor()
+    await competing.page.getByRole('alert').filter({ hasText: 'thuộc một tài khoản AI FLOWER khác' }).waitFor()
     assert.deepEqual((await request(competing.page, '/auth/social/links')).data.linked, [])
     await competing.context.close()
 

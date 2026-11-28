@@ -1,4 +1,4 @@
-# AI FLOWer · Đăng ký công khai Academic Demo
+# AI FLOWER · Đăng ký công khai Academic Demo
 
 ## Phạm vi và điểm phục hồi
 

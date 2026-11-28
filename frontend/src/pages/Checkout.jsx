@@ -297,7 +297,7 @@ export default function Checkout() {
       return
     }
     if (isWalletInsufficient) {
-      setMessage('Số dư Ví AI-FLOWER không đủ để thanh toán. Vui lòng nạp thêm tiền vào ví.')
+      setMessage('Số dư Ví AI FLOWER không đủ để thanh toán. Vui lòng nạp thêm tiền vào ví.')
       return
     }
 
@@ -577,7 +577,7 @@ export default function Checkout() {
                   { id: 'DEMO', title: 'Thanh toán mô phỏng', desc: 'Chọn kết quả thử nghiệm sau khi đặt đơn. Không chuyển tiền.' },
                   {
                     id: 'WALLET',
-                    title: `Ví điện tử AI-FLOWER`,
+                    title: `Ví điện tử AI FLOWER`,
                     badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
                     desc: 'Thanh toán tức thì từ ví mô phỏng, tự động hoàn tiền khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
@@ -587,7 +587,7 @@ export default function Checkout() {
                 ] : [
                   {
                     id: 'WALLET',
-                    title: `Ví điện tử AI-FLOWER`,
+                    title: `Ví điện tử AI FLOWER`,
                     badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
                     desc: 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,

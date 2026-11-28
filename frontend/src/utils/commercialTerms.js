@@ -1,5 +1,5 @@
 export function commercialTermsPublication(env) {
-  const operator = env.VITE_COMMERCIAL_OPERATOR_NAME?.trim() || ''
+  const operator = env.VITE_COMMERCIAL_OPERATOR_NAME?.trim().replace(/\b(?:ai[ -]flower|flowerai)\b/gi, 'AI FLOWER') || ''
   const address = env.VITE_COMMERCIAL_OPERATOR_ADDRESS?.trim() || ''
   const support = env.VITE_COMMERCIAL_SUPPORT_EMAIL?.trim() || ''
   const validSupport = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(support)

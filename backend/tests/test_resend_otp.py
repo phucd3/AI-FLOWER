@@ -38,7 +38,7 @@ def auth_db(monkeypatch, tmp_path):
 def resend(monkeypatch):
     key = token_urlsafe(32)
     monkeypatch.setattr(email_service.settings, "email_provider", "resend")
-    monkeypatch.setattr(email_service.settings, "email_from", "FlowerAI <otp@example.com>")
+    monkeypatch.setattr(email_service.settings, "email_from", "Ai FlowER <otp@example.com>")
     monkeypatch.setattr(email_service.settings, "resend_api_key", SecretStr(key))
     connection = MagicMock()
     response = connection.getresponse.return_value.__enter__.return_value
@@ -72,6 +72,11 @@ def sent_code(message):
     return message["text"].splitlines()[0].rsplit(" ", 1)[-1]
 
 
+def test_sender_brand_preserves_the_configured_mailbox():
+    assert email_service._brand_sender("otp@example.com") == "AI FLOWER <otp@example.com>"
+    assert email_service._brand_sender("Support <otp@example.com>") == "Support <otp@example.com>"
+
+
 def test_register_resend_and_verify_over_https(auth_db, resend):
     factory, connection, response, key = resend
     email = "seller@example.com"
@@ -86,9 +91,9 @@ def test_register_resend_and_verify_over_https(auth_db, resend):
     assert kwargs["headers"]["Content-Type"] == "application/json"
     response.read.assert_not_called()
     initial = sent_message(connection)
-    assert initial["from"] == "FlowerAI <otp@example.com>"
+    assert initial["from"] == "AI FLOWER <otp@example.com>"
     assert initial["to"] == [email]
-    assert initial["subject"] == "Mã xác thực FlowerAI"
+    assert initial["subject"] == "Mã xác thực AI FLOWER"
     assert f"{routes.settings.otp_expire_minutes} phút" in initial["text"]
     otp = sent_code(initial)
     assert len(otp) == 6 and otp.isdigit()
@@ -132,7 +137,7 @@ def test_password_reset_attempt_limit_one_use_and_session_revocation(auth_db, re
     assert request("forgot-password", {"email": email}).status_code == 200
     assert request("forgot-password", {"email": email}).status_code == 429
     message = sent_message(connection)
-    assert message["subject"] == "Mã khôi phục tài khoản FlowerAI"
+    assert message["subject"] == "Mã khôi phục tài khoản AI FLOWER"
     code = sent_code(message)
     bad_code = str((int(code) + 1) % 1_000_000).zfill(6)
     reset = {"email": email, "code": bad_code, "new_password": next_password}
@@ -208,7 +213,8 @@ def test_smtp_still_accepts_legacy_sender(monkeypatch):
     smtp.starttls.assert_called_once()
     message = smtp.send_message.call_args.args[0]
     assert isinstance(message, EmailMessage)
-    assert message["From"] == "otp@example.com"
+    assert message["From"].addresses[0].addr_spec == "otp@example.com"
+    assert message["From"].addresses[0].display_name == "AI FLOWER"
 
 
 def test_production_hides_demo_sink_and_does_not_echo_invalid_codes(auth_db, monkeypatch):

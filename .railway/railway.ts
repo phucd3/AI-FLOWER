@@ -3,7 +3,7 @@ import { defineRailway, github, image, preserve, project, service, volume } from
 export default defineRailway((ctx) => {
   if (!ctx.isEnvironment("staging") || !ctx.projectId || !ctx.projectName || !ctx.environmentId
       || ctx.projectId !== process.env.FLOWER_RAILWAY_PROJECT_ID) {
-    throw new Error("Link the dedicated AI FLOWer Railway staging project and environment.");
+    throw new Error("Link the dedicated AI FLOWER Railway staging project and environment.");
   }
   const repo = process.env.FLOWER_RAILWAY_GITHUB_REPO;
   const branch = process.env.FLOWER_RAILWAY_GITHUB_BRANCH;

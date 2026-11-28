@@ -1,6 +1,6 @@
 -- migrate_v4_2_wallets.sql
 -- PostgreSQL migration for customer wallet balances and audit transaction ledgers.
--- Part of AI-FLOWER Project Completion: Wallet and Demo Payment Integration.
+-- Part of AI FLOWER Project Completion: Wallet and Demo Payment Integration.
 -- Idempotent: safe to run multiple times (CREATE TABLE IF NOT EXISTS, ON CONFLICT DO NOTHING).
 -- DO NOT EXECUTE DIRECTLY ON PRODUCTION OR SPRINT 02 DEV DB WITHOUT PO APPROVAL.
 
