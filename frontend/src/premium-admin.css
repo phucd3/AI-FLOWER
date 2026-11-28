@@ -842,3 +842,86 @@
   .admin-page .admin-kpi-card { padding: 14px 12px; }
   .admin-page .admin-kpi-label { letter-spacing: .025em; }
 }
+
+
+/* Commercial admin polish — scoped to the dashboard, not storefront. */
+.admin-page {
+  --admin-ink: #16263c;
+  --admin-muted: #526477;
+  --admin-line: #dfe6ef;
+  --admin-accent: #205d99;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--admin-ink);
+  background: #f5f7fb;
+}
+.admin-page :is(h1,h2,h3,h4,button,input,select,textarea,.admin-kpi-value,.admin-card-title,.admin-tab-btn) { font-family: inherit; }
+.admin-page .admin-header { padding: 24px; margin-bottom: 20px; border-radius: 16px; box-shadow: none; background: linear-gradient(115deg,#172f4d,#245b89); }
+.admin-page .admin-header h1 { font-size: clamp(1.35rem, 2.5vw, 1.9rem); }
+.admin-page .admin-header p { color: #e0eaf4; }
+.admin-page .admin-header-deco { display: none; }
+.admin-page .admin-kpi-grid { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; padding: 0; margin-bottom: 18px; }
+.admin-page .admin-kpi-card { border: 1px solid var(--admin-line); border-radius: 14px; padding: 16px; box-shadow: 0 2px 8px #16263c08; animation: none; }
+.admin-page .admin-kpi-card::before { display: none; }
+.admin-page .admin-kpi-card:hover { transform: none; }
+.admin-page .admin-kpi-value { font-size: clamp(1.25rem,2.2vw,1.75rem); font-variant-numeric: tabular-nums; line-height: 1.2; animation: none; }
+.admin-page .admin-kpi-label { color: var(--admin-muted); text-transform: none; font-size: .85rem; letter-spacing: 0; }
+.admin-page .admin-kpi-sub { color: var(--admin-muted); }
+.admin-page .admin-kpi-card .badge { white-space: normal; text-align: center; }
+.admin-page .admin-tabs { margin: 0 0 20px; padding: 8px; flex-wrap: wrap; overflow: visible; gap: 6px; border: 1px solid var(--admin-line); border-radius: 14px; box-shadow: none; }
+.admin-page .admin-tab-btn { white-space: normal; min-height: 42px; padding: 8px 12px; color: var(--admin-muted); border-radius: 8px; text-align: left; }
+.admin-page .admin-tab-btn.active { color: #fff; background: var(--admin-accent); }
+.admin-page .admin-tab-btn svg { flex-shrink: 0; }
+.admin-page .admin-content { padding: 0 0 36px; min-width: 0; }
+.admin-page .admin-card { border: 1px solid var(--admin-line); border-radius: 14px; box-shadow: 0 2px 8px #16263c08; }
+.admin-page .admin-card-header { border-color: var(--admin-line); padding: 18px 20px; }
+.admin-page .admin-card-body { padding: 18px 20px; }
+.admin-page .admin-card-title { font-size: 1.06rem; color: var(--admin-ink); font-weight: 700; }
+.admin-page .admin-card-sub { color: var(--admin-muted); line-height: 1.5; }
+.admin-page .commercial-mis { margin: 0 0 20px; }
+.commercial-mis .mis-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.commercial-mis .mis-heading-icon { display: grid; place-items: center; flex: 0 0 42px; height: 42px; background: #eaf2fb; color: #205d99; border-radius: 10px; }
+.commercial-mis .mis-filter { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: end; gap: 12px; padding: 0; margin: 0; }
+.commercial-mis .mis-field { display: grid; gap: 7px; min-width: 0; font-size: .85rem; font-weight: 600; color: #34465d; }
+.commercial-mis .mis-field span { display: flex; align-items: center; gap: 6px; }
+.commercial-mis .mis-field input { box-sizing: border-box; width: 100%; min-height: 44px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 12px; font: inherit; color: #16263c; }
+.commercial-mis .mis-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 8px; padding: 10px 16px; font: 600 .85rem system-ui,sans-serif; cursor: pointer; }
+.commercial-mis .mis-action.admin-btn-primary { color: #fff; background: #205d99; border: 1px solid #205d99; }
+.commercial-mis .mis-action.admin-btn-secondary { color: #205d99; background: #fff; border: 1px solid #cbd5e1; }
+.commercial-mis .mis-action:disabled { opacity: .55; cursor: not-allowed; }
+.commercial-mis .mis-hint { grid-column: 1/-1; margin: 0; font-size: .8rem; color: #526477; line-height: 1.5; }
+.commercial-mis .mis-error { margin: 14px 0 0; color: #9c2828; background: #fff2f2; padding: 12px; border-radius: 8px; }
+.commercial-mis .mis-empty { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 16px; border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc; color: #526477; font-size: .85rem; }
+.commercial-mis .mis-empty svg { flex-shrink: 0; color: #205d99; }
+.commercial-mis .mis-empty p { margin: 4px 0 0; }
+.commercial-mis .mis-report-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 20px 0 12px; font-size: .85rem; color: #526477; }
+.commercial-mis .mis-mode { font-size: .75rem; font-weight: 700; color: #205d99; background: #eaf2fb; border-radius: 6px; padding: 5px 8px; }
+.commercial-mis .mis-section { margin-top: 20px; }
+.commercial-mis .mis-section h3 { font-size: .97rem; margin: 0 0 10px; color: #16263c; }
+.commercial-mis :is(.mis-metrics,.mis-source-grid) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,185px),1fr)); gap: 10px; margin: 0; }
+.commercial-mis :is(.mis-metric,.mis-source) { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; min-width: 0; padding: 14px; background: #f8fafc; border: 1px solid #dfe6ef; border-radius: 9px; }
+.commercial-mis .mis-metric dt { color: #526477; font-size: .8rem; line-height: 1.4; }
+.commercial-mis .mis-metric dd { margin: 0; font-size: 1.15rem; font-weight: 700; color: #16263c; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.commercial-mis .mis-source strong { font-size: .8rem; color: #205d99; }
+.commercial-mis .mis-source small { color: #526477; }
+.commercial-mis .mis-breakdowns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.commercial-mis .mis-detail { border: 1px solid #dfe6ef; border-radius: 9px; padding: 12px; min-width: 0; }
+.commercial-mis .mis-detail summary { cursor: pointer; font-weight: 600; font-size: .85rem; }
+.commercial-mis .mis-detail-scroll { overflow-x: auto; }
+.commercial-mis .mis-detail table { border-collapse: collapse; width: 100%; font-size: .8rem; margin-top: 10px; }
+.commercial-mis .mis-detail :is(th,td) { text-align: left; padding: 8px 4px; border-bottom: 1px solid #e2e8f0; overflow-wrap: anywhere; }
+.commercial-mis .mis-detail :is(th,td):last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.commercial-mis .mis-detail > p { margin-top: 8px; }
+@media (max-width: 1000px) {
+  .admin-page .admin-kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 640px) {
+  .admin-page .admin-header,.admin-page .admin-card-header,.admin-page .admin-card-body { padding: 14px; }
+  .admin-page .admin-kpi-card { padding: 12px; }
+  .admin-page .admin-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .admin-page .admin-tab-btn { font-size: .8rem; padding: 8px; }
+  .commercial-mis :is(.mis-filter,.mis-breakdowns) { grid-template-columns: minmax(0,1fr); }
+  .commercial-mis .mis-action { width: 100%; }
+}
+@media (max-width: 360px) {
+  .admin-page .admin-kpi-grid,.admin-page .admin-tabs { grid-template-columns: minmax(0,1fr); }
+}
