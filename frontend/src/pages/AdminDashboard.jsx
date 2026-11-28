@@ -1,4 +1,5 @@
 import ReviewManagement from '../components/ReviewManagement'
+import { AdminOnboarding } from '../components/Onboarding'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -121,6 +122,12 @@ export default function AdminDashboard() {
   const [summary, setSummary] = useState(null)
   const [jobs, setJobs] = useState([])
   const [drivers, setDrivers] = useState([])
+  const [onboardingEnabled, setOnboardingEnabled] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    api.registrationOptions().then(data => { if (mounted) setOnboardingEnabled(data.email_public) }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
   const [wallets, setWallets] = useState([])
   const [walletTxs, setWalletTxs] = useState([])
   const [orders, setOrders] = useState([])
@@ -342,6 +349,7 @@ export default function AdminDashboard() {
           { key: 'sellerFinance', label: 'Đối soát Seller', icon: <FileText size={15} />, count: null },
           { key: 'orders', label: 'Toàn bộ Đơn hàng', icon: <ShoppingCart size={15} />, count: available.orders ? orders.length : null },
           { key: 'reviews', label: 'Đánh giá sản phẩm', icon: <Store size={15} />, count: null },
+          ...(onboardingEnabled ? [{ key: 'onboarding', label: 'Duyệt hồ sơ', icon: <Users size={15} />, count: null }] : []),
           { key: 'users', label: 'Người dùng & Cửa hàng', icon: <Users size={15} />, count: available.users ? usersList.length : null },
         ].map(t => (
           <button
@@ -374,6 +382,7 @@ export default function AdminDashboard() {
       {/* Main Content Area */}
       <div className="admin-content">
 
+        {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'reviews' && <ReviewManagement admin />}
         {tab === 'sellerFinance' && <AdminSellerFinance />}
         {/* TAB 1: OVERVIEW */}

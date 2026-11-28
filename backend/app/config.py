@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     recovery_mode: bool = False
     academic_proxy_secret: SecretStr = SecretStr("")
     academic_signup_domain: str = ""
+    public_registration_enabled: bool = False
+    public_registration_otp_daily_limit: int = Field(default=100, ge=1, le=1000)
+    social_google_public_signup_enabled: bool = False
     social_google_enabled: bool = False
     social_google_client_id: str = ''
     social_google_client_secret: SecretStr = SecretStr('')
@@ -229,7 +232,22 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_academic_demo_settings(self) -> "Settings":
         if not self.academic_demo:
+            if self.public_registration_enabled or self.social_google_public_signup_enabled:
+                raise ValueError("Public onboarding requires the dedicated Academic environment")
             return self
+        if self.social_google_public_signup_enabled and not self.social_google_enabled:
+            raise ValueError("Public Google registration requires Google OAuth")
+        if self.public_registration_enabled:
+            mail_ready = (
+                self.email_from.strip() and self.resend_api_key.get_secret_value().strip()
+                if self.email_provider == "resend"
+                else self.smtp_username.strip() and self.smtp_password.get_secret_value().strip()
+                and (self.email_from.strip() or self.mail_from.strip())
+            )
+            if not mail_ready:
+                raise ValueError("Public email registration requires a configured live sender")
+            if not 1 <= self.otp_expire_minutes <= 30 or not 30 <= self.otp_resend_seconds <= 300:
+                raise ValueError("Public registration OTP expiry or resend interval is outside its safety bounds")
         database = make_url(self.database_url)
         if (database.database != "ai_flower_academic_demo"
                 or database.username != "flower_academic_api"

@@ -61,6 +61,10 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
     email_verified_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    @property
+    def approval_required(self) -> bool:
+        return self.status == "PENDING_REVIEW"
+
     seller: Mapped["Seller|None"] = relationship(back_populates="user")
     cart: Mapped["Cart|None"] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
     wishlist_items: Mapped[list["Wishlist"]] = relationship(back_populates="user", cascade="all, delete-orphan")

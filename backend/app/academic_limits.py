@@ -79,6 +79,12 @@ def limit_identity(scope: str, email: str, limit: int, seconds: int) -> None:
         _consume(f"auth-account:{scope}", email.strip().casefold(), limit, seconds)
 
 
+def limit_otp_delivery(email: str) -> None:
+    if settings.public_registration_enabled:
+        _consume("otp-delivery:email", email.casefold(), 5, 1800)
+        _consume("otp-delivery:global", "academic", settings.public_registration_otp_daily_limit, 86400)
+
+
 def limit_request(request: Request, ip: str) -> None:
     path = request.url.path.rstrip("/")
     if path == "/api/v1/auth/logout":

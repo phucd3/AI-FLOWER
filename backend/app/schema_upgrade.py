@@ -10,6 +10,7 @@ from app.database import Base, engine
 from app.config import settings
 from app import models as _models  # Ensure all ORM tables are registered.
 from app.social_models import SOCIAL_TABLES
+from app.onboarding_models import ONBOARDING_TABLE_NAMES
 from app.services.social_oauth import available_providers
 
 SOCIAL_TABLE_NAMES = {table.name for table in SOCIAL_TABLES}
@@ -26,7 +27,7 @@ def upgrade_schema(*, target_engine=engine, connection=None):
         # enabled before its migration has been applied.
         release_migration_tables = (
             _models.SELLER_FINANCE_TABLES | _models.FINANCIAL_RECONCILIATION_TABLES
-            | _models.DELIVERY_CALENDAR_TABLES | _models.PARCEL_PRICING_TABLES | SOCIAL_TABLE_NAMES
+            | _models.DELIVERY_CALENDAR_TABLES | _models.PARCEL_PRICING_TABLES | SOCIAL_TABLE_NAMES | ONBOARDING_TABLE_NAMES
         )
         bootstrap_tables = [table for table in Base.metadata.sorted_tables
                             if table.name not in release_migration_tables]
@@ -336,6 +337,10 @@ def verify_schema_ready(*, target_engine=engine):
         social_enabled = bool(available_providers())
         for table in Base.metadata.sorted_tables:
             if table.name in SOCIAL_TABLE_NAMES and not social_enabled:
+                continue
+            if table.name in ONBOARDING_TABLE_NAMES and not (
+                settings.public_registration_enabled or settings.social_google_public_signup_enabled
+            ):
                 continue
             if table.name in _models.SELLER_FINANCE_TABLES and not settings.seller_finance_enabled:
                 continue

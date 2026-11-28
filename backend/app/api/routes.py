@@ -19,9 +19,10 @@ from pydantic import EmailStr
 from sqlalchemy import and_, func, not_, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.auth import ACADEMIC_SESSION, current_user, create_token, hash_password, set_academic_session, verify_password
-from app.academic_limits import limit_identity, proxy_authenticated, storefront_origin_matches
+from app.auth import ACADEMIC_SESSION, session_user, current_user, create_token, hash_password, set_academic_session, verify_password
+from app.academic_limits import limit_identity, limit_otp_delivery, proxy_authenticated, storefront_origin_matches
 from app.database import get_db, SessionLocal
+from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import DeliveryAppointment, DeliveryPackingSnapshot, ShopDeliveryClosure, VariantShippingProfile
@@ -1650,6 +1651,7 @@ def _issue_email_otp(db: Session, email: str, purpose: str) -> None:
     ).order_by(EmailOtp.created_at.desc()))
     if latest and latest.created_at and (now - latest.created_at).total_seconds() < settings.otp_resend_seconds:
         raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.")
+    limit_otp_delivery(email)
     code = f"{secrets.randbelow(1000000):06d}"
     otp = EmailOtp(
         email=email,
@@ -1688,18 +1690,22 @@ def _consume_email_otp(db: Session, email: str, purpose: str, code: str) -> None
 
 
 def _require_academic_mailbox(email: str) -> None:
-    if settings.academic_demo and email.rpartition("@")[2].casefold() != settings.academic_signup_domain.strip().casefold():
+    if settings.academic_demo and not settings.public_registration_enabled and email.rpartition("@")[2].casefold() != settings.academic_signup_domain.strip().casefold():
         raise HTTPException(403, "Chỉ hộp thư thử nghiệm đã được duyệt mới có thể yêu cầu mã OTP.")
 
 
 @router.post("/auth/register", status_code=202)
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
     limit_identity("register", str(payload.email), 3, 900)
+    if settings.public_registration_enabled:
+        return onboarding.begin_registration(db, payload)
+    if payload.role == "DRIVER" or len(payload.password.encode("utf-8")) > 72:
+        raise HTTPException(422, "Dữ liệu đăng ký không hợp lệ.")
     _require_academic_mailbox(str(payload.email))
     match = func.lower(User.email) == str(payload.email).lower() if settings.academic_demo else User.email == payload.email
     if db.scalar(select(User.id).where(match)) is not None:
         raise HTTPException(409, "Email already exists")
-    role = payload.role.upper() if payload.role.upper() in {"CUSTOMER","SELLER"} else "CUSTOMER"
+    role = payload.role
     if settings.academic_demo and role == "SELLER":
         raise HTTPException(403, "Tài khoản người bán được cấp riêng cho buổi demo.")
     user = User(full_name=payload.full_name, email=payload.email, password_hash=hash_password(payload.password), role=role, status="PENDING_EMAIL")
@@ -1718,8 +1724,11 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/verify-email")
-def verify_email(email: Annotated[EmailStr, Body()], code: Annotated[str, Body(min_length=6, max_length=6)], db: Session = Depends(get_db)):
-    limit_identity("verify-email", str(email), 5, 900)
+def verify_email(email: Annotated[EmailStr, Body()], code: Annotated[str, Body(pattern=r"^[0-9]{6}$")],
+                 password: Annotated[str | None, Body(max_length=72)] = None, db: Session = Depends(get_db)):
+    limit_identity("verify-email", str(email), 10 if settings.public_registration_enabled else 5, 900)
+    if settings.public_registration_enabled:
+        return onboarding.verify_registration(db, email, code, password)
     _consume_email_otp(db, str(email), "VERIFY_EMAIL", code)
     user = db.scalar(select(User).where(User.email == str(email)).with_for_update())
     if not user:
@@ -1753,8 +1762,11 @@ def get_demo_otp(email: Annotated[EmailStr, Body(embed=True)], request: Request)
 
 
 @router.post("/auth/resend-verification")
-def resend_verification(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
+def resend_verification(email: Annotated[EmailStr, Body(embed=True)],
+                        password: Annotated[str | None, Body(max_length=72)] = None, db: Session = Depends(get_db)):
     limit_identity("resend-verification", str(email), 3, 900)
+    if settings.public_registration_enabled:
+        return onboarding.resend_registration(db, email, password)
     _require_academic_mailbox(str(email))
     user = db.scalar(select(User).where(User.email == str(email)))
     if not user or user.email_verified_at:
@@ -1767,9 +1779,12 @@ def resend_verification(email: Annotated[EmailStr, Body(embed=True)], db: Sessio
 def forgot_password(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
     limit_identity("forgot-password", str(email), 3, 900)
     _require_academic_mailbox(str(email))
-    user = db.scalar(select(User).where(User.email == str(email)))
-    if user:
-        _issue_email_otp(db, str(email), "RESET_PASSWORD")
+    match = func.lower(User.email) == str(email).lower() if settings.public_registration_enabled else User.email == str(email)
+    user = db.scalar(select(User).where(match))
+    if user and user.status != "LOCKED":
+        if settings.public_registration_enabled:
+            onboarding.lock_email(db, onboarding.canonical(email))
+        _issue_email_otp(db, user.email, "RESET_PASSWORD")
     return {"message": "Nếu email tồn tại, mã khôi phục sẽ được gửi tới email."}
 
 
@@ -1778,8 +1793,14 @@ def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
     limit_identity("reset-password", str(payload.email), 5, 900)
     if len(payload.new_password) < 6:
         raise HTTPException(422, "Mật khẩu phải có ít nhất 6 ký tự.")
-    _consume_email_otp(db, str(payload.email), "RESET_PASSWORD", payload.code)
-    user = db.scalar(select(User).where(User.email == str(payload.email)).with_for_update())
+    if len(payload.new_password.encode("utf-8")) > 72:
+        raise HTTPException(422, "Mật khẩu vượt quá 72 byte.")
+    match = func.lower(User.email) == str(payload.email).lower() if settings.public_registration_enabled else User.email == str(payload.email)
+    if settings.public_registration_enabled:
+        onboarding.lock_email(db, onboarding.canonical(payload.email))
+    email = db.scalar(select(User.email).where(match))
+    _consume_email_otp(db, email or str(payload.email), "RESET_PASSWORD", payload.code)
+    user = db.scalar(select(User).where(User.email == email, User.status != "LOCKED").with_for_update())
     if not user:
         raise HTTPException(400, "Email hoặc mã OTP không hợp lệ.")
     user.password_hash = hash_password(payload.new_password)
@@ -1791,8 +1812,12 @@ def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
 def login(payload: LoginIn, db: Session = Depends(get_db)):
     limit_identity("login", payload.username, 5, 300)
     user = db.scalar(select(User).where(User.email == payload.username))
-    if not user or not verify_password(payload.password, user.password_hash): raise HTTPException(401, "Incorrect email or password")
-    if user.status != "ACTIVE":
+    if user is None and settings.public_registration_enabled:
+        user = db.scalar(select(User).where(func.lower(User.email) == payload.username.lower()))
+    if not user or not onboarding.password_matches(payload.password, user.password_hash): raise HTTPException(401, "Incorrect email or password")
+    if user.status == "LOCKED":
+        raise HTTPException(403, "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.")
+    if user.status != "ACTIVE" and not (settings.public_registration_enabled and user.status == onboarding.PENDING_USER):
         raise HTTPException(403, "Vui lòng xác thực email trước khi đăng nhập.")
     token = create_token(user)
     if settings.academic_demo:
@@ -1802,15 +1827,16 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
     return TokenOut(access_token=token)
 
 @router.get("/auth/me", response_model=UserOut)
-def me(user: User = Depends(current_user)): return user
+def me(user: User = Depends(session_user)): return user
 
 
 @router.post("/auth/logout", status_code=204, response_class=Response)
-def logout(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def logout(user: User = Depends(session_user), db: Session = Depends(get_db)):
+    allowed = ('ACTIVE', onboarding.PENDING_USER) if settings.public_registration_enabled else ('ACTIVE',)
     result = db.execute(
         update(User).where(
             User.id == user.id,
-            User.status == "ACTIVE",
+            User.status.in_(allowed),
             User.session_version == user.session_version,
         ).values(session_version=uuid4().hex)
     )

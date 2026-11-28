@@ -59,6 +59,11 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 
 export const api = {
   socialProviders: () => request('/auth/social/providers'),
+  registrationOptions: () => request('/auth/social/registration'),
+  onboardingStatus: () => request('/auth/onboarding'),
+  listOnboarding: after => request(`/admin/onboarding?after=${after}`),
+  onboardingDetail: id => request(`/admin/onboarding/${id}`),
+  reviewOnboarding: (id, body) => request(`/admin/onboarding/${id}/decision`, {method:'POST', body:JSON.stringify(body)}),
   socialLinks: () => request('/auth/social/links'),
   startSocial: (provider, body) => request(`/auth/social/${provider}/start`, { method: 'POST', body: JSON.stringify(body) }),
   unlinkSocial: (provider, password) => request(`/auth/social/${provider}/unlink`, { method: 'POST', body: JSON.stringify({ password }) }),
@@ -75,7 +80,7 @@ export const api = {
   register: body => request('/auth/register',{method:'POST',body:JSON.stringify(body)}),
   verifyEmail: (email, code, password) => request('/auth/verify-email',{method:'POST',body:JSON.stringify({email, code, password})}),
   demoOtp: email => request('/auth/demo/otp',{method:'POST',body:JSON.stringify({email})}),
-  resendVerification: email => request('/auth/resend-verification',{method:'POST',body:JSON.stringify({email})}),
+  resendVerification: (email, password) => request('/auth/resend-verification',{method:'POST',body:JSON.stringify({email, password})}),
   forgotPassword: email => request('/auth/forgot-password',{method:'POST',body:JSON.stringify({email})}),
   resetPassword: body => request('/auth/reset-password',{method:'POST',body:JSON.stringify(body)}),
   products: (q, city) => { const params = new URLSearchParams(); if (q) params.set('q', q); if (city) params.set('city', city); const qs = params.toString(); return request(`/products${qs ? `?${qs}` : ''}`) },

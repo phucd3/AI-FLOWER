@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.academic_limits import limit_identity
+from app.api.onboarding import TERMS_VERSION, canonical, lock_email
+from app.onboarding_models import Onboarding
 from app.auth import ACADEMIC_SESSION, _session_from_token, create_token, current_user, hash_password, set_academic_session, verify_password
 from app.config import settings
 from app.database import get_db
@@ -33,8 +35,9 @@ SOCIAL_ROLES = {'CUSTOMER', 'SELLER'}
 
 
 class StartIn(BaseModel):
-    action: Literal['login', 'link'] = 'login'
+    action: Literal['login', 'link', 'register'] = 'login'
     password: SecretStr | None = None
+    terms_version: str | None = None
 
 
 class UnlinkIn(BaseModel):
@@ -96,6 +99,16 @@ def providers(request: Request, response: Response):
     return {'providers': providers_for_host(request)}
 
 
+@router.get('/registration')
+def registration_options(request: Request, response: Response):
+    response.headers.update(SECURITY_HEADERS)
+    return {'email_public': settings.public_registration_enabled,
+            'otp_resend_seconds': settings.otp_resend_seconds,
+            'google_public': settings.social_google_public_signup_enabled and 'google' in providers_for_host(request),
+            'google_test': settings.social_google_signup_enabled and 'google' in providers_for_host(request),
+            'terms_version': TERMS_VERSION}
+
+
 @router.get('/links')
 def links(request: Request, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     response.headers.update(SECURITY_HEADERS)
@@ -118,11 +131,15 @@ def start(provider: Provider, payload: StartIn, request: Request, response: Resp
         confirm_password(user, payload.password)
     elif user is not None:
         raise HTTPException(409, 'Hãy đăng xuất trước khi đổi tài khoản')
+    if payload.action == 'register' and (provider != 'google' or not settings.social_google_public_signup_enabled
+                                         or payload.terms_version != TERMS_VERSION):
+        raise HTTPException(403, 'Đăng ký Google yêu cầu đồng ý điều khoản Academic hiện hành')
     state, browser, nonce = (token_urlsafe(32) for _ in range(3))
     verifier = token_urlsafe(48)
     db.execute(delete(OAuthAttempt).where(OAuthAttempt.expires_at <= now()))
     db.add(OAuthAttempt(state_digest=oauth.digest(state), browser_digest=oauth.digest(browser), provider=provider,
                         client_id=config.client_id, nonce=nonce, verifier=verifier,
+                        registration_terms=TERMS_VERSION if payload.action == 'register' else None,
                         user_id=user.id if user else None, expires_at=now() + timedelta(seconds=LIFETIME),
                         session_digest=oauth.digest(request.cookies[ACADEMIC_SESSION]) if user else None))
     db.commit()
@@ -162,22 +179,28 @@ def authoritative_google_email(profile):
     return email
 
 
-def create_google_customer(db, profile):
+def create_google_customer(db, profile, registration_terms=None):
     email = authoritative_google_email(profile)
     if not email:
-        raise Rejected('signup_unavailable')
-    normalized = email.lower()
+        raise Rejected('verify_email_first' if registration_terms else 'signup_unavailable')
+    normalized = canonical(email)
+    lock_email(db, normalized)
     if db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is not None:
         raise Rejected('link_required')
-    if not settings.social_google_signup_enabled or normalized not in settings.social_google_signup_allowlist:
+    public = settings.social_google_public_signup_enabled and registration_terms == TERMS_VERSION
+    allowed_test = settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
+    if not (public or allowed_test):
         raise Rejected('signup_unavailable')
     name = ' '.join(profile.name.split())[:120]
-    user = User(email=email, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWer',
+    user = User(email=normalized, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWer',
                 password_hash=hash_password(token_urlsafe(48)), session_version=uuid4().hex,
                 role='CUSTOMER', status='ACTIVE', email_verified_at=now())
     db.add(user)
     db.flush()
     db.add(Cart(user_id=user.id))
+    if public:
+        db.add(Onboarding(user_id=user.id, status='APPROVED', terms_version=TERMS_VERSION,
+                          details={'role': 'CUSTOMER', 'method': 'google'}))
     return user
 
 
@@ -196,6 +219,13 @@ def resolve(db, provider, config, attempt, profile, request):
             raise Rejected('conflict')
         if provider == 'google' and not identity:
             email = authoritative_google_email(profile)
+            if settings.social_google_public_signup_enabled and not email:
+                try:
+                    claimed = validate_email(profile.email, check_deliverability=False).normalized
+                except EmailNotValidError:
+                    raise Rejected('verify_email_first') from None
+                if not user.email_verified_at or not profile.email_verified or canonical(claimed) != canonical(user.email):
+                    raise Rejected('verify_email_first')
             if email and db.scalar(select(User.id).where(
                 func.lower(User.email) == email.lower(), User.id != user.id,
             )) is not None:
@@ -211,7 +241,7 @@ def resolve(db, provider, config, attempt, profile, request):
             if user.role not in SOCIAL_ROLES or user.status != 'ACTIVE':
                 raise Rejected
         elif provider == 'google':
-            user = create_google_customer(db, profile)
+            user = create_google_customer(db, profile, attempt['registration_terms'])
         else:
             raise Rejected('link_required')
     if not identity:

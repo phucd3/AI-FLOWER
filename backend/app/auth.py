@@ -57,12 +57,20 @@ def set_academic_session(response: Response, token: str) -> None:
                         secure=True, httponly=True, samesite="lax", path="/")
 
 
-def current_user(token: str = Depends(request_token), db: Session = Depends(get_db)) -> User:
+def session_user(token: str = Depends(request_token), db: Session = Depends(get_db)) -> User:
     try:
         user_id, version = _session_from_token(token)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     user = db.get(User, user_id)
-    if not user or user.status != "ACTIVE" or user.session_version != version:
+    allowed = {"ACTIVE", "PENDING_REVIEW"} if settings.public_registration_enabled else {"ACTIVE"}
+    if not user or user.status not in allowed or user.session_version != version:
         raise HTTPException(status_code=401, detail="User unavailable")
+    return user
+
+
+def current_user(token: str = Depends(request_token), db: Session = Depends(get_db)) -> User:
+    user = session_user(token, db)
+    if user.status != "ACTIVE":
+        raise HTTPException(status_code=403, detail="Hồ sơ đang chờ xử lý hoặc chưa được phê duyệt.")
     return user

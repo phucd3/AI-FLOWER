@@ -19,6 +19,8 @@ import ShopPage from './pages/ShopPage'
 import Wallet from './pages/Wallet'
 import { StoreProvider, useStore } from './context/StoreContext'
 
+import { OnboardingStatus } from './components/Onboarding'
+
 const SellerDashboard = lazy(() => import('./pages/SellerDashboard'))
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard'))
@@ -34,6 +36,7 @@ function RequireAuth({children, roles}){
  const location=useLocation()
  if(loading)return <SessionLoading/>
  if(!user)return <Navigate to="/login" replace state={{from:location.pathname}}/>
+ if(user.approval_required)return <OnboardingStatus/>
  if(roles && !roles.includes(user.role))return <Navigate to={roleHome(user.role)} replace/>
  return children
 }

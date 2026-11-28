@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from pathlib import Path
 from app.schema_upgrade import verify_schema_ready
+from app.api.onboarding import purge_registrations, router as onboarding_router
 from app.api.routes import router
 from app.api.review_images import router as review_images_router
 from app.api.seller_finance import router as seller_finance_router
@@ -73,6 +74,8 @@ def _cleanup_location_history():
         count = cleanup_expired_locations(db)
         if settings.academic_demo:
             purge_rate_buckets(db)
+            if settings.public_registration_enabled:
+                purge_registrations(db)
         db.commit()
         if count:
             logger.info("Removed %s expired inactive-driver location sample(s)", count)
@@ -167,7 +170,9 @@ async def validation_error(request, error: RequestValidationError):
         return JSONResponse(status_code=422, content={'detail': 'Yêu cầu đăng nhập không hợp lệ'})
     if request.url.path.startswith(("/api/v1/seller/finance", "/api/v1/admin/finance")):
         return JSONResponse(status_code=422, content={"detail": "Thông tin tài chính không hợp lệ"})
-    if request.url.path in {"/api/v1/auth/verify-email", "/api/v1/auth/reset-password"}:
+    if request.url.path.rstrip('/') in {"/api/v1/auth/register", "/api/v1/auth/verify-email",
+                                        "/api/v1/auth/resend-verification", "/api/v1/auth/login",
+                                        "/api/v1/auth/reset-password"}:
         details = [{key: item[key] for key in ("type", "loc", "msg")} for item in error.errors()]
         return JSONResponse(status_code=422, content={"detail": details})
     return await request_validation_exception_handler(request, error)
@@ -202,6 +207,7 @@ api_app.include_router(router,prefix="/api/v1")
 api_app.include_router(review_images_router, prefix="/api/v1")
 api_app.include_router(seller_finance_router, prefix="/api/v1")
 api_app.include_router(social_auth_router, prefix="/api/v1")
+api_app.include_router(onboarding_router, prefix="/api/v1")
 @api_app.get("/")
 def root():
     result = {"name": "AI Flower Marketplace API", "version": "3.5.0"}

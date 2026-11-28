@@ -22,6 +22,7 @@ class OAuthAttempt(Base):
     verifier: Mapped[str] = mapped_column(String(96))
     user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
     session_digest: Mapped[str | None] = mapped_column(String(64))
+    registration_terms: Mapped[str | None] = mapped_column(String(32))
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
