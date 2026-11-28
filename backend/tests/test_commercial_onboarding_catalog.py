@@ -1,0 +1,168 @@
+from datetime import date, timedelta
+from os import getenv
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api import catalog_admin, onboarding, routes
+from app.auth import ACADEMIC_SESSION, hash_password
+from app.config import settings
+from app.database import Base, get_db
+from app.models import DriverProfile, InventoryBatch, Product, ProductVariant, Seller, Shop, User
+from app.onboarding_models import Onboarding, OnboardingDecision
+
+
+PASSWORD = "isolated-fixture-password"
+
+
+@pytest.fixture
+def commercial(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "public_registration_enabled", False)
+    monkeypatch.setattr(routes, "limit_identity", lambda *_args: None)
+    if value := getenv("APPROVAL_TEST_POSTGRES_URL"):
+        url = make_url(value)
+        target = (url.get_backend_name(), url.host, url.port, url.database, url.username)
+        assert target == ("postgresql", "commercial-approval-test-db", 5432, "commercial_approval_test", "approval_fixture")
+        engine = create_engine(url)
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT current_database(), current_user")).one() == (
+                "commercial_approval_test", "approval_fixture",
+            )
+            assert not connection.execute(text("SELECT 1 FROM pg_tables WHERE schemaname = 'public'")).first()
+    else:
+        engine = create_engine("sqlite:///:memory:", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    app = FastAPI()
+    for router in (onboarding.router, catalog_admin.router, routes.router):
+        app.include_router(router)
+
+    def session():
+        with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = session
+    secret = hash_password(PASSWORD)
+    with sessions.begin() as db:
+        users = {role: User(email=f"{role.lower()}@example.org", full_name=f"TEST {role}", role=role,
+                            status="PENDING_REVIEW" if role in {"SELLER", "DRIVER"} else "ACTIVE",
+                            password_hash=secret) for role in ("ADMIN", "CUSTOMER", "SELLER", "DRIVER")}
+        db.add_all(users.values())
+        db.flush()
+        ids = {role: user.id for role, user in users.items()}
+        db.add_all([
+            Seller(user_id=ids["SELLER"], business_name="TEST Shop"),
+            DriverProfile(user_id=ids["DRIVER"], full_name="TEST Driver", phone="0901112222", status="SUSPENDED"),
+            Onboarding(user_id=ids["SELLER"], status="PENDING", details={"shop_address": "TEST address"},
+                       terms_version="TEST"),
+            Onboarding(user_id=ids["DRIVER"], status="PENDING", details={}, terms_version="TEST"),
+        ])
+    try:
+        yield app, sessions, ids
+    finally:
+        if value:
+            Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def login(app, role):
+    client = TestClient(app, base_url="https://pilot.example.org")
+    result = client.post("/auth/login", json={"username": f"{role.upper()}@example.org", "password": PASSWORD})
+    assert result.status_code == 204, result.text
+    assert ACADEMIC_SESSION in client.cookies
+    return client
+
+
+def test_closed_registration_keeps_review_sessions_and_audit(commercial):
+    app, sessions, ids = commercial
+    admin, seller, driver, customer = (login(app, role) for role in ("ADMIN", "SELLER", "DRIVER", "CUSTOMER"))
+    guest = TestClient(app, base_url="https://pilot.example.org")
+    email = "new@example.org"
+    assert guest.post("/auth/register", json={"email": email, "full_name": "TEST registration",
+                                            "password": PASSWORD, "role": "CUSTOMER"}).status_code == 404
+    assert guest.post("/auth/verify-email", json={"email": email, "code": "123456"}).status_code == 404
+    assert guest.post("/auth/resend-verification", json={"email": email}).status_code == 404
+    assert guest.get("/admin/onboarding").status_code == 401
+    assert customer.get("/admin/onboarding").status_code == 403
+    assert seller.get("/auth/me").json()["approval_required"] is True
+    assert seller.get("/auth/onboarding").json()["status"] == "PENDING"
+    assert seller.get("/seller/products").status_code == 403
+    assert driver.get("/drivers/me").status_code == 403
+    assert driver.post("/auth/logout").status_code == 204
+    assert driver.get("/auth/me").status_code == 401
+    driver = login(app, "DRIVER")
+
+    rows = admin.get("/admin/onboarding")
+    assert rows.headers["cache-control"] == "no-store"
+    assert {row["id"] for row in rows.json()} == {ids["SELLER"], ids["DRIVER"]}
+    for user_id in (ids["SELLER"], ids["DRIVER"]):
+        path = f"/admin/onboarding/{user_id}"
+        assert customer.get(path).status_code == 403
+        approval = {"status": "APPROVED", "reason": "TEST audit", "expected_status": "PENDING"}
+        assert customer.post(path + "/decision", json=approval).status_code == 403
+        assert admin.post(path + "/decision", json=approval).status_code == 200
+        assert admin.post(path + "/decision", json=approval).status_code == 409
+        history = admin.get(path).json()["decisions"]
+        assert len(history) == 1 and history[0]["admin_id"] == ids["ADMIN"]
+        assert history[0]["reason"] == "TEST audit"
+
+    assert seller.get("/auth/me").json()["approval_required"] is False
+    assert seller.get("/auth/onboarding").json()["status"] == "APPROVED"
+    for path in ("/seller/shop", "/seller/products", "/seller/categories"):
+        assert seller.get(path).status_code == 200
+    for path in ("/drivers/me", "/drivers/jobs", "/drivers/jobs?history=true", "/drivers/earnings"):
+        assert driver.get(path).status_code == 200
+    assert admin.post(f"/admin/onboarding/{ids['DRIVER']}/decision", json={"status": "LOCKED",
+                         "reason": "TEST only", "expected_status": "APPROVED"}).status_code == 200
+    assert driver.get("/auth/me").status_code == 401
+    with sessions() as db:
+        decisions = db.scalars(select(OnboardingDecision).order_by(OnboardingDecision.id)).all()
+        assert [event.previous_status for event in decisions] == ["PENDING", "PENDING", "APPROVED"]
+
+
+def test_catalog_admin_and_batch_stock(commercial):
+    app, sessions, ids = commercial
+    with sessions.begin() as db:
+        db.get(User, ids["SELLER"]).status = "ACTIVE"
+        seller_id = db.scalar(select(Seller.id).where(Seller.user_id == ids["SELLER"]))
+        shop = Shop(seller_id=seller_id, name="TEST Shop", status="ACTIVE")
+        db.add(shop)
+        db.flush()
+        shop_id = shop.id
+
+    admin, seller = login(app, "ADMIN"), login(app, "SELLER")
+    path = "/admin/catalog/categories"
+    assert admin.get(path).json() == []
+    assert seller.post(path, json={"name": "Shared TEST"}).status_code == 403
+    response = admin.post(path, json={"name": " Shared TEST ", "description": " Test only "})
+    assert response.status_code == 201, response.text
+    category = response.json()
+    assert category["name"] == "Shared TEST" and category["description"] == "Test only"
+    assert admin.post(path, json={"name": "shared test"}).status_code == 409
+    assert admin.post(path, json={"name": "  "}).status_code == 422
+    assert admin.put(path + "/9999", json={"name": "Other TEST"}).status_code == 404
+    assert admin.put(f"{path}/{category['id']}", json={"name": "Renamed TEST"}).status_code == 200
+    assert seller.get("/seller/categories").json() == [{"id": category["id"], "name": "Renamed TEST"}]
+
+    with sessions.begin() as db:
+        product = Product(shop_id=shop_id, category_id=category["id"], name="TEST Product", base_price=100)
+        db.add(product)
+        db.flush()
+        variant = ProductVariant(product_id=product.id, name="TEST Variant", price=100, stock_quantity=20)
+        db.add(variant)
+        db.flush()
+        db.add_all([
+            InventoryBatch(variant_id=variant.id, batch_code="valid", expires_at=date.today() + timedelta(days=5),
+                           quantity=3, available_quantity=2),
+            InventoryBatch(variant_id=variant.id, batch_code="expired", expires_at=date.today() - timedelta(days=5),
+                           quantity=4, available_quantity=4),
+        ])
+    product_variants = seller.get("/seller/products").json()[0]["variants"]
+    assert product_variants[0]["stock_quantity"] == 20
+    assert product_variants[0]["sellable_stock_quantity"] == 2

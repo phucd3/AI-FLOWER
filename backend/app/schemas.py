@@ -82,6 +82,12 @@ class ProductOut(ProductReviewStats):
     base_price: Decimal; shop_id: int; shop_name: str|None = None; shop_city: str|None = None; shop_district: str|None = None; category_id: int|None; status: str = "ACTIVE"
     variants: list[VariantOut] = Field(default_factory=list); options: list[OptionOut] = Field(default_factory=list)
 
+class SellerVariantOut(VariantOut):
+    sellable_stock_quantity: int
+
+class SellerProductOut(ProductOut):
+    variants: list[SellerVariantOut] = Field(default_factory=list)
+
 class ReviewCreateIn(BaseModel):
     order_id: int
     rating: int = Field(ge=1, le=5)

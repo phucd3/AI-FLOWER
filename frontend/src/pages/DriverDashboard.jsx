@@ -593,6 +593,7 @@ export default function DriverDashboard() {
   const [error, setError] = useState('')
   const [gpsState, setGpsState] = useState('waiting')
   const [gpsMessage, setGpsMessage] = useState('')
+  const [loadError, setLoadError] = useState('')
   const loadSequence = useRef(0)
 
   /* load all data */
@@ -610,8 +611,9 @@ export default function DriverDashboard() {
       setJobs(active)
       setHistory(past)
       setEarnings(ledger)
+      setLoadError('')
     } catch (err) {
-      if (sequence === loadSequence.current) setError(err.message)
+      if (sequence === loadSequence.current) setLoadError(err.message)
     }
   }, [])
 
@@ -698,9 +700,9 @@ export default function DriverDashboard() {
     return (
       <div className="driverLoadingScreen">
         <div className="driverLoadingCard">
-          {error
-            ? <><AlertCircle size={32} color="var(--c-danger)" /><p style={{ color: 'var(--c-danger)', margin: 0 }}>{error}</p></>
-            : <><div className="driverSpinner" /><p style={{ color: 'var(--c-muted)', margin: 0 }}>Đang tải hồ sơ tài xế…</p></>
+          {loadError
+            ? <><AlertCircle size={32} color="var(--c-danger)" aria-hidden="true" /><p role="alert">{loadError}</p><button type="button" className="btnAction secondary" onClick={load}>Thử lại</button></>
+            : <><div className="driverSpinner" /><p role="status">Đang tải hồ sơ tài xế…</p></>
           }
         </div>
       </div>
@@ -725,13 +727,13 @@ export default function DriverDashboard() {
       <div className="driverHeader">
         <div className="driverHeaderInner">
           <div className="driverHeaderInfo">
-            <span className="driverHeaderLabel">Driver Platform</span>
+            <span className="driverHeaderLabel">Trung tâm tài xế</span>
             <h1 className="driverHeaderName">Xin chào, {profile.full_name}</h1>
           </div>
           <div>
             <span className={`driverStatusBadge ${isOnline ? 'available' : isBusy ? 'busy' : 'offline'}`}>
               <span className="driverStatusDot" />
-              {isOnline ? 'Sẵn sàng' : isBusy ? 'Đang giao' : 'Offline'}
+              {isOnline ? 'Sẵn sàng' : isBusy ? 'Đang giao' : 'Ngoại tuyến'}
             </span>
           </div>
         </div>
@@ -741,7 +743,7 @@ export default function DriverDashboard() {
       <GpsBanner gpsState={gpsState} gpsMessage={gpsMessage} updatedAt={profile.location_updated_at} />
 
       {/* Tabs */}
-      <nav className="driverTabs" aria-label="Dashboard tabs">
+      <nav className="driverTabs" aria-label="Điều hướng tài xế">
         {tabs.map(({ key, label, Icon }) => (
           <button
             key={key}
@@ -757,9 +759,9 @@ export default function DriverDashboard() {
 
       {/* Body */}
       <div className="driverBody">
-        {error && (
-          <div className="driverError">
-            <AlertCircle size={16} /> {error}
+        {(error || loadError) && (
+          <div className="driverError" role="alert">
+            <AlertCircle size={16} aria-hidden="true" /> {error || loadError}
           </div>
         )}
 
@@ -770,7 +772,7 @@ export default function DriverDashboard() {
             <div className="driverStatsRow">
               <div className="driverStatCard">
                 <small>Trạng thái</small>
-                <strong>{profile.status === 'OFFLINE' ? 'OFFLINE' : profile.status === 'AVAILABLE' ? 'ONLINE' : profile.status}</strong>
+                <strong>{isOnline ? 'Sẵn sàng' : isBusy ? 'Đang giao' : 'Ngoại tuyến'}</strong>
               </div>
               <div className="driverStatCard">
                 <small>Đơn đã giao</small>
@@ -909,7 +911,7 @@ export default function DriverDashboard() {
             </div>
 
             <p className="earningsHint">
-              Sổ thu nhập DEV/MVP · các khoản hiện ghi nhận ở trạng thái chờ thanh toán.
+              Xem khoản thu nhập và trạng thái thanh toán của từng chuyến.
             </p>
 
             {earnings.entries.length

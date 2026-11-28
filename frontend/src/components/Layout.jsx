@@ -8,8 +8,9 @@ import { maskEmail } from '../utils/privacy'
 import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
+import { COMMERCIAL_LIVE } from '../services/api'
 
-const commercialClass = import.meta.env.VITE_COMMERCIAL_LIVE === 'true' ? ' commercial-ui' : ''
+const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
 
 const NAV_LINKS = [
   { to: '/', label: 'Trang chủ', end: true },
@@ -107,7 +108,7 @@ export default function Layout({ children }) {
   if (isBackOffice) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
       <div className="backOfficeTopbar">
-        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Driver Platform' : 'Trung tâm người bán'}</small></div></Link>
+        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
           <Link to="/seller">Tổng quan</Link>
           <Link to="/seller?tab=shop">Thông tin shop</Link>
@@ -267,7 +268,7 @@ export default function Layout({ children }) {
           <b>Hỗ trợ</b>
           <Link to="/messages">Chat cùng nhà vườn</Link>
           <Link to="/ai">Hỏi AI FLOWER</Link>
-          <span>Thanh toán &amp; giao hoa mô phỏng cho bản demo</span>
+          {COMMERCIAL_LIVE ? <Link to="/terms">Điều khoản và quyền riêng tư</Link> : <span>Thanh toán &amp; giao hoa mô phỏng cho bản demo</span>}
         </div>
       </div>
       <div className="siteFooterBar">

@@ -1,7 +1,8 @@
 import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
+import AdminCatalogCategories from '../components/AdminCatalogCategories'
 import { AdminSellerFinance } from './SellerFinance'
-import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText } from 'lucide-react'
+import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import CommercialMIS from '../components/CommercialMIS'
@@ -123,8 +124,9 @@ export default function AdminDashboard() {
   const [summary, setSummary] = useState(null)
   const [jobs, setJobs] = useState([])
   const [drivers, setDrivers] = useState([])
-  const [onboardingEnabled, setOnboardingEnabled] = useState(false)
+  const [onboardingEnabled, setOnboardingEnabled] = useState(COMMERCIAL_LIVE)
   useEffect(() => {
+    if (COMMERCIAL_LIVE) return
     let mounted = true
     api.registrationOptions().then(data => { if (mounted) setOnboardingEnabled(data.email_public) }).catch(() => {})
     return () => { mounted = false }
@@ -352,6 +354,7 @@ export default function AdminDashboard() {
           { key: 'orders', label: 'Toàn bộ Đơn hàng', icon: <ShoppingCart size={15} />, count: available.orders ? orders.length : null },
           { key: 'reviews', label: 'Đánh giá sản phẩm', icon: <Store size={15} />, count: null },
           ...(onboardingEnabled ? [{ key: 'onboarding', label: 'Duyệt hồ sơ', icon: <Users size={15} />, count: null }] : []),
+          ...(COMMERCIAL_LIVE ? [{ key: 'catalogCategories', label: 'Danh mục sản phẩm', icon: <FolderOpen size={15} />, count: null }] : []),
           { key: 'users', label: 'Người dùng & Cửa hàng', icon: <Users size={15} />, count: available.users ? usersList.length : null },
         ].map(t => (
           <button
@@ -387,6 +390,7 @@ export default function AdminDashboard() {
         {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS /></div>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
+        {tab === 'catalogCategories' && <AdminCatalogCategories />}
         {tab === 'reviews' && <ReviewManagement admin />}
         {tab === 'sellerFinance' && <AdminSellerFinance />}
         {/* TAB 1: OVERVIEW */}

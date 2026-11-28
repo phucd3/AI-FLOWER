@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 import { SellerDeliveryClosures, SellerFinance, SellerPackingProfiles } from './SellerFinance'
 import { useStore } from '../context/StoreContext'
 import '../premium-seller.css'
@@ -25,7 +25,13 @@ const compactMoney = n => {
 }
 import { absoluteMedia } from '../services/media'
 import AdvanceReturn from '../components/AdvanceReturn'
-const emptyVariant = () => ({ name: '20 bông', price: '450000', sku: '', stock_quantity: 20, availability_type: 'IN_STOCK', minimum_preorder_days: 0, preparation_time_days: 0, daily_capacity: 20 })
+const emptyVariant = () => ({
+  name: COMMERCIAL_LIVE ? '' : '20 bông', price: COMMERCIAL_LIVE ? '' : '450000', sku: '',
+  stock_quantity: COMMERCIAL_LIVE ? '' : 20, availability_type: 'IN_STOCK',
+  minimum_preorder_days: 0, preparation_time_days: 0, daily_capacity: COMMERCIAL_LIVE ? null : 20,
+})
+const emptyBatch = () => ({ batch_code: '', expires_at: '', quantity: COMMERCIAL_LIVE ? '' : '20' })
+const sellableStock = variant => Math.max(0, Number(variant.sellable_stock_quantity ?? variant.stock_quantity ?? 0))
 const emptyOption = () => ({ name: 'Thiệp', price: '20000' })
 const statusLabels = { CONFIRMED: 'Đã xác nhận', PREPARING: 'Đang chuẩn bị', READY: 'Đã chuẩn bị xong', READY_FOR_PICKUP: 'Chờ lấy hàng', DELIVERING: 'Đang giao', DELIVERED: 'Đã giao thành công', CANCELLED: 'Đã hủy' }
 const statusTone = status => {
@@ -518,7 +524,7 @@ function ProductCategoryField({ categoryId, onChange }) {
 function ProductEditor({ product, onSaved, onCancel }) {
   const [form, setForm] = useState(product
     ? { ...product, image_urls: (product.image_urls?.length ? product.image_urls : [product.image_url].filter(Boolean)).slice(0, 1), variants: (product.variants || []).filter(v => v.is_active !== false).map(v => ({ ...v, image_urls: (v.image_urls || []).slice(0, 1), price: String(v.price) })), options: (product.options || []).map(o => ({ ...o, price: String(o.price) })) }
-    : { name: '', description: '', image_url: '', image_urls: [], flower_type: 'Hoa tươi', color: '', occasion: '', base_price: '450000', category_id: null, variants: [emptyVariant()], options: [] })
+    : { name: '', description: '', image_url: '', image_urls: [], flower_type: COMMERCIAL_LIVE ? '' : 'Hoa tươi', color: '', occasion: '', base_price: COMMERCIAL_LIVE ? '' : '450000', category_id: null, variants: [emptyVariant()], options: [] })
   const [saving, setSaving] = useState(false)
   const [generatingCopy, setGeneratingCopy] = useState(false)
   const [imageUploading, setImageUploading] = useState(false)
@@ -743,7 +749,7 @@ function ProductEditor({ product, onSaved, onCancel }) {
                 <div className="formGrid">
                   <label>Tên biến thể<input name="variantName" required value={variant.name || ''} onChange={e => { e.target.setCustomValidity(''); updateRow('variants', index, 'name', e.target.value) }} placeholder="20 bông" /></label>
                   <label>Giá (đ)<input required type="number" min="1" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
-                  <label>Tồn kho<input type="number" min="0" value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>
+                  <label>{COMMERCIAL_LIVE ? 'Tồn kho không theo lô' : 'Tồn kho'}<input type="number" min="0" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>
                   <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option></select></label>
                   <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
                   <label>Ngày chuẩn bị<input type="number" min="0" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
@@ -807,7 +813,7 @@ function ProductEditor({ product, onSaved, onCancel }) {
 }
 
 function stockOf(product) {
-  return (product.variants || []).filter(v => v.is_active !== false).reduce((sum, v) => sum + Math.max(0, Number(v.stock_quantity || 0)), 0)
+  return (product.variants || []).filter(v => v.is_active !== false).reduce((sum, v) => sum + sellableStock(v), 0)
 }
 
 function ProductManager({ products, onReload, startCreating = false, onCloseAdd }) {
@@ -967,7 +973,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
   const variantPicker = useRef(null)
   const batchRequest = useRef(0)
   const mutationLock = useRef(false)
-  const [batchForm, setBatchForm] = useState({ batch_code: '', expires_at: '', quantity: '20' })
+  const [batchForm, setBatchForm] = useState(emptyBatch)
   const [loadingBatches, setLoadingBatches] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -1025,7 +1031,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
     setSaving(true); setError('')
     try {
       await api.createSellerBatch(variantId, { batch_code: batchForm.batch_code.trim(), expires_at: batchForm.expires_at, quantity: Number(batchForm.quantity) })
-      setBatchForm({ batch_code: '', expires_at: '', quantity: '20' })
+      setBatchForm(emptyBatch())
       await loadBatches(variantId)
       onReload()
     } catch { setError('Chưa nhập được lô. Kiểm tra mã lô, ngày hết hạn và số lượng rồi thử lại.') }
@@ -1085,12 +1091,12 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
             <div className="inventoryPick">
               <label className="fullField">Biến thể<select ref={variantPicker} value={variantId} disabled={busy} onChange={e => setVariantId(e.target.value)}>
                 <option value="">Chọn biến thể...</option>
-                {variants.map(variant => <option key={variant.id} value={variant.id}>{variant.productName} — {variant.name} (tồn {Math.max(0, Number(variant.stock_quantity || 0))})</option>)}
+                {variants.map(variant => <option key={variant.id} value={variant.id}>{variant.productName} — {variant.name} (tồn {sellableStock(variant)})</option>)}
               </select></label>
               {selected && <div className="inventoryVariantCard">
                 <b>{selected.productName}</b>
                 <span>{selected.name} · {money(selected.price)}</span>
-                <small>Tồn kho hiện tại: <b>{Math.max(0, Number(selected.stock_quantity || 0))}</b></small>
+                <small>Tồn kho hiện tại: <b>{sellableStock(selected)}</b></small>
               </div>}
               <form className="batchCreate" onSubmit={createBatch} aria-busy={saving}>
                 <h3>Nhập lô mới</h3>

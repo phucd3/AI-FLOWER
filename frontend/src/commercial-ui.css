@@ -34,6 +34,23 @@
 .commercial-ui .backOfficeActions { min-inline-size: 0; }
 .commercial-ui :is(.admin-tabs, .sellerTabBar, .driverTabs) { max-inline-size: 100%; }
 
+/* Legacy global controls force a serif font even inside the commercial role dashboards. */
+.commercial-ui :is(.sellerCenter, .driverDashboard, .driverLoadingScreen, .backOfficeTopbar)
+  :is(button, input, textarea, select, option) { font-family: var(--font-body) !important; }
+
+.commercial-ui .driverDashboard :is(.photoUploadPanel, .driverCashForm) label {
+  display: grid; gap: 5px; min-inline-size: 0; margin-block: 8px; font-size: 0.85rem; font-weight: 650;
+}
+
+.commercial-ui .driverDashboard :is(.photoUploadPanel, .driverCashForm) :is(input:not([hidden]), select) {
+  inline-size: 100%; min-inline-size: 0; min-block-size: 44px; padding: 8px 10px;
+  border: 1px solid var(--c-border); border-radius: 9px; background: #fff; color: var(--commercial-ink);
+}
+
+.commercial-ui :is(.driverDashboard, .driverLoadingScreen) .btnAction { min-block-size: 44px; }
+.commercial-ui .driverDashboard :is(.driverCashForm, .driverGeofenceStatus, .photoUploadHeader) { min-width: 0; overflow-wrap: anywhere; }
+.commercial-ui .driverDashboard .photoUploadHeader { flex-wrap: wrap; }
+
 .commercial-ui :is(.primary, .admin-btn-primary) {
   background: var(--commercial-accent) !important;
   color: white !important;

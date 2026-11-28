@@ -339,7 +339,7 @@ def verify_schema_ready(*, target_engine=engine):
             if table.name in SOCIAL_TABLE_NAMES and not social_enabled:
                 continue
             if table.name in ONBOARDING_TABLE_NAMES and not (
-                settings.public_registration_enabled or settings.social_google_public_signup_enabled
+                settings.onboarding_available or settings.social_google_public_signup_enabled
             ):
                 continue
             if table.name in _models.SELLER_FINANCE_TABLES and not settings.seller_finance_enabled:

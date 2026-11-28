@@ -1,4 +1,4 @@
-"""Email verification and admin review for public Academic onboarding."""
+"""Email verification and review for email-based onboarding."""
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.academic_limits import limit_identity, limit_otp_delivery
-from app.auth import current_user, hash_password, session_user, verify_password
+from app.auth import PENDING_REVIEW, current_user, hash_password, session_user, verify_password
 from app.config import settings
 from app.database import get_db
 from app.models import Cart, DriverProfile, EmailOtp, Seller, Shop, User
@@ -30,7 +30,6 @@ TERMS_VERSION = "academic-2026-11"
 def current_terms_version():
     return settings.commercial_terms_version if settings.commercial_live else TERMS_VERSION
 TTL = timedelta(hours=24)
-PENDING_USER = "PENDING_REVIEW"
 
 
 def now():
@@ -167,7 +166,7 @@ def verify_registration(db, email, code, password):
     details = pending.details
     role = details["role"]
     user = User(email=email, full_name=details["full_name"], role=role,
-                status="ACTIVE" if role == "CUSTOMER" else PENDING_USER,
+                status="ACTIVE" if role == "CUSTOMER" else PENDING_REVIEW,
                 password_hash=pending.password_hash, session_version=uuid4().hex, email_verified_at=current)
     try:
         db.add(user)
@@ -196,7 +195,7 @@ def verify_registration(db, email, code, password):
 def admin_only(user: User = Depends(current_user)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Chỉ quản trị viên được xem hồ sơ.")
-    if not settings.public_registration_enabled:
+    if not settings.onboarding_available:
         raise HTTPException(404, "Không tìm thấy tài nguyên.")
     return user
 
@@ -209,10 +208,12 @@ def summary(record, user):
 @router.get("/auth/onboarding")
 def onboarding_status(response: Response, user: User = Depends(session_user), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
-    if user.role in {"SELLER", "DRIVER"} and settings.public_registration_enabled:
+    if user.role in {"SELLER", "DRIVER"} and settings.onboarding_available:
         record = db.get(Onboarding, user.id)
         if record:
             return summary(record, user)
+        if user.approval_required:
+            raise HTTPException(404, "Không tìm thấy hồ sơ.")
     return {"status": "APPROVED"}
 
 
@@ -273,7 +274,7 @@ def decide(user_id: int, payload: DecisionIn, admin: User = Depends(admin_only),
     db.add(OnboardingDecision(user_id=user.id, admin_id=admin.id, previous_status=record.status,
                               status=status, reason=reason or None))
     record.status, record.reason = status, reason or None
-    user.status = "ACTIVE" if approved else "LOCKED" if status == "LOCKED" else PENDING_USER
+    user.status = "ACTIVE" if approved else "LOCKED" if status == "LOCKED" else PENDING_REVIEW
     if status == "LOCKED":
         user.session_version = uuid4().hex
     db.commit()

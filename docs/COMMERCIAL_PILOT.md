@@ -56,6 +56,19 @@ Sau khi Owner duyệt nội dung, build Frontend với `VITE_COMMERCIAL_TERMS_AP
 
 Owner mở `/register` với ba địa chỉ đã duyệt, xác thực OTP rồi đăng nhập Admin → Duyệt hồ sơ để duyệt Seller và Driver. Dùng phiên riêng cho từng vai trò. Trong kênh người bán, nhập thông tin shop, địa chỉ và giờ hoạt động, cấu hình vùng và khung giờ giao. Tại Sản phẩm, đăng hoa, ảnh và giá. Tại Tồn kho, nhập biến thể và lô hàng đang có. Customer lưu địa chỉ thật. Admin xác minh điểm lấy và địa chỉ giao trước báo giá. Đối chiếu ID Customer trong tài khoản Admin trước khi bật checkout COD. Sau chuyến đầu, Admin kiểm chứng từ, duyệt COD và xuất CSV theo ngày Việt Nam từ MIS thương mại.
 
+### Điều kiện trước vận hành chính thức: quản lý hồ sơ khi đóng đăng ký
+
+Bản đang phục vụ ngày 29/11/2026 ẩn tab **Duyệt hồ sơ** và trả HTTP 404 cho cả danh sách, chi tiết và quyết định khi tắt `PUBLIC_REGISTRATION_ENABLED`. Bản ứng viên sửa ở cả Backend và Frontend. Trong bản thương mại, cờ này khóa đăng ký email, xác thực OTP đăng ký và gửi lại OTP. Admin vẫn quản lý được hồ sơ đã tồn tại. Seller và Driver đang chờ duyệt vẫn đăng nhập để theo dõi hồ sơ, trong khi các API nghiệp vụ tiếp tục yêu cầu tài khoản đã duyệt. Google Signup vẫn có cờ riêng. Lịch sử, quyền Admin và kiểm tra `expected_status` tiếp tục được áp dụng.
+
+Triển khai riêng Backend rồi Frontend theo SHA của ứng viên. Pre-deploy giữ `python -m app.railway_commercial check-schema`. Bootstrap thương mại đã tạo bảng onboarding và catalog nên bản sửa dùng schema hiện có. Điểm phục hồi trước thay đổi ngày 29/11/2026 là Backend `deb1c593-32cb-45c8-8029-7810f4bf45ad` và Frontend `0a982fcc-b7a9-4af0-ad41-61e388efa4b4`. Kiểm tra `/ready` sau Backend, `/frontend-health` sau Frontend, rồi kiểm tra Admin và hai Dashboard bằng phiên Owner. Khi cần phục hồi cả hai service, đưa Frontend về deployment cũ trước Backend. Áp dụng thay đổi theo từng service để giữ patch môi trường đang staged.
+
+### Nhập catalog và tồn kho của Owner Pilot
+
+1. **Admin → Danh mục sản phẩm:** kiểm tra danh sách, thêm tên danh mục thật và mô tả nếu cần. Admin thương mại có quyền tạo và sửa, Seller có quyền đọc và chọn khi chỉnh sản phẩm. Sửa tên giữ nguyên ID và quan hệ với sản phẩm.
+2. **Người bán → Cửa hàng:** kiểm tra địa chỉ lấy hàng, giờ hoạt động và khung giờ giao. Tại **Sản phẩm → Thêm sản phẩm**, nhập tên, loại hoa, mô tả, danh mục, giá cơ bản và ảnh có quyền sử dụng. Ảnh chính dùng JPG, PNG hoặc WEBP, tối đa 5 MB.
+3. **Giá và tồn kho:** nhập tên, SKU nếu có, giá và loại hàng cho từng biến thể. Nếu quản lý theo lô, nhập `0` vào tồn không theo lô, lưu rồi mở **Tồn kho → Nhập lô mới**. Nhập đúng mã lô, hạn dùng và số lượng thật. Hệ thống dùng tổng còn lại của các lô hợp lệ khi biến thể có lô hàng.
+4. Mở lại danh sách Seller và trang sản phẩm ở phiên Customer để đối chiếu giá, ảnh, danh mục và tồn. Ghi lại ID sản phẩm và biến thể để kiểm tra VIETMAP, AI, COD và MIS sau đó.
+
 Khi cần ngừng nhận đơn, tắt `PAYOS_ENABLED` và `COMMERCIAL_CHECKOUT_ENABLED`. Giữ `PAYOS_RECONCILIATION_ENABLED` nếu còn link hoặc giao dịch cần đối soát. Giữ nguyên database và ledger. Thử provider trong môi trường cô lập trước khi chuyển traffic.
 
 MIS thương mại chỉ dành cho Admin, gắn nhãn từ provenance đã kiểm tra lúc startup. Nguồn từng đơn được ghi cùng transaction checkout và chỉ cấp INSERT/SELECT cho runtime. Dashboard và CSV tách số đơn, giá trị đặt hàng và tiền thu theo TEST, LIVE OWNER PILOT, LIVE CUSTOMER. Đơn LIVE lịch sử thiếu nguồn được tách thành chưa rõ nguồn. Khoảng ngày theo giờ Việt Nam, ngày kết thúc không bao gồm. Giá trị đơn là giá trị đặt hàng trước hoàn, gồm cả đơn hủy trong khoảng. Tiền thu COD/payOS là tổng trước hoàn theo `paid_at`. Tiền hoàn qua ví là chỉ số riêng. Khoản thu sau hoàn ngoài ví chỉ hiện khi sổ đối soát ngoài ví được cấu hình. Tồn kho là snapshot lô còn hạn tại thời điểm xem. Chỉ số tư vấn là tương quan đơn thanh toán trong 7 ngày, không chứng minh tác động nhân quả.

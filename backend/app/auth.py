@@ -11,6 +11,13 @@ from app.models import User
 pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 ACADEMIC_SESSION = "__Host-ai_flower_session"
+PENDING_REVIEW = "PENDING_REVIEW"
+
+
+def may_use_session(user: User) -> bool:
+    return user.status == "ACTIVE" or (
+        settings.onboarding_available and user.role in {"SELLER", "DRIVER"} and user.status == PENDING_REVIEW
+    )
 
 def hash_password(password: str) -> str:
     return pwd.hash(password)
@@ -63,8 +70,7 @@ def session_user(token: str = Depends(request_token), db: Session = Depends(get_
     except ValueError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     user = db.get(User, user_id)
-    allowed = {"ACTIVE", "PENDING_REVIEW"} if settings.public_registration_enabled else {"ACTIVE"}
-    if not user or user.status not in allowed or user.session_version != version:
+    if not user or not may_use_session(user) or user.session_version != version:
         raise HTTPException(status_code=401, detail="User unavailable")
     return user
 

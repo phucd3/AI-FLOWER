@@ -229,6 +229,10 @@ class Settings(BaseSettings):
         return self.app_env.strip().casefold() == "commercial_live"
 
     @property
+    def onboarding_available(self) -> bool:
+        return self.commercial_live or self.public_registration_enabled
+
+    @property
     def protected_storefront(self) -> bool:
         return self.academic_demo or self.commercial_live
 

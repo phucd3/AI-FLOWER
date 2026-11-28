@@ -6,6 +6,7 @@ import { chromium } from 'playwright'
 
 const [build, baseline, output] = process.argv.slice(2)
 if (!build || !baseline || !output) throw new Error('Usage: node admin-approval.mjs <build> <baseline> <screenshots>')
+const commercialBuild = !process.argv.includes('--academic')
 await mkdir(output, { recursive: true })
 const servers = []
 
@@ -46,7 +47,7 @@ const browser = await chromium.launch({ executablePath: process.env.COMMERCIAL_T
 
 async function fixturePage(settings = {}) {
   const state = {
-    rows: fixtures(), role: 'ADMIN', enabled: true, requests: [], writes: [], ...settings,
+    rows: fixtures(), role: 'ADMIN', enabled: true, requests: [], writes: [], categories: [], ...settings,
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 950 } })
   page.setDefaultTimeout(10000)
@@ -64,8 +65,9 @@ async function fixturePage(settings = {}) {
       approval_required: Boolean(state.applicant),
     })
     if (path === '/auth/social/registration') return reply({ email_public: state.enabled })
+    if (path === '/auth/social/links') return reply({ providers: [], linked: [] })
     if (path === '/auth/onboarding') return reply(state.applicant ?? { status: 'APPROVED' })
-    if (path.startsWith('/admin/onboarding') && (state.role !== 'ADMIN' || !state.enabled)) {
+    if (path.startsWith('/admin/onboarding') && (state.role !== 'ADMIN' || (!state.enabled && !commercialBuild))) {
       return reply({ detail: 'Không có quyền.' }, state.role === 'ADMIN' ? 404 : 403)
     }
     if (path === '/admin/onboarding') {
@@ -109,6 +111,30 @@ async function fixturePage(settings = {}) {
     if (path === '/admin/summary') return reply({
       gmv: 0, delivered_orders: 0, total_orders: 0, active_sellers: 0, total_sellers: 0, top_products: [],
     })
+    if (path.startsWith('/admin/catalog/categories')) {
+      if (state.role !== 'ADMIN') return reply({ detail: 'Không có quyền.' }, 403)
+      const method = route.request().method()
+      if (method === 'GET') return reply(state.categories)
+      const data = route.request().postDataJSON()
+      if (method === 'POST') {
+        if (state.categories.some(row => row.name === data.name)) return reply({ detail: 'Tên danh mục đã được sử dụng.' }, 409)
+        const category = { id: state.categories.length + 1, ...data }
+        state.categories.push(category)
+        return reply(category, 201)
+      }
+      const category = state.categories.find(row => row.id === Number(path.split('/').at(-1)))
+      Object.assign(category, data)
+      return reply(category)
+    }
+    if (path === '/seller/shop') return reply({ id: 1, name: 'Cửa hàng TEST', status: 'ACTIVE' })
+    if (path === '/seller/categories') return reply(state.categories)
+    if (path === '/seller/finance') return reply({ reconciliation_difference: 0 })
+    if (path === '/seller/finance/history') return reply({ ledger: [], refunds: [], settlements: [] })
+    if (path === '/drivers/me') {
+      if (state.failDriver) { state.failDriver = false; return reply({ detail: 'Hồ sơ tài xế tạm thời chưa tải được.' }, 503) }
+      return reply({ full_name: 'Tài xế TEST', status: 'OFFLINE' })
+    }
+    if (path === '/drivers/earnings') return reply({ total_earnings: 0, entries: [] })
     return reply([])
   })
   return { page, state }
@@ -259,7 +285,7 @@ try {
   await page.close()
 
   for (const [role, status, path] of [['SELLER', 'NEEDS_INFORMATION', '/seller'], ['DRIVER', 'REJECTED', '/driver']]) {
-    const applicant = await fixturePage({ role, applicant: { status, reason: 'Lý do hồ sơ TEST.' } })
+    const applicant = await fixturePage({ role, enabled: !commercialBuild, applicant: { status, reason: 'Lý do hồ sơ TEST.' } })
     await applicant.page.goto(origin + path)
     await applicant.page.getByRole('heading', { name: 'Hồ sơ đăng ký' }).waitFor()
     await applicant.page.getByRole('list', { name: 'Tiến trình xét duyệt' }).waitFor()
@@ -278,8 +304,59 @@ try {
   const closed = await fixturePage({ enabled: false })
   await closed.page.goto(origin + '/admin')
   await closed.page.locator('.admin-tabs').waitFor()
-  assert(closed.state.requests.includes('/auth/social/registration'))
-  assert.equal(await closed.page.getByRole('button', { name: 'Duyệt hồ sơ', exact: true }).count(), 0)
+  if (commercialBuild) {
+    await chooseTab(closed.page)
+    await detailName(closed.page, 'Lan TEST').waitFor()
+    await pick(closed.page, 'Phê duyệt')
+    await commit(closed.page)
+    assert.equal(closed.state.writes[0].expected_status, 'PENDING')
+    await closed.page.getByRole('button', { name: 'Danh mục sản phẩm', exact: true }).click()
+    await closed.page.getByText('Chưa có danh mục sản phẩm.', { exact: true }).waitFor()
+    await closed.page.getByRole('button', { name: 'Thêm danh mục' }).click()
+    await closed.page.getByRole('textbox', { name: 'Tên danh mục' }).fill('Danh mục TEST')
+    await closed.page.getByRole('button', { name: 'Lưu danh mục' }).click()
+    await closed.page.getByRole('button', { name: 'Sửa danh mục Danh mục TEST' }).click()
+    await closed.page.getByRole('textbox', { name: 'Tên danh mục' }).fill('Danh mục đã sửa TEST')
+    await closed.page.getByRole('button', { name: 'Lưu danh mục' }).click()
+    await closed.page.getByRole('button', { name: 'Sửa danh mục Danh mục đã sửa TEST' }).waitFor()
+
+    const seller = (await fixturePage({ role: 'SELLER', categories: closed.state.categories })).page
+    await seller.goto(origin + '/seller')
+    const sellerTabs = seller.getByRole('tablist', { name: 'Quản lý shop' })
+    for (const name of ['Cửa hàng', 'Tồn kho', 'Đơn hàng', 'Ví doanh thu', 'Bảo mật', 'Sản phẩm']) {
+      await sellerTabs.getByRole('tab', { name, exact: true }).click()
+    }
+    await seller.getByRole('button', { name: 'Thêm sản phẩm', exact: true }).first().click()
+    await seller.getByRole('option', { name: 'Danh mục đã sửa TEST' }).waitFor({ state: 'attached' })
+    for (const label of ['Giá cơ bản (đ)', 'Giá (đ)', 'Tồn kho không theo lô']) {
+      const value = await seller.getByLabel(label, { exact: true }).inputValue()
+      assert.equal(value, '', label)
+    }
+    assert(await seller.locator('.productEditor select').first().evaluate(node => !getComputedStyle(node).fontFamily.includes('Times New Roman')))
+    for (const width of [360, 390, 768, 1024, 1440, 1920]) {
+      await seller.setViewportSize({ width, height: 900 })
+      assert(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Seller overflows at ${width}px`)
+    }
+    await seller.close()
+
+    const driver = (await fixturePage({ role: 'DRIVER', failDriver: true })).page
+    await driver.goto(origin + '/driver')
+    await driver.getByRole('alert').getByText('Hồ sơ tài xế tạm thời chưa tải được.').waitFor()
+    await driver.getByRole('button', { name: 'Thử lại' }).click()
+    const driverTabs = driver.getByRole('navigation', { name: 'Điều hướng tài xế' }).last()
+    for (const [tab, heading] of [['Công việc', /Công việc/], ['Lịch sử', 'Lịch sử giao'], ['Thu nhập', 'Thu nhập'], ['Hồ sơ', 'Hồ sơ tài xế']]) {
+      await driverTabs.getByRole('button', { name: tab, exact: true }).click()
+      await driver.getByRole('heading', { name: heading }).waitFor()
+    }
+    for (const width of [360, 390, 768, 1024, 1440, 1920]) {
+      await driver.setViewportSize({ width, height: 900 })
+      assert(await driver.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Driver overflows at ${width}px`)
+    }
+    await driver.close()
+  } else {
+    assert(closed.state.requests.includes('/auth/social/registration'))
+    assert.equal(await closed.page.getByRole('button', { name: 'Duyệt hồ sơ', exact: true }).count(), 0)
+  }
   await closed.page.close()
   console.log('PASS Admin approval browser flows, six widths, role boundaries, and TEST screenshots')
 } finally {

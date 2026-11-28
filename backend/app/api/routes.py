@@ -19,13 +19,14 @@ from pydantic import EmailStr
 from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.auth import ACADEMIC_SESSION, session_user, current_user, create_token, hash_password, set_academic_session, verify_password
+from app.auth import ACADEMIC_SESSION, PENDING_REVIEW, session_user, current_user, create_token, hash_password, may_use_session, set_academic_session, verify_password
 from app.academic_limits import limit_identity, limit_otp_delivery, proxy_authenticated, storefront_origin_matches
 from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import DeliveryAppointment, DeliveryPackingSnapshot, ShopDeliveryClosure, VariantShippingProfile
+from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
 from app.services.seller_finance_service import SELLER_MOVEMENTS
@@ -1745,6 +1746,8 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 @router.post("/auth/verify-email")
 def verify_email(email: Annotated[EmailStr, Body()], code: Annotated[str, Body(pattern=r"^[0-9]{6}$")],
                  password: Annotated[str | None, Body(max_length=72)] = None, db: Session = Depends(get_db)):
+    if settings.commercial_live and not settings.public_registration_enabled:
+        raise HTTPException(404, "Registration unavailable")
     limit_identity("verify-email", str(email), 10 if settings.public_registration_enabled else 5, 900)
     if settings.public_registration_enabled:
         return onboarding.verify_registration(db, email, code, password)
@@ -1783,6 +1786,8 @@ def get_demo_otp(email: Annotated[EmailStr, Body(embed=True)], request: Request)
 @router.post("/auth/resend-verification")
 def resend_verification(email: Annotated[EmailStr, Body(embed=True)],
                         password: Annotated[str | None, Body(max_length=72)] = None, db: Session = Depends(get_db)):
+    if settings.commercial_live and not settings.public_registration_enabled:
+        raise HTTPException(404, "Registration unavailable")
     limit_identity("resend-verification", str(email), 3, 900)
     if settings.public_registration_enabled:
         return onboarding.resend_registration(db, email, password)
@@ -1798,10 +1803,10 @@ def resend_verification(email: Annotated[EmailStr, Body(embed=True)],
 def forgot_password(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
     limit_identity("forgot-password", str(email), 3, 900)
     _require_academic_mailbox(str(email))
-    match = func.lower(User.email) == str(email).lower() if settings.public_registration_enabled else User.email == str(email)
+    match = func.lower(User.email) == str(email).lower() if settings.onboarding_available else User.email == str(email)
     user = db.scalar(select(User).where(match))
     if user and user.status != "LOCKED":
-        if settings.public_registration_enabled:
+        if settings.onboarding_available:
             onboarding.lock_email(db, onboarding.canonical(email))
         _issue_email_otp(db, user.email, "RESET_PASSWORD")
     return {"message": "Nếu email tồn tại, mã khôi phục sẽ được gửi tới email."}
@@ -1814,8 +1819,8 @@ def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
         raise HTTPException(422, "Mật khẩu phải có ít nhất 6 ký tự.")
     if len(payload.new_password.encode("utf-8")) > 72:
         raise HTTPException(422, "Mật khẩu vượt quá 72 byte.")
-    match = func.lower(User.email) == str(payload.email).lower() if settings.public_registration_enabled else User.email == str(payload.email)
-    if settings.public_registration_enabled:
+    match = func.lower(User.email) == str(payload.email).lower() if settings.onboarding_available else User.email == str(payload.email)
+    if settings.onboarding_available:
         onboarding.lock_email(db, onboarding.canonical(payload.email))
     email = db.scalar(select(User.email).where(match))
     _consume_email_otp(db, email or str(payload.email), "RESET_PASSWORD", payload.code)
@@ -1831,12 +1836,12 @@ def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
 def login(payload: LoginIn, db: Session = Depends(get_db)):
     limit_identity("login", payload.username, 5, 300)
     user = db.scalar(select(User).where(User.email == payload.username))
-    if user is None and settings.public_registration_enabled:
+    if user is None and settings.onboarding_available:
         user = db.scalar(select(User).where(func.lower(User.email) == payload.username.lower()))
     if not user or not onboarding.password_matches(payload.password, user.password_hash): raise HTTPException(401, "Incorrect email or password")
     if user.status == "LOCKED":
         raise HTTPException(403, "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.")
-    if user.status != "ACTIVE" and not (settings.public_registration_enabled and user.status == onboarding.PENDING_USER):
+    if not may_use_session(user):
         raise HTTPException(403, "Vui lòng xác thực email trước khi đăng nhập.")
     token = create_token(user)
     if settings.protected_storefront:
@@ -1851,7 +1856,7 @@ def me(user: User = Depends(session_user)): return user
 
 @router.post("/auth/logout", status_code=204, response_class=Response)
 def logout(user: User = Depends(session_user), db: Session = Depends(get_db)):
-    allowed = ('ACTIVE', onboarding.PENDING_USER) if settings.public_registration_enabled else ('ACTIVE',)
+    allowed = ('ACTIVE', PENDING_REVIEW) if settings.onboarding_available and user.role in {"SELLER", "DRIVER"} else ('ACTIVE',)
     result = db.execute(
         update(User).where(
             User.id == user.id,
@@ -2151,12 +2156,25 @@ def seller_categories(user: User = Depends(current_user), db: Session = Depends(
     return db.scalars(select(Category).order_by(Category.name, Category.id)).all()
 
 
-@router.get("/seller/products", response_model=list[ProductOut])
+@router.get("/seller/products", response_model=list[SellerProductOut])
 def seller_products(user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
-    stmt = select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).join(Shop).where(Shop.seller_id == seller.id).order_by(Product.id.desc())
+    stmt = select(Product).options(
+        selectinload(Product.variants).selectinload(ProductVariant.inventory_batches),
+        selectinload(Product.options), selectinload(Product.shop),
+    ).join(Shop).where(Shop.seller_id == seller.id).order_by(Product.id.desc())
     rows = db.scalars(stmt).all()
-    return [ProductOut.model_validate(x).model_copy(update={"shop_name": x.shop.name if x.shop else None, "shop_city": x.shop.city if x.shop else None, "shop_district": x.shop.district if x.shop else None}) for x in rows]
+    today = _business_today()
+    results = []
+    for product in rows:
+        result = ProductOut.model_validate(product)
+        stock_by_id = {variant.id: sellable_stock(variant, today) for variant in product.variants}
+        data = result.model_dump()
+        for variant in data["variants"]:
+            variant["sellable_stock_quantity"] = stock_by_id[variant["id"]]
+        data.update(shop_name=product.shop.name, shop_city=product.shop.city, shop_district=product.shop.district)
+        results.append(SellerProductOut.model_validate(data))
+    return results
 
 @router.get("/seller/variants/{variant_id}/batches", response_model=list[InventoryBatchOut])
 def seller_variant_batches(variant_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
