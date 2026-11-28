@@ -8,8 +8,9 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app import commercial_runtime
 from app.models import Order
-from app.railway_staging import StagingError, verify_environment
+from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
@@ -26,22 +27,31 @@ BUSINESS_TZ = timezone(timedelta(hours=7))
 
 
 def reconciliation_available() -> bool:
-    if (settings.app_env != 'production' or not settings.payos_reconciliation_enabled
+    if ((not settings.commercial_live and settings.app_env != 'production') or not settings.payos_reconciliation_enabled
             or not all(secret.get_secret_value().strip() for secret in
                        (settings.payos_client_id, settings.payos_api_key, settings.payos_checksum_key))):
         return False
     try:
-        verify_environment()
-    except StagingError:
+        if settings.commercial_live:
+            commercial_runtime.verify_environment()
+        else:
+            verify_environment()
+    except RuntimeError:
         return False
     return True
 
 
 def checkout_available(db: Session, user_id: int) -> bool:
     return (settings.payos_enabled and reconciliation_available() and not settings.recovery_mode
+            and (not settings.commercial_live or settings.commercial_checkout_enabled)
             and user_id in settings.payos_pilot_customer_ids
             and valid_frontend_origin(settings.payos_frontend_origin) and payos_schema_exists(db)
             and payos_routing_schema_exists(db))
+
+
+def checkout_amount_allowed(amount: Decimal) -> bool:
+    cap = settings.commercial_payos_max_order_vnd
+    return not settings.commercial_live or (cap is not None and 0 < amount <= cap)
 
 
 def gateway(order_id: int | None = None) -> PayOSCheckout:

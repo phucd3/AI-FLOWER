@@ -23,6 +23,7 @@ from app.api.social_auth import router as social_auth_router
 from app.database import SessionLocal
 from app.database import engine
 from app.config import settings
+from app import commercial_runtime
 from app.academic_limits import (
     READ_METHODS, WEBHOOKS, client_network, limit_request, proxy_authenticated, purge_rate_buckets,
     storefront_origin_matches,
@@ -104,8 +105,14 @@ async def lifespan(app):
 
         verify_target()
         install_write_guard(engine)
+    if settings.commercial_live:
+        commercial_runtime.verify_environment()
+        commercial_runtime.verify_storage()
+        commercial_runtime.verify_database(engine)
     if "sqlite" not in settings.database_url:
         verify_schema_ready()
+    if settings.commercial_live:
+        commercial_runtime.verify_ledger(engine)
     if settings.academic_demo:
         from app.railway_academic import verify_runtime
         verify_runtime(engine)
@@ -192,7 +199,7 @@ class PublicMediaFiles(StaticFiles):
 
 api_app.mount("/media", PublicMediaFiles(directory=MEDIA_DIR), name="media")
 def cors_allowed_origins(app_env: str, configured: list[str] | None = None) -> list[str]:
-    if app_env.strip().casefold() in {"production", "prod", "academic_demo"}:
+    if app_env.strip().casefold() in {"production", "prod", "academic_demo", "commercial_live"}:
         return list(configured or [])
     origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
     if app_env.strip().lower() == "demo":

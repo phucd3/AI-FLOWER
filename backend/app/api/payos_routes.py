@@ -11,7 +11,7 @@ from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, 
 from app.services.payment_providers import PaymentProtocolError
 from app.services.payos import MAX_BODY, PayOSUnavailable, decode_payload, order_code
 from app.services.payos_orders import (
-    apply_observation, checkout_available, gateway, intent_of, lock_order, payment_view,
+    apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of, lock_order, payment_view,
     reconciliation_available, reserve_attempt, store_hosted_link,
 )
 
@@ -66,6 +66,8 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
     attempt = payos_attempt(db, order_id, lock=True)
     if attempt:
         return payment_view(db, order, attempt, can_create=True)
+    if not checkout_amount_allowed(order.total_amount):
+        raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
     try:
         intent = intent_of(reserve_attempt(db, order))
     except PaymentProtocolError:
