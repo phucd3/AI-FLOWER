@@ -1,6 +1,6 @@
 const CONTENT = [
   ['Phạm vi Owner Pilot', [
-    'AI FLOWer vận hành thử có kiểm soát tại shop.aiflower.id.vn. Chỉ các tài khoản do Owner kiểm soát và được cấp quyền mới tham gia. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
+    'AI FLOWer vận hành thương mại tại aiflower.id.vn. Trong giai đoạn Owner Pilot, chỉ các tài khoản do Owner kiểm soát và được cấp quyền mới tham gia. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
     'Customer đặt hàng và xác nhận nhận hàng. Seller chịu trách nhiệm về thông tin, giá, tồn kho và khả năng chuẩn bị sản phẩm. Driver chỉ dùng thông tin giao hàng và ảnh chứng từ cho chuyến được giao. Admin quản trị quyền và kiểm tra chứng từ, giao dịch, khiếu nại và đối soát.',
   ]],
   ['Giá, thanh toán và giao hàng', [
@@ -16,7 +16,8 @@ const CONTENT = [
   ]],
   ['Lưu giữ, chia sẻ và quyền của người dùng', [
     'AI FLOWer giới hạn quyền truy cập theo vai trò. Nhà cung cấp hạ tầng và dịch vụ được sử dụng theo từng mục đích nêu trên. Dữ liệu có thể được xử lý tại các khu vực đặt hạ tầng của nhà cung cấp. Người dùng được thông báo về phạm vi áp dụng trước khi chức năng liên quan được mở cho pilot.',
-    'Dữ liệu được lưu theo mục đích vận hành, xử lý tranh chấp, đối soát và nghĩa vụ lưu trữ áp dụng. Nhật ký vị trí tài xế không còn phục vụ chuyến đang hoạt động được dọn theo lịch lưu giữ đã cấu hình. Hồ sơ đơn hàng, thanh toán và bằng chứng được giữ trong phạm vi cần thiết để đối soát và giải quyết khiếu nại.',
+    'Hồ sơ đăng ký chưa xác minh hết hiệu lực sau 24 giờ. Job dọn dữ liệu xóa hồ sơ hết hạn và bản ghi OTP đăng ký đã hết hạn quá 24 giờ khi luồng đăng ký đang bật. Ngưỡng lưu giữ mẫu vị trí tài xế là 30 ngày. Job chạy mỗi 24 giờ và giữ mẫu của tài xế còn chuyến hoạt động. Mẫu quá hạn đủ điều kiện được dọn vào lần chạy tiếp theo.',
+    'Hồ sơ đơn hàng, chứng từ giao nhận và dữ liệu thanh toán phục vụ đối soát, giải quyết khiếu nại và nghĩa vụ lưu trữ. Thời hạn cụ thể cho từng nhóm hồ sơ này cần được xác nhận trước khi công bố điều khoản.',
     'Người dùng có thể yêu cầu thông tin về xử lý dữ liệu, truy cập, chỉnh sửa, xóa, hạn chế xử lý hoặc rút lại sự đồng ý khi áp dụng. Hãy gửi yêu cầu qua kênh hỗ trợ bên dưới và chỉ cung cấp thông tin cần thiết để xác minh. AI FLOWer sẽ giải thích phạm vi xử lý được yêu cầu và các hồ sơ cần giữ theo nghĩa vụ áp dụng.',
   ]],
 ]
