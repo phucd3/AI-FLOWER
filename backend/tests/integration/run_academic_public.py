@@ -20,13 +20,14 @@ ORIGIN = "https://www.academic.test"
 
 
 def main():
+    onboarding = sys.argv[1:] == ['--onboarding']
     social = sys.argv[1:] == ['--social']
-    if sys.argv[1:] and not social:
-        raise SystemExit('Only --social is supported')
+    if sys.argv[1:] and not (social or onboarding):
+        raise SystemExit('Use --social or --onboarding')
     docker = local_docker()
     suffix = uuid4().hex[:10]
     network = f"academic-rc-{suffix}"
-    db, api, web = [f"{network}-{service}" for service in ("db", "api", "web")]
+    db, api, web, previous = [f"{network}-{service}" for service in ("db", "api", "web", "previous")]
     browser = os.environ.get("BROWSER_EXECUTABLE", "")
     if not browser and os.name == "nt":
         browser = str(Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"))
@@ -43,7 +44,7 @@ def main():
     }
     for key in ("JWT_SECRET", "DELIVERY_OTP_SECRET", "DELIVERY_OTP_LEGACY_SECRET", "ACADEMIC_PROXY_SECRET"):
         runtime[key] = secrets.token_hex(32)
-    if social:
+    if social or onboarding:
         runtime.update(SOCIAL_GOOGLE_ENABLED='true', SOCIAL_GOOGLE_SIGNUP_ENABLED='true',
                        SOCIAL_GOOGLE_REDIRECT_ORIGIN=ORIGIN,
                        SOCIAL_GOOGLE_SIGNUP_ALLOWLIST=json.dumps([
@@ -53,6 +54,14 @@ def main():
                        SOCIAL_GOOGLE_CLIENT_ID='isolated-browser-fixture.apps.googleusercontent.com',
                        SOCIAL_GOOGLE_CLIENT_SECRET=secrets.token_hex(32), SOCIAL_FACEBOOK_ENABLED='true',
                        SOCIAL_FACEBOOK_APP_ID='12345678900', SOCIAL_FACEBOOK_APP_SECRET=secrets.token_hex(32))
+    if onboarding:
+        runtime.update(SOCIAL_FACEBOOK_ENABLED='false', SOCIAL_GOOGLE_SIGNUP_ENABLED='false',
+                       SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED='true', PUBLIC_REGISTRATION_ENABLED='true',
+                       PUBLIC_REGISTRATION_OTP_DAILY_LIMIT='10', OTP_RESEND_SECONDS='30',
+                       EMAIL_PROVIDER='resend', EMAIL_FROM='qa@fixture.example.com',
+                       RESEND_API_KEY=secrets.token_hex(32))
+        for role, password in passwords.items():
+            runtime[f'ONBOARDING_FIXTURE_{role.upper()}'] = password
     jobs = {**runtime,
             "ACADEMIC_MIGRATION_DATABASE_URL": f"postgresql://flower_academic_migrator:{migrator_password}@db.railway.internal/{DATABASE}",
             "ACADEMIC_SEED_EMAIL_DOMAIN": "example.com"}
@@ -91,6 +100,8 @@ def main():
         """.encode())
         run(*psql, "-d", DATABASE, data=b"CREATE EXTENSION vector;")
         actions = ['bootstrap', 'bootstrap', 'seed'] + (['migrate-social-auth', 'migrate-social-auth'] if social else [])
+        if onboarding:
+            actions += ['migrate-onboarding', 'migrate-onboarding']
         for action in actions:
             container(f"{network}-{action}", api_image, "python", "-m", "app.railway_academic", action,
                       values=jobs)
@@ -100,6 +111,12 @@ def main():
         if social:
             fixture = (Path(__file__).with_name('social_provider_fixture.py').resolve(), '/tmp/oauth_fixture.py')
             command = ('python', '-c', 'import runpy, uvicorn; runpy.run_path("/tmp/oauth_fixture.py"); '
+                       'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
+        if onboarding:
+            fixture = (Path(__file__).parent.resolve(), '/tmp/academic-fixture')
+            command = ('python', '-c', 'import runpy, uvicorn; '
+                       'runpy.run_path("/tmp/academic-fixture/social_provider_fixture.py"); '
+                       'runpy.run_path("/tmp/academic-fixture/onboarding_fixture.py")["install"](); '
                        'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
         container(api, api_image, *command, values=runtime, mount=fixture, detached=True, extra=('--network-alias', 'api'))
         for _ in range(30):
@@ -113,6 +130,9 @@ def main():
             run("logs", api, check=False)
             raise RuntimeError("Academic PostgreSQL readiness did not pass")
         print("PASS Academic bootstrap repeat, synthetic seed, restricted role and readiness", flush=True)
+
+        if onboarding:
+            run("exec", api, "python", "-c", 'import runpy; runpy.run_path("/tmp/academic-fixture/onboarding_fixture.py", run_name="__main__")')
 
         caddy_path = SOURCE / "frontend/Caddyfile"
         with tempfile.TemporaryDirectory(prefix="flower-academic-caddy-") as temp:
@@ -129,8 +149,12 @@ def main():
                 extra=("-p", "127.0.0.1::443", "--mount", f"type=bind,source={test_caddy},target=/etc/caddy/Caddyfile,readonly"))
             port = run("port", web, "443/tcp", capture=True).stdout.decode().strip().rsplit(":", 1)[1]
             try:
-                subprocess.run(['node', str(SOURCE / 'frontend/e2e/social-login.mjs'), port, browser, str(social).lower()],
-                               input=json.dumps(passwords), text=True, check=True, timeout=145)
+                if onboarding:
+                    subprocess.run(['node', str(SOURCE / 'frontend/e2e/onboarding.mjs'), port, browser],
+                                   input=json.dumps(passwords), text=True, check=True, timeout=100)
+                else:
+                    subprocess.run(['node', str(SOURCE / 'frontend/e2e/social-login.mjs'), port, browser, str(social).lower()],
+                                   input=json.dumps(passwords), text=True, check=True, timeout=145)
                 screenshots = os.environ.get("ACADEMIC_AI_SCREENSHOTS")
                 if screenshots:
                     subprocess.run(["node", str(SOURCE / "frontend/e2e/academic-ai.mjs"), port, browser, screenshots],
@@ -155,8 +179,27 @@ def main():
         if original != copied or not original.endswith(b"|t|3"):
             raise RuntimeError("Academic logical restore failed invariant checks")
         print("PASS Academic logical PostgreSQL backup and restore with three synthetic payment records", flush=True)
+        rollback_image = os.environ.get("ACADEMIC_TEST_ROLLBACK_API_IMAGE")
+        if onboarding and rollback_image:
+            previous_env = {key: value for key, value in runtime.items()
+                            if not key.startswith(("PUBLIC_REGISTRATION_", "ONBOARDING_FIXTURE_"))
+                            and key != "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED"}
+            container(previous, rollback_image, 'python', '-m', 'uvicorn', 'app.main:app',
+                      '--host', '0.0.0.0', '--port', '8000', '--no-proxy-headers', '--no-access-log',
+                      values=previous_env, detached=True)
+            for _ in range(30):
+                probe = run("exec", previous, "python", "-c", "from urllib.request import Request, urlopen;"
+                            "print(urlopen(Request('http://127.0.0.1:8000/ready', headers={'Host':'healthcheck.railway.app'}),timeout=1).status)",
+                            check=False, capture=True)
+                if probe.returncode == 0 and probe.stdout.strip() == b"200":
+                    print("PASS baseline image starts on the migrated PostgreSQL without dropping onboarding or OAuth data", flush=True)
+                    break
+                time.sleep(.5)
+            else:
+                run("logs", previous, check=False)
+                raise RuntimeError("Baseline rollback readiness failed")
     finally:
-        for name in (web, api, db):
+        for name in (web, api, previous, db):
             run("stop", name, check=False, capture=True)
         run("network", "rm", network, check=False, capture=True)
 

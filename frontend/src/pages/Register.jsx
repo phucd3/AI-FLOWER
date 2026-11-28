@@ -7,6 +7,7 @@ import PasswordField from '../components/PasswordField'
 import OtpInput from '../components/OtpInput'
 import { SocialLogin } from '../components/SocialAuth'
 import { ACADEMIC_DEMO, api } from '../services/api'
+import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
 import { authMessage } from '../utils/authMessages'
 
@@ -17,6 +18,8 @@ const ROLES = [
   { value: 'CUSTOMER', label: 'Khách hàng', text: 'Mua hoa, theo dõi đơn, chat cùng shop', icon: <ShoppingBag size={16} /> },
   { value: 'SELLER', label: 'Người bán', text: 'Mở gian hàng, quản lý hoa và đơn', icon: <Store size={16} /> },
 ]
+
+const DRIVER = { value: 'DRIVER', label: 'Tài xế', text: 'Đăng ký giao hoa trong khu vực hoạt động', icon: <ShieldCheck size={16} /> }
 
 const RULES = [
   { key: 'length', label: 'Ít nhất 6 ký tự', test: value => value.length >= 6 },
@@ -39,8 +42,21 @@ export default function Register() {
     password: '',
     confirm_password: '',
     role: 'CUSTOMER',
-    business_name: '',
+    business_name: '', phone: '', shop_address: '', vehicle_type: '', vehicle_number: '', service_area: '',
+    accept_terms: false,
   })
+  const [options, setOptions] = useState(null)
+  const publicEmail = Boolean(options?.email_public)
+  const needsTerms = publicEmail || Boolean(options?.google_public)
+  const cooldown = options?.otp_resend_seconds || RESEND_SECONDS
+  const minimumPassword = publicEmail ? 12 : 6
+  const roles = publicEmail ? [...ROLES, DRIVER] : ROLES
+  useEffect(() => {
+    if (!ACADEMIC_DEMO) return
+    let active = true
+    api.registrationOptions().then(data => { if (active) setOptions(data) }).catch(() => {})
+    return () => { active = false }
+  }, [])
   const [step, setStep] = useState('form')
   const [otp, setOtp] = useState('')
   const [otpLocked, setOtpLocked] = useState(false)
@@ -66,8 +82,8 @@ export default function Register() {
   }, [resendDeadline])
 
   const startResendCooldown = () => {
-    setResendDeadline(Date.now() + RESEND_SECONDS * 1000)
-    setResendSeconds(RESEND_SECONDS)
+    setResendDeadline(Date.now() + cooldown * 1000)
+    setResendSeconds(cooldown)
   }
 
   const fail = message => {
@@ -119,10 +135,16 @@ export default function Register() {
         password: form.password,
         role: form.role,
         business_name: form.role === 'SELLER' ? form.business_name.trim() : null,
+        ...(publicEmail ? {
+          confirm_password: form.confirm_password, accept_terms: form.accept_terms, terms_version: options.terms_version,
+          ...(form.role !== 'CUSTOMER' ? { phone: form.phone } : {}),
+          ...(form.role === 'SELLER' ? { shop_address: form.shop_address } : {}),
+          ...(form.role === 'DRIVER' ? { vehicle_type: form.vehicle_type, vehicle_number: form.vehicle_number, service_area: form.service_area } : {}),
+        } : {}),
       })
       showOtpStep()
     } catch (registrationError) {
-      if (registrationError.message === 'Email already exists') {
+      if (!publicEmail && registrationError.message === 'Email already exists') {
         try {
           const result = await api.resendVerification(form.email.trim())
           showOtpStep()
@@ -161,7 +183,7 @@ export default function Register() {
         return
       }
       const signedIn = await login(form.email.trim(), form.password)
-      navigate(signedIn.role === 'SELLER' ? '/seller' : '/', { replace: true })
+      navigate(roleHome(signedIn.role), { replace: true })
     } catch {
       navigate('/login', { replace: true })
     } finally {
@@ -176,7 +198,7 @@ export default function Register() {
     setInfo('')
     setSaving(true)
     try {
-      const result = await api.resendVerification(form.email.trim())
+      const result = await api.resendVerification(form.email.trim(), publicEmail ? form.password : undefined)
       setOtp('')
       setOtpLocked(false)
       startResendCooldown()
@@ -207,7 +229,7 @@ export default function Register() {
   return <AuthShell
     badge="TẠO TÀI KHOẢN FLOWERAI"
     title="Bắt đầu hành trình trao gửi yêu thương."
-    text={ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
+    text={publicEmail ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa trong môi trường Academic Demo.' : ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
     points={ACADEMIC_DEMO ? [POINTS[0], POINTS[2]] : POINTS}
     quote={ACADEMIC_DEMO ? undefined : { text: 'Gian hàng của tôi lên đơn đều nhờ khách tìm thấy hoa qua gợi ý AI.', author: 'Han River Flowers · Hải Châu, Đà Nẵng' }}
     tabs={TABS}
@@ -218,7 +240,7 @@ export default function Register() {
         <h1>{step === 'form' ? 'Tạo tài khoản' : 'Xác thực email'}</h1>
         <p>{step === 'form' ? 'Nhập email của bạn để nhận mã xác thực 6 số.' : 'Nhập mã 6 số vừa được gửi tới email của bạn để kích hoạt tài khoản.'}</p>
       </div>
-      {step === 'form' && <SocialLogin disabled={saving} registering />}
+      {step === 'form' && form.role === 'CUSTOMER' && <SocialLogin disabled={saving} registering options={options} acceptedTerms={form.accept_terms} />}
       <div className={`authSteps${step === 'otp' ? ' isSecond' : ''}`}>
         <span className={`authStep${step === 'form' ? ' isActive' : ' isDone'}`}><i>{step === 'form' ? '1' : <Check size={11} />}</i>Thông tin</span>
         <span className="authStepTrack" aria-hidden="true"><i /></span>
@@ -244,16 +266,16 @@ export default function Register() {
             required
             autoComplete="email"
           />
-          {!ACADEMIC_DEMO && <div className="authBlock">
+          {(!ACADEMIC_DEMO || publicEmail) && <div className="authBlock">
             <span className="authBlockLabel">Bạn tham gia với vai trò</span>
             <div className="authRolePicker" role="radiogroup" aria-label="Vai trò tài khoản">
-              {ROLES.map(option => <button
+              {roles.map(option => <button
                 type="button"
                 key={option.value}
                 role="radio"
                 aria-checked={form.role === option.value}
                 className={`authRole${form.role === option.value ? ' isActive' : ''}`}
-                onClick={() => set('role', option.value)}
+                onClick={() => setForm(current => ({ ...current, role: option.value, accept_terms: false }))}
               >
                 <span className="authRoleIcon" aria-hidden="true">{option.icon}</span>
                 <span><b>{option.label}</b><small>{option.text}</small></span>
@@ -271,18 +293,31 @@ export default function Register() {
               required
             />
           </div>}
+          {publicEmail && form.role !== 'CUSTOMER' && <AuthField label="Số điện thoại" type="tel" required
+            value={form.phone} onChange={event => set('phone', event.target.value)} autoComplete="tel" maxLength={30} />}
+          {publicEmail && form.role === 'SELLER' && <AuthField label="Địa chỉ cửa hàng" required
+            value={form.shop_address} onChange={event => set('shop_address', event.target.value)} maxLength={255} />}
+          {publicEmail && form.role === 'DRIVER' && [
+            ['vehicle_type', 'Loại phương tiện', 40], ['vehicle_number', 'Biển số phương tiện', 40],
+            ['service_area', 'Khu vực hoạt động', 255],
+          ].map(([key, label, maxLength]) => <AuthField key={key} label={label} required
+            value={form[key]} onChange={event => set(key, event.target.value)} maxLength={maxLength} />)}
           <PasswordField
             label="Mật khẩu"
             icon={<Lock size={16} />}
             value={form.password}
             onChange={event => set('password', event.target.value)}
-            minLength="6"
+            minLength={minimumPassword}
+            maxLength={72}
             required
             autoComplete="new-password"
             showStrength
           />
           <ul className="authRules">
-            {RULES.map(rule => <li key={rule.key} className={`authRule${rule.test(form.password) ? ' isDone' : ''}`}>
+            {(publicEmail ? [
+              { key: 'length', label: 'Ít nhất 12 ký tự, tối đa 72 byte', test: value => value.length >= 12 && new TextEncoder().encode(value).length <= 72 },
+              { key: 'mix', label: 'Có chữ và số hoặc ký hiệu', test: value => /\p{L}/u.test(value) && /[^\p{L}\s]/u.test(value) },
+            ] : RULES).map(rule => <li key={rule.key} className={`authRule${rule.test(form.password) ? ' isDone' : ''}`}>
               <Check size={12} />
               {rule.label}
             </li>)}
@@ -293,7 +328,8 @@ export default function Register() {
               icon={<ShieldCheck size={16} />}
               value={form.confirm_password}
               onChange={event => set('confirm_password', event.target.value)}
-              minLength="6"
+              minLength={minimumPassword}
+              maxLength={72}
               required
               autoComplete="new-password"
             />
@@ -301,6 +337,17 @@ export default function Register() {
               {form.password === form.confirm_password ? <><CheckCircle2 size={13} /> Mật khẩu xác nhận đã khớp</> : <><XCircle size={13} /> Mật khẩu xác nhận chưa khớp</>}
             </div>}
           </div>
+          {needsTerms && <section className="authBlock">
+            <details>
+              <summary>Điều khoản và chính sách bảo mật Academic Demo</summary>
+              <p>AI FLOWer là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
+              <p>Chúng tôi dùng tên, email và thông tin hồ sơ để xác thực, quản lý tài khoản và xét duyệt vai trò. Quản trị viên có thể xem hồ sơ Seller và Driver. Không cung cấp giấy tờ định danh hoặc thông tin thanh toán thật.</p>
+              {form.role === 'SELLER' && <p>Người bán chịu trách nhiệm về thông tin cửa hàng và nội dung đăng tải. Quản trị viên phải duyệt hồ sơ trước khi mở gian hàng.</p>}
+              {form.role === 'DRIVER' && <p>Tài xế chịu trách nhiệm về thông tin phương tiện và khu vực hoạt động. Quản trị viên phải duyệt hồ sơ trước khi nhận chuyến.</p>}
+            </details>
+            <label><input type="checkbox" checked={form.accept_terms} required={publicEmail}
+              onChange={event => set('accept_terms', event.target.checked)} /> Tôi đồng ý với điều khoản và chính sách bảo mật{form.role === 'SELLER' ? ' dành cho người bán' : form.role === 'DRIVER' ? ' dành cho tài xế' : ''}.</label>
+          </section>}
           {error && <div className="authNotice" role="alert">{error}</div>}
           <button className="authSubmit" disabled={saving}>
             {saving ? <Loader2 size={16} className="authSpin" /> : <Sparkles size={16} />}
@@ -325,7 +372,7 @@ export default function Register() {
           {error && <div className="authNotice" role="alert">{error}</div>}
           <div className="otpMeta">
             <span className="otpCountdown">
-              <span className="otpRing" style={{ '--pct': `${Math.round((resendSeconds / RESEND_SECONDS) * 100)}%` }} aria-hidden="true"><span>{resendSeconds}</span></span>
+              <span className="otpRing" style={{ '--pct': `${Math.round((resendSeconds / cooldown) * 100)}%` }} aria-hidden="true"><span>{resendSeconds}</span></span>
               {resendSeconds > 0 ? 'Có thể gửi lại mã sau' : 'Chưa nhận được mã?'}
             </span>
             <button type="button" className="authLink" disabled={resendSeconds > 0 || busy} onClick={resend}>Gửi lại mã OTP</button>

@@ -7,7 +7,8 @@ const labels = { google: 'Google', facebook: 'Facebook' }
 const resultText = {
   linked: 'Đã liên kết tài khoản đăng nhập.',
   link_required: 'Hãy xác minh tài khoản AI FLOWer hiện có bằng email và mật khẩu. Sau đó, vào Cài đặt → Đăng nhập liên kết để thêm phương thức đăng nhập vừa chọn.',
-  signup_unavailable: 'Tài khoản Google này chưa thể tạo tài khoản AI FLOWer. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
+  verify_email_first: 'Hãy đăng ký hoặc xác thực email bằng OTP, sau đó đăng nhập và liên kết Google trong Cài đặt.',
+  signup_unavailable: 'Tài khoản Google này chưa đủ điều kiện tạo tài khoản AI FLOWer. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
   link_email_conflict: 'Email Google này thuộc một tài khoản AI FLOWer khác. Hãy đăng nhập và xác minh tài khoản AI FLOWer có email đó trước khi liên kết.',
   conflict: 'Tài khoản nhà cung cấp này đã được liên kết. Hãy chọn tài khoản khác.',
   invalid: 'Yêu cầu đăng nhập đã hết hạn hoặc đã dùng. Hãy bắt đầu lại.',
@@ -15,8 +16,8 @@ const resultText = {
   disabled: 'Nhà cung cấp đăng nhập chưa khả dụng.',
 }
 
-async function begin(provider, action, password) {
-  const result = await api.startSocial(provider, { action, password })
+async function begin(provider, action, password, termsVersion) {
+  const result = await api.startSocial(provider, { action, password, terms_version: termsVersion })
   const url = new URL(result.authorization_url)
   const destination = provider === 'google'
     ? url.hostname === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth'
@@ -33,7 +34,7 @@ function SocialResult() {
   return Object.hasOwn(resultText, result) && <p className="socialResult" role={result === 'linked' ? 'status' : 'alert'}>{resultText[result]}</p>
 }
 
-export function SocialLogin({ disabled, registering = false }) {
+export function SocialLogin({ disabled, registering = false, options, acceptedTerms }) {
   const [providers, setProviders] = useState([])
   const [active, setActive] = useState('')
   const [error, setError] = useState('')
@@ -51,14 +52,21 @@ export function SocialLogin({ disabled, registering = false }) {
   const login = async provider => {
     setActive(provider)
     setError('')
-    try { await begin(provider, 'login') }
+    try {
+      if (registering && options?.google_public && !acceptedTerms) {
+        throw new Error('Vui lòng đồng ý điều khoản và chính sách bảo mật để đăng ký bằng Google.')
+      }
+      const action = registering && options?.google_public ? 'register' : 'login'
+      await begin(provider, action, undefined, action === 'register' ? options.terms_version : undefined)
+    }
     catch (err) { setActive(''); setError(err.message) }
   }
+  const displayed = registering ? providers.filter(provider => provider === 'google' && (options?.google_public || options?.google_test)) : providers
   return <>
     <SocialResult />
-    {providers.length > 0 && <div className="socialAuth" aria-label="Phương thức đăng nhập khác">
+    {displayed.length > 0 && <div className="socialAuth" aria-label="Phương thức đăng nhập khác">
       <div className="socialButtons">
-        {providers.filter(provider => Object.hasOwn(labels, provider)).map(provider =>
+        {displayed.filter(provider => Object.hasOwn(labels, provider)).map(provider =>
           <button type="button" className={provider === 'google' ? 'googleSignIn' : 'secondary'}
             key={provider} disabled={disabled || Boolean(active)} aria-busy={active === provider}
             onClick={() => login(provider)}>

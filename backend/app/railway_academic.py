@@ -18,6 +18,7 @@ from app.models import InventoryBatch, Product, ProductVariant, Seller, Shop, Us
 from app.schema_upgrade import upgrade_schema
 from app.services.social_oauth import available_providers
 from app.social_models import SOCIAL_TABLES
+from app.onboarding_models import ONBOARDING_TABLES
 from app.services.delivery_service import DEFAULT_DELIVERY_SLOTS
 
 
@@ -72,9 +73,13 @@ def verify_runtime(engine) -> None:
         if status != (SCHEMA_VERSION, False):
             raise ValueError("Unexpected Academic schema version or API privileges")
         connection.execute(text("SELECT 1 FROM academic_rate_buckets LIMIT 0"))
-        if available_providers():
-            for table in SOCIAL_TABLES:
+        if settings.public_registration_enabled or settings.social_google_public_signup_enabled:
+            for table in ONBOARDING_TABLES:
                 connection.execute(table.select().limit(0))
+        if available_providers() or settings.public_registration_enabled:
+            if available_providers():
+                for table in SOCIAL_TABLES:
+                    connection.execute(table.select().limit(0))
             if not connection.scalar(text("SELECT to_regclass('public.uq_academic_users_email_lower')")):
                 raise ValueError('Missing Academic OAuth e-mail constraint')
 
@@ -86,9 +91,19 @@ def migrate_social_auth(connection):
     if connection.scalar(text("SELECT version FROM academic_schema_version")) != SCHEMA_VERSION:
         raise ValueError('Expected the Academic baseline before OAuth migration')
     User.metadata.create_all(connection, tables=SOCIAL_TABLES)
+    connection.execute(text('ALTER TABLE academic_oauth_attempts ADD COLUMN IF NOT EXISTS registration_terms varchar(32)'))
     connection.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_users_email_lower ON users (lower(email))'))
     for table in SOCIAL_TABLES:
         connection.execute(text(f'GRANT SELECT, INSERT, DELETE ON {table.name} TO {RUNTIME_ROLE}'))
+
+
+def migrate_onboarding(connection):
+    migrate_social_auth(connection)
+    User.metadata.create_all(connection, tables=ONBOARDING_TABLES)
+    connection.execute(text(f'GRANT SELECT, INSERT, UPDATE, DELETE ON academic_pending_registrations TO {RUNTIME_ROLE}'))
+    connection.execute(text(f'GRANT SELECT, INSERT, UPDATE ON academic_onboarding TO {RUNTIME_ROLE}'))
+    connection.execute(text(f'GRANT SELECT, INSERT ON academic_onboarding_decisions TO {RUNTIME_ROLE}'))
+    connection.execute(text(f'GRANT USAGE ON SEQUENCE academic_onboarding_decisions_id_seq TO {RUNTIME_ROLE}'))
 
 
 def bootstrap(connection) -> None:
@@ -183,7 +198,8 @@ def seed(connection) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    actions = {'bootstrap': bootstrap, 'seed': seed, 'migrate-social-auth': migrate_social_auth}
+    actions = {'bootstrap': bootstrap, 'seed': seed, 'migrate-social-auth': migrate_social_auth,
+               'migrate-onboarding': migrate_onboarding}
     parser.add_argument("action", choices=actions)
     action = parser.parse_args().action
     try:

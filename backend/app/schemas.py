@@ -6,11 +6,25 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, fie
 from app.services.delivery_service import DeliveryValidationError, delivery_window
 
 class RegisterIn(BaseModel):
-    full_name: str
+    model_config = ConfigDict(extra="forbid")
+    full_name: str = Field(max_length=120)
     email: EmailStr
-    password: str = Field(min_length=6)
-    role: str = "CUSTOMER"
-    business_name: str|None = None
+    password: str = Field(min_length=6, max_length=72)
+    role: Literal["CUSTOMER", "SELLER", "DRIVER"] = "CUSTOMER"
+    business_name: str | None = Field(default=None, max_length=150)
+    confirm_password: str | None = Field(default=None, max_length=72)
+    phone: str | None = Field(default=None, max_length=30)
+    shop_address: str | None = Field(default=None, max_length=255)
+    vehicle_type: str | None = Field(default=None, max_length=40)
+    vehicle_number: str | None = Field(default=None, max_length=40)
+    service_area: str | None = Field(default=None, max_length=255)
+    accept_terms: bool = False
+    terms_version: str | None = Field(default=None, max_length=32)
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def normalize_role(cls, role):
+        return role.upper() if isinstance(role, str) else role
 
 class LoginIn(BaseModel):
     username: str
@@ -31,6 +45,7 @@ class ChangePasswordIn(BaseModel):
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int; full_name: str; email: EmailStr; role: str
+    approval_required: bool = False
 
 class TokenOut(BaseModel):
     access_token: str; token_type: str = "bearer"
