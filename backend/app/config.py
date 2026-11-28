@@ -242,7 +242,7 @@ class Settings(BaseSettings):
             if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
             return self
-        from app.commercial_runtime import DATABASE, MEDIA_PATH, RUNTIME_ROLE
+        from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, RUNTIME_ROLE
 
         url = make_url(self.database_url)
         if (url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
@@ -273,6 +273,19 @@ class Settings(BaseSettings):
             or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
         ):
             raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
+        if (self.ai_embedding_url or self.ai_gemini_llm_enabled or self.ai_gemini_vision_enabled
+                or self.ai_gemini_seller_copilot_enabled):
+            raise ValueError("Commercial generation and non-Gemini embedding endpoints are unavailable")
+        if self.ai_gemini_embedding_enabled and (
+            self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"
+            or self.ai_embedding_version != EMBEDDING_NAMESPACE or self.ai_embedding_dimensions != 1536
+            or not self.ai_embedding_api_key.get_secret_value().strip() or not 0 < self.ai_embedding_timeout_seconds <= 5
+        ):
+            raise ValueError("Commercial embedding requires its approved Gemini profile and namespace")
+        if self.ai_semantic_search_enabled and (not self.ai_gemini_embedding_enabled or self.ai_embedding_min_cosine is None):
+            raise ValueError("Commercial semantic search requires Gemini and a calibrated cutoff")
+        if self.ai_hybrid_retrieval and not self.ai_semantic_search_enabled:
+            raise ValueError("Commercial hybrid search requires semantic search")
         return self
 
     @model_validator(mode="after")

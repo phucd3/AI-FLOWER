@@ -1,6 +1,7 @@
 import { API_BASE, evidenceURL } from './media'
 
 export const ACADEMIC_DEMO = import.meta.env?.VITE_ACADEMIC_DEMO === 'true'
+export const COMMERCIAL_LIVE = !ACADEMIC_DEMO && import.meta.env?.VITE_COMMERCIAL_LIVE === 'true'
 let academicSession = null
 
 export function authHeaders(headers = {}) {
@@ -58,6 +59,13 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 }
 
 export const api = {
+  commercialMIS: (start, end) => request(`/admin/mis/overview?${new URLSearchParams({ start, end })}`),
+  commercialMISCSV: async (start, end) => {
+    const query = new URLSearchParams({ start, end, format: 'csv' })
+    const response = await fetch(`${API_BASE}/admin/mis/overview?${query}`, { headers: authHeaders(), cache: 'no-store' })
+    if (!response.ok) throw new Error('Không thể tải dữ liệu MIS.')
+    return response.blob()
+  },
   socialProviders: () => request('/auth/social/providers'),
   registrationOptions: () => request('/auth/social/registration'),
   onboardingStatus: () => request('/auth/onboarding'),

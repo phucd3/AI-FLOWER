@@ -39,6 +39,15 @@ def controlled_document(product):
     return DEMO_DOCUMENTS[next(iter(matches))] if len(matches) == 1 else None
 
 
+def controlled_commercial_document(product):
+    if product.flower_type not in FLOWERS or product.color not in COLORS:
+        return None
+    attributes = [product.flower_type, product.color]
+    if product.occasion in OCCASIONS:
+        attributes.append(product.occasion)
+    return "Bó hoa " + " ".join(attributes)
+
+
 class GenerationBudget:
     """Keep a single-process rolling day/minute budget for all three generation flags."""
 

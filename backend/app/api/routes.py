@@ -3230,12 +3230,13 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
     suggestion = academic_gemini.academic_occasion(ctx) if fallback.products else None
     if suggestion:
         fallback = fallback.model_copy(update={"reply": fallback.reply + f" Bạn có thể cân nhắc dịp {suggestion.lower()}."})
-    provider = configured_embedding_provider() if not settings.academic_demo or settings.ai_semantic_search_enabled else None
+    managed_embeddings = settings.academic_demo or settings.commercial_live
+    provider = configured_embedding_provider() if not managed_embeddings or settings.ai_semantic_search_enabled else None
     if not provider:
         return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
 
     try:
-        if settings.academic_demo:
+        if managed_embeddings:
             query_text = academic_gemini.controlled_query(ctx)
             if not query_text:
                 return fallback
@@ -3291,6 +3292,8 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
         quantity_requirement = ctx["quantity_requirement"]
         for product in ordered:
             if settings.academic_demo and academic_gemini.controlled_document(product) is None:
+                continue
+            if settings.commercial_live and academic_gemini.controlled_commercial_document(product) is None and product.id in similarities:
                 continue
             variants = [variant for variant in product.variants if variant.is_active]
             quantity_decision = _quantity_eligibility(
@@ -3423,6 +3426,8 @@ def reindex_product_embeddings(limit: int = 100, offset: int = 0,
         raise HTTPException(403, "Admin role required")
     if limit < 1 or limit > 500 or offset < 0:
         raise HTTPException(422, "limit must be 1..500 and offset must be non-negative")
+    if settings.commercial_live and limit > min(settings.ai_gemini_embedding_rpm, settings.ai_embedding_daily_limit):
+        raise HTTPException(422, "Batch exceeds the commercial embedding request budget")
     provider = configured_embedding_provider()
     if not provider:
         raise HTTPException(503, "Embedding provider is not configured")
@@ -3438,8 +3443,12 @@ def reindex_product_embeddings(limit: int = 100, offset: int = 0,
     indexed = unchanged = 0
     try:
         for product in products:
-            document = (academic_gemini.controlled_document(product) if settings.academic_demo
-                        else product_embedding_document(product))
+            if settings.academic_demo:
+                document = academic_gemini.controlled_document(product)
+            elif settings.commercial_live:
+                document = academic_gemini.controlled_commercial_document(product)
+            else:
+                document = product_embedding_document(product)
             if not document:
                 continue
             if upsert_product_embedding(db, product.id, document, provider):

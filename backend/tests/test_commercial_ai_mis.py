@@ -1,0 +1,106 @@
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException, Response
+from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.api import commercial_mis, routes
+from app.commercial_runtime import EMBEDDING_NAMESPACE
+from app.config import settings
+from app.database import Base
+from app.models import Order, OrderItem, Payment, SellerOrder, User
+from app.schemas import AISearchIn
+from app.services import academic_gemini
+from test_academic_gemini import demo_rose
+from test_commercial_runtime import commercial_settings
+from test_full_demo_acceptance import demo_db  # pytest fixture
+
+
+def test_commercial_semantic_uses_distinct_namespace_and_calibrated_cutoff():
+    profile = dict(ai_gemini_embedding_enabled=True, ai_embedding_provider="gemini", ai_embedding_model="gemini-embedding-2",
+                   ai_embedding_api_key="fixture", ai_embedding_version=EMBEDDING_NAMESPACE, ai_semantic_search_enabled=True)
+    with pytest.raises(ValidationError, match="calibrated cutoff"):
+        commercial_settings(**profile)
+    with pytest.raises(ValidationError, match="namespace"):
+        commercial_settings(**{**profile, "ai_embedding_version": "gemini-retrieval-academic-v1"})
+    assert commercial_settings(ai_embedding_min_cosine=.8, ai_hybrid_retrieval=True, **profile).ai_hybrid_retrieval
+
+
+def test_commercial_search_sends_only_enums_and_rechecks_stock(demo_db, monkeypatch):
+    db = demo_db["db"]
+    product, variant = demo_rose(db)
+    customer = demo_db["users"]["customer"]
+    calls = []
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_semantic_search_enabled", True)
+    monkeypatch.setattr(settings, "ai_embedding_min_cosine", .8)
+    provider = SimpleNamespace(model_name="gemini-embedding-2", version=EMBEDDING_NAMESPACE,
+                               embed_text=lambda text: calls.append(text) or [1.0])
+    monkeypatch.setattr(routes, "configured_embedding_provider", lambda: provider)
+    monkeypatch.setattr(routes, "semantic_candidate_ids", lambda *args: [(product.id, .9)])
+    payload = AISearchIn(message="Hoa hồng đỏ dưới 250k, email private@example.org")
+    result = routes.ai_search(payload, customer, db)
+    assert result.retrieval_mode == "semantic" and [row.id for row in result.products] == [product.id]
+    assert calls == ["Tìm bó hoa Hoa hồng Đỏ"]
+    assert academic_gemini.controlled_commercial_document(product) == "Bó hoa Hoa hồng Đỏ"
+    variant.stock_quantity = 0
+    db.commit()
+    assert not routes.ai_search(payload, customer, db).products
+    monkeypatch.setattr(settings, "ai_semantic_search_enabled", False)
+    count = len(calls)
+    assert routes.ai_search(payload, customer, db).retrieval_mode == "deterministic_fallback"
+    assert len(calls) == count
+
+
+def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    start, end = date(2026, 11, 26), date(2026, 11, 28)
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    with Session(engine) as db:
+        user = User(full_name="Private Fixture", email="private@example.org", password_hash="unused", role="CUSTOMER",
+                    created_at=datetime(2026, 11, 26))
+        db.add(user)
+        db.flush()
+        for method, price, day in [("COD", 90, 26), ("PAYOS", 80, 27), ("WALLET", 70, 27), ("DEMO", 900, 27), ("COD", 1, 28)]:
+            when = datetime(2026, 11, day)
+            order = Order(customer_id=user.id, total_amount=price, status="DELIVERED", created_at=when,
+                          shipping_address="Private", recipient_name="Private", recipient_phone="Private",
+                          requested_delivery_date=when.date(), payment=Payment(method=method, amount=price,
+                                                                               status="PAID", paid_at=when))
+            db.add(order)
+            db.flush()
+            db.add(SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=price))
+            db.add(OrderItem(order_id=order.id, seller_id=1, shop_id=1, product_id=1, variant_id=1,
+                             product_name="Fixture", quantity=1, unit_price=price, line_total=price))
+        db.flush()
+        with pytest.raises(HTTPException) as denied:
+            commercial_mis.overview(start, end, Response(), user=user, db=db)
+        assert denied.value.status_code == 403
+        admin = SimpleNamespace(role="ADMIN")
+        response = Response()
+        result = commercial_mis.overview(start, end, response, user=admin, db=db)
+        assert response.headers["cache-control"] == "no-store"
+        assert result["data_mode"] == "LIVE"
+        assert result["metrics"]["orders"] == 3
+        assert result["metrics"]["new_customer_accounts"] == 1
+        assert result["metrics"]["repeat_buyers_in_period"] == 1
+        assert result["metrics"]["captured_payment_orders"] == 3
+        assert Decimal(result["metrics"]["gross_external_collections_vnd"]) == 170
+        assert Decimal(result["metrics"]["placed_order_value_vnd"]) == 240
+        assert result["order_status_counts"] == {"DELIVERED": 3}
+        assert [row["orders"] for row in result["orders_by_day"]] == [1, 2]
+        assert result["seller_parcels"] == [{"seller_id": 1, "parcels": 3}]
+        assert result["top_products"] == [{"product_id": 1, "units": 3}]
+        csv_response = commercial_mis.overview(start, end, Response(), format="csv", user=admin, db=db)
+        assert b"gross_external_collections_vnd,170" in csv_response.body and b"Private" not in csv_response.body
+        with pytest.raises(HTTPException, match="93 days"):
+            commercial_mis.overview(start, start, Response(), user=admin, db=db)
+        monkeypatch.setattr(settings, "app_env", "academic_demo")
+        with pytest.raises(HTTPException) as unavailable:
+            commercial_mis.overview(start, end, Response(), user=admin, db=db)
+        assert unavailable.value.status_code == 404

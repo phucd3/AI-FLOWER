@@ -9,6 +9,7 @@ from sqlalchemy import text
 DATABASE = "ai_flower_commercial"
 RUNTIME_ROLE = "flower_commercial_api"
 MEDIA_PATH = Path("/srv/ai-flower-commercial-media")
+EMBEDDING_NAMESPACE = "gemini-retrieval-commercial-v1"
 
 
 def verify_environment():

@@ -228,18 +228,18 @@ class GeminiEmbeddingProvider:
 
 
 @lru_cache(maxsize=4)
-def _academic_embedding_provider(version, key, timeout, daily_limit, minute_limit):
+def _bounded_gemini_provider(version, key, timeout, daily_limit, minute_limit):
     return GeminiEmbeddingProvider(version, key, timeout, "gemini-embedding-2", daily_limit,
                                    minute_limit=minute_limit)
 
 
 def configured_embedding_provider() -> EmbeddingProvider | None:
-    if settings.academic_demo:
+    if settings.academic_demo or settings.commercial_live:
         if settings.recovery_mode or not settings.ai_gemini_embedding_enabled:
             return None
-        return _academic_embedding_provider(settings.ai_embedding_version, settings.ai_embedding_api_key.get_secret_value(),
-                                            settings.ai_embedding_timeout_seconds, settings.ai_embedding_daily_limit,
-                                            settings.ai_gemini_embedding_rpm)
+        return _bounded_gemini_provider(settings.ai_embedding_version, settings.ai_embedding_api_key.get_secret_value(),
+                                        settings.ai_embedding_timeout_seconds, settings.ai_embedding_daily_limit,
+                                        settings.ai_gemini_embedding_rpm)
     if settings.ai_embedding_provider == "gemini":
         key = settings.ai_embedding_api_key.get_secret_value()
         if (
