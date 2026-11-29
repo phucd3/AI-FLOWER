@@ -1,5 +1,5 @@
 import ReviewManagement from '../components/ReviewManagement'
-import { ReviewFilePicker, reviewImageForm } from '../components/ReviewImages'
+import ProductReviewForm from '../components/ProductReviewForm'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, Mail, MessageCircle, Package, Pencil, Save, ShieldCheck, Star, Truck, UserRound, XCircle } from 'lucide-react'
@@ -51,19 +51,14 @@ export default function Profile() {
   const [orders, setOrders] = useState([])
   const [reviewable, setReviewable] = useState([])
   const [reviewRevision, setReviewRevision] = useState(0)
-  const [reviewFiles, setReviewFiles] = useState([])
   const [notices, setNotices] = useState([])
   const [noticeError, setNoticeError] = useState('')
   const [noticeRetry, setNoticeRetry] = useState(0)
-  const [reviewBusy, setReviewBusy] = useState(false)
   const [activeTab, setActiveTab] = useState('ALL')
   const [loading, setLoading] = useState(true)
   const [ordersError, setOrdersError] = useState('')
   const [ordersRetry, setOrdersRetry] = useState(0)
   const [selectedReview, setSelectedReview] = useState(null)
-  const [reviewRating, setReviewRating] = useState(5)
-  const [reviewComment, setReviewComment] = useState('')
-  const [reviewError, setReviewError] = useState('')
   const [editingProfile, setEditingProfile] = useState(false)
   const [name, setName] = useState(user?.full_name || '')
   const [profileMessage, setProfileMessage] = useState('')
@@ -118,10 +113,6 @@ export default function Profile() {
   }, [user?.id, user?.role, noticeRetry])
 
   function startReview(order, item) {
-    setReviewFiles([])
-    setReviewComment('')
-    setReviewError('')
-    setReviewRating(5)
     setSelectedReview({ order_id: order.id, product_id: item.product_id, product_name: item.product_name })
   }
 
@@ -129,20 +120,12 @@ export default function Profile() {
   const pendingReviews = reviewable.reduce((total, order) => total + order.items.filter(item => !item.reviewed).length, 0)
   const canReview = (orderId, productId) => reviewable.some(order => order.order_id === orderId && order.items.some(item => item.product_id === productId && !item.reviewed))
 
-  const submitReview = async event => {
-    event.preventDefault()
-    if (reviewBusy) return
-    setReviewBusy(true)
-    setReviewError('')
-    try {
-      const fields = { order_id: selectedReview.order_id, rating: reviewRating, comment: reviewComment }
-      if (reviewFiles.length) await api.createReviewWithImages(selectedReview.product_id, reviewImageForm(fields, reviewFiles))
-      else await api.createReview(selectedReview.product_id, fields)
-      setReviewable(current => current.map(order => order.order_id === selectedReview.order_id ? {...order, items: order.items.map(item => item.product_id === selectedReview.product_id ? {...item, reviewed: true} : item)} : order))
-      setSelectedReview(null); setReviewComment(''); setReviewRating(5)
-      setReviewFiles([])
-      setReviewRevision(n => n + 1)
-    } catch (error) { setReviewError(error.message) } finally { setReviewBusy(false) }
+  const reviewSaved = () => {
+    setReviewable(current => current.map(order => order.order_id === selectedReview.order_id
+      ? { ...order, items: order.items.map(item => item.product_id === selectedReview.product_id ? { ...item, reviewed: true } : item) }
+      : order))
+    setSelectedReview(null)
+    setReviewRevision(value => value + 1)
   }
 
   const saveProfile = async event => {
@@ -438,29 +421,8 @@ export default function Profile() {
 
                   {/* Review form inline popup */}
                   {selectedReview?.order_id === order.id && (
-                    <form aria-label="Viết đánh giá" onSubmit={submitReview} style={{ padding: 20, background: 'var(--c-primary-light)', borderTop: '1px solid var(--c-primary-glow)' }}>
-                      <b style={{ display: 'block', fontSize: '0.9rem', color: 'var(--c-primary-dark)', marginBottom: 10 }}>
-                        Đánh giá sản phẩm: {selectedReview.product_name}
-                      </b>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Số sao:</span>
-                          <select aria-label="Số sao" value={reviewRating} onChange={e => setReviewRating(Number(e.target.value))}
-                            style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.88rem' }}>
-                            {[5, 4, 3, 2, 1].map(v => <option key={v} value={v}>{v} ⭐</option>)}
-                          </select>
-                        </div>
-                        <textarea aria-label="Nhận xét" maxLength="2000" value={reviewComment} onChange={e => setReviewComment(e.target.value)}
-                          placeholder="Chia sẻ trải nghiệm hoa nhận được..." rows={3}
-                          style={{ width: '100%', padding: '10px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.88rem', boxSizing: 'border-box' }} />
-                        <ReviewFilePicker files={reviewFiles} onChange={setReviewFiles} />
-                        {reviewError && <small role="alert" style={{ color: '#c53030' }}>{reviewError}</small>}
-                        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                          <button type="button" onClick={() => setSelectedReview(null)} style={{ padding: '6px 14px', borderRadius: 8, border: '1px solid var(--c-border)', background: '#fff', cursor: 'pointer' }}>Hủy</button>
-                          <button type="submit" disabled={reviewBusy} className="primary" style={{ padding: '6px 16px', borderRadius: 8, fontWeight: 700 }}>Gửi đánh giá</button>
-                        </div>
-                      </div>
-                    </form>
+                    <ProductReviewForm key={selectedReview.product_id} orderId={order.id} product={selectedReview}
+                      onCancel={() => setSelectedReview(null)} onSaved={reviewSaved}/>
                   )}
                 </article>
               ))}

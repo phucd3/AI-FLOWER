@@ -69,10 +69,20 @@ DELIVERY_SLA = timedelta(minutes=120)
 
 
 def delivery_sla_window(confirmed_at: datetime | None, delivery_type: str, *,
-                        commercial_live: bool) -> tuple[datetime | None, datetime | None]:
+                        commercial_live: bool, delivery_date: date | None = None,
+                        time_slot: str | None = None) -> tuple[datetime | None, datetime | None]:
     tracked_modes = {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"} if commercial_live else {"STANDARD", "SCHEDULED"}
     if confirmed_at is None or delivery_type not in tracked_modes:
         return None, None
+    if commercial_live and delivery_type in {"STANDARD", "SCHEDULED"} and delivery_date and time_slot:
+        try:
+            starts, ends = delivery_window(delivery_date, time_slot)
+        except DeliveryValidationError:
+            pass  # Some historical orders have no usable slot.
+        else:
+            if confirmed_at.tzinfo is None:
+                return starts.replace(tzinfo=None), ends.replace(tzinfo=None)
+            return starts, ends
     return confirmed_at, confirmed_at + DELIVERY_SLA
 
 

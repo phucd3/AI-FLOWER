@@ -151,11 +151,13 @@ export function useNotifications(user) {
     let active = true
     const load = async () => {
       setMeta(current => ({ ...current, loading: true }))
+      const empty = Promise.resolve([])
+      const inbox = role === 'CUSTOMER' || role === 'SELLER'
       const results = await Promise.allSettled([
-        api.conversations(),
-        role === 'CUSTOMER' ? api.orders() : Promise.resolve([]),
-        role === 'SELLER' ? api.sellerOrders() : Promise.resolve([]),
-        role === 'ADMIN' ? api.shops() : Promise.resolve([]),
+        inbox ? api.conversations() : empty,
+        role === 'CUSTOMER' ? api.orders() : empty,
+        role === 'SELLER' ? api.sellerOrders() : empty,
+        role === 'ADMIN' ? api.shops() : empty,
       ])
       if (!active) return
       const [conversations, orders, sellerOrders, shops] = results
@@ -172,7 +174,7 @@ export function useNotifications(user) {
       setMeta({
         loading: false,
         /* A single failing endpoint must never hide the rest of the bell. */
-        error: failed.length === 4 ? (failed[0].reason?.message || 'Không tải được thông báo') : '',
+        error: failed.length === (inbox ? 2 : role === 'ADMIN' ? 1 : 4) ? (failed[0].reason?.message || 'Không tải được thông báo') : '',
         updatedAt: new Date().toISOString(),
       })
     }

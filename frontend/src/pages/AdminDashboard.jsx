@@ -1,9 +1,10 @@
+import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import AdminCatalogCategories from '../components/AdminCatalogCategories'
 import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
-import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen } from 'lucide-react'
+import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import CommercialMIS from '../components/CommercialMIS'
@@ -16,6 +17,9 @@ import { maskEmail, maskPhone } from '../utils/privacy'
 
 const money = n => n == null ? '—' : `${Number(n).toLocaleString('vi-VN')}đ`
 const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
+const DRIVER_STATUS_LABELS = { AVAILABLE: 'Sẵn sàng', BUSY: 'Đang giao', OFFLINE: 'Ngoại tuyến', SUSPENDED: 'Đã đình chỉ' }
+const dispatchTime = value => new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`)
+  .toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
 const JOB_STATUS_LABELS = {
   CREATED: 'Mới tạo',
   SEARCHING_DRIVER: 'Đang tìm tài xế',
@@ -155,6 +159,7 @@ export default function AdminDashboard() {
   // Assign driver modal/state
   const [assigningJobId, setAssigningJobId] = useState(null)
   const [selectedDriverId, setSelectedDriverId] = useState('')
+  const [assignError, setAssignError] = useState('')
 
   // Delivery photos viewer
   const [viewingPhotosJobId, setViewingPhotosJobId] = useState(null)
@@ -241,9 +246,10 @@ export default function AdminDashboard() {
   }
 
   const handleAssignDriver = async (jobId) => {
-    if (!selectedDriverId) return
+    if (!selectedDriverId || actionBusy) return
     setActionBusy(true)
-    setError('')
+    setAssignError('')
+    setActionNotice('')
     try {
       await api.adminAssignDriver(jobId, Number(selectedDriverId))
       setActionNotice(`Đã phân công tài xế #${selectedDriverId} cho Chuyến #${jobId}`)
@@ -251,7 +257,7 @@ export default function AdminDashboard() {
       setSelectedDriverId('')
       await loadData()
     } catch (err) {
-      setError(err.message || 'Không thể phân công tài xế')
+      setAssignError(err.message || 'Không thể phân công tài xế')
     } finally {
       setActionBusy(false)
     }
@@ -509,8 +515,8 @@ export default function AdminDashboard() {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                   {jobs.map(job => (
-                    <div key={job.id} aria-label={`Cuốc giao ${job.id}`} role="group" style={{ border: '1px solid var(--c-border)', borderRadius: 14, padding: '18px 20px', background: 'var(--c-canvas)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                    <div key={job.id} aria-label={`Cuốc giao ${job.id}`} role="group" className="dispatchJob">
+                      <div className="dispatchJobHeader">
                         <div className="admin-job-meta">
                           <strong>Cuốc #{job.id}</strong>
                           <span className={`badge ${job.status === 'DELIVERED' ? 'badge-success' : job.status === 'CANCELLED' ? 'badge-danger' : 'badge-info'}`}>
@@ -519,94 +525,66 @@ export default function AdminDashboard() {
                           <span className="badge badge-neutral">{deliveryMethodLabel(job.delivery?.type)}</span>
                           {job.delivery?.provider === 'GRABEXPRESS' && <small>GrabExpress (lịch sử) · {job.delivery.status}</small>}
                         </div>
-                        <div style={{ fontWeight: 700, color: 'var(--c-admin)', fontSize: '0.95rem' }}>
-                          Cước ship: {money(job.delivery?.fee)}
-                        </div>
+                        <div className="dispatchFee"><small>Cước giao</small><strong>{money(job.delivery?.fee)}</strong></div>
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, fontSize: '0.85rem', color: 'var(--c-text)', marginBottom: 14 }}>
-                        <div><b>Khách nhận:</b> {job.delivery?.recipient_name} ({job.delivery?.recipient_phone})</div>
-                        <div><b>Địa chỉ:</b> {job.delivery?.address}</div>
-                        <div><b>Lịch giao mong muốn</b> {job.delivery?.date} · Khung {job.delivery?.slot}</div>
-                        <div>
-                          <b>Khoảng cách:</b> {job.delivery?.distance_km != null ? `${Number(job.delivery.distance_km).toFixed(2)} km` : '—'}
-                          {job.delivery?.eta_min && ` (ETA: ${job.delivery.eta_min}-${job.delivery.eta_max}p)`}
-                        </div>
-                        {job.delivery?.type === 'STANDARD' && (
-                          <div style={{ gridColumn: '1 / -1', color: job.delivery.sla_breached ? '#B42318' : 'var(--c-text)' }}>
-                            <b>Giao tiêu chuẩn:</b>{' '}
-                            {job.delivery.route_eta_minutes != null
-                              ? `ETA toàn tuyến ${job.delivery.route_eta_minutes} phút (đã gồm dự phòng 15 phút khi xét hạn)`
-                              : 'Chưa có ETA tuyến khả dụng'}
-                            {job.delivery.sla_started_at && ` · Bắt đầu ${new Date(job.delivery.sla_started_at).toLocaleString('vi-VN')}`}
-                            {job.delivery.sla_deadline_at && ` · Hạn ${new Date(job.delivery.sla_deadline_at).toLocaleString('vi-VN')}`}
-                            {job.delivery.sla_breached && ' · Đã vi phạm SLA'}
+                      <div className="dispatchDetails">
+                        <div className="dispatchDestination">
+                          <MapPin size={17} />
+                          <div><small>Điểm giao</small>
+                            <strong>{formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city) || 'Chưa có địa chỉ'}</strong>
+                            <span>{job.delivery?.recipient_name} {job.delivery?.recipient_phone && `· ${job.delivery.recipient_phone}`}</span>
                           </div>
-                        )}
-                        <div>
-                          <b>Tài xế nhận cuốc:</b>{' '}
-                          {job.driver_id ? (
-                            <span style={{ color: '#2E7D52', fontWeight: 700 }}>Tài xế #{job.driver_id}</span>
-                          ) : (
-                            <span style={{ color: '#B26A00', fontWeight: 700 }}>Chưa phân công</span>
-                          )}
                         </div>
+                        <div><small>Khung giao</small><strong>{job.delivery?.slot || '—'}</strong><span>{job.delivery?.date || 'Chưa có ngày'}</span></div>
+                        <div><small>Quãng đường</small>
+                          <strong>{job.delivery?.distance_km != null ? `${Number(job.delivery.distance_km).toFixed(2)} km` : '—'}</strong>
+                          {job.delivery?.eta_min != null && <span>Dự kiến {job.delivery.eta_min === job.delivery.eta_max ? job.delivery.eta_min : `${job.delivery.eta_min}–${job.delivery.eta_max}`} phút</span>}
+                        </div>
+                      </div>
+                      {job.delivery?.type === 'STANDARD' && <div className="dispatchSla">
+                        {job.delivery.route_eta_minutes != null ? <span>ETA toàn tuyến {job.delivery.route_eta_minutes} phút</span> : <span>Chưa có ETA toàn tuyến</span>}
+                        {job.delivery.sla_deadline_at && <span>Hạn giao {dispatchTime(job.delivery.sla_deadline_at)}</span>}
+                        {job.delivery.sla_breached && <strong>Đã quá hạn giao</strong>}
+                      </div>}
+                      <div className="dispatchDriver"><Bike size={16}/>
+                        {job.driver_id ? <strong>{job.driver?.full_name || `Tài xế #${job.driver_id}`}</strong>
+                          : <span>Chưa phân công tài xế</span>}
                       </div>
 
                       <FailedReturnRefund job={job} onChange={loadData} />
                       {['ARRIVED_AT_CUSTOMER', 'DELIVERED'].includes(job.status) && <DeliveryReceipt role="ADMIN" id={job.id} />}
-                      {/* Action buttons */}
-                      {job.delivery?.provider !== 'GRABEXPRESS' && job.delivery?.status !== 'ROUTING_REVIEW' && !['DELIVERED', 'FAILED', 'EXPIRED', 'RETURN_PENDING', 'CANCELLED'].includes(job.status) && (
-                        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', paddingTop: 10, borderTop: '1px solid var(--c-border)' }}>
+                      {job.delivery?.provider !== 'GRABEXPRESS' && job.delivery?.status !== 'ROUTING_REVIEW' &&
+                        ['CREATED', 'SEARCHING_DRIVER'].includes(job.status) && (
+                        <div className="dispatchActions">
                           {assigningJobId === job.id ? (
-                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                              <select
-                                aria-label={`Tài xế cho cuốc ${job.id}`}
-                                value={selectedDriverId}
-                                onChange={e => setSelectedDriverId(e.target.value)}
-                                style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.85rem' }}
-                              >
-                                <option value="">-- Chọn tài xế điều phối --</option>
-                                {drivers.map(d => (
-                                  <option key={d.id} value={d.id}>
-                                    {d.full_name} ({maskPhone(d.phone)}) - {d.status}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                className="admin-btn admin-btn-primary"
-                                disabled={!selectedDriverId || actionBusy}
-                                onClick={() => handleAssignDriver(job.id)}
-                              >
-                                Xác nhận gán tài xế
-                              </button>
-                              <button
-                                type="button"
-                                className="admin-btn admin-btn-secondary"
-                                onClick={() => setAssigningJobId(null)}
-                              >
-                                Hủy
-                              </button>
-                            </div>
+                            <form className="dispatchAssign" onSubmit={event => { event.preventDefault(); handleAssignDriver(job.id) }}>
+                              <label>Tài xế điều phối
+                                <select autoFocus aria-label={`Tài xế cho cuốc ${job.id}`} value={selectedDriverId}
+                                  onChange={event => { setSelectedDriverId(event.target.value); setAssignError('') }} disabled={actionBusy}>
+                                  <option value="">Chọn tài xế</option>
+                                  {drivers.map(driver => <option key={driver.id} value={driver.id}
+                                    disabled={!['AVAILABLE', 'BUSY'].includes(driver.status)}>
+                                    {driver.full_name} · {maskPhone(driver.phone)} · {DRIVER_STATUS_LABELS[driver.status] || driver.status}
+                                  </option>)}
+                                </select>
+                              </label>
+                              <div className="dispatchButtons">
+                                <button type="button" className="secondary" disabled={actionBusy} onClick={() => setAssigningJobId(null)}>Hủy</button>
+                                <button type="submit" className="primary" disabled={!selectedDriverId || actionBusy}>
+                                  <CheckCircle2 size={16}/>{actionBusy ? 'Đang phân công…' : 'Xác nhận phân công'}
+                                </button>
+                              </div>
+                              {!drivers.some(driver => ['AVAILABLE', 'BUSY'].includes(driver.status)) &&
+                                <p className="dispatchHint">Chưa có tài xế đang online.</p>}
+                              {assignError && <p className="formError" role="alert">{assignError}</p>}
+                            </form>
                           ) : (
-                            <button
-                              type="button"
-                              className="admin-btn admin-btn-secondary"
-                              onClick={() => {
-                                setAssigningJobId(job.id)
-                                setSelectedDriverId(job.driver_id ? String(job.driver_id) : '')
-                              }}
-                            >
-                              <Bike size={14} style={{ marginRight: 6 }} />
-                              {job.driver_id ? 'Đổi tài xế điều phối' : 'Phân công tài xế ngay'}
-                            </button>
-                          )}
-
-                          {['DRIVER_ASSIGNED', 'PICKED_UP', 'DRIVER_TO_CUSTOMER', 'ARRIVED_AT_CUSTOMER'].includes(job.status) && (
-                            <p style={{ color: 'var(--c-muted)', fontSize: '0.82rem', margin: 0 }}>
-                              Tài xế cập nhật trạng thái sau khi gửi đủ bằng chứng nhận và giao hàng.
-                            </p>
+                            <button type="button" className="secondary" disabled={actionBusy} onClick={() => {
+                              setAssigningJobId(job.id)
+                              setSelectedDriverId('')
+                              setAssignError('')
+                            }}><Bike size={16} /> Phân công tài xế</button>
                           )}
                         </div>
                       )}
@@ -898,7 +876,7 @@ export default function AdminDashboard() {
                         </td>
                         <td style={{ fontWeight: 600 }}>{o.customer_name}</td>
                         <td style={{ maxWidth: 220 }}>
-                          <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.shipping_address}</div>
+                          <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{formatDeliveryAddress(o.shipping_address, o.shipping_district, o.shipping_city)}</div>
                           <small style={{ color: 'var(--c-muted)' }}>{o.requested_delivery_date} ({o.requested_time_slot})</small>
                         </td>
                         <td className="right">

@@ -4,6 +4,8 @@ import { Link, useParams } from 'react-router-dom'
 import { COMMERCIAL_LIVE, COOKIE_SESSION, api, API_BASE, getToken } from '../services/api'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import DeliveryReceipt from '../components/DeliveryReceipt'
+import OrderReviews from '../components/OrderReviews'
+import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { customerDeliveryJobLabel, customerDeliveryStatus, getCustomerOrderProgress } from '../utils/customerOrderProgress'
 
@@ -197,6 +199,7 @@ function DeliveryCard({ delivery }) {
 export default function OrderDetail() {
   const { id } = useParams()
   const [order, setOrder] = useState(null)
+  const [reviewRevision, setReviewRevision] = useState(0)
   const [error, setError] = useState('')
   const [deliveryPhotos, setDeliveryPhotos] = useState([])
   const [deliveryCodes, setDeliveryCodes] = useState([])
@@ -360,7 +363,10 @@ export default function OrderDetail() {
             <p>Chỉ cung cấp mã cho tài xế sau khi đã kiểm tra kiện hàng.</p>
             {deliveryCodes.map(job => <p key={job.job_id}>Chuyến #{job.job_id} · Mã giao hàng <strong>{job.otp_code}</strong></p>)}
           </section>}
-          <DeliveryReceipt role="CUSTOMER" id={order.id} />
+          <DeliveryReceipt role="CUSTOMER" id={order.id} elementId="order-receipt"
+            onChanged={() => setReviewRevision(value => value + 1)} />
+          {COMMERCIAL_LIVE && (progress.isDelivered || order.seller_orders.some(parcel => parcel.status === 'DELIVERED')) &&
+            <OrderReviews key={order.id} orderId={order.id} revision={reviewRevision} />}
         </div>
 
         {/* Content grid */}
@@ -384,7 +390,7 @@ export default function OrderDetail() {
                 SĐT: {order.recipient_phone}
               </div>
               <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--c-muted)', lineHeight: 1.5 }}>
-                {order.shipping_address}{order.shipping_district || order.shipping_city ? `, ${[order.shipping_district, order.shipping_city].filter(Boolean).join(', ')}` : ''}
+                {formatDeliveryAddress(order.shipping_address, order.shipping_district, order.shipping_city)}
               </p>
             </div>
 

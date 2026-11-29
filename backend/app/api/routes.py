@@ -81,7 +81,7 @@ from app.services.vietmap_road_distance import configured_road_provider
 from app.services.image_search_service import MAX_IMAGE_BYTES, ImageSearchError, analyze_flower_image, analyze_flower_palette, color_keywords
 from app.services.email_service import EmailDeliveryError, send_otp_email
 from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
-from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver,
+from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver, standard_sla_window,
     complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
     _set_delivery_otp,
     ensure_delivery_job, prepare_live_dispatch, record_transition, reject_job, report_failed_delivery)
@@ -273,6 +273,7 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
     seller_order = delivery.seller_order if delivery else None
     order = seller_order.order if seller_order else None
     shop = delivery.shop if delivery else None
+    sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
     return {
         "id": job.id, "status": job.status, "delivery_id": job.delivery_id,
         "cod": cod.job_cod(job),
@@ -280,7 +281,7 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
         "picked_up_at": job.picked_up_at, "delivered_at": job.delivered_at,
         "delivery": {
             "type": delivery.delivery_type, "fee": delivery.delivery_fee,
-            "sla_started_at": delivery.sla_started_at, "sla_deadline_at": delivery.sla_deadline_at,
+            "sla_started_at": sla_start, "sla_deadline_at": sla_deadline,
             "sla_delivered_at": delivery.sla_delivered_at, "sla_breached": delivery.sla_breached,
             "route_eta_minutes": job.route_eta_minutes, "route_eta_at": job.route_eta_at,
             "date": delivery.delivery_date, "slot": delivery.time_slot,
@@ -1420,7 +1421,7 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
             raise HTTPException(exc.status_code, exc.message)
     if not _assign_locked_driver(db, job, driver, user.id, provider, prepared=prepared):
         db.rollback()
-        raise HTTPException(409, "Driver capacity or route ETA cannot satisfy this assignment")
+        raise HTTPException(409, "Không thể phân công: tài xế, điểm giao nhận hoặc ETA tuyến chưa đáp ứng điều kiện. Kiểm tra trạng thái tài xế và hạn giao của cuốc.")
     db.commit()
     db.refresh(job)
     _publish_delivery_update(job)
@@ -1617,7 +1618,11 @@ def update_customer_address(address_id: int, payload: CustomerAddressIn, user: U
     store_provider_approval(db, user, "customer-address", address.id, address,
                             payload.location_verification_token,
                             user_confirmed=payload.location_verification_confirmed)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Địa chỉ và số điện thoại này đã được lưu. Hãy chọn hoặc sửa địa chỉ hiện có.") from None
     db.refresh(address)
     return _address_view(db, address)
 
@@ -5409,6 +5414,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             allocated = cumulative
     sla_start, sla_deadline = delivery_sla_window(
         order.confirmed_at, payload.delivery_type, commercial_live=settings.commercial_live,
+        delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
     )
     for shop_id,rows in shop_groups.items():
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
@@ -5469,14 +5475,15 @@ def orders(user:User=Depends(current_user),db:Session=Depends(get_db)):
     return db.scalars(select(Order).options(selectinload(Order.items),selectinload(Order.payment),selectinload(Order.seller_orders).selectinload(SellerOrder.delivery)).where(Order.customer_id==user.id).order_by(Order.id.desc())).all()
 
 @router.get("/orders/reviewable")
-def reviewable_orders(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def reviewable_orders(order_id: int | None = None, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đánh giá sản phẩm đã mua")
-    completed = db.scalars(
-        select(Order).options(selectinload(Order.items), selectinload(Order.seller_orders))
-        .where(Order.customer_id == user.id)
-        .order_by(Order.id.desc())
-    ).all()
+    query = (select(Order).options(selectinload(Order.items), selectinload(Order.seller_orders))
+             .where(Order.customer_id == user.id).order_by(Order.id.desc()))
+    if order_id is not None:
+        query = query.where(Order.id == order_id)
+    completed = db.scalars(query).all()
     if not completed:
         return []
     eligible = {order.id: receipt_service.verified_products(db, order) for order in completed}
@@ -6237,6 +6244,8 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
             "requested_delivery_date": o.requested_delivery_date,
             "requested_time_slot": o.requested_time_slot,
             "shipping_address": o.shipping_address,
+            "shipping_city": o.shipping_city,
+            "shipping_district": o.shipping_district,
             "created_at": o.created_at,
         }
         for o in orders

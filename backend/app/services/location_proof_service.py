@@ -2,7 +2,8 @@
 
 Coordinates are accepted for automatic routing only when they are bound to a
 server-verified VIETMAP Place or Reverse response. The token is scoped to the
-authenticated owner, location kind, normalized fields and expiry.
+authenticated owner, location kind, provider coordinates/region and expiry.
+The stored approval fingerprints the complete delivery address separately.
 """
 
 from __future__ import annotations
@@ -36,10 +37,10 @@ def _coordinate(value) -> str | None:
     return f"{float(value):.7f}"
 
 
-def location_payload_digest(kind: str, location) -> str:
+def location_payload_digest(kind: str, location, *, provider_pin: bool = False) -> str:
     parts = [
         kind,
-        _text(location.address),
+        "provider-pin-v2" if provider_pin else _text(location.address),
         _text(location.city),
         _text(location.district),
         _coordinate(location.latitude),
@@ -53,7 +54,7 @@ def _proof_key() -> bytes:
     return hmac.digest(secret, b"ai-flower/commercial-location-proof/v1", "sha256")
 
 
-def issue_location_proof(user, kind: str, location, source: str, provider_evidence: str) -> str:
+def issue_location_proof(user, kind: str, location, source: str, provider_evidence: str, *, provider_pin: bool = False) -> str:
     if source not in PROOF_SOURCES:
         raise ValueError("Unsupported provider proof source")
     evidence_hash = hashlib.sha256(provider_evidence.encode("utf-8")).hexdigest()
@@ -62,7 +63,8 @@ def issue_location_proof(user, kind: str, location, source: str, provider_eviden
         "sub": str(user.id),
         "role": user.role,
         "kind": kind,
-        "location": location_payload_digest(kind, location),
+        "location": location_payload_digest(kind, location, provider_pin=provider_pin),
+        "scope": "provider-pin-v2" if provider_pin else "exact-address-v1",
         "source": source,
         "evidence": evidence_hash,
         "iat": now,
@@ -77,8 +79,10 @@ def _decode(token: str, user, kind: str, location) -> dict:
                             options={"require": ["sub", "role", "kind", "location", "source", "evidence", "iat", "exp", "jti"]})
     except jwt.InvalidTokenError:
         raise HTTPException(409, "LOCATION_VERIFICATION_EXPIRED_OR_INVALID") from None
-    if (claims.get("sub") != str(user.id) or claims.get("role") != user.role or claims.get("kind") != kind
-            or claims.get("location") != location_payload_digest(kind, location)
+    scope = claims.get("scope", "exact-address-v1")
+    if (scope not in ("exact-address-v1", "provider-pin-v2")
+            or claims.get("sub") != str(user.id) or claims.get("role") != user.role or claims.get("kind") != kind
+            or claims.get("location") != location_payload_digest(kind, location, provider_pin=scope == "provider-pin-v2")
             or not isinstance(claims.get("source"), str) or claims.get("source") not in PROOF_SOURCES
             or not re.fullmatch(r"[0-9a-f]{64}", str(claims.get("evidence", "")))
             or not re.fullmatch(r"[0-9a-f]{32}", str(claims.get("jti", "")))):
@@ -96,8 +100,7 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
     if not fingerprint:
         raise HTTPException(409, "LOCATION_VERIFICATION_MISMATCH")
 
-    # A provider suggestion is not the customer's delivery instruction until they
-    # explicitly confirm the pinned point and displayed address.
+    # Confirm the pin alongside the delivery address supplied by the user.
     if not user_confirmed:
         raise HTTPException(409, "LOCATION_CONFIRMATION_REQUIRED")
 

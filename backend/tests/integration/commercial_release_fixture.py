@@ -78,9 +78,17 @@ def install():
         if path == "autocomplete":
             return [{"display": "Fixture delivery location", "ref_id": "auto:fixture"}]
         if path == "place":
+            if _params["refid"] == "vm:WARD:hanoi":
+                return {"address": "Phường Đại Mỗ, Nam Từ Liêm, Thành phố Hà Nội, Đại Mỗ, Hà Nội",
+                        "ward": "Đại Mỗ", "district": "Nam Từ Liêm", "city": "Hà Nội",
+                        "lat": 21.0, "lng": 105.8}
             return {"address": "Fixture delivery gate", "ward": "Quận 1", "city": "Hồ Chí Minh",
                     "district": "Quận 1", "lat": 10.79, "lng": 106.70}
         if path == "reverse":
+            if _params["lat"] > 20:
+                return [{"name": "Phường Đại Mỗ", "distance": 0.6,
+                         "boundaries": [{"type": 0, "name": "Hà Nội"}, {"type": 1, "name": "Nam Từ Liêm"},
+                                        {"type": 2, "full_name": "Phường Đại Mỗ"}]}]
             return [{"name": "Fixture delivery point", "display": "Fixture delivery point, Quận 1, Hồ Chí Minh",
                      "ref_id": "geocode:fixture", "distance": 0.6,
                      "boundaries": [{"type": 0, "name": "Hồ Chí Minh"},

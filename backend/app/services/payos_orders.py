@@ -178,7 +178,8 @@ def apply_observation(db: Session, order, attempt, observation):
     order.status = parcels[0].status = 'CONFIRMED'
     delivery = parcels[0].delivery
     delivery.sla_started_at, delivery.sla_deadline_at = delivery_sla_window(
-        confirmed_at, delivery.delivery_type, commercial_live=settings.commercial_live
+        confirmed_at, delivery.delivery_type, commercial_live=settings.commercial_live,
+        delivery_date=order.requested_delivery_date, time_slot=order.requested_time_slot,
     )
     proof = payos_routing_quote(db, order.id)
     if not verified_payos_route(db, delivery, proof):

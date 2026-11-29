@@ -7,6 +7,7 @@ import { cities } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
 import { SocialConnections } from '../components/SocialAuth'
 import CommercialLocationPicker from '../components/CommercialLocationPicker'
+import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress } from '../utils/deliveryAddress'
 
 const blankAddress = () => ({ recipient_name: '', recipient_phone: '', city: '', district: '', address: '', note: '', is_default: false })
 const blankPassword = () => ({ current_password: '', new_password: '', confirm_password: '' })
@@ -97,7 +98,7 @@ export default function Settings() {
     setAddressError(''); setAddressMessage(''); setAddressSaving(true)
     try {
       const { recipient_name, recipient_phone, city, district, note, is_default } = address
-      const payload = { recipient_name, recipient_phone, city, district, note, is_default, address: address.address,
+      const payload = { recipient_name, recipient_phone, city, district, note, is_default, address: COMMERCIAL_LIVE ? deliveryAddressForStorage(address) : address.address,
         latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null,
         location_verification_confirmed: Boolean(address.location_verification_confirmed) }
       if (address.location_verification_token) payload.location_verification_token = address.location_verification_token
@@ -169,8 +170,8 @@ export default function Settings() {
       <div className="settingsSectionHeading"><span className="settingsSectionIcon"><MapPin size={18}/></span><div><h2>Sổ địa chỉ</h2><p>Địa chỉ được lưu riêng cho tài khoản này và có thể chọn khi thanh toán.</p></div><button className="secondary" type="button" onClick={() => { setAddress(blankAddress()); setAddressError('') }}><Plus size={15}/> Thêm địa chỉ</button></div>
       {addressMessage && <div className="settingsSuccess" role="status"><ShieldCheck size={15}/>{addressMessage}</div>}{addressError && <div className="formError" role="alert">{addressError}</div>}
       {addressesLoading ? <div className="settingsLoading" role="status">Đang tải địa chỉ…</div> : addressesError ? <div className="formError" role="alert">{addressesError}<button className="ghost" type="button" onClick={loadAddresses}>Thử lại</button></div> : addresses.length === 0 ? <div className="settingsEmpty"><MapPin size={22}/><b>Chưa có địa chỉ giao hàng</b><span>Thêm địa chỉ để dùng lại nhanh ở bước thanh toán.</span><button type="button" className="secondary" onClick={() => setAddress(blankAddress())}><Plus size={15}/> Thêm địa chỉ</button></div> : <div className="settingsAddressList">{addresses.map(item => <article className="settingsAddress" key={item.id}>
-        <div><b>{item.recipient_name}</b>{item.is_default && <span className="settingsDefault">Mặc định</span>}<p>{maskPhone(item.recipient_phone)}</p><span>{item.address}{item.district ? `, ${item.district}` : ''}{item.city ? `, ${item.city}` : ''}</span>{item.note && <small>Ghi chú: {item.note}</small>}</div>
-        <div className="settingsAddressActions"><button className="ghost" type="button" onClick={() => { setAddress({ ...item }); setAddressError('') }}><Pencil size={14}/> Sửa</button><button className="ghostDanger" type="button" disabled={deletingId === item.id} onClick={() => deleteAddress(item)}><Trash2 size={14}/> {deletingId === item.id ? 'Đang xóa…' : 'Xóa'}</button></div>
+        <div><b>{item.recipient_name}</b>{item.is_default && <span className="settingsDefault">Mặc định</span>}<p>{maskPhone(item.recipient_phone)}</p><span>{COMMERCIAL_LIVE ? formatDeliveryAddress(item.address, item.district, item.city) : `${item.address}${item.district ? `, ${item.district}` : ''}${item.city ? `, ${item.city}` : ''}`}</span>{item.note && <small>Ghi chú: {item.note}</small>}</div>
+        <div className="settingsAddressActions"><button className="ghost" type="button" onClick={() => { setAddress(COMMERCIAL_LIVE ? deliveryAddressDraft(item) : { ...item }); setAddressError('') }}><Pencil size={14}/> Sửa</button><button className="ghostDanger" type="button" disabled={deletingId === item.id} onClick={() => deleteAddress(item)}><Trash2 size={14}/> {deletingId === item.id ? 'Đang xóa…' : 'Xóa'}</button></div>
       </article>)}</div>}
       {address && <form className="settingsAddressEditor" onSubmit={saveAddress}>
         <div className="settingsAddressEditorHead"><b>{address.id ? 'Sửa địa chỉ' : 'Địa chỉ mới'}</b><button type="button" className="iconBtn" aria-label="Đóng biểu mẫu" onClick={() => setAddress(null)}><X size={17}/></button></div>
@@ -180,12 +181,14 @@ export default function Settings() {
           <label>Tỉnh / thành phố<select value={address.city || ''} onChange={event => changeAddressLocation({ city: event.target.value, district: '' })}><option value="">Chọn tỉnh/thành</option>{(COMMERCIAL_LIVE && address.city && !cities.includes(address.city) ? [...cities, address.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
           <label>Quận / huyện<input value={address.district || ''} maxLength={100} onChange={event => changeAddressLocation({ district: event.target.value })}/></label>
           {COMMERCIAL_LIVE ? <div className="settingsWide">
-            <CommercialLocationPicker key={address.id || 'new'} address={address.address} city={address.city}
+            <CommercialLocationPicker key={address.id || 'new'} address={address.address} ward={address.ward} city={address.city}
               district={address.district} latitude={address.latitude} longitude={address.longitude}
               locationVerificationToken={address.location_verification_token || ''}
               locationVerificationConfirmed={Boolean(address.location_verification_confirmed)}
               onConfirmLocation={confirmed => setAddress(current => ({ ...current, location_verification_confirmed: confirmed }))}
-              disabled={addressSaving} onChangeAddress={value => changeAddressLocation({ address: value })}
+              disabled={addressSaving}
+              onChangeAddress={value => setAddress(current => ({ ...current, address: value, location_verification_confirmed: false }))}
+              onChangeWard={ward => setAddress(current => ({ ...current, ward, location_verification_confirmed: false }))}
               onPickPlace={place => setAddress(current => ({ ...current, ...place, location_verification_confirmed: false }))}
               onPin={point => setAddress(current => ({ ...current, ...point, location_verification_token: '', location_verification_confirmed: false }))}/>
           </div> : <label className="settingsWide">Địa chỉ chi tiết<input value={address.address} maxLength={255} required minLength={5} onChange={event => changeAddressLocation({ address: event.target.value })}/></label>}

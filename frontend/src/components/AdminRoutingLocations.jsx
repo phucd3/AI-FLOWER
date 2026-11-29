@@ -1,3 +1,4 @@
+import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import { useEffect, useRef, useState } from 'react'
 import { MapPin } from 'lucide-react'
 import { api } from '../services/api'
@@ -85,7 +86,7 @@ export default function AdminRoutingLocations() {
       <section className="routingReviewQueue" aria-label="Hàng đợi địa chỉ cần kiểm tra">
         <div className="routingReviewQueueHead"><b>Địa chỉ cần Admin xem lại</b><button type="button" className="admin-btn admin-btn-secondary" disabled={busy} onClick={loadPending}>Làm mới</button></div>
         {pendingError ? <p role="alert">{pendingError}</p> : pending.length ? <ul>{pending.map(item => <li key={`${item.kind}-${item.id}`}>
-          <span><b>{item.kind === 'shop' ? 'Cửa hàng' : 'Khách hàng'} · #{item.id}</b><small>{[item.address, item.district, item.city].filter(Boolean).join(', ') || 'Thiếu địa chỉ'}</small></span>
+          <span><b>{item.kind === 'shop' ? 'Cửa hàng' : 'Khách hàng'} · #{item.id}</b><small>{formatDeliveryAddress(item.address, item.district, item.city) || 'Thiếu địa chỉ'}</small></span>
           <button type="button" className="admin-btn admin-btn-secondary" disabled={busy} onClick={() => {
             setKind(item.kind); setId(String(item.id)); setPoint(null); setEvidence(''); setConfirmed(false)
             run(async () => setPoint(await api.adminRoutingLocation(item.kind, item.id)))
@@ -105,7 +106,7 @@ export default function AdminRoutingLocations() {
       {point && <form className="catalog-admin-form" onSubmit={verify} aria-busy={busy}>
         <h4>{point.verified ? 'Đã xác minh' : 'Chưa xác minh'}</h4>
         {point.verified && <p role="status">Nguồn xác minh: {point.verification_source === 'ADMIN' ? 'Admin' : point.verification_source || 'Hệ thống'}</p>}
-        <p>{[point.address, point.district, point.city].filter(Boolean).join(', ')}</p>
+        <p>{formatDeliveryAddress(point.address, point.district, point.city)}</p>
         {point.fingerprint ? <p>{point.latitude}, {point.longitude}</p> : <p>Điểm chưa có đủ địa chỉ và tọa độ.</p>}
         {point.fingerprint && !point.verified && <>
           <label>Mã phiếu xác minh<input required minLength={5} maxLength={255} value={evidence} disabled={busy}

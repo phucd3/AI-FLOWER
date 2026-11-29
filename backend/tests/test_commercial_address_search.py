@@ -41,7 +41,7 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch, ref_id):
     resolved = http.post("/locations/address-place", json={"ref_id": ref_id})
     value = resolved.json()
     assert {key: value[key] for key in ("address", "city", "district", "latitude", "longitude")} == {
-        "address": "10 Test Street, Đại Mỗ", "city": "Hà Nội", "district": "Nam Từ Liêm",
+        "address": "10 Test Street, phường Đại Mỗ", "city": "Hà Nội", "district": "Nam Từ Liêm",
         "latitude": 21.0, "longitude": 105.8,
     }
     assert value["verification_source"] == "VIETMAP_PLACE_V4" and value["needs_admin_review"] is False
@@ -66,7 +66,7 @@ def test_reverse_lookup_auto_proofs_only_nearby_provider_matches(client, monkeyp
     result = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8})
     assert result.status_code == 200
     value = result.json()
-    assert value["address"] == "48 Ngoc Truc, Đại Mỗ"
+    assert value["address"] == "48 Ngoc Truc, phường Đại Mỗ"
     assert value["city"] == "Hà Nội" and value["district"] == "Nam Từ Liêm"
     assert value["verification_source"] == "VIETMAP_REVERSE_V4"
     assert value["needs_admin_review"] is False and value["location_verification_token"]
@@ -107,3 +107,30 @@ def test_role_configuration_and_provider_failure_are_fail_closed(client, monkeyp
     monkeypatch.setattr(address_search.settings, "vietmap_address_api_key", SecretStr(""))
     assert http.post("/locations/address-search", json={"text": "Test Street"}).status_code == 503
     assert calls == ["count"]
+
+
+def test_ward_only_place_is_map_hint_and_reverse_keeps_provider_area_separate(client, monkeypatch):
+    http, user = client
+    ward_display = "Phường Đại Mỗ, Nam Từ Liêm, Thành phố Hà Nội, Đại Mỗ, Hà Nội"
+
+    def provider(path, key, params):
+        if path == "place":
+            return {"address": ward_display, "ward": "Đại Mỗ", "district": "Nam Từ Liêm",
+                    "city": "Hà Nội", "lat": 21.0, "lng": 105.8}
+        return [{"address": ward_display, "name": "Phường Đại Mỗ", "distance": 0.018,
+                 "boundaries": [{"type": 0, "full_name": "Thành phố Hà Nội"},
+                                {"type": 1, "name": "Nam Từ Liêm"},
+                                {"type": 2, "full_name": "Phường Đại Mỗ"}]}]
+
+    monkeypatch.setattr(address_search, "vietmap_lookup", provider)
+    place = http.post("/locations/address-place", json={"ref_id": "vm:WARD:fixture"}).json()
+    assert place["street_detail"] == "" and place["ward"] == "phường Đại Mỗ"
+    assert place["address"] == "phường Đại Mỗ" and not place["location_verification_token"]
+    result = http.post("/locations/address-reverse", json={"latitude": 21.0001, "longitude": 105.8001}).json()
+    assert result["street_detail"] == "" and result["city"] == "Hà Nội"
+    customer_address = SimpleNamespace(**{**result, "address": "48 Ngọc Trục, phường Đại Mỗ"})
+    claims = _decode(result["location_verification_token"], user, "customer-address", customer_address)
+    assert claims["scope"] == "provider-pin-v2"
+    customer_address.latitude += 0.0000001
+    with pytest.raises(address_search.HTTPException, match="LOCATION_VERIFICATION_MISMATCH"):
+        _decode(result["location_verification_token"], user, "customer-address", customer_address)

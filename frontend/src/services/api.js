@@ -228,7 +228,7 @@ export const api = {
   updateAddress: (id, body) => request(`/customer/addresses/${id}`,{method:'PUT',body:JSON.stringify(body)}),
   deleteAddress: id => request(`/customer/addresses/${id}`,{method:'DELETE'}),
   orders: () => request('/orders'),
-  reviewableOrders: () => request('/orders/reviewable'),
+  reviewableOrders: orderId => request(orderId ? `/orders/reviewable?order_id=${encodeURIComponent(orderId)}` : '/orders/reviewable'),
   order: id => request(`/orders/${id}`),
   payosAvailability: () => request('/payments/payos/availability'),
   payosStatus: id => request(`/orders/${id}/payments/payos`),

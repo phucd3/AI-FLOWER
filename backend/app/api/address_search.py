@@ -13,6 +13,7 @@ from app.auth import current_user
 from app.config import settings
 from app.models import User
 from app.services.location_proof_service import issue_location_proof, proof_location_kind
+from app.services.vietnamese_address import address_parts
 
 router = APIRouter(prefix="/locations")
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -96,30 +97,45 @@ def coordinate(value, limit: int) -> float:
     return round(value, 7)
 
 
+def city_name(city: str) -> str:
+    for prefix in ("thành phố ", "tỉnh "):
+        if city.casefold().startswith(prefix):
+            return city[len(prefix):]
+    return city
+
+
+def provider_location(street, ward, district, city, latitude, longitude):
+    street, ward = address_parts(street, ward, district, city)
+    return {"address": ", ".join(filter(None, (street, ward)))[:255],
+            "street_detail": street, "ward": ward, "city": city, "district": district,
+            "latitude": latitude, "longitude": longitude}
+
+
 @router.post("/address-place")
 def resolve_address(payload: PlaceIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
     row = vietmap_lookup("place", key, {"refid": payload.ref_id})
     if isinstance(row, dict):
-        street = clean_text(row.get("address"), 255)
+        street = clean_text(row.get("address"), 255) or " ".join(filter(None, (
+            clean_text(row.get("hs_num"), 40), clean_text(row.get("street"), 180),
+        )))
         ward = clean_text(row.get("ward"), 100)
-        address = ", ".join(part for part in (street, ward) if part)[:255] if street else clean_text(row.get("display"), 255)
-        city = clean_text(row.get("city"), 100)
-        for prefix in ("thành phố ", "tỉnh "):
-            if city.casefold().startswith(prefix):
-                city = city[len(prefix):]
-                break
+        city = city_name(clean_text(row.get("city"), 100))
+        district = clean_text(row.get("district"), 100)
         try:
             latitude, longitude = coordinate(row.get("lat"), 90), coordinate(row.get("lng"), 180)
         except ValueError:
             pass
         else:
-            if address and city:
-                district = clean_text(row.get("district"), 100)
-                result = {"address": address, "city": city, "district": district,
-                          "latitude": latitude, "longitude": longitude}
+            if city and (street or ward or district):
+                result = provider_location(street or clean_text(row.get("display"), 255),
+                                           ward, district, city, latitude, longitude)
+                if not result["street_detail"] or payload.ref_id.startswith(("vm:WARD:", "vm:DIST:", "vm:CITY:", "vm:STREET:")):
+                    result.update(location_verification_token=None, verification_source=None,
+                                  needs_admin_review=True, requires_user_confirmation=True)
+                    return result
                 proof_subject = SimpleNamespace(**result)
                 result["location_verification_token"] = issue_location_proof(
-                    user, proof_location_kind(user.role), proof_subject, "VIETMAP_PLACE_V4", payload.ref_id,
+                    user, proof_location_kind(user.role), proof_subject, "VIETMAP_PLACE_V4", payload.ref_id, provider_pin=True,
                 )
                 result["verification_source"] = "VIETMAP_PLACE_V4"
                 result["needs_admin_review"] = False
@@ -133,7 +149,7 @@ def _boundary(row: dict, level: int) -> str:
     if isinstance(boundaries, list):
         for item in boundaries:
             if isinstance(item, dict) and item.get("type") == level:
-                return clean_text(item.get("name"), 100)
+                return clean_text(item.get("full_name") or item.get("name"), 100)
     return ""
 
 
@@ -146,14 +162,11 @@ def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key:
     row = next((item for item in rows if isinstance(item, dict)), None)
     if row is None:
         raise HTTPException(503, "Chưa tìm được địa chỉ gần ghim. Bạn có thể nhập địa chỉ hoặc điều chỉnh vị trí.")
-    city = _boundary(row, 0) or clean_text(row.get("city"), 100)
+    city = city_name(_boundary(row, 0) or clean_text(row.get("city"), 100))
     district = _boundary(row, 1) or clean_text(row.get("district"), 100)
     ward = _boundary(row, 2) or clean_text(row.get("ward"), 100)
-    street = clean_text(row.get("name"), 180)
-    address = ", ".join(part for part in (street, ward) if part) or clean_text(row.get("display") or row.get("address"), 255)
-    if not city:
-        city = clean_text(row.get("city"), 100)
-    if not address or not city:
+    street = clean_text(row.get("name") or row.get("address") or row.get("display"), 255)
+    if not city or not (street or ward or district):
         raise HTTPException(503, "Kết quả bản đồ chưa đủ địa chỉ. Hãy sửa địa chỉ trước khi lưu.")
 
     distance = row.get("distance")
@@ -164,16 +177,14 @@ def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key:
         close_enough = math.isfinite(float(distance)) and 0 <= float(distance) <= REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM
     except (TypeError, ValueError):
         close_enough = False
-    result = {"address": address, "city": city, "district": district,
-              "latitude": latitude, "longitude": longitude,
-              "verification_source": "VIETMAP_REVERSE_V4" if close_enough else None,
-              "needs_admin_review": not close_enough,
-              "requires_user_confirmation": True,
-              "location_verification_token": None}
+    result = provider_location(street, ward, district, city, latitude, longitude)
+    result.update(verification_source="VIETMAP_REVERSE_V4" if close_enough else None,
+                  needs_admin_review=not close_enough, requires_user_confirmation=True,
+                  location_verification_token=None)
     if close_enough:
         evidence = json.dumps({"ref_id": row.get("ref_id"), "display": row.get("display"),
                                "distance": float(distance)}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         result["location_verification_token"] = issue_location_proof(
-            user, proof_location_kind(user.role), SimpleNamespace(**result), "VIETMAP_REVERSE_V4", evidence,
+            user, proof_location_kind(user.role), SimpleNamespace(**result), "VIETMAP_REVERSE_V4", evidence, provider_pin=True,
         )
     return result

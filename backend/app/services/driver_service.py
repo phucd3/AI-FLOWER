@@ -19,7 +19,7 @@ from app.services.location_service import calculate_distance_km, estimate_eta
 from app.services.driver_wallet import credit_prepaid_delivery
 from app.services.dispatch_service import dispatch_score
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
-from app.services.delivery_service import DELIVERY_SLA
+from app.services.delivery_service import DELIVERY_SLA, delivery_sla_window
 from app.services.routing_location_service import (
     approval_revision, created_routing_proof, is_payos_delivery, legacy_attestation,
     original_pickup_revision, verified_payos_route,
@@ -145,18 +145,28 @@ def _distance_km(driver: DriverProfile, shop: Shop) -> float | None:
     return calculate_distance_km(float(lat), float(lng), float(shop_lat), float(shop_lng))
 
 
-def _ensure_standard_sla(delivery: Delivery) -> bool:
+def standard_sla_window(delivery: Delivery) -> tuple[datetime | None, datetime | None]:
+    starts, ends = delivery.sla_started_at, delivery.sla_deadline_at
+    if delivery.delivery_type not in {"STANDARD", "SCHEDULED"}:
+        return starts, ends
     order = delivery.seller_order.order if delivery.seller_order else None
-    if not order or order.delivery_type not in {"STANDARD", "SCHEDULED"}:
-        return False
-    if delivery.sla_started_at and delivery.sla_deadline_at:
-        return True
-    if not order.confirmed_at:
-        return False
-    # Never move the fulfillment clock when a driver changes or a route is rebuilt.
-    if delivery.sla_started_at is None:
-        delivery.sla_started_at = order.confirmed_at
-        delivery.sla_deadline_at = order.confirmed_at + DELIVERY_SLA
+    confirmed = order.confirmed_at if order else None
+    if not confirmed:
+        return starts, ends
+    # Repair the original confirmation-based clock for open scheduled deliveries.
+    # Keep an explicitly set window and all closed job history intact.
+    old_clock = (starts, ends) == (confirmed, confirmed + DELIVERY_SLA)
+    open_delivery = delivery.status not in {"DELIVERED", "FAILED", "CANCELLED", "EXPIRED", "RETURN_PENDING"}
+    if starts is None or (settings.commercial_live and old_clock and open_delivery):
+        return delivery_sla_window(
+            confirmed, delivery.delivery_type, commercial_live=settings.commercial_live,
+            delivery_date=getattr(delivery, "delivery_date", None), time_slot=getattr(delivery, "time_slot", None),
+        )
+    return starts, ends
+
+
+def _ensure_standard_sla(delivery: Delivery) -> bool:
+    delivery.sla_started_at, delivery.sla_deadline_at = standard_sla_window(delivery)
     return delivery.sla_deadline_at is not None
 
 
@@ -602,6 +612,8 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
                        actor_user_id: int, event_type: str = "DELIVERED") -> None:
     """Shared delivery finalization logic used by both OTP and photo flows."""
     driver = _lock_driver(db, driver)
+    if job.delivery and settings.commercial_live and job.delivery.delivery_type in {"STANDARD", "SCHEDULED"}:
+        _ensure_standard_sla(job.delivery)
     record_transition(db, job, "DELIVERED", actor_user_id, event_type=event_type)
     job.delivered_at = _utcnow()
     if job.delivery and job.delivery.sla_deadline_at:

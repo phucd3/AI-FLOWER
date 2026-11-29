@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -186,3 +186,23 @@ def test_locked_assignment_rejects_fourth_parcel_before_route_planning():
     db.scalar = lambda _statement: next(scalar_values)
 
     assert _assign_locked_driver(db, candidate, driver, actor_user_id=99, road_provider=RouteProvider()) is False
+
+
+def test_prebooked_commercial_standard_uses_selected_window_for_old_open_order(monkeypatch):
+    monkeypatch.setattr(driver_service.settings, "app_env", "commercial_live")
+    confirmed = datetime(2026, 11, 29, 16, 5)
+    delivery = parcel(1, confirmed).delivery
+    delivery.delivery_date = date(2026, 11, 30)
+    delivery.time_slot = "08:00-09:00"
+    delivery.sla_started_at = confirmed
+    delivery.sla_deadline_at = confirmed + timedelta(minutes=120)
+
+    assert driver_service.standard_sla_window(delivery) == (
+        datetime(2026, 11, 30, 1), datetime(2026, 11, 30, 2))
+    assert driver_service._ensure_standard_sla(delivery)
+    assert delivery.sla_deadline_at == datetime(2026, 11, 30, 2)
+
+    delivery.status = "DELIVERED"
+    delivery.sla_started_at = confirmed
+    delivery.sla_deadline_at = confirmed + timedelta(minutes=120)
+    assert driver_service.standard_sla_window(delivery) == (confirmed, confirmed + timedelta(minutes=120))

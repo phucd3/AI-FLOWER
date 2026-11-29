@@ -5,6 +5,7 @@ import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
+import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
@@ -61,7 +62,9 @@ export default function Checkout() {
   const [phone, setPhone] = useState('')
   const [addresses, setAddresses] = useState([])
   const [addressId, setAddressId] = useState('')
+  const [editingAddress, setEditingAddress] = useState(false)
   const [address, setAddress] = useState('')
+  const [ward, setWard] = useState('')
   const [city, setCity] = useState('')
   const [district, setDistrict] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
@@ -130,7 +133,9 @@ export default function Checkout() {
           setAddressId(String(preferred.id))
           setName(preferred.recipient_name)
           setPhone(preferred.recipient_phone)
-          setAddress(preferred.address)
+          const draft = COMMERCIAL_LIVE ? deliveryAddressDraft(preferred) : preferred
+          setAddress(draft.address)
+          setWard(draft.ward || '')
           setCity(preferred.city || '')
           setDistrict(preferred.district || '')
           setNote(preferred.note || '')
@@ -185,10 +190,10 @@ export default function Checkout() {
   }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
-  const quoteAddressReady = COMMERCIAL_LIVE ? storedPin && savedLocation.routing_verified
+  const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
     : Boolean(addressId || (address.trim() && latitude !== '' && longitude !== ''))
   const estimateKey = JSON.stringify([user?.id, cartKey, addressId, estimateAttempt])
-  const estimate = estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
+  const estimate = !editingAddress && estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
   const estimateFee = estimate?.value?.fees?.[deliveryType]
   useEffect(() => {
     if (!COMMERCIAL_LIVE || !user || !cartKey || !storedPin) return
@@ -200,7 +205,7 @@ export default function Checkout() {
     return () => controller.abort()
   }, [estimateKey, storedPin])
   const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAttempt])
-  const baseQuote = quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
+  const baseQuote = !editingAddress && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
     let live = true
     setQuote(null)
@@ -214,7 +219,7 @@ export default function Checkout() {
 
   const code = voucherCode.trim()
   const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
-  const currentPreview = voucherPreview?.key === previewKey ? voucherPreview : null
+  const currentPreview = !editingAddress && voucherPreview?.key === previewKey ? voucherPreview : null
   const voucher = currentPreview?.result
   const quote = voucher?.delivery_quote ?? baseQuote
   const quoteDeadline = Date.parse(quote?.quote_expires_at)
@@ -291,12 +296,15 @@ export default function Checkout() {
   const selectAddress = id => {
     const selected = addresses.find(x => String(x.id) === String(id))
     setAddressId(String(id))
+    setEditingAddress(false)
     setAddressSaveMessage('')
     setAddressSaveError('')
     if (selected) {
       setName(selected.recipient_name)
       setPhone(selected.recipient_phone)
-      setAddress(selected.address)
+      const draft = COMMERCIAL_LIVE ? deliveryAddressDraft(selected) : selected
+      setAddress(draft.address)
+      setWard(draft.ward || '')
       setCity(selected.city || '')
       setDistrict(selected.district || '')
       setNote(selected.note || '')
@@ -306,6 +314,7 @@ export default function Checkout() {
       setLocationVerificationConfirmed(false)
     } else if (COMMERCIAL_LIVE) {
       setAddress('')
+      setWard('')
       setCity('')
       setDistrict('')
       setLatitude('')
@@ -315,12 +324,16 @@ export default function Checkout() {
     }
   }
 
-  const setCommercialPin = ({ latitude: lat, longitude: lng }) => {
-    setAddressId('')
+  const startAddressEdit = () => {
+    setEditingAddress(true)
     setAddressSaveMessage('')
     setAddressSaveError('')
-    setLocationVerificationToken('')
     setLocationVerificationConfirmed(false)
+  }
+
+  const setCommercialPin = ({ latitude: lat, longitude: lng }) => {
+    startAddressEdit()
+    setLocationVerificationToken('')
     setLatitude(lat)
     setLongitude(lng)
   }
@@ -337,22 +350,24 @@ export default function Checkout() {
         setAddressSaveMessage('VIETMAP chưa trả kết quả đủ tin cậy; địa chỉ được đưa vào hàng đợi Admin rà soát.')
         return
       }
-      const canonical = [resolved.address, resolved.district, resolved.city].filter(Boolean).join(', ')
-      if (!window.confirm(`VIETMAP xác định địa chỉ gần ghim là:\n${canonical}\n\nCập nhật địa chỉ đã lưu này?`)) return
+      const next = mergeProviderLocation(deliveryAddressDraft(savedLocation), resolved)
+      const canonical = formatDeliveryAddress(next.address, next.district, next.city, next.ward)
+      if (!window.confirm(`Xác nhận ghim hiện tại đúng với địa chỉ nhận hàng:\n${canonical}`)) return
       const updated = await api.updateAddress(savedLocation.id, {
         recipient_name: savedLocation.recipient_name, recipient_phone: savedLocation.recipient_phone,
-        address: resolved.address, city: resolved.city, district: resolved.district,
+        address: deliveryAddressForStorage(next), city: next.city, district: next.district,
         latitude: resolved.latitude, longitude: resolved.longitude, note: savedLocation.note,
         is_default: savedLocation.is_default, location_verification_token: resolved.location_verification_token,
         location_verification_confirmed: true,
       })
-      const latest = await api.addresses()
-      setAddresses(latest)
-      setAddress(updated.address); setCity(updated.city || ''); setDistrict(updated.district || '')
+      setAddresses(current => current.map(item => item.id === updated.id ? updated : item))
+      const draft = deliveryAddressDraft(updated)
+      setAddress(draft.address); setWard(draft.ward); setCity(updated.city || ''); setDistrict(updated.district || '')
       setLatitude(updated.latitude ?? ''); setLongitude(updated.longitude ?? '')
       setAddressSaveMessage(updated.routing_verified
         ? 'Địa chỉ được VIETMAP xác minh tự động.' : 'Địa chỉ đang chờ Admin rà soát.')
       retryEstimate(value => value + 1)
+      setQuoteAttempt(value => value + 1)
     } catch (error) {
       setAddressSaveError(checkoutErrorMessage(error))
     } finally {
@@ -361,7 +376,7 @@ export default function Checkout() {
   }
 
   const saveCommercialAddress = async () => {
-    if (savingAddress || addressId || !hasLocationPin(latitude, longitude)) return
+    if (savingAddress || refreshingAddress || (addressId && !editingAddress) || !hasLocationPin(latitude, longitude)) return
     if (locationVerificationToken && !locationVerificationConfirmed) {
       setAddressSaveError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
       return
@@ -373,14 +388,23 @@ export default function Checkout() {
     setAddressSaveError('')
     setSavingAddress(true)
     try {
-      const saved = await api.createAddress({
-        recipient_name: name.trim(), recipient_phone: phone.trim(), address: address.trim(), city, district, note,
-        latitude: Number(latitude), longitude: Number(longitude), is_default: addresses.length === 0,
+      const body = {
+        recipient_name: name.trim(), recipient_phone: phone.trim(),
+        address: deliveryAddressForStorage({ address, ward, city, district }), city, district, note,
+        latitude: Number(latitude), longitude: Number(longitude),
+        is_default: savedLocation?.is_default ?? (addresses.length === 0),
         ...(locationVerificationToken ? { location_verification_token: locationVerificationToken } : {}),
         location_verification_confirmed: locationVerificationConfirmed,
-      })
-      setAddresses(current => [saved, ...current])
+      }
+      const saved = addressId ? await api.updateAddress(addressId, body) : await api.createAddress(body)
+      setAddresses(current => current.some(item => item.id === saved.id)
+        ? current.map(item => item.id === saved.id ? saved : item) : [saved, ...current])
+      const draft = deliveryAddressDraft(saved)
+      setAddress(draft.address); setWard(draft.ward)
       setAddressId(String(saved.id))
+      setEditingAddress(false)
+      retryEstimate(value => value + 1)
+      setQuoteAttempt(value => value + 1)
       setLocationVerificationToken('')
       setLocationVerificationConfirmed(false)
       setAddressSaveMessage(saved.routing_verified
@@ -554,11 +578,11 @@ export default function Checkout() {
               {addresses.length > 0 && (
                 <div style={{ marginBottom: 18 }}>
                   <label htmlFor="checkout-address-book" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Sổ địa chỉ đã lưu</label>
-                  <select id="checkout-address-book" value={addressId} disabled={savingAddress} onChange={e => selectAddress(e.target.value)}
+                  <select id="checkout-address-book" value={addressId} disabled={savingAddress || refreshingAddress} onChange={e => selectAddress(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)' }}>
                     <option value="">+ Nhập địa chỉ mới</option>
                     {addresses.map(a => (
-                      <option key={a.id} value={a.id}>{a.recipient_name} · {maskPhone(a.recipient_phone)} ({a.address}, {a.city})</option>
+                      <option key={a.id} value={a.id}>{a.recipient_name} · {maskPhone(a.recipient_phone)} ({COMMERCIAL_LIVE ? formatDeliveryAddress(a.address, a.district, a.city) : [a.address, a.city].filter(Boolean).join(', ')})</option>
                     ))}
                   </select>
                 </div>
@@ -578,19 +602,20 @@ export default function Checkout() {
 
                 {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}
                 <div className="checkoutWideField">
-                  {COMMERCIAL_LIVE ? <CommercialLocationPicker address={address} city={city} district={district}
-                    latitude={latitude} longitude={longitude} disabled={savingAddress}
+                  {COMMERCIAL_LIVE ? <CommercialLocationPicker key={addressId || 'new'} address={address} ward={ward} city={city} district={district}
+                    latitude={latitude} longitude={longitude} disabled={savingAddress || refreshingAddress}
                     locationVerificationToken={locationVerificationToken}
                     locationVerificationConfirmed={locationVerificationConfirmed}
                     onConfirmLocation={setLocationVerificationConfirmed}
-                    onChangeAddress={value => { setAddress(value); clearCommercialPin() }}
+                    onChangeAddress={value => { setAddress(value); startAddressEdit() }}
+                    onChangeWard={value => { setWard(value); startAddressEdit() }}
                     onPickPlace={place => {
-                      setAddress(place.address); setCity(place.city); setDistrict(place.district); setCommercialPin(place)
+                      setAddress(place.address); setWard(place.ward); setCity(place.city); setDistrict(place.district); setCommercialPin(place)
                       setLocationVerificationToken(place.location_verification_token || '')
                       setLocationVerificationConfirmed(false)
                     }}
                     onPin={setCommercialPin}>
-                    {!addressId && <div className="checkoutAddressSave">
+                    {(!addressId || editingAddress) && <div className="checkoutAddressSave">
                       <button type="button" className="primary"
                         disabled={savingAddress || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)}
                         onClick={saveCommercialAddress}>
@@ -613,7 +638,7 @@ export default function Checkout() {
 
                 <div>
                   <label htmlFor="checkout-city" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Tỉnh / Thành phố *</label>
-                  <select id="checkout-city" value={city} disabled={savingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); clearCommercialPin() }}
+                  <select id="checkout-city" value={city} disabled={savingAddress || refreshingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); setWard(''); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
                     <option value="">Chọn tỉnh / thành phố</option>
                     {(COMMERCIAL_LIVE && city && !cities.includes(city) ? [...cities, city] : cities).map(item => <option key={item}>{item}</option>)}
@@ -622,7 +647,7 @@ export default function Checkout() {
 
                 <div>
                   <label htmlFor="checkout-district" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Quận / Huyện</label>
-                  {COMMERCIAL_LIVE ? <input id="checkout-district" value={district} maxLength={100} disabled={savingAddress}
+                  {COMMERCIAL_LIVE ? <input id="checkout-district" value={district} maxLength={100} disabled={savingAddress || refreshingAddress}
                     onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', boxSizing: 'border-box' }}/>
                     : <select id="checkout-district" value={district} disabled={!city} onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
@@ -633,7 +658,7 @@ export default function Checkout() {
                 </div>
 
                 {COMMERCIAL_LIVE && <div className="checkoutWideField">
-                  {addressId && <div className="checkoutAddressStatus" role="status">
+                  {addressId && !editingAddress && <div className="checkoutAddressStatus" role="status">
                     <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
                       : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
                       : 'Kết quả địa chỉ chưa đủ tin cậy và đang chờ Admin rà soát.'}</span>
@@ -642,6 +667,7 @@ export default function Checkout() {
                       {refreshingAddress ? 'Đang kiểm tra…' : 'Kiểm tra xác minh'}
                     </button>}
                   </div>}
+                  {addressSaveError && addressId && !editingAddress && <p className="formError" role="alert">{addressSaveError}</p>}
                   {addressSaveMessage && <p role="status">{addressSaveMessage}</p>}
                 </div>}
                 {!COMMERCIAL_LIVE && city && (

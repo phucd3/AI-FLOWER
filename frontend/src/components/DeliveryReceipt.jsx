@@ -114,12 +114,13 @@ function ReceiptLine({item, parcel, role, refresh, actor}) {
   </section>
 }
 
-function ReceiptPanel({id, role}) {
+function ReceiptPanel({id, role, onChanged}) {
   const {user} = useStore()
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const refresh = () => { setData(null); setError(''); setAttempt(n => n + 1) }
+  const afterChange = () => { refresh(); onChanged?.() }
   useEffect(() => {
     let active = true
     setData(null); setError('')
@@ -133,15 +134,15 @@ function ReceiptPanel({id, role}) {
     {error && <p role="alert">{error}</p>}
     {!error && !data && <p role="status">Đang tải biên nhận…</p>}
     {data && !parcels.some(p => p.items.length) && <p>Chưa có dòng hàng để xác nhận.</p>}
-    {parcels?.map(parcel => parcel.items.map(item => <ReceiptLine key={item.order_item_id} {...{item,parcel,role,refresh,actor:user?.id}} />))}
+    {parcels?.map(parcel => parcel.items.map(item => <ReceiptLine key={item.order_item_id} {...{item,parcel,role,refresh:afterChange,actor:user?.id}} />))}
   </div>
 }
 
-export default function DeliveryReceipt({id, role}) {
+export default function DeliveryReceipt({id, role, onChanged, elementId}) {
   const [open, setOpen] = useState(false)
-  return <details className="receiptDetails" onToggle={e => setOpen(e.currentTarget.open)}>
+  return <details id={elementId} className="receiptDetails" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Biên nhận theo sản phẩm</summary>
-    {open && <ReceiptPanel {...{id,role}} />}
+    {open && <ReceiptPanel {...{id,role,onChanged}} />}
   </details>
 }
 

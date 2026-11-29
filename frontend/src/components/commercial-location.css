@@ -1,7 +1,8 @@
 .commercialLocation { display: grid; gap: .65rem; min-width: 0; }
 .commercialLocation > label { font-size: .85rem; font-weight: 650; color: var(--c-text, #243b33); }
 .commercialLocationSearch { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
-.commercialLocationSearch input { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem .8rem; border: 1px solid var(--c-border, #cfd8d2); border-radius: .65rem; color: inherit; background: var(--c-canvas, white); font: inherit; }
+.commercialLocationWard { display: grid; gap: .35rem; }
+.commercialLocationSearch input, .commercialLocationWard input { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem .8rem; border: 1px solid var(--c-border, #cfd8d2); border-radius: .65rem; color: inherit; background: var(--c-canvas, white); font: inherit; }
 .commercialLocationActions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .commercialLocation button { display: inline-flex; gap: .35rem; align-items: center; justify-content: center; min-height: 42px; }
 .commercialLocation button svg { flex-shrink: 0; }

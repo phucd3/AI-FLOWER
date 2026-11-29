@@ -13,27 +13,26 @@ try {
     json: [{ ref_id: 'auto:fixture', label: '48 Ngọc Trục, Đại Mỗ, Hà Nội' }],
   }))
   await page.route('**/api/v1/locations/address-place', route => route.fulfill({
-    json: { address: '48 Ngọc Trục, Đại Mỗ', city: 'Hà Nội', district: 'Nam Từ Liêm', latitude: 21.0, longitude: 105.8,
-      location_verification_token: 'fixture-provider-proof' },
+    json: { address: 'phường Đại Mỗ', street_detail: '', ward: 'phường Đại Mỗ', city: 'Hà Nội', district: 'Nam Từ Liêm', latitude: 21.0, longitude: 105.8,
+      location_verification_token: null },
   }))
   await page.route('**/api/v1/locations/address-reverse', route => route.fulfill({
-    json: { address: '48 Ngọc Trục, Đại Mỗ', city: 'Hà Nội', district: 'Nam Từ Liêm', latitude: 21.0001, longitude: 105.8001,
+    json: { address: '50 Ngọc Trục, phường Đại Mỗ', street_detail: '50 Ngọc Trục', ward: 'phường Đại Mỗ', city: 'Hà Nội', district: 'Nam Từ Liêm',
+      ...route.request().postDataJSON(),
       location_verification_token: 'fixture-reverse-proof' },
   }))
   await page.goto(origin + '/e2e/location-picker-harness.html')
   const input = page.getByLabel('Địa chỉ chi tiết')
-  await input.fill('48 Ngọc Trục')
+  await input.fill('48 Ngọc Trục, Đại Mỗ, Hà Nội, Phường Đại Mỗ, Thành phố Hà Nội')
   await page.getByRole('button', { name: 'Tìm địa chỉ' }).click()
   await page.getByRole('button', { name: /48 Ngọc Trục, Đại Mỗ, Hà Nội/ }).click()
   await page.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
   await page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' }).waitFor()
   const output = page.getByLabel('Kết quả địa chỉ')
-  assert.match(await output.textContent(), /fixture-provider-proof/)
+  assert.equal(await input.inputValue(), '48 Ngọc Trục')
+  assert.equal(await page.getByLabel('Phường / xã').inputValue(), 'phường Đại Mỗ')
   const confirmPin = page.getByRole('checkbox', { name: /Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận\/giao hàng/ })
-  await confirmPin.waitFor()
-  assert.equal(await confirmPin.isChecked(), false)
-  await confirmPin.check()
-  assert.match(await output.textContent(), /"location_verification_confirmed":true/)
+  assert.equal(await confirmPin.count(), 0)
   const map = page.locator('.commercialLocationMap')
   for (const width of [360, 390, 768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 })
@@ -61,11 +60,22 @@ try {
   await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
   assert.match(await output.textContent(), /fixture-reverse-proof/)
   assert.equal(await confirmPin.isChecked(), false)
+  assert.equal(await input.inputValue(), '48 Ngọc Trục')
   await confirmPin.check()
-  await page.getByLabel('Địa chỉ chi tiết').fill('Địa chỉ vừa thay đổi')
-  assert.doesNotMatch(await output.textContent(), /fixture-reverse-proof/)
-  assert.equal(await confirmPin.count(), 0)
-  console.log('PASS location picker autocomplete, Place proof, map-pin reverse geocoding, GPS, tile failure recovery UI, and responsive layout at 360/390/768/1024/1440/1920px')
+  await page.getByRole('button', { name: 'Lưu fixture' }).click()
+  await page.reload()
+  await page.locator('.commercialLocationStatus').getByText('48 Ngọc Trục, phường Đại Mỗ, Hà Nội', { exact: true }).waitFor()
+  assert.equal(await input.inputValue(), '48 Ngọc Trục')
+  await page.getByRole('button', { name: 'Xác minh ghim hiện tại' }).click()
+  await confirmPin.check()
+  await input.fill('48 Ngọc Trục, ngách 3')
+  assert.match(await output.textContent(), /fixture-reverse-proof/)
+  assert.equal(await confirmPin.isChecked(), false)
+  await confirmPin.check()
+  await page.getByRole('button', { name: 'Lưu fixture' }).click()
+  await page.reload()
+  await page.locator('.commercialLocationStatus').getByText('48 Ngọc Trục, ngách 3, phường Đại Mỗ, Hà Nội', { exact: true }).waitFor()
+  console.log('PASS ward-only autocomplete, map pin and GPS, delivery detail edit, save/reload, tile recovery and responsive layout')
 } finally {
   await browser.close()
 }

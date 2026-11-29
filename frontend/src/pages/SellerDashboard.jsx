@@ -10,6 +10,7 @@ import { SellerDeliveryClosures, SellerFinance, SellerPackingProfiles } from './
 import { useStore } from '../context/StoreContext'
 import '../premium-seller.css'
 import AddressField from '../components/AddressField'
+import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress } from '../utils/deliveryAddress'
 import CommercialLocationPicker from '../components/CommercialLocationPicker'
 import { SocialConnections } from '../components/SocialAuth'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
@@ -176,7 +177,7 @@ function ConfirmDialog({ open, title, message, confirmLabel, confirming = false,
 
 function ShopForm({ shop, onSaved }) {
   const creating = !shop
-  const [form, setForm] = useState(shop || {})
+  const [form, setForm] = useState(() => shop && COMMERCIAL_LIVE ? deliveryAddressDraft(shop) : shop || {})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
@@ -185,7 +186,7 @@ function ShopForm({ shop, onSaved }) {
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
 
-  useEffect(() => { setForm(shop || {}) }, [shop])
+  useEffect(() => { setForm(shop && COMMERCIAL_LIVE ? deliveryAddressDraft(shop) : shop || {}) }, [shop])
   useEffect(() => { loadVietnamLocations().then(setLocations) }, [])
 
   /* Live map pin: geocode whenever the address pieces change (debounced + abortable). */
@@ -209,6 +210,10 @@ function ShopForm({ shop, onSaved }) {
 
   const setField = (key, value) => {
     setSaved(false)
+    if (COMMERCIAL_LIVE && ['address', 'ward'].includes(key)) {
+      setForm(current => ({ ...current, [key]: value, location_verification_confirmed: false }))
+      return
+    }
     if (['address', 'city', 'district'].includes(key)) setMapCoords(null)
     setForm(current => ['address', 'city', 'district'].includes(key)
       ? { ...current, [key]: value, latitude: '', longitude: '', location_verification_token: '', location_verification_confirmed: false }
@@ -240,7 +245,7 @@ function ShopForm({ shop, onSaved }) {
     setSaving(true); setError(''); setSaved(false)
     try {
       const payload = {
-        name: form.name, address: form.address, city: form.city, district: form.district,
+        name: form.name, address: COMMERCIAL_LIVE ? deliveryAddressForStorage(form) : form.address, city: form.city, district: form.district,
         description: form.description, service_area: form.service_area,
         opening_time: form.opening_time, closing_time: form.closing_time,
         latitude: form.latitude === '' || form.latitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lat : null) : Number(form.latitude),
@@ -278,12 +283,13 @@ function ShopForm({ shop, onSaved }) {
       {COMMERCIAL_LIVE ? <label>Quận / huyện<input value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
         : <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>}
       {COMMERCIAL_LIVE ? <div className="full">
-        <CommercialLocationPicker address={form.address} city={form.city} district={form.district}
+        <CommercialLocationPicker address={form.address} ward={form.ward} city={form.city} district={form.district}
           latitude={form.latitude} longitude={form.longitude} disabled={saving}
           locationVerificationToken={form.location_verification_token || ''}
           locationVerificationConfirmed={Boolean(form.location_verification_confirmed)}
           onConfirmLocation={confirmed => setForm(current => ({ ...current, location_verification_confirmed: confirmed }))}
           onChangeAddress={value => setField('address', value)}
+          onChangeWard={value => setField('ward', value)}
           onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place, location_verification_confirmed: false })) }}
           onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point, location_verification_token: '', location_verification_confirmed: false })) }}/>
       </div> : <><AddressField
@@ -1341,7 +1347,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
             </div>
             <div className="premiumOrderFooter">
               <div className="deliverySummary">
-                <b><MapPin size={12} /> {order.shipping_address}{order.shipping_district ? `, ${order.shipping_district}` : ''}{order.shipping_city ? `, ${order.shipping_city}` : ''}</b>
+                <b><MapPin size={12} /> {formatDeliveryAddress(order.shipping_address, order.shipping_district, order.shipping_city)}</b>
                 <small>Khách: {maskPhone(order.customer_phone)} · Đơn: {money(order.subtotal)} · Hoa hồng: {money(order.commission_amount)}</small>
                 {order.delivery && <small>Shipper: {order.delivery.job?.driver?.full_name || (legacyBooking ? 'GrabExpress (lịch sử)' : 'Đang tìm')} · {(legacyBooking && !order.delivery.job?.driver ? order.delivery.status : order.delivery.job?.status || order.delivery.status) || ''}{order.delivery.job?.driver?.current_lat != null ? ` · GPS ${Number(order.delivery.job.driver.current_lat).toFixed(4)}, ${Number(order.delivery.job.driver.current_lng).toFixed(4)}` : ''}{order.delivery.tracking_url ? ' · có link theo dõi' : ''}</small>}
                 {order.delivery?.job && <small>Phân công: {order.delivery.job.assigned_at ? new Date(order.delivery.job.assigned_at).toLocaleString('vi-VN') : '—'} · Lấy hàng: {order.delivery.job.picked_up_at ? new Date(order.delivery.job.picked_up_at).toLocaleString('vi-VN') : '—'} · Hoàn tất: {order.delivery.job.delivered_at ? new Date(order.delivery.job.delivered_at).toLocaleString('vi-VN') : '—'}</small>}

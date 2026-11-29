@@ -1,3 +1,4 @@
+import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bike, Camera, CheckCircle2, Clock3, Image, MapPin, PackageCheck,
@@ -394,7 +395,7 @@ function DriverCashForm({ job, advance, onAction, busy }) {
 }
 
 function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
-  const addr = [job.delivery?.address, job.delivery?.district, job.delivery?.city].filter(Boolean).join(', ')
+  const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
 
   const handleAction = async (fn) => {
     await onAction(fn)
@@ -466,7 +467,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
           <div className="jobInfoItem">
             <small>Shop</small>
             <b>{job.delivery?.shop?.name || '—'}</b>
-            <span>{job.delivery?.shop?.address || job.delivery?.shop?.city || ''}</span>
+            <span>{formatDeliveryAddress(job.delivery?.shop?.address, job.delivery?.shop?.district, job.delivery?.shop?.city)}</span>
           </div>
           <div className="jobInfoItem">
             <small>Người nhận</small>
@@ -529,7 +530,7 @@ function JobCard({ job, showActions = false, onAction, busy, setBusy, setError }
     return <ActiveJobCard job={job} onAction={onAction} busy={busy} setBusy={setBusy} setError={setError} />
   }
   // History / read-only card
-  const addr = [job.delivery?.address, job.delivery?.district, job.delivery?.city].filter(Boolean).join(', ')
+  const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
   return (
     <div className="jobCard">
       <div className="jobCardHead">
@@ -867,7 +868,7 @@ export default function DriverDashboard() {
             <h2 className="driverSectionHead"><History size={20} /> Lịch sử giao</h2>
             {history.length
               ? history.map(job => {
-                  const addr = [job.delivery?.address, job.delivery?.district, job.delivery?.city].filter(Boolean).join(', ')
+                  const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
                   return (
                     <div key={job.id} className="historyCard">
                       <DriverCashForm job={job} advance onAction={run} busy={busy} />
