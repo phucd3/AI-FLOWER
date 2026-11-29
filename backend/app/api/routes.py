@@ -4368,7 +4368,7 @@ def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delive
             raise HTTPException(400, "Ngày giao không hợp lệ.")
         items, shops = _quote_cart(db, user.id, _parse_cart_item_ids(cart_item_ids))
         return {**_commercial_slots(db, delivery_date, delivery_type, items, shops, suggest_next),
-                "checkout_allowed": settings.commercial_checkout_enabled and user.id in settings.commercial_pilot_customer_ids}
+                "checkout_allowed": settings.commercial_checkout_available_for(user.id)}
     cart=db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop)).where(Cart.user_id==user.id))
     # Availability is judged per selected cart line: deferred items must not
     # mark slots full for the subset being checked out now.
@@ -4901,9 +4901,7 @@ def _checkout_replay(db, user, key, request_hash, response):
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
-    if settings.commercial_live and (
-        not settings.commercial_checkout_enabled or user.id not in settings.commercial_pilot_customer_ids
-    ):
+    if settings.commercial_live and not settings.commercial_checkout_available_for(user.id):
         raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
     if idempotency_key is not None and isinstance(idempotency_key, str):
         idempotency_key = idempotency_key.strip()

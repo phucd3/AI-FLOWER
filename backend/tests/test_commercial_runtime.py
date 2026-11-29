@@ -31,7 +31,7 @@ def commercial_settings(**updates):
     ({"media_root": "/tmp/media"}, "dedicated media"),
     ({"demo_otp_sink_enabled": True}, "demo OTP"),
     ({"road_distance_provider": "mock"}, "must be disabled or use VIETMAP"),
-    ({"commercial_checkout_enabled": True}, "pilot allowlist"),
+    ({"commercial_checkout_enabled": True}, "live routing"),
     ({"payos_enabled": True}, "explicit pilot allowlist"),
     ({"public_registration_enabled": True}, "requires Resend"),
 ])
@@ -206,6 +206,41 @@ def test_payos_pilot_checks_identity_and_amount(monkeypatch):
     assert not payos_orders.checkout_amount_allowed(Decimal("20001"))
     monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "academic-demo")
     assert not payos_orders.reconciliation_available()
+
+
+def test_public_checkout_and_payos_rollout_are_independent(monkeypatch):
+    checkout = dict(commercial_data_mode="LIVE", commercial_checkout_enabled=True,
+                    commercial_public_checkout_enabled=True, road_distance_provider="vietmap",
+                    vietmap_api_key="fixture", delivery_calendar_enabled=True)
+    merchant = dict(payos_enabled=True, payos_reconciliation_enabled=True,
+                    commercial_payos_max_order_vnd=20000, payos_frontend_origin="https://pilot.example.com",
+                    payos_api_key="fixture", payos_client_id="fixture", payos_checksum_key="fixture")
+    with pytest.raises(ValidationError, match="exposure limits"):
+        commercial_settings(**checkout, commercial_pilot_total_vnd=None)
+    with pytest.raises(ValidationError, match="public checkout"):
+        commercial_settings(**merchant, commercial_public_payos_enabled=True)
+
+    customer = SimpleNamespace(role="CUSTOMER", id=73)
+    config = commercial_settings(**checkout, **merchant, payos_pilot_customer_ids=[1])
+    monkeypatch.setattr(routes, "settings", config)
+    monkeypatch.setattr(routes, "_quote_cart", lambda *_: ([], {}))
+    monkeypatch.setattr(routes, "_commercial_slots", lambda *_: {"slots": []})
+    assert routes.delivery_slots(routes._business_today(), user=customer, db=None)["checkout_allowed"] is True
+    with pytest.raises(HTTPException, match="COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED"):
+        routes.checkout(None, Response(), user=customer, db=None)
+
+    monkeypatch.setattr(payos_orders, "settings", config)
+    monkeypatch.setattr(payos_orders, "reconciliation_available", lambda: True)
+    monkeypatch.setattr(payos_orders, "payos_schema_exists", lambda _: True)
+    monkeypatch.setattr(payos_orders, "payos_routing_schema_exists", lambda _: True)
+    assert payos_orders.checkout_available(None, 1)
+    assert not payos_orders.checkout_available(None, customer.id)
+    public_payos = commercial_settings(**checkout, **merchant, commercial_public_payos_enabled=True)
+    monkeypatch.setattr(payos_orders, "settings", public_payos)
+    assert payos_orders.checkout_available(None, customer.id)
+    assert not payos_orders.checkout_amount_allowed(Decimal("20001"))
+    public_payos.recovery_mode = True
+    assert not payos_orders.checkout_available(None, customer.id)
 
 
 @pytest.mark.parametrize("table, column, value", [("payments", "method", "DEMO"), ("wallet_transactions", "tx_type", "TOPUP")])

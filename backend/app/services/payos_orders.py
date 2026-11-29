@@ -43,9 +43,10 @@ def reconciliation_available() -> bool:
 
 
 def checkout_available(db: Session, user_id: int) -> bool:
+    public_payos = settings.commercial_live and settings.commercial_public_payos_enabled
     return (settings.payos_enabled and reconciliation_available() and not settings.recovery_mode
-            and (not settings.commercial_live or settings.commercial_checkout_enabled)
-            and user_id in settings.payos_pilot_customer_ids
+            and (not settings.commercial_live or settings.commercial_checkout_available_for(user_id))
+            and (public_payos or user_id in settings.payos_pilot_customer_ids)
             and valid_frontend_origin(settings.payos_frontend_origin) and payos_schema_exists(db)
             and payos_routing_schema_exists(db))
 

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
+    commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
@@ -79,6 +80,7 @@ class Settings(BaseSettings):
     social_facebook_app_id: str = ''
     social_facebook_app_secret: SecretStr = SecretStr('')
     payos_enabled: bool = False
+    commercial_public_payos_enabled: bool = False
     seller_finance_enabled: bool = False
     financial_reconciliation_enabled: bool = False
     financial_admin_user_ids: set[int] = Field(default_factory=set)
@@ -233,6 +235,10 @@ class Settings(BaseSettings):
     def commercial_live(self) -> bool:
         return self.app_env.strip().casefold() == "commercial_live"
 
+    def commercial_checkout_available_for(self, customer_id: int) -> bool:
+        return (self.commercial_checkout_enabled and not self.recovery_mode
+                and (self.commercial_public_checkout_enabled or customer_id in self.commercial_pilot_customer_ids))
+
     @property
     def onboarding_available(self) -> bool:
         return self.commercial_live or self.public_registration_enabled
@@ -282,7 +288,9 @@ class Settings(BaseSettings):
                 raise ValueError("Commercial public email signup requires APP_ENV=commercial_live")
             if self.commercial_railway_reuse_staging:
                 raise ValueError("Reusing the staging infrastructure requires APP_ENV=commercial_live")
-            if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
+            if (self.commercial_checkout_enabled or self.commercial_public_checkout_enabled
+                    or self.commercial_public_payos_enabled or self.commercial_pilot_customer_ids
+                    or self.commercial_payos_max_order_vnd is not None):
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
             return self
         from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, REUSED_DATABASE_HOST, REUSED_MEDIA_PATH, RUNTIME_ROLE
@@ -332,12 +340,9 @@ class Settings(BaseSettings):
                     and self.commercial_public_signup_otp_daily_limit >= self.public_registration_otp_daily_limit):
                 raise ValueError("Public commercial email signup requires daily OTP capacity reserved for recovery")
             if (self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only
-                    and ((self.public_registration_enabled and not self.commercial_public_email_signup_enabled)
-                         or self.social_google_public_signup_enabled)):
+                    and self.public_registration_enabled and not self.commercial_public_email_signup_enabled):
                 if not self.commercial_owner_signup_roles:
                     raise ValueError("Owner-only live signup requires approved email-to-role mappings")
-                if self.social_google_public_signup_enabled and "CUSTOMER" not in self.commercial_owner_signup_roles.values():
-                    raise ValueError("Owner-only Google signup requires an approved Customer email")
         if self.grab_webhook_secret.get_secret_value():
             raise ValueError("Commercial mode disables Grab callbacks")
         if self.road_distance_provider not in {"disabled", "vietmap"}:
@@ -346,11 +351,16 @@ class Settings(BaseSettings):
             not self.vietmap_api_key.get_secret_value().strip() or self.vietmap_api_base_url != "https://maps.vietmap.vn"
         ):
             raise ValueError("Commercial VIETMAP requires a key and the official endpoint")
+        if self.commercial_public_checkout_enabled and not self.commercial_checkout_enabled:
+            raise ValueError("Commercial public checkout requires commercial checkout")
         if self.commercial_checkout_enabled and (
             self.road_distance_provider != "vietmap" or not self.delivery_calendar_enabled
-            or not self.commercial_pilot_customer_ids or any(user_id <= 0 for user_id in self.commercial_pilot_customer_ids)
         ):
-            raise ValueError("Commercial checkout requires live routing, the delivery calendar and a pilot allowlist")
+            raise ValueError("Commercial checkout requires live routing and the delivery calendar")
+        if (any(user_id <= 0 for user_id in self.commercial_pilot_customer_ids)
+                or (self.commercial_checkout_enabled and not self.commercial_public_checkout_enabled
+                    and not self.commercial_pilot_customer_ids)):
+            raise ValueError("Commercial pilot checkout requires a valid pilot allowlist")
         if self.commercial_checkout_enabled and (
             self.commercial_pilot_total_vnd is None or self.commercial_pilot_customer_daily_vnd is None
             or self.commercial_pilot_customer_daily_vnd > self.commercial_pilot_total_vnd
@@ -366,12 +376,17 @@ class Settings(BaseSettings):
             value.get_secret_value().strip() for value in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
         ):
             raise ValueError("Commercial payOS reconciliation requires merchant credentials")
+        if self.commercial_public_payos_enabled and not (self.payos_enabled and self.commercial_public_checkout_enabled):
+            raise ValueError("Commercial public payOS requires payOS and public checkout")
         if self.payos_enabled and (
             not self.payos_reconciliation_enabled or not self.commercial_checkout_enabled
-            or not self.payos_pilot_customer_ids or not set(self.payos_pilot_customer_ids) <= self.commercial_pilot_customer_ids
+            or (not self.commercial_public_payos_enabled and not self.payos_pilot_customer_ids)
+            or any(user_id <= 0 for user_id in self.payos_pilot_customer_ids)
+            or (not self.commercial_public_checkout_enabled
+                and not set(self.payos_pilot_customer_ids) <= self.commercial_pilot_customer_ids)
             or self.commercial_payos_max_order_vnd is None or self.payos_frontend_origin not in self.frontend_origins
         ):
-            raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
+            raise ValueError("Commercial payOS requires reconciliation, checkout, an amount cap and an explicit pilot allowlist or public payOS")
         if self.ai_embedding_url:
             raise ValueError("Commercial non-Gemini embedding endpoints are unavailable")
         if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled,
