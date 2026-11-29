@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MapPin } from 'lucide-react'
 import { api } from '../services/api'
 import '../admin-catalog.css'
@@ -12,7 +12,21 @@ export default function AdminRoutingLocations() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [pending, setPending] = useState([])
+  const [pendingError, setPendingError] = useState('')
   const operation = useRef(false)
+
+  async function loadPending() {
+    try {
+      const result = await api.adminPendingRoutingLocations()
+      setPending(result.items || [])
+      setPendingError('')
+    } catch {
+      setPendingError('Chưa tải được hàng đợi. Bạn có thể thử lại; tra cứu thủ công vẫn dùng được.')
+    }
+  }
+
+  useEffect(() => { loadPending() }, [])
 
   function clearReview() {
     setPoint(null)
@@ -53,6 +67,7 @@ export default function AdminRoutingLocations() {
         setConfirmed(false)
         setEvidence('')
         setNotice('Đã xác minh điểm giao nhận.')
+        await loadPending()
       } catch (failure) {
         if (failure.status !== 409) throw failure
         clearReview()
@@ -67,6 +82,16 @@ export default function AdminRoutingLocations() {
         <p className="admin-card-sub">Đối chiếu tọa độ trước khi dùng điểm lấy và điểm giao để báo phí.</p></div>
     </div>
     <div className="admin-card-body catalog-admin-body">
+      <section className="routingReviewQueue" aria-label="Hàng đợi địa chỉ cần kiểm tra">
+        <div className="routingReviewQueueHead"><b>Địa chỉ cần Admin xem lại</b><button type="button" className="admin-btn admin-btn-secondary" disabled={busy} onClick={loadPending}>Làm mới</button></div>
+        {pendingError ? <p role="alert">{pendingError}</p> : pending.length ? <ul>{pending.map(item => <li key={`${item.kind}-${item.id}`}>
+          <span><b>{item.kind === 'shop' ? 'Cửa hàng' : 'Khách hàng'} · #{item.id}</b><small>{[item.address, item.district, item.city].filter(Boolean).join(', ') || 'Thiếu địa chỉ'}</small></span>
+          <button type="button" className="admin-btn admin-btn-secondary" disabled={busy} onClick={() => {
+            setKind(item.kind); setId(String(item.id)); setPoint(null); setEvidence(''); setConfirmed(false)
+            run(async () => setPoint(await api.adminRoutingLocation(item.kind, item.id)))
+          }}>Mở hồ sơ</button>
+        </li>)}</ul> : <p role="status">Không có địa chỉ nào đang chờ rà soát.</p>}
+      </section>
       <form className="catalog-admin-form" onSubmit={load} aria-busy={busy}>
         <label>Loại điểm<select value={kind} disabled={busy} onChange={event => { setKind(event.target.value); clearReview() }}>
           <option value="shop">Điểm lấy của cửa hàng</option><option value="customer-address">Địa chỉ giao của khách hàng</option>
@@ -79,6 +104,7 @@ export default function AdminRoutingLocations() {
       {notice && <p className="formSuccess" role="status">{notice}</p>}
       {point && <form className="catalog-admin-form" onSubmit={verify} aria-busy={busy}>
         <h4>{point.verified ? 'Đã xác minh' : 'Chưa xác minh'}</h4>
+        {point.verified && <p role="status">Nguồn xác minh: {point.verification_source === 'ADMIN' ? 'Admin' : point.verification_source || 'Hệ thống'}</p>}
         <p>{[point.address, point.district, point.city].filter(Boolean).join(', ')}</p>
         {point.fingerprint ? <p>{point.latitude}, {point.longitude}</p> : <p>Điểm chưa có đủ địa chỉ và tọa độ.</p>}
         {point.fingerprint && !point.verified && <>

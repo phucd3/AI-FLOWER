@@ -180,6 +180,7 @@ function ShopForm({ shop, onSaved }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const [savedMessage, setSavedMessage] = useState('')
   const [mapCoords, setMapCoords] = useState(null)
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
@@ -210,7 +211,7 @@ function ShopForm({ shop, onSaved }) {
     setSaved(false)
     if (['address', 'city', 'district'].includes(key)) setMapCoords(null)
     setForm(current => ['address', 'city', 'district'].includes(key)
-      ? { ...current, [key]: value, latitude: '', longitude: '' }
+      ? { ...current, [key]: value, latitude: '', longitude: '', location_verification_token: '' }
       : { ...current, [key]: value })
   }
 
@@ -240,6 +241,7 @@ function ShopForm({ shop, onSaved }) {
         opening_time: form.opening_time, closing_time: form.closing_time,
         latitude: form.latitude === '' || form.latitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lat : null) : Number(form.latitude),
         longitude: form.longitude === '' || form.longitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lon : null) : Number(form.longitude),
+        ...(form.location_verification_token ? { location_verification_token: form.location_verification_token } : {}),
         delivery_radius_km: form.delivery_radius_km === '' || form.delivery_radius_km == null ? null : Number(form.delivery_radius_km),
         hourly_delivery_capacity: Number(form.hourly_delivery_capacity || 5),
         express_enabled: form.express_enabled ?? true,
@@ -250,6 +252,9 @@ function ShopForm({ shop, onSaved }) {
       const savedShop = await api.updateSellerShop(payload)
       onSaved(savedShop)
       setSaved(true)
+      setSavedMessage(savedShop.routing_verified
+        ? 'Địa chỉ được VIETMAP xác minh tự động.'
+        : 'Địa chỉ chưa đủ tin cậy và được chuyển vào hàng đợi Admin rà soát.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -261,7 +266,7 @@ function ShopForm({ shop, onSaved }) {
   return <form className="dataCard sellerForm" onSubmit={save}>
     <SectionHeading eyebrow="THÔNG TIN SHOP" title={creating ? 'Khởi tạo cửa hàng' : 'Hồ sơ cửa hàng'} text="Thông tin này dùng để tìm shop và kiểm tra khả năng giao hàng. Phí giao do hệ thống cấu hình." icon={<Store size={22} />} />
     {error && <div className="formError">{error}</div>}
-    {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop.</div>}
+    {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop. {COMMERCIAL_LIVE && savedMessage}</div>}
     <div className="formGrid">
       <label>Tên shop<input value={form.name || ''} onChange={e => setField('name', e.target.value)} required /></label>
       <label>Tỉnh / thành phố<select value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{(COMMERCIAL_LIVE && form.city && !cities.includes(form.city) ? [...cities, form.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
@@ -272,7 +277,7 @@ function ShopForm({ shop, onSaved }) {
           latitude={form.latitude} longitude={form.longitude} disabled={saving}
           onChangeAddress={value => setField('address', value)}
           onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place })) }}
-          onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point })) }}/>
+          onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point, location_verification_token: '' })) }}/>
       </div> : <><AddressField
         value={form.address || ''}
         onChange={value => setField('address', value)}

@@ -72,33 +72,53 @@ export default function CommercialLocationPicker({
     if (signal.aborted) return
     onPickPlace(place)
     setMapOpen(true)
+    setMessage('Đã lấy địa chỉ và tọa độ từ VIETMAP. Hãy kiểm tra hoặc sửa thông tin rồi lưu.')
   })
 
-  const useCurrentPosition = () => run('gps', signal => new Promise(resolve => {
+  const reversePin = async (point, signal) => {
+    onPin(point)
+    setMapOpen(true)
+    setMessage('Đang tìm địa chỉ gần vị trí đã chọn…')
+    try {
+      const result = await api.reverseAddress(point.latitude, point.longitude, signal)
+      if (signal.aborted) return
+      onPickPlace({ ...result, latitude: point.latitude, longitude: point.longitude })
+      setMessage(result.location_verification_token
+        ? 'Đã tìm địa chỉ gần ghim và xác minh bằng VIETMAP. Hãy kiểm tra lại trước khi lưu.'
+        : 'Đã tìm địa chỉ gần ghim nhưng kết quả chưa đủ tin cậy; Admin sẽ rà soát trước khi dùng để giao.')
+    } catch (error) {
+      if (signal.aborted) return
+      setMessage(error.status === 429
+        ? 'Đã đạt giới hạn tìm kiếm tạm thời. Địa chỉ và ghim vẫn được giữ; hãy thử lại sau.'
+        : 'Chưa lấy được địa chỉ gần ghim. Vị trí vẫn được giữ; bạn có thể nhập địa chỉ hoặc thử lại.')
+    }
+  }
+
+  const useCurrentPosition = () => run('gps', async signal => {
     if (!navigator.geolocation) {
       setMessage('Trình duyệt chưa hỗ trợ vị trí hiện tại. Hãy ghim trên bản đồ.')
-      resolve()
       return
     }
-    navigator.geolocation.getCurrentPosition(position => {
-      if (!signal.aborted) {
-        onPin({
-          latitude: Number(position.coords.latitude.toFixed(7)),
-          longitude: Number(position.coords.longitude.toFixed(7)),
-        })
-        setMapOpen(true)
-        setMessage('Đã ghim vị trí hiện tại. Kiểm tra ghim có đúng cổng hoặc lối vào.')
-      }
-      resolve()
-    }, error => {
-      if (!signal.aborted) {
-        setMessage(error.code === 1
-          ? 'Bạn chưa cấp quyền vị trí. Hãy chọn điểm trên bản đồ.'
-          : 'Chưa lấy được vị trí hiện tại. Hãy thử lại hoặc chọn điểm trên bản đồ.')
-      }
-      resolve()
-    }, { enableHighAccuracy: true, timeout: 9000, maximumAge: 0 })
-  }))
+    const result = await new Promise(resolve => navigator.geolocation.getCurrentPosition(
+      position => resolve({ position }),
+      error => resolve({ error }),
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 0 },
+    ))
+    if (signal.aborted) return
+    if (result.error) {
+      setMessage(result.error.code === 1
+        ? 'Bạn chưa cấp quyền vị trí. Hãy chọn điểm trên bản đồ.'
+        : 'Chưa lấy được vị trí hiện tại. Hãy thử lại hoặc chọn điểm trên bản đồ.')
+      return
+    }
+    const point = {
+      latitude: Number(result.position.coords.latitude.toFixed(7)),
+      longitude: Number(result.position.coords.longitude.toFixed(7)),
+    }
+    await reversePin(point, signal)
+  })
+
+  const selectPin = point => run('reverse', signal => reversePin(point, signal))
 
   const pin = hasLocationPin(latitude, longitude) ? [Number(latitude), Number(longitude)] : null
   const region = cityCenters[city] || vietnamCenter
@@ -141,13 +161,13 @@ export default function CommercialLocationPicker({
       </button>
     </div>
     <div className="commercialLocationStatus" role="status">
-      {message || (busy === 'place' ? 'Đang xác định vị trí…' : pin
-        ? 'Đã ghim vị trí. Sau khi lưu, điểm mới hoặc đã chỉnh sửa cần Admin xác minh.'
+    {message || (busy === 'place' ? 'Đang xác định vị trí…' : pin
+        ? 'Đã ghim vị trí. Dùng VIETMAP để điền địa chỉ và xác minh tự động; trường hợp provider không đủ tin cậy sẽ được Admin rà soát.'
         : 'Tìm địa chỉ hoặc ghim chính xác điểm giao nhận.')}
     </div>
     {mapOpen && <Suspense fallback={<small role="status">Đang tải bản đồ…</small>}>
       <PinMap key={city || ''} pin={pin} center={region} zoom={cityCenters[city] ? 13 : 5}
-        disabled={disabled} onPin={point => { cancelLookup(); onPin(point) }}/>
+        disabled={disabled} onPin={selectPin}/>
     </Suspense>}
   </div>
 }

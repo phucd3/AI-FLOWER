@@ -6,8 +6,9 @@ import json
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 
+from app.config import settings
 from app.models import CustomerAddress, DeliveryEvent, DeliveryJob, RoutingLocationApproval, Shop
 from app.services.delivery_job_status import LEGACY_ATTESTATION, NOT_PICKED_UP, ROUTING_REVIEW
 
@@ -166,13 +167,34 @@ def review_location(db, user, kind, subject_id, *, confirmation=None, revoke=Fal
             approved_by=user.id, evidence_reference=evidence.strip(),
             approved_at=datetime.now(timezone.utc).replace(tzinfo=None),
         ))
+        if settings.commercial_live:
+            db.flush()
+            db.execute(text("""
+                UPDATE public.routing_location_approvals
+                SET verification_source = 'ADMIN', provider_evidence_hash = NULL
+                WHERE kind = :kind AND subject_id = :subject_id
+            """), {"kind": kind, "subject_id": subject_id})
         db.commit()
     if revoke:
         revoke_location_approval(db, kind, subject_id)
         db.commit()
         return {"verified": False}
-    return {
+    result = {
         "kind": kind, "id": subject_id, "address": location.address, "city": location.city,
         "district": location.district, "latitude": location.latitude, "longitude": location.longitude,
         "fingerprint": fingerprint, "verified": bool(approval_revision(db, kind, location)),
     }
+    if settings.commercial_live:
+        metadata = db.execute(text("""
+            SELECT verification_source, approved_by, provider_evidence_hash
+            FROM public.routing_location_approvals WHERE kind = :kind AND subject_id = :subject_id
+        """), {"kind": kind, "subject_id": subject_id}).one_or_none()
+        if metadata:
+            result.update(verification_source=metadata[0], approved_by=metadata[1],
+                          provider_evidence_hash=metadata[2].strip() if metadata[2] else None)
+        else:
+            result.update(verification_source=None, approved_by=None, provider_evidence_hash=None)
+    else:
+        result.update(verification_source="ADMIN" if result["verified"] else None, approved_by=None,
+                      provider_evidence_hash=None)
+    return result

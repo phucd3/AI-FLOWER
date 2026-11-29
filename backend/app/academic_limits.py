@@ -108,7 +108,7 @@ def limit_request(request: Request, ip: str) -> None:
         _consume(f"webhook:{path}", ip, 120, 60)
         return
     if request.method == "POST" and path in (
-        "/api/v1/locations/address-search", "/api/v1/locations/address-place",
+        "/api/v1/locations/address-search", "/api/v1/locations/address-place", "/api/v1/locations/address-reverse",
     ):
         scope, limit = "address-lookup", 8
     elif settings.commercial_live and path in (

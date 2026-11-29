@@ -126,6 +126,7 @@ class ShopOut(BaseModel):
     id: int; code: str|None = None; seller_id: int; name: str; description: str|None = None; address: str|None = None
     city: str|None = None; district: str|None = None; service_area: str|None = None
     latitude: Decimal|None = None; longitude: Decimal|None = None; location_updated_at: datetime|None = None
+    routing_verified: bool = False
     delivery_radius_km: Decimal|None = None; delivery_fee: Decimal|None = None; hourly_delivery_capacity: int = 5
     express_enabled: bool = True; express_radius_km: Decimal|None = None; express_fee: Decimal|None = None; express_capacity: int = 5
     fast_enabled: bool = False; scheduled_enabled: bool = True
@@ -143,6 +144,8 @@ class ShopUpsertIn(BaseModel):
     district: str|None = Field(default=None, max_length=100)
     latitude: Decimal|None = Field(default=None, ge=-90, le=90)
     longitude: Decimal|None = Field(default=None, ge=-180, le=180)
+    # Backend-signed evidence from Place/Reverse; never persisted on the row.
+    location_verification_token: str|None = Field(default=None, max_length=4096)
     service_area: str|None = Field(default=None, max_length=255)
     delivery_radius_km: Decimal|None = Field(default=None, ge=0, le=500)
     hourly_delivery_capacity: int = Field(default=5, ge=1, le=500)
@@ -442,6 +445,8 @@ class CustomerAddressIn(BaseModel):
     longitude: Decimal|None = Field(default=None, ge=-180, le=180)
     note: str|None = Field(default=None, max_length=2000)
     is_default: bool = False
+    # Backend-signed evidence from Place/Reverse; never persisted on the row.
+    location_verification_token: str|None = Field(default=None, max_length=4096)
 
 class CustomerAddressOut(CustomerAddressIn):
     model_config = ConfigDict(from_attributes=True)

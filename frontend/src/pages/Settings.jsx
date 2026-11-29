@@ -95,17 +95,19 @@ export default function Settings() {
       const { recipient_name, recipient_phone, city, district, note, is_default } = address
       const payload = { recipient_name, recipient_phone, city, district, note, is_default, address: address.address,
         latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null }
-      if (address.id) await api.updateAddress(address.id, payload)
-      else await api.createAddress(payload)
+      if (address.location_verification_token) payload.location_verification_token = address.location_verification_token
+      const saved = address.id ? await api.updateAddress(address.id, payload) : await api.createAddress(payload)
       setAddress(null)
-      setAddressMessage('Địa chỉ đã được lưu.')
+      setAddressMessage(saved.routing_verified
+        ? 'Địa chỉ được VIETMAP xác minh tự động và đã lưu.'
+        : 'Địa chỉ đã lưu và đang chờ Admin rà soát độ tin cậy.')
       await loadAddresses()
     } catch (error) { setAddressError(error.message || 'Không thể lưu địa chỉ.') }
     finally { setAddressSaving(false) }
   }
 
   const changeAddressLocation = (patch) => {
-    setAddress(current => ({ ...current, ...patch, latitude: '', longitude: '' }))
+    setAddress(current => ({ ...current, ...patch, latitude: '', longitude: '', location_verification_token: '' }))
   }
 
   const deleteAddress = async item => {
@@ -176,7 +178,7 @@ export default function Settings() {
               district={address.district} latitude={address.latitude} longitude={address.longitude}
               disabled={addressSaving} onChangeAddress={value => changeAddressLocation({ address: value })}
               onPickPlace={place => setAddress(current => ({ ...current, ...place }))}
-              onPin={point => setAddress(current => ({ ...current, ...point }))}/>
+              onPin={point => setAddress(current => ({ ...current, ...point, location_verification_token: '' }))}/>
           </div> : <label className="settingsWide">Địa chỉ chi tiết<input value={address.address} maxLength={255} required minLength={5} onChange={event => changeAddressLocation({ address: event.target.value })}/></label>}
           <label className="settingsWide">Ghi chú<textarea rows="2" maxLength={2000} value={address.note || ''} onChange={event => setAddress(current => ({ ...current, note: event.target.value }))}/></label>
           <label className="settingsCheck settingsWide"><input type="checkbox" checked={Boolean(address.is_default)} onChange={event => setAddress(current => ({ ...current, is_default: event.target.checked }))}/> Đặt làm địa chỉ mặc định</label>

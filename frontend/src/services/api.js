@@ -62,6 +62,9 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 export const api = {
   searchAddresses: (text, signal) => request('/locations/address-search', { method: 'POST', body: JSON.stringify({ text }), signal }),
   resolveAddress: (ref_id, signal) => request('/locations/address-place', { method: 'POST', body: JSON.stringify({ ref_id }), signal }),
+  reverseAddress: (latitude, longitude, signal) => request('/locations/address-reverse', {
+    method: 'POST', body: JSON.stringify({ latitude, longitude }), signal,
+  }),
   commercialMIS: (start, end) => request(`/admin/mis/overview?${new URLSearchParams({ start, end })}`),
   commercialMISCSV: async (start, end) => {
     const query = new URLSearchParams({ start, end, format: 'csv' })
@@ -79,6 +82,7 @@ export const api = {
   createCatalogCategory: body => request('/admin/catalog/categories', { method: 'POST', body: JSON.stringify(body) }),
   updateCatalogCategory: (id, body) => request(`/admin/catalog/categories/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   adminRoutingLocation: (kind, id) => request(`/admin/routing-locations/${kind}/${id}`),
+  adminPendingRoutingLocations: (limit = 50) => request(`/admin/routing-locations/pending?limit=${limit}`),
   verifyAdminRoutingLocation: (kind, id, body) => request(`/admin/routing-locations/${kind}/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   socialLinks: () => request('/auth/social/links'),
   startSocial: (provider, body) => request(`/auth/social/${provider}/start`, { method: 'POST', body: JSON.stringify(body) }),

@@ -73,6 +73,7 @@ export default function Checkout() {
   const [deliveryType, setDeliveryType] = useState('EXPRESS')
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
+  const [locationVerificationToken, setLocationVerificationToken] = useState('')
   const [quoteSnapshot, setQuote] = useState(null)
   const [quoteError, setQuoteError] = useState('')
   const [quoteAttempt, setQuoteAttempt] = useState(0)
@@ -299,12 +300,14 @@ export default function Checkout() {
       setNote(selected.note || '')
       setLatitude(selected.latitude ?? '')
       setLongitude(selected.longitude ?? '')
+      setLocationVerificationToken('')
     } else if (COMMERCIAL_LIVE) {
       setAddress('')
       setCity('')
       setDistrict('')
       setLatitude('')
       setLongitude('')
+      setLocationVerificationToken('')
     }
   }
 
@@ -312,6 +315,7 @@ export default function Checkout() {
     setAddressId('')
     setAddressSaveMessage('')
     setAddressSaveError('')
+    setLocationVerificationToken('')
     setLatitude(lat)
     setLongitude(lng)
   }
@@ -322,13 +326,26 @@ export default function Checkout() {
     setRefreshingAddress(true)
     setAddressSaveError('')
     try {
+      if (!savedLocation || !storedPin) return
+      const resolved = await api.reverseAddress(Number(savedLocation.latitude), Number(savedLocation.longitude))
+      if (!resolved.location_verification_token) {
+        setAddressSaveMessage('VIETMAP chưa trả kết quả đủ tin cậy; địa chỉ được đưa vào hàng đợi Admin rà soát.')
+        return
+      }
+      const canonical = [resolved.address, resolved.district, resolved.city].filter(Boolean).join(', ')
+      if (!window.confirm(`VIETMAP xác định địa chỉ gần ghim là:\n${canonical}\n\nCập nhật địa chỉ đã lưu này?`)) return
+      const updated = await api.updateAddress(savedLocation.id, {
+        recipient_name: savedLocation.recipient_name, recipient_phone: savedLocation.recipient_phone,
+        address: resolved.address, city: resolved.city, district: resolved.district,
+        latitude: resolved.latitude, longitude: resolved.longitude, note: savedLocation.note,
+        is_default: savedLocation.is_default, location_verification_token: resolved.location_verification_token,
+      })
       const latest = await api.addresses()
       setAddresses(latest)
-      const selected = latest.find(item => String(item.id) === addressId)
-      if (!selected || (selected.address !== address || selected.latitude !== savedLocation?.latitude ||
-          selected.longitude !== savedLocation?.longitude || selected.city !== savedLocation?.city ||
-          selected.district !== savedLocation?.district)) selectAddress('')
-      setAddressSaveMessage(selected?.routing_verified ? 'Điểm giao đã được xác minh.' : '')
+      setAddress(updated.address); setCity(updated.city || ''); setDistrict(updated.district || '')
+      setLatitude(updated.latitude ?? ''); setLongitude(updated.longitude ?? '')
+      setAddressSaveMessage(updated.routing_verified
+        ? 'Địa chỉ được VIETMAP xác minh tự động.' : 'Địa chỉ đang chờ Admin rà soát.')
       retryEstimate(value => value + 1)
     } catch (error) {
       setAddressSaveError(checkoutErrorMessage(error))
@@ -349,10 +366,14 @@ export default function Checkout() {
       const saved = await api.createAddress({
         recipient_name: name.trim(), recipient_phone: phone.trim(), address: address.trim(), city, district, note,
         latitude: Number(latitude), longitude: Number(longitude), is_default: addresses.length === 0,
+        ...(locationVerificationToken ? { location_verification_token: locationVerificationToken } : {}),
       })
       setAddresses(current => [saved, ...current])
       setAddressId(String(saved.id))
-      setAddressSaveMessage('Đã lưu địa chỉ. Có thể xem phí dự kiến trong lúc chờ Admin xác minh.')
+      setLocationVerificationToken('')
+      setAddressSaveMessage(saved.routing_verified
+        ? 'Địa chỉ đã được VIETMAP xác minh tự động; hệ thống đang tính tuyến giao.'
+        : 'Địa chỉ đã lưu. Kết quả chưa đủ tin cậy nên được đưa vào hàng đợi Admin rà soát.')
     } catch (error) {
       setAddressSaveError(error.message || 'Chưa lưu được địa chỉ.')
     } finally {
@@ -546,6 +567,7 @@ export default function Checkout() {
                     onChangeAddress={value => { setAddress(value); clearCommercialPin() }}
                     onPickPlace={place => {
                       setAddress(place.address); setCity(place.city); setDistrict(place.district); setCommercialPin(place)
+                      setLocationVerificationToken(place.location_verification_token || '')
                     }}
                     onPin={setCommercialPin}/> : <AddressField
                     value={address}
@@ -587,7 +609,7 @@ export default function Checkout() {
                   {addressId && <div className="checkoutAddressStatus" role="status">
                     <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
                       : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
-                        : 'Điểm giao đang chờ xác minh. Bạn có thể xem phí dự kiến trước.'}</span>
+                      : 'Kết quả địa chỉ chưa đủ tin cậy và đang chờ Admin rà soát.'}</span>
                     {storedPin && !savedLocation.routing_verified && <button type="button" className="secondary smallBtn"
                       disabled={refreshingAddress} onClick={refreshRoutingApproval}>
                       {refreshingAddress ? 'Đang kiểm tra…' : 'Kiểm tra xác minh'}

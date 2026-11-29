@@ -7,13 +7,14 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.api import address_search
+from app.services.location_proof_service import _decode
 
 
 @pytest.fixture
 def client(monkeypatch):
     app = FastAPI()
     app.include_router(address_search.router)
-    user = SimpleNamespace(role="CUSTOMER")
+    user = SimpleNamespace(id=42, role="CUSTOMER")
     app.dependency_overrides[address_search.current_user] = lambda: user
     monkeypatch.setattr(address_search.settings, "vietmap_address_api_key", SecretStr("test-only"))
     return TestClient(app), user
@@ -37,11 +38,43 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
     assert found.status_code == 200
     assert found.json() == [{"ref_id": "auto:example==", "label": "10 Test Street"}]
     resolved = http.post("/locations/address-place", json={"ref_id": "auto:example=="})
-    assert resolved.json() == {"address": "10 Test Street, Đại Mỗ", "city": "Hà Nội", "district": "Nam Từ Liêm",
-                               "latitude": 21.0, "longitude": 105.8}
+    value = resolved.json()
+    assert {key: value[key] for key in ("address", "city", "district", "latitude", "longitude")} == {
+        "address": "10 Test Street, Đại Mỗ", "city": "Hà Nội", "district": "Nam Từ Liêm",
+        "latitude": 21.0, "longitude": 105.8,
+    }
+    assert value["verification_source"] == "VIETMAP_PLACE_V4" and value["needs_admin_review"] is False
+    proof_location = SimpleNamespace(**value)
+    claims = _decode(value["location_verification_token"], user, "shop", proof_location)
+    assert claims["source"] == "VIETMAP_PLACE_V4"
     assert calls == [("autocomplete", {"text": "10 Test Street", "display_type": 2}),
                      ("place", {"refid": "auto:example=="})]
     assert http.post("/locations/address-place", json={"ref_id": "https://example.org"}).status_code == 422
+
+
+def test_reverse_lookup_auto_proofs_only_nearby_provider_matches(client, monkeypatch):
+    http, user = client
+    calls = []
+    rows = [{"name": "48 Ngoc Truc", "display": "48 Ngoc Truc, Dai Mo, Ha Noi", "ref_id": "geocode:example",
+             "distance": 0.018, "boundaries": [{"type": 0, "name": "Hà Nội"},
+                                                  {"type": 1, "name": "Nam Từ Liêm"},
+                                                  {"type": 2, "name": "Đại Mỗ"}]}]
+    monkeypatch.setattr(address_search, "vietmap_lookup", lambda path, key, params: calls.append((path, params)) or rows)
+    result = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8})
+    assert result.status_code == 200
+    value = result.json()
+    assert value["address"] == "48 Ngoc Truc, Đại Mỗ"
+    assert value["city"] == "Hà Nội" and value["district"] == "Nam Từ Liêm"
+    assert value["verification_source"] == "VIETMAP_REVERSE_V4"
+    assert value["needs_admin_review"] is False and value["location_verification_token"]
+    assert calls == [("reverse", {"lat": 21.0, "lng": 105.8, "display_type": 2})]
+    claims = _decode(value["location_verification_token"], user, "customer-address", SimpleNamespace(**value))
+    assert claims["source"] == "VIETMAP_REVERSE_V4"
+
+    rows[0]["distance"] = 0.6
+    far = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
+    assert far["needs_admin_review"] is True
+    assert far["location_verification_token"] is None
 
 
 def test_role_configuration_and_provider_failure_are_fail_closed(client, monkeypatch):

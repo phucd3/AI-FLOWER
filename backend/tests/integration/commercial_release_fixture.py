@@ -47,6 +47,7 @@ def seed():
 
 
 def install():
+    from app.api import address_search
     from app.api import routes
     from app.services.road_distance_service import MotorcycleRoute
     guard()
@@ -59,6 +60,22 @@ def install():
 
     onboarding.send_otp_email = mail
     runpy.run_path(str(Path(__file__).with_name("social_provider_fixture.py")))
+
+    def location_lookup(path, _key, _params):
+        if path == "autocomplete":
+            return [{"display": "Fixture delivery location", "ref_id": "auto:fixture"}]
+        if path == "place":
+            return {"address": "Fixture delivery gate", "ward": "Quận 1", "city": "Hồ Chí Minh",
+                    "district": "Quận 1", "lat": 10.79, "lng": 106.70}
+        if path == "reverse":
+            return [{"name": "Fixture delivery point", "display": "Fixture delivery point, Quận 1, Hồ Chí Minh",
+                     "ref_id": "geocode:fixture", "distance": 0.6,
+                     "boundaries": [{"type": 0, "name": "Hồ Chí Minh"},
+                                    {"type": 1, "name": "Quận 1"},
+                                    {"type": 2, "name": "Quận 1"}]}]
+        raise AssertionError("Unexpected fixture VIETMAP endpoint")
+
+    address_search.vietmap_lookup = location_lookup
 
     class RouteFixture:
         def route(self, *coordinates, departure_at=None):

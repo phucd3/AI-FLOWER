@@ -33,6 +33,59 @@ def migrate_order_provenance(connection):
     connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_order_origin TO {target.RUNTIME_ROLE}")
 
 
+def apply_provider_location_migration(connection):
+    columns = {row[0]: row[1] for row in connection.exec_driver_sql("""
+        SELECT a.attname, a.attnotnull
+        FROM pg_attribute a
+        WHERE a.attrelid = to_regclass('public.routing_location_approvals')
+          AND a.attnum > 0 AND NOT a.attisdropped
+    """).all()}
+    constraint_definition = connection.exec_driver_sql("""
+        SELECT pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE conname = 'ck_routing_location_verification_evidence'
+          AND conrelid = to_regclass('public.routing_location_approvals')
+    """).scalar()
+    constraint_ready = bool(constraint_definition and all(fragment in constraint_definition for fragment in (
+        "verification_source", "provider_evidence_hash", "VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4", "ADMIN",
+    )))
+    if (columns.get("verification_source") is not None and columns.get("provider_evidence_hash") is not None
+            and columns.get("approved_by") is False and constraint_ready):
+        return False
+    migration_path = MIGRATIONS / "20261129_provider_location_verification.up.sql"
+    lines = migration_path.read_text(encoding="utf-8").rstrip().splitlines()
+    if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
+        raise RuntimeError("Unexpected provider location migration transaction wrapper")
+    connection.exec_driver_sql("\n".join(line for line in lines if line not in {"BEGIN;", "COMMIT;"}))
+    return True
+
+
+def verify_provider_location_schema(engine=runtime_engine):
+    with engine.connect() as connection:
+        columns = {row[0]: row[1] for row in connection.exec_driver_sql("""
+            SELECT a.attname, a.attnotnull
+            FROM pg_attribute a
+            WHERE a.attrelid = to_regclass('public.routing_location_approvals')
+              AND a.attnum > 0 AND NOT a.attisdropped
+        """).all()}
+        constraint_definition = connection.exec_driver_sql("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conname = 'ck_routing_location_verification_evidence'
+              AND conrelid = to_regclass('public.routing_location_approvals')
+        """).scalar()
+        constraint_ready = bool(constraint_definition and all(fragment in constraint_definition for fragment in (
+            "verification_source", "provider_evidence_hash", "VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4", "ADMIN",
+        )))
+        acl_ready = connection.exec_driver_sql("""
+            SELECT has_table_privilege(current_user, 'public.routing_location_approvals', 'SELECT')
+               AND has_table_privilege(current_user, 'public.routing_location_approvals', 'INSERT')
+               AND has_table_privilege(current_user, 'public.routing_location_approvals', 'UPDATE')
+               AND has_table_privilege(current_user, 'public.routing_location_approvals', 'DELETE')
+        """).scalar()
+    if (columns.get("verification_source") is None or columns.get("provider_evidence_hash") is None
+            or columns.get("approved_by") is not False or not constraint_ready or not acl_ready):
+        raise RuntimeError("Commercial provider location verification migration or runtime ACL is not ready")
+
+
 def provision_first_admin(connection, mode, email, password, *, reuse_staging=False):
     bootstrap(connection, mode, reuse_staging=reuse_staging)
     try:
@@ -84,6 +137,7 @@ def bootstrap(connection, mode, *, reuse_staging=False):
         if actual != mode:
             raise RuntimeError("Commercial data mode cannot be relabeled")
         connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
+        apply_provider_location_migration(connection)
         migrate_order_provenance(connection)
         return
     if connection.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')").scalar():
@@ -123,6 +177,7 @@ def bootstrap(connection, mode, *, reuse_staging=False):
     for filename in ("20261122_external_checkout.up.sql", "20261123_payos_routing_quote.up.sql"):
         sql = (MIGRATIONS / filename).read_text(encoding="utf-8").replace("flower_staging_api", target.RUNTIME_ROLE)
         connection.exec_driver_sql(sql)
+    apply_provider_location_migration(connection)
     connection.exec_driver_sql("""
         CREATE TABLE public.commercial_provenance (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -165,6 +220,7 @@ def main():
         target.verify_ledger(runtime_engine)
         target.verify_provenance(runtime_engine, settings.commercial_data_mode)
         target.verify_order_provenance(runtime_engine)
+        verify_provider_location_schema(runtime_engine)
         print("Commercial runtime schema verified")
         return
     if not reuse and os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":

@@ -186,6 +186,14 @@ Giữ cờ AI tắt để dùng tìm kiếm cục bộ. Gemini Embedding chỉ d
 
 
 
+### Xác minh tự động địa chỉ giao nhận
+
+Bản phát hành thêm bằng chứng địa chỉ VIETMAP Place/Reverse do Backend ký cần thay đổi schema cộng thêm `20261129_provider_location_verification`. Chạy qua migration job thương mại hiện có bằng migrator role; không dùng API runtime role và không chạy trên Academic. Với database thương mại đã bootstrap, action `bootstrap` có thể chạy lại an toàn và chỉ áp dụng thay đổi này, đồng thời giữ nguyên các phê duyệt Admin hiện có. Sau đó chạy `check-schema` bằng runtime role và xác nhận `/ready` trước khi deploy Backend. Migration down cố ý từ chối xóa dữ liệu audit do provider xác minh; nếu cần rollback khi đã có các dòng này, rollback code và giữ schema cộng thêm.
+
+Bằng chứng do Backend ký, gắn với user đã xác thực, role, địa chỉ đã chuẩn hóa và tọa độ, hết hạn sau 10 phút. Chỉ phản hồi server từ VIETMAP Place v4 hoặc kết quả Reverse v4 đủ gần mới cấp được bằng chứng. Kết quả độ tin cậy thấp vẫn nằm trong hàng đợi Admin rà soát tuyến. Giữ nguyên kiểm tra Admin, báo giá cuối cùng và Owner Pilot; token này không cho phép tạo đơn và không bỏ qua giới hạn checkout.
+
+Bản đồ Leaflet dùng HTTPS OpenStreetMap tile mặc định, có ghi công và liên kết báo lỗi. OSM tile có best-effort, không SLA; nếu cần cam kết vận hành lớn hơn, cấu hình nguồn thương mại HTTPS và ghi công chính xác bằng `VITE_COMMERCIAL_MAP_TILE_URL` cùng `VITE_COMMERCIAL_MAP_ATTRIBUTION`. Không đặt secret server-side trong biến `VITE_`.
+
 ### Mở đăng ký email công khai độc lập với giao dịch Owner Pilot (ứng viên, chưa nghiệm thu)
 
 - Cờ mới `COMMERCIAL_PUBLIC_EMAIL_SIGNUP_ENABLED` mặc định false. Chỉ áp dụng cho đăng ký email thương mại khi `PUBLIC_REGISTRATION_ENABLED=true`; không mở Google Signup, checkout, COD hay payOS. Giữ `COMMERCIAL_OWNER_PILOT_ONLY=true`, các ID Owner/pilot, trần giao dịch và danh sách Google hiện tại. Không xóa mapping Owner.

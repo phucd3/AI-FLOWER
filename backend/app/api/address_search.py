@@ -3,6 +3,7 @@ import math
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, build_opener
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,7 @@ from app.academic_limits import limit_address_lookup
 from app.auth import current_user
 from app.config import settings
 from app.models import User
+from app.services.location_proof_service import issue_location_proof, proof_location_kind
 
 router = APIRouter(prefix="/locations")
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -25,6 +27,12 @@ class SearchIn(BaseModel):
 class PlaceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ref_id: str = Field(pattern=REF_ID_PATTERN)
+
+
+class ReverseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -86,7 +94,7 @@ def coordinate(value, limit: int) -> float:
 
 
 @router.post("/address-place")
-def resolve_address(payload: PlaceIn, key: str = Depends(lookup_key)):
+def resolve_address(payload: PlaceIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
     row = vietmap_lookup("place", key, {"refid": payload.ref_id})
     if isinstance(row, dict):
         street = clean_text(row.get("address"), 255)
@@ -103,7 +111,61 @@ def resolve_address(payload: PlaceIn, key: str = Depends(lookup_key)):
             pass
         else:
             if address and city:
-                return {"address": address, "city": city,
-                        "district": clean_text(row.get("district"), 100),
-                        "latitude": latitude, "longitude": longitude}
+                district = clean_text(row.get("district"), 100)
+                result = {"address": address, "city": city, "district": district,
+                          "latitude": latitude, "longitude": longitude}
+                proof_subject = SimpleNamespace(**result)
+                result["location_verification_token"] = issue_location_proof(
+                    user, proof_location_kind(user.role), proof_subject, "VIETMAP_PLACE_V4", payload.ref_id,
+                )
+                result["verification_source"] = "VIETMAP_PLACE_V4"
+                result["needs_admin_review"] = False
+                return result
     raise HTTPException(503, "Chưa xác định được vị trí. Bạn có thể ghim trên bản đồ.")
+
+
+def _boundary(row: dict, level: int) -> str:
+    boundaries = row.get("boundaries")
+    if isinstance(boundaries, list):
+        for item in boundaries:
+            if isinstance(item, dict) and item.get("type") == level:
+                return clean_text(item.get("name"), 100)
+    return ""
+
+
+@router.post("/address-reverse")
+def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
+    latitude, longitude = round(payload.latitude, 7), round(payload.longitude, 7)
+    rows = vietmap_lookup("reverse", key, {"lat": latitude, "lng": longitude, "display_type": 2})
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(503, "Chưa tìm được địa chỉ gần ghim. Bạn có thể nhập địa chỉ hoặc điều chỉnh vị trí.")
+    row = next((item for item in rows if isinstance(item, dict)), None)
+    if row is None:
+        raise HTTPException(503, "Chưa tìm được địa chỉ gần ghim. Bạn có thể nhập địa chỉ hoặc điều chỉnh vị trí.")
+    city = _boundary(row, 0) or clean_text(row.get("city"), 100)
+    district = _boundary(row, 1) or clean_text(row.get("district"), 100)
+    ward = _boundary(row, 2) or clean_text(row.get("ward"), 100)
+    street = clean_text(row.get("name"), 180)
+    address = ", ".join(part for part in (street, ward) if part) or clean_text(row.get("display") or row.get("address"), 255)
+    if not city:
+        city = clean_text(row.get("city"), 100)
+    if not address or not city:
+        raise HTTPException(503, "Kết quả bản đồ chưa đủ địa chỉ. Hãy sửa địa chỉ trước khi lưu.")
+
+    distance = row.get("distance")
+    try:
+        close_enough = math.isfinite(float(distance)) and 0 <= float(distance) <= 0.25
+    except (TypeError, ValueError):
+        close_enough = False
+    result = {"address": address, "city": city, "district": district,
+              "latitude": latitude, "longitude": longitude,
+              "verification_source": "VIETMAP_REVERSE_V4" if close_enough else None,
+              "needs_admin_review": not close_enough,
+              "location_verification_token": None}
+    if close_enough:
+        evidence = json.dumps({"ref_id": row.get("ref_id"), "display": row.get("display"),
+                               "distance": float(distance)}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        result["location_verification_token"] = issue_location_proof(
+            user, proof_location_kind(user.role), SimpleNamespace(**result), "VIETMAP_REVERSE_V4", evidence,
+        )
+    return result

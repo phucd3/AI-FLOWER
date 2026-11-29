@@ -1,0 +1,23 @@
+-- Never discard provider-verification audit rows during rollback.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SELECT pg_advisory_xact_lock(414914059, 1);
+
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT 1 FROM public.routing_location_approvals
+        WHERE verification_source <> 'ADMIN'
+    ) THEN
+        RAISE EXCEPTION 'Retain provider-verified location audit rows; use the previous application code without rolling back this schema.';
+    END IF;
+END $$;
+
+ALTER TABLE public.routing_location_approvals
+    DROP CONSTRAINT IF EXISTS ck_routing_location_verification_evidence;
+ALTER TABLE public.routing_location_approvals
+    ALTER COLUMN approved_by SET NOT NULL;
+ALTER TABLE public.routing_location_approvals
+    DROP COLUMN IF EXISTS provider_evidence_hash;
+ALTER TABLE public.routing_location_approvals
+    DROP COLUMN IF EXISTS verification_source;
+COMMIT;

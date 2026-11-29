@@ -22,3 +22,11 @@
 }
 .catalog-admin-list li div { min-width: 0; }
 .catalog-admin-list li p { color: var(--c-muted); }
+.routingReviewQueue { margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--admin-border, #d8e1dc); border-radius: 14px; background: var(--admin-surface-soft, #f7faf8); }
+.routingReviewQueueHead, .routingReviewQueue li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.routingReviewQueue ul { display: grid; gap: .5rem; margin: .75rem 0 0; padding: 0; list-style: none; }
+.routingReviewQueue li { padding: .65rem 0; border-top: 1px solid var(--admin-border, #d8e1dc); }
+.routingReviewQueue li > span { display: grid; gap: .15rem; min-width: 0; }
+.routingReviewQueue li small { overflow-wrap: anywhere; color: var(--admin-muted, #5b6b63); }
+.routingReviewQueue > p { margin: .75rem 0 0; color: var(--admin-muted, #5b6b63); }
+@media (max-width: 540px) { .routingReviewQueue li { align-items: flex-start; flex-direction: column; } }

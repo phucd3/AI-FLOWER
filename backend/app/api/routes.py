@@ -24,7 +24,7 @@ from app.academic_limits import limit_identity, limit_otp_delivery, proxy_authen
 from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
-from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
+from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import DeliveryAppointment, DeliveryPackingSnapshot, ShopDeliveryClosure, VariantShippingProfile
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
@@ -61,6 +61,7 @@ from app.services.routing_location_service import (
     approval_revision, attest_legacy_location, is_payos_delivery, location_fingerprint, review_location,
     revoke_location_approval,
 )
+from app.services.location_proof_service import store_provider_approval
 from app.services.delivery_job_status import ROUTING_REVIEW
 from app.services.delivery_quote_service import (
     QUOTE_TTL, delivery_quote_digest, issue_delivery_quote, snapshot_distance_km, verified_delivery_quote_id,
@@ -1519,8 +1520,12 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
     if payload.is_default:
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
-    address = CustomerAddress(customer_id=user.id, **payload.model_dump())
+    data = payload.model_dump(exclude={"location_verification_token"})
+    proof = payload.location_verification_token
+    address = CustomerAddress(customer_id=user.id, **data)
     db.add(address)
+    db.flush()
+    store_provider_approval(db, user, "customer-address", address.id, address, proof)
     db.commit()
     db.refresh(address)
     return _address_view(db, address)
@@ -1536,10 +1541,14 @@ def update_customer_address(address_id: int, payload: CustomerAddressIn, user: U
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id, CustomerAddress.id != address_id).update({CustomerAddress.is_default: False})
     db.refresh(address, with_for_update=True)
     previous_location = location_fingerprint("customer-address", address)
-    for key, value in payload.model_dump().items():
+    data = payload.model_dump(exclude={"location_verification_token"})
+    for key, value in data.items():
         setattr(address, key, value)
-    if location_fingerprint("customer-address", address) != previous_location:
+    changed = location_fingerprint("customer-address", address) != previous_location
+    if changed:
         revoke_location_approval(db, "customer-address", address.id)
+    store_provider_approval(db, user, "customer-address", address.id, address,
+                            payload.location_verification_token)
     db.commit()
     db.refresh(address)
     return _address_view(db, address)
@@ -1960,7 +1969,10 @@ def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db
         raise HTTPException(404, "Shop chưa được tạo")
     _ensure_shop_code(shop, db)
     db.commit()
-    return ShopOut.model_validate(shop).model_copy(update={"delivery_fee": None, "express_fee": None})
+    return ShopOut.model_validate(shop).model_copy(update={
+        "delivery_fee": None, "express_fee": None,
+        "routing_verified": bool(approval_revision(db, "shop", shop)) if settings.commercial_live else False,
+    })
 
 @router.put("/seller/shop", response_model=ShopOut)
 def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1973,24 +1985,28 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         _ensure_shop_delivery_slots(db, shop)
     # Only overwrite the keys the client actually sent — partial updates
     # (e.g. saving just the storefront decoration) must never wipe other fields.
-    location_changed = bool({"latitude", "longitude"} & payload.model_fields_set)
     previous_location = location_fingerprint("shop", shop)
-    for field in payload.model_fields_set:
-        value = getattr(payload, field)
+    data = payload.model_dump(exclude={"location_verification_token"}, exclude_unset=True)
+    proof = payload.location_verification_token
+    for field, value in data.items():
         # JSON columns must receive plain data, not pydantic instances.
         if field == "promo_banners":
             value = [b.model_dump(exclude_none=True) if hasattr(b, "model_dump") else b for b in (value or [])]
         setattr(shop, field, value)
-    if location_changed:
+    if {"latitude", "longitude"} & payload.model_fields_set:
         shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
     if location_fingerprint("shop", shop) != previous_location:
         revoke_location_approval(db, "shop", shop.id)
+    store_provider_approval(db, user, "shop", shop.id, shop, proof)
     if (settings.commercial_live and "delivery_radius_km" in payload.model_fields_set and shop.delivery_radius_km
             and not db.scalar(select(DeliveryZone.id).where(DeliveryZone.shop_id == shop.id).limit(1))):
         db.add(DeliveryZone(shop_id=shop.id, zone_name="Vùng giao của cửa hàng",
                             radius_km=shop.delivery_radius_km, pricing_modifier=1, is_active=True))
     db.commit(); db.refresh(shop)
-    return ShopOut.model_validate(shop).model_copy(update={"delivery_fee": None, "express_fee": None})
+    return ShopOut.model_validate(shop).model_copy(update={
+        "delivery_fee": None, "express_fee": None,
+        "routing_verified": bool(approval_revision(db, "shop", shop)) if settings.commercial_live else False,
+    })
 
 @router.get("/seller/shop/delivery-slots")
 def seller_delivery_slots(user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -4332,6 +4348,57 @@ def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delive
 def admin_routing_location(kind: Literal["shop", "customer-address"], subject_id: int,
                            user: User = Depends(current_user), db: Session = Depends(get_db)):
     return review_location(db, user, kind, subject_id)
+
+
+@router.get("/admin/routing-locations/pending")
+def admin_pending_routing_locations(limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    if not settings.commercial_live:
+        return {"items": [], "count": 0}
+    pending = []
+    batch_size = max(100, limit)
+    for kind, model in (("shop", Shop), ("customer-address", CustomerAddress)):
+        kind_pending = []
+        offset = 0
+        while len(kind_pending) < limit:
+            rows = db.execute(
+                select(model, RoutingLocationApproval)
+                .outerjoin(RoutingLocationApproval, and_(
+                    RoutingLocationApproval.kind == kind,
+                    RoutingLocationApproval.subject_id == model.id,
+                ))
+                .order_by(model.id.desc()).offset(offset).limit(batch_size)
+            ).all()
+            if not rows:
+                break
+            offset += len(rows)
+            for row, approval in rows:
+                fingerprint = location_fingerprint(kind, row)
+                if not fingerprint or (approval and approval.fingerprint == fingerprint):
+                    continue
+                kind_pending.append({
+                    "kind": kind, "id": row.id, "address": row.address, "city": row.city,
+                    "district": row.district, "latitude": row.latitude, "longitude": row.longitude,
+                    "updated_at": getattr(row, "updated_at", None) or getattr(row, "location_updated_at", None),
+                    "review_required": True,
+                })
+                if len(kind_pending) >= limit:
+                    break
+        pending.extend(kind_pending)
+
+    def recency(item):
+        value = item["updated_at"]
+        if value is None:
+            return float(item["id"])
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.timestamp()
+
+    pending.sort(key=recency, reverse=True)
+    result = pending[:limit]
+    return {"items": result, "count": len(result)}
 
 
 @router.put("/admin/routing-locations/{kind}/{subject_id}")

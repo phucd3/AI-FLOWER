@@ -215,9 +215,6 @@ try {
   await page.route('**/api/v1/locations/address-search', route => route.fulfill({
     json: [{ ref_id: 'auto:fixture', label: 'Fixture delivery location' }],
   }))
-  await page.route('**/api/v1/locations/address-place', route => route.fulfill({
-    json: { address: 'Fixture delivery gate', city: 'Hồ Chí Minh', district: 'Quận 1', latitude: 10.79, longitude: 106.70 },
-  }))
   await page.getByRole('button', { name: 'Thêm địa chỉ' }).first().click()
   const addressForm = page.locator('.settingsAddressEditor')
   await addressForm.getByLabel('Người nhận').fill('Fixture Customer')
@@ -228,6 +225,13 @@ try {
   assert.equal(await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).count(), 0)
   await addressForm.getByRole('button', { name: 'Fixture delivery location' }).click()
   await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
+  const mapError = page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' })
+  await mapError.waitFor()
+  assert.equal(await mapError.count(), 1)
+  const mapSize = await addressForm.locator('.commercialLocationMap').evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
+  assert(mapSize.width > 0 && mapSize.height >= 230, 'visible Leaflet map must receive a non-zero layout size')
+  await addressForm.getByRole('button', { name: 'Thử tải lại' }).click()
+  await page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' }).waitFor()
   assert.equal(await addressForm.getByLabel('Địa chỉ chi tiết').inputValue(), 'Fixture delivery gate')
   await addressForm.getByRole('button', { name: 'Đặt ghim tại tâm bản đồ' }).click()
   await addressForm.locator('.commercialLocationMarker').waitFor()
@@ -236,12 +240,17 @@ try {
   await page.context().grantPermissions(['geolocation'], { origin })
   await page.context().setGeolocation({ latitude: 10.787, longitude: 106.70, accuracy: 15 })
   await addressForm.getByRole('button', { name: 'Dùng vị trí hiện tại' }).click()
-  await addressForm.getByText('Đã ghim vị trí hiện tại.', { exact: false }).waitFor()
+  await addressForm.getByText('Đã tìm địa chỉ gần ghim', { exact: false }).waitFor()
   await addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click()
-  await page.getByText('Địa chỉ đã được lưu.').waitFor()
+  await page.getByText(/Địa chỉ đã lưu/).waitFor()
   const [address] = checked(await request(page, '/customer/addresses'))
   assert.equal(Number(address.latitude), 10.787)
   assert.equal(Number(address.longitude), 106.70)
+  assert.equal(address.routing_verified, false, 'low-confidence reverse results must stay pending')
+  assert.equal((await request(page, '/admin/routing-locations/pending')).status, 403)
+  const pendingLocations = checked(await request(accounts.ADMIN, '/admin/routing-locations/pending'))
+  assert(pendingLocations.items.some(item => item.kind === 'shop' && item.id === product.shop_id))
+  assert(pendingLocations.items.some(item => item.kind === 'customer-address' && item.id === address.id))
   console.log('PASS commercial address result, map pin, invalidation after edit and permissioned GPS')
   const adminRouting = accounts.ADMIN
   await adminRouting.goto(origin + '/admin')
@@ -260,30 +269,33 @@ try {
     await routing.getByRole('heading', { name: 'Đã xác minh', exact: true }).waitFor()
     assert.equal(checked(await request(accounts.ADMIN, path)).verified, true)
   }
+  const afterReview = checked(await request(accounts.ADMIN, '/admin/routing-locations/pending'))
+  assert(!afterReview.items.some(item => item.kind === 'shop' && item.id === product.shop_id))
+  assert(!afterReview.items.some(item => item.kind === 'customer-address' && item.id === address.id))
+  const providerPlace = checked(await request(page, '/locations/address-place', 'POST', { ref_id: 'auto:fixture' }))
+  assert.equal(providerPlace.verification_source, 'VIETMAP_PLACE_V4')
+  assert(providerPlace.location_verification_token)
+  const providerAddress = checked(await request(page, '/customer/addresses', 'POST', {
+    recipient_name: 'Fixture verified recipient', recipient_phone: '0900000002',
+    address: providerPlace.address, city: providerPlace.city, district: providerPlace.district,
+    latitude: providerPlace.latitude, longitude: providerPlace.longitude, is_default: false,
+    location_verification_token: providerPlace.location_verification_token,
+  }), 201)
+  assert.equal(providerAddress.routing_verified, true, 'an exact backend-signed Place result may auto-verify')
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
   await checkResponsiveScreens(page, accounts, product.id)
   await page.goto(origin + '/checkout')
   const addressBook = page.getByLabel('Sổ địa chỉ đã lưu')
-  await addressBook.selectOption('')
-  await page.getByLabel('Địa chỉ chi tiết').fill('Fixture delivery gate')
-  await page.getByRole('button', { name: 'Tìm địa chỉ' }).click()
-  await page.getByRole('button', { name: 'Fixture delivery location' }).click()
-  await page.getByRole('button', { name: 'Lưu địa chỉ để xác minh' }).click()
-  await page.getByText('Đã lưu địa chỉ. Có thể xem phí dự kiến trong lúc chờ Admin xác minh.').waitFor()
-  const newId = await addressBook.inputValue()
-  assert.notEqual(newId, String(address.id))
-  const estimate = checked(await request(page, `/delivery-estimate?address_id=${newId}`))
-  assert.equal(estimate.destination_verified, false)
+  await addressBook.selectOption(String(providerAddress.id))
+  const estimate = checked(await request(page, `/delivery-estimate?address_id=${providerAddress.id}`))
+  assert.equal(estimate.destination_verified, true)
   assert.equal(estimate.fees.STANDARD, Math.round(estimate.fees.EXPRESS * .6))
   assert.equal(estimate.shops[0].distance_source, 'ROAD')
-  assert(!estimate.delivery_quote_token)
+  assert.equal(estimate.shops[0].distance_km, 2)
+  assert.equal(estimate.shops[0].estimated_minutes, 13)
   await page.getByRole('list', { name: 'Phí dự kiến theo kiện' }).waitFor()
-  assert(await page.getByRole('button', { name: /Xác nhận đặt hàng/ }).isDisabled())
-  const dateForUnverified = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
-  const unverified = checked(await request(page, `/delivery-quote?address_id=${newId}&delivery_date=${dateForUnverified}&delivery_type=STANDARD`))
-  assert.equal(unverified.eligible, false)
-  assert.match(JSON.stringify(unverified), /DESTINATION_UNVERIFIED/)
-  await addressBook.selectOption(String(address.id))
+  await page.getByLabel('Ngày giao hàng').waitFor()
+  await page.getByLabel('Ngày giao hàng').fill(new Date(Date.now() + 172800000).toISOString().slice(0, 10))
   const date = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
   const closure = `/seller/shops/${product.shop_id}/delivery-closures/${date}`
   checked(await request(accounts.SELLER, closure, 'PUT', { closed: true }))
@@ -295,15 +307,15 @@ try {
   await page.getByRole('radio', { name: /Tiêu chuẩn/i }).check()
   await page.locator('.checkoutSlotGrid').getByRole('button', { name: /17:00-18:00/ }).click()
   await page.getByRole('button', { name: /Xác nhận đặt hàng/ }).waitFor()
-  const quote = checked(await request(page, `/delivery-quote?address_id=${address.id}&delivery_date=${date}&delivery_type=STANDARD`))
+  const quote = checked(await request(page, `/delivery-quote?address_id=${providerAddress.id}&delivery_date=${date}&delivery_type=STANDARD`))
   assert(quote.eligible, JSON.stringify(quote))
   assert.equal(quote.distance_source, 'ROAD')
   assert.equal(Number(quote.shops[0].distance_km), 2)
   assert.equal(quote.shops[0].estimated_minutes, 13)
   assert.equal(quote.shops[0].fee, 9000)
   assert(Math.abs(Date.parse(quote.quote_expires_at) - Date.now() - 300000) < 15000)
-  const body = { address_id: address.id, recipient_name: address.recipient_name, recipient_phone: address.recipient_phone,
-    shipping_address: address.address, shipping_city: address.city, shipping_district: address.district,
+  const body = { address_id: providerAddress.id, recipient_name: providerAddress.recipient_name, recipient_phone: providerAddress.recipient_phone,
+    shipping_address: providerAddress.address, shipping_city: providerAddress.city, shipping_district: providerAddress.district,
     requested_delivery_date: date, requested_time_slot: '17:00-18:00', delivery_type: 'STANDARD', payment_method: 'COD',
     delivery_quote_token: quote.delivery_quote_token, expected_total: quote.total_amount }
   assert.equal((await request(page, '/orders/checkout', 'POST', body)).status, 400)

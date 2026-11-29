@@ -10,7 +10,11 @@
 .commercialLocationResults button { width: 100%; justify-content: flex-start; padding: .45rem .6rem; border: 0; border-radius: .4rem; color: inherit; background: transparent; text-align: left; overflow-wrap: anywhere; }
 .commercialLocationResults button:hover, .commercialLocationResults button:focus-visible { background: var(--c-primary-light, #e1eee7); }
 .commercialLocationMapWrap { display: grid; gap: .5rem; }
-.commercialLocationMap { height: clamp(230px, 38vw, 340px); width: 100%; isolation: isolate; border-radius: .75rem; border: 1px solid var(--c-border, #cfd8d2); }
+.commercialLocationMapFrame { position: relative; min-width: 0; overflow: hidden; border-radius: .75rem; }
+.commercialLocationMap { height: clamp(230px, 38vw, 340px); width: 100%; isolation: isolate; border-radius: .75rem; border: 1px solid var(--c-border, #cfd8d2); background: #eaf1ed; }
+.commercialMapMessage { position: absolute; z-index: 800; inset: .75rem .75rem auto; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .65rem; padding: .65rem .8rem; border: 1px solid #d5e3da; border-radius: .7rem; background: #ffffffef; color: #29473a; font-size: .82rem; text-align: center; box-shadow: 0 4px 16px #203a2c1a; }
+.commercialMapMessage.isError { border-color: #e5c4b8; color: #8a392e; }
+.commercialMapMessage button { min-height: 36px; }
 .commercialLocationMarker { background: #27614b; border: 2px solid white; border-radius: 50% 50% 50% 0; rotate: -45deg; transform-origin: 50% 100%; box-shadow: 0 2px 6px #13272055; }
 @media (max-width: 480px) {
   .commercialLocationSearch { grid-template-columns: minmax(0, 1fr); }
