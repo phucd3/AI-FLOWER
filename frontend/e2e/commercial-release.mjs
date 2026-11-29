@@ -228,6 +228,8 @@ try {
     addressForm.getByRole('button', { name: 'Fixture delivery location' }).click(),
   ])
   assert.equal(placeResponse.status(), 200, 'the TEST Backend must resolve the selected Place via the VIETMAP fixture')
+  const placeAddress = (await placeResponse.json()).address
+  assert.equal(placeAddress, 'Fixture delivery gate, Quận 1')
   await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
   const mapError = page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' })
   await mapError.waitFor()
@@ -236,7 +238,7 @@ try {
   assert(mapSize.width > 0 && mapSize.height >= 230, 'visible Leaflet map must receive a non-zero layout size')
   await addressForm.getByRole('button', { name: 'Thử tải lại' }).click()
   await page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' }).waitFor()
-  assert.equal(await addressForm.getByLabel('Địa chỉ chi tiết').inputValue(), 'Fixture delivery gate')
+  assert.equal(await addressForm.getByLabel('Địa chỉ chi tiết').inputValue(), placeAddress)
   await addressForm.getByRole('button', { name: 'Đặt ghim tại tâm bản đồ' }).click()
   await addressForm.locator('.commercialLocationMarker').waitFor()
   await addressForm.getByLabel('Địa chỉ chi tiết').fill('Fixture delivery address')
