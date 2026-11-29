@@ -208,7 +208,8 @@ def _order_option_mode(card):
 def commercial_advice(result, context):
     if (not settings.commercial_live or not settings.ai_gemini_llm_enabled or settings.recovery_mode
             or result.intent not in {"PRODUCT_SEARCH", "RECOMMENDATION", "SHOPPING_ASSIST"}
-            or context.get("sort_preference") or context.get("followup_index") or context.get("asks_reviews")):
+            or context.get("sort_preference") or context.get("followup_index") or context.get("asks_reviews")
+            or (context.get("budget") is not None and not context.get("occasion"))):
         return result
     options = [(card, mode) for card in result.products if (mode := _order_option_mode(card))][:8]
     if len(options) < 2:

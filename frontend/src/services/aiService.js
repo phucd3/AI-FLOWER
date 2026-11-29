@@ -25,7 +25,7 @@ function parseBudgetFromText(text) {
   if (unit === 'triệu' || unit === 'tr') value *= 1000000
   if (value < 10000 && !unit) value *= 1000
   if (!Number.isFinite(value) || value <= 0) return null
-  const isUpperBound = /(dưới|tối đa|không quá|<=|thấp hơn|trong khoảng|tầm|khoảng)/.test(t)
+  const isUpperBound = /(dưới|tối đa|không quá|<=|thấp hơn)/.test(t)
   const isLowerBound = /(trên|từ|>=|cao hơn|ít nhất)/.test(t)
   return { value, mode: isLowerBound && !isUpperBound ? 'min' : isUpperBound ? 'max' : 'target' }
 }
@@ -33,6 +33,7 @@ function parseBudgetFromText(text) {
 function resolveBudget(conversation = []) {
   for (let i = conversation.length - 1; i >= 0; i -= 1) {
     if (conversation[i]?.role !== 'user') continue
+    if (/bỏ giới hạn giá|bỏ ngân sách|giá nào cũng được/i.test(conversation[i].content)) return null
     const parsed = parseBudgetFromText(conversation[i].content)
     if (parsed) return parsed
   }
@@ -118,7 +119,7 @@ export async function sendAIMessage({ message, conversation = [], maxProducts = 
     result = await api.aiChat(payload)
   }
 
-  const products = enrichProducts(result.products, conversation)
+  const products = enrichProducts(result.products, [...conversation, { role: 'user', content: message }])
 
   const shops = (result.shops || []).map(s => ({...s, rating: reviewRating(s)}))
 

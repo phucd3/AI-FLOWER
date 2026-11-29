@@ -5,9 +5,10 @@ from decimal import Decimal
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.config import settings
+from app.models import Seller, User
 from app.services.payos import PayOSCheckout, valid_frontend_origin
 from app.services.payos_orders import BUSINESS_TZ, LINK_LIFETIME, reconciliation_available
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
@@ -25,17 +26,23 @@ def schema_exists(db):
     ))
 
 
-def can_create(db, customer_id):
-    return (settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
+def can_create(db, user):
+    if not (settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
             and not settings.recovery_mode and reconciliation_available()
-            and (settings.commercial_public_payos_enabled or customer_id in settings.payos_pilot_customer_ids)
-            and valid_frontend_origin(settings.payos_frontend_origin) and schema_exists(db))
+            and valid_frontend_origin(settings.payos_frontend_origin) and schema_exists(db)):
+        return False
+    if user.role == 'SELLER':
+        return (settings.commercial_payos_seller_funding_enabled
+                and db.scalar(select(Seller.verification_status).where(Seller.user_id == user.id)) == 'APPROVED')
+    return (user.role == 'CUSTOMER'
+            and (settings.commercial_public_payos_enabled or user.id in settings.payos_pilot_customer_ids))
 
 
-def gateway(funding_id):
-    url = f'{settings.payos_frontend_origin}/wallet?funding={funding_id}'
+def gateway(funding_id, role='CUSTOMER'):
+    page = '/seller?tab=finance&' if role == 'SELLER' else '/wallet?'
+    url = f'{settings.payos_frontend_origin}{page}funding={funding_id}'
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
-                         settings.payos_checksum_key.get_secret_value(), url, description='NAP VI AIFLOWER')
+                         settings.payos_checksum_key.get_secret_value(), url, description='AI FLOWER')
 
 
 def intent_of(row):
@@ -65,6 +72,29 @@ def recent(db, customer_id):
     """), {'id': customer_id}).mappings().all()
 
 
+def reserved_customer_funds(db):
+    return db.scalar(text("""
+        SELECT COALESCE((
+                 SELECT SUM(w.balance) FROM public.wallets w JOIN public.users u ON u.id = w.user_id
+                 WHERE u.role = 'CUSTOMER'
+             ), 0)
+             + COALESCE((
+                 SELECT SUM(f.amount_vnd) FROM public.customer_wallet_fundings f
+                 JOIN public.users u ON u.id = f.customer_id
+                 WHERE u.role = 'CUSTOMER' AND f.status IN ('UNKNOWN', 'PENDING', 'REVIEW')
+             ), 0)
+    """))
+
+
+def capacity_limit(db, user):
+    if user.role != 'CUSTOMER' or not settings.commercial_public_checkout_enabled:
+        return MAX_AMOUNT
+    # Preserve capacity for cash already held in Customer wallets and open links.
+    cap = settings.commercial_pilot_total_vnd or 0
+    used = db.scalar(text("SELECT COALESCE(SUM(total_amount), 0) FROM public.orders")) + reserved_customer_funds(db)
+    return max(0, min(MAX_AMOUNT, int(cap - used)))
+
+
 def reserve(db, customer_id, idempotency_key, amount):
     # User and wallet locks serialize key checks, open attempts and daily exposure.
     wallet = get_or_create_wallet(db, customer_id, lock=True)
@@ -83,6 +113,11 @@ def reserve(db, customer_id, idempotency_key, amount):
     """), {'customer': customer_id}).mappings().one_or_none()
     if pending is not None:
         raise HTTPException(409, 'Hãy kiểm tra giao dịch nạp đang chờ trước khi tạo giao dịch mới.')
+    if settings.commercial_public_checkout_enabled:
+        db.execute(text("SELECT pg_advisory_xact_lock(414914069, 1)"))
+        limit = capacity_limit(db, wallet.user)
+        if amount > limit:
+            raise HTTPException(409, 'Số tiền vượt hạn mức nạp còn lại của đợt mở ví.')
     now = datetime.now(timezone.utc)
     midnight = now.astimezone(BUSINESS_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
     used, attempts = db.execute(text("""
@@ -178,5 +213,13 @@ def apply_observation(db, row, result: PaymentObservation):
         raise PaymentProtocolError('Funding requires manual reconciliation')
     if not record_receipt(db, row, result.transaction_id, amount, 'APPLIED'):
         raise PaymentProtocolError('Wallet credit is inconsistent with its receipt')
-    ledger = record_payos_funding_credit(db, row['customer_id'], Decimal(amount), str(row['id']))
+    owner = db.get(User, row['customer_id'])
+    if owner.role == 'SELLER':
+        from app.services.seller_finance_service import credit_payos_funding
+
+        ledger = credit_payos_funding(db, owner.id, Decimal(amount), str(row['id']))
+    elif owner.role == 'CUSTOMER':
+        ledger = record_payos_funding_credit(db, owner.id, Decimal(amount), str(row['id']))
+    else:
+        raise PaymentProtocolError('Wallet owner role cannot receive a funding credit')
     _change(db, row, status='PAID', link=link, ledger_id=ledger.id)

@@ -1339,6 +1339,22 @@ def driver_update_location(payload: DriverLocationIn, user: User = Depends(curre
 @router.get("/drivers/earnings")
 def driver_earnings(user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
+    if settings.commercial_live:
+        entries = db.execute(
+            select(DriverEarning, Payment.method)
+            .join(DeliveryJob, DeliveryJob.id == DriverEarning.delivery_job_id)
+            .join(Delivery, Delivery.id == DeliveryJob.delivery_id)
+            .join(SellerOrder, SellerOrder.id == Delivery.seller_order_id)
+            .outerjoin(Payment, Payment.order_id == SellerOrder.order_id)
+            .where(DriverEarning.driver_id == profile.id)
+            .order_by(DriverEarning.created_at.desc())
+        ).all()
+        return {"total_earnings": profile.total_earnings, "entries": [
+            {"id": earning.id, "delivery_job_id": earning.delivery_job_id, "delivery_fee": earning.delivery_fee,
+             "driver_amount": earning.driver_amount, "platform_amount": earning.platform_amount,
+             "status": earning.status, "created_at": earning.created_at, "payment_method": method}
+            for earning, method in entries
+        ]}
     entries = db.scalars(select(DriverEarning).where(DriverEarning.driver_id == profile.id).order_by(DriverEarning.created_at.desc())).all()
     return {"total_earnings": profile.total_earnings, "entries": entries}
 
@@ -2576,6 +2592,7 @@ def _parse_vietnamese_budget(message: str) -> dict:
         "budget_mode": "target",
         "budget_min": None,
         "budget_max": None,
+        "budget_strict_min": False,
     }
 
     # Ranges must be detected before single amounts. In Vietnamese, the unit is
@@ -2618,7 +2635,7 @@ def _parse_vietnamese_budget(message: str) -> dict:
         return result
 
     qualifier_pattern = re.compile(
-        r"(?<!\w)(?P<qualifier>khong\s+qua|dung\s+qua|toi\s+da|it\s+nhat|thap\s+hon|duoi|tren|<=|>=|max|tu|tam|khoang)(?!\w)"
+        r"(?<!\w)(?P<qualifier>khong\s+qua|dung\s+qua|toi\s+da|it\s+nhat|cao\s+hon|thap\s+hon|duoi|tren|<=|>=|max|tu|tam|khoang)(?!\w)"
     )
     candidates = []
     for match in token_pattern.finditer(normalized):
@@ -2642,8 +2659,9 @@ def _parse_vietnamese_budget(message: str) -> dict:
     amount = amount_value(match.group("number"), match.group("unit"))
     if qualifier in {"duoi", "thap hon", "khong qua", "dung qua", "toi da", "max", "<="}:
         result.update(budget=amount, budget_mode="max", budget_max=amount)
-    elif qualifier in {"tren", "it nhat", "tu", ">="}:
-        result.update(budget=amount, budget_mode="min", budget_min=amount)
+    elif qualifier in {"tren", "cao hon", "it nhat", "tu", ">="}:
+        result.update(budget=amount, budget_mode="min", budget_min=amount,
+                      budget_strict_min=qualifier in {"tren", "cao hon"})
     else:
         # “tầm/khoảng” and an unqualified amount retain the existing soft target
         # behavior; semantic ranking may boost closeness without a hard price cap.
@@ -2651,11 +2669,13 @@ def _parse_vietnamese_budget(message: str) -> dict:
     return result
 
 
-def _passes_hard_budget_filter(prices, budget, mode, budget_min=None, budget_max=None) -> bool:
+def _passes_hard_budget_filter(prices, budget, mode, budget_min=None, budget_max=None, *, strict_min=False) -> bool:
     """Apply max/min/range bounds to individual active-variant prices."""
     if mode == "max" and budget is not None:
         return any(price <= budget for price in prices)
     if mode == "min" and budget is not None:
+        if strict_min:
+            return any(price > budget for price in prices)
         return any(price >= budget for price in prices)
     if mode == "range":
         return budget_min is not None and budget_max is not None and any(
@@ -2674,10 +2694,27 @@ def _has_delivery_deadline(normalized: str) -> bool:
 
 def _parse_ai_context(message: str, conversation: list[dict]):
     import re
-    previous = [str(x.get("content", "")) for x in conversation[-8:] if x.get("role") == "user"]
+    flowers = [("hoa hong", "Hoa hồng"), ("hong do", "Hoa hồng"), ("rose", "Hoa hồng"), ("huong duong", "Hướng dương"), ("sunflower", "Hướng dương"), ("tulip", "Tulip"), ("baby", "Baby"), ("cam tu cau", "Cẩm tú cầu"), ("ly", "Ly"), ("lan", "Lan"), ("cuc", "Cúc"), ("cam chuong", "Cẩm chướng"), ("mau don", "Mẫu đơn"), ("bo hon hop", "Bó hỗn hợp"), ("lavender", "Lavender"), ("oai huong", "Lavender"), ("sen da", "Sen đá"), ("xuong rong", "Xương rồng")]
+    recent = conversation[-8:]
+    if settings.commercial_live:
+        # A new flower-and-price search starts a fresh set of filters.
+        # A price-only follow-up still inherits this latest search.
+        flower_names = "|".join(re.escape(alias) for alias, _ in flowers)
+        explicit_flower = re.compile(rf"\b(?:{flower_names})\b")
+        turns_with_current = [*recent, {"role": "user", "content": message}]
+        for index in range(len(turns_with_current) - 1, -1, -1):
+            turn = turns_with_current[index]
+            content = str(turn.get("content", ""))
+            normalized_turn = _norm_text(content)
+            if (turn.get("role") == "user" and explicit_flower.search(normalized_turn)
+                    and not re.search(r"\b(?:van|giu|cung khung gio|nhu tren)\b", normalized_turn)
+                    and _parse_vietnamese_budget(content)["budget"] is not None):
+                recent = recent[index:]
+                break
+    previous = [str(x.get("content", "")) for x in recent if x.get("role") == "user"]
     context = " ".join(previous + [message])
     referenced_product_ids = []
-    for item in reversed(conversation[-8:]):
+    for item in reversed(recent):
         if item.get("role") != "assistant":
             continue
         for pid in (item.get("product_ids") or []):
@@ -2707,12 +2744,12 @@ def _parse_ai_context(message: str, conversation: list[dict]):
                     and not re.search(r"\b(?:khoang|tam)\b", normalized_turn)):
                 budget_update["budget_mode"] = previous_mode
                 budget_update[f"budget_{previous_mode}"] = budget_update["budget"]
+                budget_update["budget_strict_min"] = parsed_budget["budget_strict_min"]
             parsed_budget = budget_update
     budget = parsed_budget["budget"]
     budget_mode = parsed_budget["budget_mode"]
 
     colors = [("do", "Đỏ"), ("hong", "Hồng"), ("vang", "Vàng"), ("trang", "Trắng"), ("xanh", "Xanh"), ("tim", "Tím"), ("pastel", "Pastel")]
-    flowers = [("hoa hong", "Hoa hồng"), ("hong do", "Hoa hồng"), ("rose", "Hoa hồng"), ("huong duong", "Hướng dương"), ("sunflower", "Hướng dương"), ("tulip", "Tulip"), ("baby", "Baby"), ("cam tu cau", "Cẩm tú cầu"), ("ly", "Ly"), ("lan", "Lan"), ("cuc", "Cúc"), ("cam chuong", "Cẩm chướng"), ("mau don", "Mẫu đơn"), ("bo hon hop", "Bó hỗn hợp"), ("lavender", "Lavender"), ("oai huong", "Lavender"), ("sen da", "Sen đá"), ("xuong rong", "Xương rồng")]
     occasions = [("tinh yeu", "Tình yêu"), ("nguoi yeu", "Tình yêu"), ("ky niem", "Tình yêu"), ("sinh nhat", "Sinh nhật"), ("khai truong", "Khai trương"), ("dam cuoi", "Cưới"), ("hoa cuoi", "Cưới"), ("tang me", "Tặng mẹ"), ("hoa cho me", "Tặng mẹ"), ("tot nghiep", "Tốt nghiệp")]
 
     def key_pos(text, key):
@@ -2853,6 +2890,7 @@ def _parse_ai_context(message: str, conversation: list[dict]):
     return {"context": context, "normalized": normalized, "current_norm": current_norm,
             "budget": budget, "budget_mode": budget_mode,
             "budget_min": parsed_budget["budget_min"], "budget_max": parsed_budget["budget_max"],
+            "budget_strict_min": parsed_budget["budget_strict_min"],
             "color": color, "flower_type": flower_type, "occasion": occasion, "city": city,
             "excluded_flowers": sorted(excluded_flowers),
             "district": district,
@@ -3038,6 +3076,7 @@ def _eligible_ai_variants(variants, ctx, quantity_decision, db):
     for variant in variants:
         if not _passes_hard_budget_filter(
             [variant.price], ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
+            strict_min=ctx.get("budget_strict_min", False),
         ):
             continue
         day = ctx["requested_date"] or _business_today()
@@ -3229,7 +3268,8 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
             selected_variant = quantity_decision.get("selected_variant")
             prices = [selected_variant.price] if selected_variant else ([v.price for v in variants] or [min_price])
             budget_ok = _passes_hard_budget_filter(
-                prices, ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"]
+                prices, ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
+                strict_min=ctx.get("budget_strict_min", False),
             )
             if ctx["budget_mode"] == "target":
                 budget_reference_price = quantity_decision.get("selected_variant").price if quantity_decision.get("selected_variant") else min_price
@@ -3259,6 +3299,11 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         scored.sort(key=lambda x: int(x[1].review_count or 0), reverse=True)
     elif ctx["sort_preference"] == "rating":
         scored.sort(key=lambda x: _review_score(x[1]), reverse=True)
+    elif settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target" and not ctx["occasion"]:
+        scored.sort(key=lambda row: (
+            min((abs(variant.price - ctx["budget"]) for variant in row[-2]), default=abs(row[-1] - ctx["budget"])),
+            -row[0],
+        ))
     else:
         scored.sort(key=lambda x: x[0], reverse=True)
     cards = []
@@ -3314,7 +3359,11 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     else:
         reply = "Mình chưa tìm thấy mẫu phù hợp. Bạn có thể cho mình biết loại hoa, màu, dịp tặng, ngân sách hoặc ngày muốn nhận."
 
-    if ctx["city"] or ctx["district"]:
+    if settings.commercial_live and ctx["budget"] is not None and intent != "SHOP_SEARCH":
+        reply = _commercial_budget_reply(ctx, cards) or reply
+    if settings.commercial_live and ctx["budget"] is not None and not cards:
+        suggestions = ["Bỏ giới hạn giá"]
+    elif ctx["city"] or ctx["district"]:
         suggestions = ["So sánh các shop ở khu vực này", "Shop nào nhiều đánh giá hơn?", "Mẫu nào rẻ hơn?", "Shop nào giao nhanh hơn?"]
     elif ctx["requested_date"]:
         suggestions = ["So sánh các mẫu này", "Mẫu nào nhiều đánh giá hơn?", "Có mẫu nào giao hôm nay không?", "Cho tôi lựa chọn rẻ hơn"]
@@ -3324,6 +3373,43 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         suggestions = ["Hoa hồng đỏ dưới 500k", "So sánh các mẫu phù hợp", "Mẫu nào giao hôm nay?", "Tư vấn giúp tôi chọn theo dịp tặng"]
     comparison = {"product_ids": [p.id for p in cards[:4]], "criteria": ["Giá", "Đánh giá", "Lượt đánh giá", "Biến thể", "Khả năng giao hàng"]} if ctx["comparison"] else None
     return AIChatOut(reply=reply, intent=intent if cards or intent == "SHOP_SEARCH" else "NO_MATCH", products=cards, shops=shop_cards if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]) else [], suggestions=suggestions, comparison=comparison)
+
+
+def _commercial_budget_reply(ctx, cards):
+    if (ctx["budget"] is None or ctx["sort_preference"] or ctx["comparison"] or ctx["followup_index"]
+            or ctx["asks_reviews"] or ctx["asks_delivery"]):
+        return None
+
+    def vnd(amount):
+        return f"{amount:,.0f}".replace(",", ".") + " ₫"
+
+    flower = f"hoa {ctx['flower_type'].lower().removeprefix('hoa ')}" if ctx["flower_type"] else "hoa"
+    amount = vnd(ctx["budget"])
+    mode = ctx["budget_mode"]
+    if mode == "range":
+        constraint = f"từ {vnd(ctx['budget_min'])} đến {vnd(ctx['budget_max'])}"
+    elif mode == "min":
+        constraint = f"{'trên' if ctx['budget_strict_min'] else 'từ'} {amount}"
+    elif mode == "max":
+        constraint = f"tối đa {amount}"
+    else:
+        constraint = f"tầm {amount}"
+    if not cards:
+        return (f"Mình chưa tìm được mẫu {flower} {constraint} đáp ứng các điều kiện hiện tại. "
+                "Bạn có thể điều chỉnh mức giá hoặc bỏ giới hạn giá để xem thêm.")
+    if mode == "target":
+        if ctx["occasion"]:
+            return None
+        first = cards[0]
+        prices = [Decimal(str(variant["price"])) for variant in first.variants]
+        nearest = min(prices or [first.min_price], key=lambda price: abs(price - ctx["budget"]))
+        difference = nearest - ctx["budget"]
+        variation = (f", {'cao hơn' if difference > 0 else 'thấp hơn'} {vnd(abs(difference))} so với mức bạn hỏi"
+                     if difference else "")
+        return (f"Mẫu {flower} gần mức {amount} nhất là {first.name} với giá {vnd(nearest)}{variation}. "
+                "Chọn biến thể và ngày nhận để kiểm tra khả năng giao.")
+    return (f"Mình tìm thấy {len(cards)} mẫu {flower} có biến thể giá {constraint}. "
+            "Chọn biến thể và ngày nhận để kiểm tra khả năng giao.")
 
 
 @router.post("/ai/search", response_model=AIChatOut)
@@ -3424,6 +3510,8 @@ def _search_catalog(payload, user, db, ctx):
                 and fallback.products
             )
             if not ranked_ids and not exact_lexical_match:
+                if settings.commercial_live and fallback.products:
+                    return fallback
                 return AIChatOut(intent="NO_MATCH", reply="Chưa tìm được mẫu đủ gần với yêu cầu. "
                                  "Bạn có thể nêu loại hoa, màu sắc hoặc dịp tặng để tìm lại.",
                                  retrieval_mode="semantic", semantic_enabled=True)
@@ -3559,9 +3647,16 @@ def _search_catalog(payload, user, db, ctx):
             ranked_cards.append((ranking_score, card))
 
         if not ranked_cards:
+            if settings.commercial_live and (fallback.products or ctx["budget"] is not None):
+                return fallback
             return AIChatOut(intent="NO_MATCH", reply="Chưa có sản phẩm đáp ứng các điều kiện đã kiểm tra.",
                              retrieval_mode="semantic", semantic_enabled=True)
         ranked_cards.sort(key=lambda item: item[0], reverse=True)
+        if (settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target"
+                and not (ctx["sort_preference"] or ctx["occasion"])):
+            ranked_cards.sort(key=lambda item: min(
+                abs(Decimal(str(variant["price"])) - ctx["budget"]) for variant in item[1].variants
+            ))
         cards = [card for _, card in ranked_cards[:payload.max_products]]
         if not any(card.relevance_score is not None for card in cards):
             return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
@@ -3572,6 +3667,8 @@ def _search_catalog(payload, user, db, ctx):
             reply += " Mình chưa thể xác nhận số lượng vì chưa rõ đơn vị; bạn vui lòng nói rõ số bông, số bó hoặc số sản phẩm."
         elif quantity_requirement.status == "NOT_SPECIFIED":
             reply += " Chưa có số lượng cụ thể nên trạng thái đặt hàng của các mẫu chưa được xác minh."
+        if settings.commercial_live:
+            reply = _commercial_budget_reply(ctx, cards) or reply
         intent = "PRODUCT_SEARCH" if fallback.intent in {"NO_MATCH", "DELIVERY_CLARIFICATION"} else fallback.intent
         comparison = (fallback.comparison.model_copy(update={"product_ids": [card.id for card in cards[:4]]})
                       if fallback.comparison else None)
@@ -5189,7 +5286,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         from app.commercial_runtime import pilot_capacity_available
 
         if not pilot_capacity_available(db, total, customer_id, settings.commercial_pilot_total_vnd,
-                                        settings.commercial_pilot_customer_daily_vnd):
+                                        settings.commercial_pilot_customer_daily_vnd, wallet_payment=is_wallet):
             raise HTTPException(409, "COMMERCIAL_PILOT_EXPOSURE_LIMIT")
 
     try:
@@ -5803,7 +5900,8 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
                 day_key = day.isoformat()
                 revenue_by_day[day_key] = revenue_by_day.get(day_key, Decimal("0")) + seller_net
     total_orders = len(seller_orders)
-    average_order_value = (subtotal_sum / total_orders) if total_orders else Decimal("0")
+    counted_order_value = total_orders - cancelled_orders
+    average_order_value = (subtotal_sum / counted_order_value) if counted_order_value else Decimal("0")
     delivery_rate = round(100 * delivered_orders / total_orders, 1) if total_orders else 0.0
     cancellation_rate = round(100 * cancelled_orders / total_orders, 1) if total_orders else 0.0
     recommendations = []

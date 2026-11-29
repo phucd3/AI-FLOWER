@@ -3,6 +3,7 @@
 import json
 import hashlib
 import argparse
+from base64 import urlsafe_b64encode
 import os
 from pathlib import Path
 import secrets
@@ -182,6 +183,9 @@ def main(reuse_staging=False):
                PAYOS_CLIENT_ID="fixture-only", PAYOS_API_KEY="fixture-only", PAYOS_CHECKSUM_KEY="fixture-payos-only",
                PAYOS_FRONTEND_ORIGIN=ORIGIN, COMMERCIAL_PAYOS_MAX_ORDER_VND="500000",
                COMMERCIAL_PAYOS_WALLET_FUNDING_ENABLED="true",
+               COMMERCIAL_PAYOS_SELLER_FUNDING_ENABLED="true", SELLER_FINANCE_ENABLED="true",
+               SELLER_BANK_ENCRYPTION_KEY=urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"),
+               FINANCIAL_ADMIN_USER_IDS="[4]",
                DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only",
                VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
@@ -314,6 +318,9 @@ def main(reuse_staging=False):
                          check=False)
         assert denied.returncode and b"permission denied" in denied.stderr
         print("PASS order provenance is immutable to the runtime and TEST remains TEST", flush=True)
+        wallet_proof = docker("exec", api, "python", "-c",
+            'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["prove_driver_wallet"]()')
+        print(wallet_proof.stdout.decode().strip(), flush=True)
         photo = docker(*psql, "-d", DB, data=b"SELECT file_path FROM delivery_photos ORDER BY id LIMIT 1;").stdout.decode().strip()
         assert photo.startswith(f"{media_path}/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()

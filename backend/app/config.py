@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     payos_enabled: bool = False
     commercial_public_payos_enabled: bool = False
     commercial_payos_wallet_funding_enabled: bool = False
+    commercial_payos_seller_funding_enabled: bool = False
     seller_finance_enabled: bool = False
     financial_reconciliation_enabled: bool = False
     financial_admin_user_ids: set[int] = Field(default_factory=set)
@@ -295,6 +296,7 @@ class Settings(BaseSettings):
                 raise ValueError("Reusing the staging infrastructure requires APP_ENV=commercial_live")
             if (self.commercial_checkout_enabled or self.commercial_public_checkout_enabled
                     or self.commercial_public_payos_enabled or self.commercial_payos_wallet_funding_enabled
+                    or self.commercial_payos_seller_funding_enabled
                     or self.commercial_pilot_customer_ids
                     or self.commercial_payos_max_order_vnd is not None):
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
@@ -388,6 +390,10 @@ class Settings(BaseSettings):
             self.payos_enabled and self.payos_reconciliation_enabled
         ):
             raise ValueError("Commercial wallet funding requires payOS checkout and reconciliation")
+        if self.commercial_payos_seller_funding_enabled and not (
+            self.commercial_payos_wallet_funding_enabled and self.seller_finance_enabled
+        ):
+            raise ValueError("Seller wallet funding requires customer wallet funding and seller finance")
         if self.payos_enabled and (
             not self.payos_reconciliation_enabled or not self.commercial_checkout_enabled
             or (not self.commercial_public_payos_enabled and not self.payos_pilot_customer_ids)

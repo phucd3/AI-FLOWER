@@ -9,11 +9,11 @@ from typing import Annotated, Literal
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr, StringConstraints
-from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy import String, cast, func, literal, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.api.routes import _acquire_sqlite_write_lock
+from app.api.routes import _acquire_sqlite_write_lock, _require_driver
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
@@ -22,6 +22,7 @@ from app.models import (
     SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
 )
 from app.services import financial_reconciliation as reconciliation
+from app.services import driver_wallet
 from app.services import seller_finance_service as finance
 
 router = APIRouter()
@@ -141,6 +142,20 @@ def beneficiary_details(payload):
         raise HTTPException(422, "Tên người thụ hưởng không hợp lệ")
     serialized = json.dumps([payload.bank_code, number, holder], ensure_ascii=False).encode("utf-8")
     return number[-4:], serialized
+
+
+def verify_beneficiary(payload, row):
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy tài khoản")
+    if row.verified_at:
+        raise HTTPException(409, "Tài khoản đã được xác minh")
+    _, details = beneficiary_details(payload)
+    try:
+        registered = bank_cipher().decrypt(bytes(row.encrypted_details))
+    except InvalidToken:
+        raise HTTPException(409, "Không thể kiểm tra bản ghi thụ hưởng") from None
+    if not hmac.compare_digest(details, registered):
+        raise HTTPException(409, "Thông tin từ chứng từ không khớp tài khoản đã đăng ký")
 
 
 def bank_view(bank):
@@ -295,21 +310,106 @@ def verify_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(curren
     admin_actor(user)
     write_lock(db)
     row = db.scalar(select(SellerBankAccount).where(SellerBankAccount.id == bank_id).with_for_update())
-    if not row:
-        raise HTTPException(404, "Không tìm thấy tài khoản")
-    if row.verified_at:
-        raise HTTPException(409, "Tài khoản đã được xác minh")
-    _, details = beneficiary_details(payload)
-    try:
-        registered = bank_cipher().decrypt(row.encrypted_details)
-    except InvalidToken:
-        raise HTTPException(409, "Không thể kiểm tra bản ghi thụ hưởng") from None
-    if not hmac.compare_digest(details, registered):
-        raise HTTPException(409, "Thông tin từ chứng từ không khớp tài khoản đã đăng ký")
+    verify_beneficiary(payload, row)
     row.verified_at, row.verified_by = finance.utc_now(), user.id
     finance.event(db, user.id, "BANK", row.id, "VERIFIED", evidence=payload.evidence_ref)
     db.commit()
     return bank_view(row)
+
+
+def _require_driver_finance(db):
+    if (not driver_wallet.schema_exists(db) or not settings.seller_finance_enabled
+            or not settings.financial_admin_user_ids or settings.recovery_mode):
+        raise HTTPException(503, "Ví tài xế chưa khả dụng")
+
+
+def _driver_withdrawal_view(db, row, *, admin=False):
+    return {
+        "id": row.id, "driver_id": row.driver_id, "amount": str(row.amount), "status": row.status,
+        "bank": bank_view(driver_wallet.bank(db, row.bank_account_id)), "created_at": row.created_at,
+        "history": timeline(db, "DRV_PAYOUT", row.id, admin=admin),
+    }
+
+
+@router.get("/drivers/wallet")
+def driver_wallet_view(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    driver = _require_driver(user, db)
+    _require_driver_finance(db)
+    data = driver_wallet.summary(db, driver.id)
+    return {
+        **{key: str(value) for key, value in data.items()},
+        "minimum_vnd": driver_wallet.MINIMUM_VND, "maximum_vnd": settings.seller_withdrawal_max_vnd,
+        "beneficiary_encryption_configured": bool(settings.seller_bank_encryption_key.get_secret_value()),
+        "banks": [bank_view(row) for row in driver_wallet.banks(db, driver.id)],
+        "withdrawals": [_driver_withdrawal_view(db, row) for row in driver_wallet.withdrawals(db, driver.id)],
+    }
+
+
+@router.post("/drivers/wallet/bank-accounts", status_code=201)
+def add_driver_bank(payload: BankDetails, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    driver = _require_driver(user, db)
+    _require_driver_finance(db)
+    last_four, details = beneficiary_details(payload)
+    driver_wallet.lock_driver(db, driver.id)
+    if len(driver_wallet.banks(db, driver.id)) >= 10:
+        raise HTTPException(409, "Đã đạt giới hạn tài khoản thụ hưởng")
+    row = db.execute(text("""
+        INSERT INTO public.driver_bank_accounts (driver_id, bank_code, last_four, encrypted_details)
+        VALUES (:driver, :code, :last_four, :details) RETURNING id, bank_code, last_four, verified_at
+    """), {"driver": driver.id, "code": payload.bank_code, "last_four": last_four,
+           "details": bank_cipher().encrypt(details)}).one()
+    finance.event(db, user.id, "DRV_BANK", row.id, "SUBMITTED")
+    db.commit()
+    return bank_view(row)
+
+
+@router.post("/drivers/wallet/withdrawals", status_code=201)
+def create_driver_withdrawal(payload: WithdrawIn, key: Annotated[str, Header(alias="Idempotency-Key")],
+                             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    driver = _require_driver(user, db)
+    _require_driver_finance(db)
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{8,80}", key):
+        raise HTTPException(422, "Idempotency-Key không hợp lệ")
+    row = commit_conflict_safe(db, lambda: driver_wallet.create_withdrawal(
+        db, driver, payload.bank_account_id, Decimal(payload.amount), key, user.id))
+    return _driver_withdrawal_view(db, row)
+
+
+def _require_driver_finance_admin(db, user):
+    if not reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền đối soát tài chính")
+    _require_driver_finance(db)
+
+
+@router.get("/admin/finance/drivers")
+def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    return {
+        "banks": [{**bank_view(row), "driver_id": row.driver_id} for row in driver_wallet.banks(db, pending=True)],
+        "withdrawals": [_driver_withdrawal_view(db, row, admin=True) for row in driver_wallet.withdrawals(db)],
+    }
+
+
+@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/verify")
+def verify_driver_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    row = driver_wallet.bank(db, bank_id, lock=True)
+    verify_beneficiary(payload, row)
+    verified = db.execute(text("""
+        UPDATE public.driver_bank_accounts SET verified_at = :now, verified_by = :actor
+        WHERE id = :id RETURNING id,bank_code,last_four,verified_at
+    """), {"now": finance.utc_now(), "actor": user.id, "id": bank_id}).one()
+    finance.event(db, user.id, "DRV_BANK", bank_id, "VERIFIED", evidence=payload.evidence_ref)
+    db.commit()
+    return bank_view(verified)
+
+
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/review")
+def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
+                             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    row = commit_conflict_safe(db, lambda: driver_wallet.review(db, withdrawal_id, user.id, payload))
+    return _driver_withdrawal_view(db, row, admin=True)
 
 
 @router.get("/seller/finance/withdrawals")

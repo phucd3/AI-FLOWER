@@ -16,6 +16,7 @@ from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, Dis
                         DriverEarning, DriverProfile,
                         Order, SellerOrder, Shop, User, MIN_DELIVERY_PHOTOS)
 from app.services.location_service import calculate_distance_km, estimate_eta
+from app.services.driver_wallet import credit_prepaid_delivery
 from app.services.dispatch_service import dispatch_score
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
 from app.services.delivery_service import DELIVERY_SLA
@@ -634,9 +635,13 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
         # Idempotent: skip if earning record already exists (e.g., double-submit)
         existing = db.scalar(select(DriverEarning).where(DriverEarning.delivery_job_id == job.id))
         if not existing:
-            db.add(DriverEarning(delivery_job_id=job.id, driver_id=driver.id, delivery_fee=fee,
-                                 driver_amount=amount, platform_amount=fee - amount, status="PENDING"))
+            earning = DriverEarning(delivery_job_id=job.id, driver_id=driver.id, delivery_fee=fee,
+                                    driver_amount=amount, platform_amount=fee - amount, status="PENDING")
+            db.add(earning)
             driver.total_earnings = Decimal(driver.total_earnings or 0) + amount
+            if settings.commercial_live:
+                db.flush()
+                credit_prepaid_delivery(db, earning.id)
 
 
 def report_failed_delivery(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int,

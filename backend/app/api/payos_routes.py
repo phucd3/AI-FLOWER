@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
@@ -49,15 +50,22 @@ class WalletFundingIn(BaseModel):
     idempotency_key: UUID
 
 
+def _require_wallet_owner(user):
+    if user.role not in ('CUSTOMER', 'SELLER'):
+        raise HTTPException(403, 'Customer or Seller role required')
+
+
 @router.get('/wallet/fundings')
 def wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    _require_customer(user)
+    _require_wallet_owner(user)
     response.headers['Cache-Control'] = 'no-store'
     present = settings.commercial_live and funding.schema_exists(db)
+    available = present and funding.can_create(db, user)
+    maximum = funding.capacity_limit(db, user) if available else funding.MAX_AMOUNT
     return {
-        'available': present and funding.can_create(db, user.id),
+        'available': available and maximum >= funding.MIN_AMOUNT,
         'minimum_vnd': funding.MIN_AMOUNT,
-        'maximum_vnd': funding.MAX_AMOUNT,
+        'maximum_vnd': maximum,
         'fundings': [funding.view(db, row) for row in funding.recent(db, user.id)] if present else [],
     }
 
@@ -66,23 +74,24 @@ def wallet_fundings(response: Response, user: User = Depends(current_user), db: 
 def create_wallet_funding(
     payload: WalletFundingIn, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db),
 ):
-    _require_customer(user)
-    if not funding.can_create(db, user.id):
+    _require_wallet_owner(user)
+    if not funding.can_create(db, user):
         raise _offline()
     response.headers['Cache-Control'] = 'no-store'
     row, created = funding.reserve(db, user.id, payload.idempotency_key, payload.amount)
     if not created:
         return funding.view(db, row)
     intent, funding_id = funding.intent_of(row), row['id']
+    user_id, role = user.id, user.role
     db.commit()
     try:
-        hosted = funding.gateway(funding_id).create(intent)
+        hosted = funding.gateway(funding_id, role).create(intent)
     except (PayOSUnavailable, PaymentProtocolError):
         response.status_code = 202
-        return funding.view(db, funding.funding(db, funding_id, user.id))
-    current = funding.funding(db, funding_id, user.id, lock=True)
+        return funding.view(db, funding.funding(db, funding_id, user_id))
+    current = funding.funding(db, funding_id, user_id, lock=True)
     funding.store_link(db, current, hosted)
-    view = funding.view(db, funding.funding(db, funding_id, user.id))
+    view = funding.view(db, funding.funding(db, funding_id, user_id))
     db.commit()
     return view
 
@@ -114,7 +123,7 @@ def _reconcile_wallet_funding(funding_id, response, db, customer_id=None):
 @router.post('/wallet/fundings/{funding_id}/reconcile')
 def reconcile_wallet_funding(funding_id: UUID, response: Response,
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
-    _require_customer(user)
+    _require_wallet_owner(user)
     return _reconcile_wallet_funding(funding_id, response, db, user.id)
 
 
@@ -124,6 +133,27 @@ def admin_reconcile_wallet_funding(funding_id: UUID, response: Response,
     if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
         raise HTTPException(403, 'Financial Admin role required')
     return _reconcile_wallet_funding(funding_id, response, db)
+
+
+@router.get('/admin/wallet/fundings')
+def admin_wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
+        raise HTTPException(403, 'Financial Admin role required')
+    _require_ledger(db)
+    if not settings.commercial_live or not funding.schema_exists(db):
+        raise _offline()
+    response.headers['Cache-Control'] = 'no-store'
+    rows = db.execute(text("""
+        SELECT f.id, f.customer_id AS user_id, u.role, f.amount_vnd, f.status, f.created_at,
+               EXISTS (SELECT FROM public.external_payment_receipts r
+                       WHERE r.wallet_funding_id = f.id AND r.disposition='REVIEW') AS requires_review
+        FROM public.customer_wallet_fundings f JOIN public.users u ON u.id=f.customer_id
+        ORDER BY (f.status IN ('UNKNOWN','PENDING','REVIEW')
+                  OR EXISTS (SELECT FROM public.external_payment_receipts r
+                             WHERE r.wallet_funding_id = f.id AND r.disposition='REVIEW')) DESC,
+                 f.created_at DESC LIMIT 50
+    """)).mappings().all()
+    return [dict(row) for row in rows]
 
 
 @router.get('/payments/payos/availability')

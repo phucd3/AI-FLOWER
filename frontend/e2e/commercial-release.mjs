@@ -393,6 +393,21 @@ try {
   assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode })).status, 409)
   const cash = checked(await evidence(driver, `${jobPath}/cod-collection`, 'evidence_file', { amount: done.cod.total }), 201)
   checked(await request(accounts.ADMIN, `/admin/cod-collection/reports/${cash.report_id}/review`, 'POST', { approved: true, reason: 'fixture reconciliation' }))
+  const driverWallet = checked(await request(driver, '/drivers/wallet'))
+  assert.equal(driverWallet.minimum_vnd, 50000)
+  assert.equal(Number(driverWallet.available), 0)
+  assert.equal(checked(await request(accounts.SELLER, '/seller/finance')).withdrawal_min, 50000)
+  assert.equal((await request(page, '/drivers/wallet')).status, 403)
+  const fixtureBank = { bank_code: 'VCB', account_number: '000000004321', account_holder: 'Fixture Driver' }
+  const driverBank = checked(await request(driver, '/drivers/wallet/bank-accounts', 'POST', fixtureBank), 201)
+  assert.equal(driverBank.masked_number, '••••4321')
+  assert.equal(driverBank.verified, false)
+  const verification = `/admin/finance/drivers/bank-accounts/${driverBank.id}/verify`
+  assert.equal((await request(accounts.SELLER, verification, 'POST', { ...fixtureBank, evidence_ref: 'test-driver-bank' })).status, 403)
+  assert.equal(checked(await request(accounts.ADMIN, verification, 'POST',
+    { ...fixtureBank, evidence_ref: 'test-driver-bank' })).verified, true)
+  assert.equal((await request(driver, '/drivers/wallet/withdrawals', 'POST',
+    { amount: 50000, bank_account_id: driverBank.id }, { 'Idempotency-Key': randomUUID() })).status, 409)
   const handoff = checked(await request(driver, `${jobPath}/receipt/handoffs`, 'POST', {
     order_item_id: order.items[0].id, quantity: 1, photo_id: photo.id, handoff_at: new Date().toISOString(),
   }), 201)
@@ -474,7 +489,8 @@ try {
   assert.equal((await request(otherCustomer, `/wallet/fundings/${walletFunding.id}/reconcile`, 'POST')).status, 404)
   assert.equal(checked(await request(otherCustomer, '/wallet/fundings')).fundings.length, 0)
   await otherCustomer.close()
-  assert.equal((await request(accounts.SELLER, '/wallet/fundings')).status, 403)
+  assert.equal(checked(await request(accounts.SELLER, '/wallet/fundings')).available, true)
+  assert.equal((await request(driver, '/wallet/fundings')).status, 403)
   const idempotencyKey = createdFunding.request().postDataJSON().idempotency_key
   const replayFunding = checked(await request(page, '/wallet/fundings', 'POST', { amount: 10000, idempotency_key: idempotencyKey }))
   assert.equal(replayFunding.id, walletFunding.id)
@@ -496,6 +512,19 @@ try {
   assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance + 10000)
   const movements = checked(await request(page, '/wallet/transactions'))
   assert.equal(movements.filter(row => row.tx_type === 'PAYOS_TOPUP' && row.reference_id === walletFunding.id).length, 1)
+  const sellerFunding = checked(await request(accounts.SELLER, '/wallet/fundings', 'POST',
+    { amount: 50000, idempotency_key: randomUUID() }))
+  const sellerFundingLink = new URL(sellerFunding.checkout_url).pathname.split('/').at(-1)
+  const sellerNotice = { ...notice, amount: 50000, paymentLinkId: sellerFundingLink,
+    orderCode: parseInt(sellerFundingLink, 16), reference: 'seller-funding-fixture' }
+  const sellerFields = Object.keys(sellerNotice).sort().map(key => `${key}=${sellerNotice[key]}`).join('&')
+  assert.equal((await hook({ data: sellerNotice,
+    signature: createHmac('sha256', 'fixture-payos-only').update(sellerFields).digest('hex') })).status, 204)
+  const fundedSeller = checked(await request(accounts.SELLER, '/seller/finance'))
+  assert.equal(Number(fundedSeller.funded), 50000)
+  assert.equal(Number(fundedSeller.available), 50000)
+  assert.equal(Number(fundedSeller.recognized_net), 0)
+  assert.equal(Number(fundedSeller.reconciliation_difference), 0)
   console.log('PASS wallet funding UI and API: provider link and QR, owner access, bounds, signed receipt and one credit on replay')
 
   await checkAssistantAndVideo(page, product)

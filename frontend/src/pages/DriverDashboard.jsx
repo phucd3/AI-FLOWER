@@ -12,6 +12,7 @@ import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import { driverCashStep } from '../utils/codHandoff'
 import AdvanceReturn from '../components/AdvanceReturn'
 import DeliveryReceipt from '../components/DeliveryReceipt'
+import { DriverWallet } from './SellerFinance'
 import '../premium-driver.css'
 import '../premium-driver-photo.css'
 
@@ -939,13 +940,18 @@ export default function DriverDashboard() {
             <p className="earningsHint">
               Xem khoản thu nhập và trạng thái thanh toán của từng chuyến.
             </p>
+            {COMMERCIAL_LIVE && <DriverWallet />}
 
             {earnings.entries.length
               ? earnings.entries.map(row => (
                   <div key={row.id} className="earningEntryCard">
-                    <span className="entryId">Delivery job #{row.delivery_job_id}</span>
+                    <span className="entryId">Chuyến #{row.delivery_job_id}</span>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}>
                       <span className="entryDriver">{money(row.driver_amount)}</span>
+                      {row.payment_method && <span className="entryFee">
+                        {row.payment_method === 'COD' ? 'COD · Thu trực tiếp' :
+                          ['PAYOS', 'WALLET'].includes(row.payment_method) ? 'Trả trước · Ví tài xế' : row.payment_method}
+                      </span>}
                       <span className="entryFee">Phí giao: {money(row.delivery_fee)} · Nền tảng: {money(row.platform_amount)}</span>
                     </div>
                   </div>

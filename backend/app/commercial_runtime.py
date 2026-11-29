@@ -101,12 +101,14 @@ def verify_ledger(engine):
         """))
         if contaminated:
             raise RuntimeError("Commercial database contains demo payments or wallet top-ups")
-        if connection.scalar(text("SELECT to_regclass('public.customer_wallet_fundings') IS NOT NULL")):
+        if connection.dialect.name == 'postgresql' and connection.scalar(text(
+            "SELECT to_regclass('public.customer_wallet_fundings') IS NOT NULL"
+        )):
             unbound = connection.scalar(text("""
                 SELECT EXISTS (
                     SELECT FROM public.wallet_transactions ledger
                     JOIN public.wallets wallet ON wallet.id = ledger.wallet_id
-                    WHERE ledger.tx_type = 'PAYOS_TOPUP' AND NOT EXISTS (
+                    WHERE ledger.tx_type IN ('PAYOS_TOPUP', 'SELLER_PAYOS_TOPUP') AND NOT EXISTS (
                         SELECT FROM public.customer_wallet_fundings funding
                         JOIN public.external_payment_receipts receipt ON receipt.wallet_funding_id = funding.id
                         WHERE funding.ledger_id = ledger.id AND funding.customer_id = wallet.user_id
@@ -150,7 +152,7 @@ def order_origin(mode, customer_id, owner_customer_ids):
     return "LIVE_OWNER_PILOT" if customer_id in owner_customer_ids else "LIVE_CUSTOMER"
 
 
-def pilot_capacity_available(db, amount, customer_id, total_cap, customer_daily_cap):
+def pilot_capacity_available(db, amount, customer_id, total_cap, customer_daily_cap, *, wallet_payment=False):
     if not total_cap or not customer_daily_cap or amount <= 0:
         return False
     from sqlalchemy import case, func, select
@@ -166,5 +168,13 @@ def pilot_capacity_available(db, amount, customer_id, total_cap, customer_daily_
     total, daily_total = db.execute(select(
         func.coalesce(func.sum(Order.total_amount), 0), func.coalesce(func.sum(daily), 0),
     )).one()
+    from app.config import settings
+
+    if settings.commercial_public_checkout_enabled:
+        from app.services.wallet_funding import reserved_customer_funds, schema_exists
+
+        if schema_exists(db):
+            reserved = reserved_customer_funds(db)
+            total += max(0, reserved - amount) if wallet_payment else reserved
     # Fail closed even for cancelled/refunded orders, so a refund never recycles the pilot allowance.
     return total + amount <= total_cap and daily_total + amount <= customer_daily_cap

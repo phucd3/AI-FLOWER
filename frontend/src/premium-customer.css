@@ -1786,6 +1786,7 @@
 .walletHeading, .walletBalanceHeading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
 .walletHeadingActions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .walletHeadingActions a { min-height: 44px; }
+.walletFundingUnavailable { color: var(--c-muted); font-size: .85rem; }
 .walletHistory { scroll-margin-top: 92px; }
 .walletTopupAmounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 20px; }
 .walletTopupPreview { background: var(--c-canvas); border: 1px solid var(--c-border); border-radius: 12px; padding: 14px; }

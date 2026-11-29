@@ -22,7 +22,8 @@ HOLD = "SELLER_WITHDRAWAL_HOLD"
 RELEASE = "SELLER_WITHDRAWAL_RELEASE"
 PAYOUT = "SELLER_WITHDRAWAL_PAID"
 REFUND_RECOVERY = "SELLER_REFUND_RECOVERY"
-SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY)
+PAYOS_FUNDING = "SELLER_PAYOS_TOPUP"
+SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY, PAYOS_FUNDING)
 RESERVED = ("PENDING", "APPROVED", "PROCESSING")
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -40,7 +41,7 @@ def event(db, actor, subject, subject_id, action, *, evidence=None, reason=None)
 
 def available_amount(wallet_id):
     movements = case(
-        (WalletTransaction.tx_type.in_((CREDIT, RELEASE)), WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_((CREDIT, PAYOS_FUNDING, RELEASE)), WalletTransaction.amount),
         (WalletTransaction.tx_type.in_((HOLD, REFUND_RECOVERY)), -WalletTransaction.amount),
         else_=ZERO,
     )
@@ -70,6 +71,11 @@ def locked_wallet(db, user_id):
     if not wallet.is_active or wallet.currency != "VND":
         raise HTTPException(409, "Ví doanh thu không khả dụng")
     return wallet
+
+
+def credit_payos_funding(db, user_id, amount, funding_id):
+    wallet = get_or_create_wallet(db, user_id, lock=True)
+    return movement(db, wallet, PAYOS_FUNDING, funding_id, amount, available(db, wallet.id) + amount)
 
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
@@ -187,19 +193,19 @@ def request_withdrawal(db, seller, bank_id, amount, key):
     return row
 
 
-def review_withdrawal(db, withdrawal_id, actor, terms):
-    row = db.scalar(select(SellerWithdrawal).where(SellerWithdrawal.id == withdrawal_id)
-                    .with_for_update().execution_options(populate_existing=True))
-    if row is None:
-        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+def is_payout_review_replay(db, subject, row, beneficiary, actor, terms):
+    if row.status != terms.status:
+        return False
+    recorded = db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == subject, SellerFinanceEvent.subject_id == row.id,
+        SellerFinanceEvent.action == terms.status))
+    return (recorded and recorded.actor_id == actor and recorded.evidence_ref == terms.evidence_ref
+            and recorded.reason_code == terms.reason and (terms.status != "PAID"
+            or (terms.amount == row.amount and terms.beneficiary_last_four == beneficiary.last_four)))
+
+
+def validate_payout_transition(row, beneficiary, actor, terms):
     target = terms.status
-    if row.status == target:
-        recorded = db.scalar(select(SellerFinanceEvent).where(
-            SellerFinanceEvent.subject_type == "WITHDRAWAL", SellerFinanceEvent.subject_id == row.id,
-            SellerFinanceEvent.action == target))
-        if recorded and recorded.actor_id == actor and recorded.evidence_ref == terms.evidence_ref and recorded.reason_code == terms.reason:
-            if target != "PAID" or (terms.amount == row.amount and terms.beneficiary_last_four == row.bank_account.last_four):
-                return row
     if target not in TRANSITIONS.get(row.status, set()):
         raise HTTPException(409, "Chuyển trạng thái rút tiền không hợp lệ")
     if target in {"REJECTED", "FAILED"} and not terms.reason:
@@ -210,18 +216,32 @@ def review_withdrawal(db, withdrawal_id, actor, terms):
         if not terms.evidence_ref or actor == row.processing_by:
             raise HTTPException(409, "Cần chứng từ và Admin đối soát khác người xử lý")
     if target in {"APPROVED", "PROCESSING"}:
-        if not row.bank_account.verified_at:
+        if not beneficiary.verified_at:
             raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")
+    if target == "PAID" and (terms.amount != row.amount or terms.beneficiary_last_four != beneficiary.last_four):
+        raise HTTPException(409, "Chứng từ chưa khớp số tiền hoặc tài khoản")
+
+
+def review_withdrawal(db, withdrawal_id, actor, terms):
+    row = db.scalar(select(SellerWithdrawal).where(SellerWithdrawal.id == withdrawal_id)
+                    .with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+    if is_payout_review_replay(db, "WITHDRAWAL", row, row.bank_account, actor, terms):
+        return row
+    validate_payout_transition(row, row.bank_account, actor, terms)
+    target = terms.status
+    if target in {"APPROVED", "PROCESSING"}:
         if reconciliation.enabled():
             db.scalar(select(Wallet.id).where(Wallet.id == row.wallet_id).with_for_update())
             if reconciliation.exposure_blocks_payout(db, row.bank_account.seller_id):
                 raise HTTPException(409, "Cần đối soát refund hoặc công nợ trước khi tiếp tục rút")
     if target == "PROCESSING":
         row.processing_by = actor
-    if target == "PAID":
-        if terms.amount != row.amount or terms.beneficiary_last_four != row.bank_account.last_four:
-            raise HTTPException(409, "Chứng từ chưa khớp số tiền hoặc tài khoản")
     if target in {"PAID", "FAILED"}:
+        from app.services.driver_wallet import reserve_payout_evidence
+
+        reserve_payout_evidence(db, terms.evidence_ref, driver=False)
         row.payout_reference = terms.evidence_ref
     if target in {"PAID", "REJECTED", "FAILED"}:
         # Withdrawals already in process must still be reconcilable if the owner is frozen.
@@ -242,7 +262,7 @@ def seller_summary(db, seller):
     credits = credits.where(SellerOrder.seller_id == seller.id).subquery()
     pending_amount = select(func.coalesce(func.sum(SellerOrder.seller_payout), ZERO)).join(Order).where(
         SellerOrder.seller_id == seller.id, SellerOrder.status.notin_(("CANCELLED", "FAILED")),
-        Order.status.notin_(("CANCELLED", "FAILED")), ~select(SellerSettlement.seller_order_id).where(
+        Order.status.notin_(("CANCELLED", "FAILED", "PENDING_PAYMENT")), ~select(SellerSettlement.seller_order_id).where(
             SellerSettlement.seller_order_id == SellerOrder.id).exists()).scalar_subquery()
     withdrawals = select(
         func.coalesce(func.sum(SellerWithdrawal.amount).filter(SellerWithdrawal.status.in_(RESERVED)), ZERO).label("reserved"),
@@ -251,15 +271,19 @@ def seller_summary(db, seller):
     refunds = select(func.coalesce(func.sum(WalletTransaction.amount), ZERO)).where(
         WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type == REFUND_RECOVERY,
         WalletTransaction.status == "COMPLETED").scalar_subquery()
-    total, held, pending, balance, reserved, paid, recovered = db.execute(
+    funding = select(func.coalesce(func.sum(WalletTransaction.amount), ZERO)).where(
+        WalletTransaction.wallet_id == wallet_id, WalletTransaction.tx_type == PAYOS_FUNDING,
+        WalletTransaction.status == "COMPLETED").scalar_subquery()
+    total, held, pending, balance, reserved, paid, recovered, funded = db.execute(
         select(credits.c.total, credits.c.held, pending_amount, available_amount(wallet_id),
-               withdrawals.c.reserved, withdrawals.c.paid, refunds).select_from(credits.join(withdrawals, true()))
+               withdrawals.c.reserved, withdrawals.c.paid, refunds, funding).select_from(credits.join(withdrawals, true()))
     ).one()
     return {key: str(value) for key, value in {
         "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
         "available": balance, "reserved": reserved, "withdrawn": paid,
         "refund_recovered": recovered,
-        "reconciliation_difference": held - (balance + reserved + paid + recovered),
+        "funded": funded,
+        "reconciliation_difference": held + funded - (balance + reserved + paid + recovered),
     }.items()}
 
 

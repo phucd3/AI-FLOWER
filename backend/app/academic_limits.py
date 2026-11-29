@@ -122,6 +122,10 @@ def limit_request(request: Request, ip: str) -> None:
         or re.fullmatch(r"/api/v1/(?:admin/)?wallet/fundings/[0-9a-f-]{36}/reconcile", path)
     ):
         scope, limit = "payment", 15
+    elif settings.commercial_live and path.startswith((
+        "/api/v1/admin/finance/", "/api/v1/admin/wallet/fundings", "/api/v1/drivers/wallet", "/api/v1/seller/finance",
+    )):
+        scope, limit = "finance", 30
     elif path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
         scope, limit = "restricted", 60
     elif request.method not in READ_METHODS:

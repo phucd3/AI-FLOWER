@@ -74,6 +74,17 @@ def report(db: Session, start: date, end: date):
     refunds = db.scalar(select(func.coalesce(func.sum(WalletTransaction.amount), 0)).where(
         window(WalletTransaction.created_at), WalletTransaction.tx_type == "REFUND", WalletTransaction.status == "COMPLETED",
     ))
+    customer_funding, seller_funding = db.execute(select(
+        func.coalesce(func.sum(WalletTransaction.amount).filter(WalletTransaction.tx_type == "PAYOS_TOPUP"), 0),
+        func.coalesce(func.sum(WalletTransaction.amount).filter(WalletTransaction.tx_type == "SELLER_PAYOS_TOPUP"), 0),
+    ).where(window(WalletTransaction.created_at), WalletTransaction.status == "COMPLETED",
+            WalletTransaction.tx_type.in_(("PAYOS_TOPUP", "SELLER_PAYOS_TOPUP")))).one()
+    driver_credits = None
+    if is_postgres and db.scalar(text("SELECT to_regclass('public.driver_wallet_credits') IS NOT NULL")):
+        driver_credits = db.scalar(text("""
+            SELECT COALESCE(SUM(amount), 0) FROM public.driver_wallet_credits
+            WHERE created_at >= :since AND created_at < :until
+        """), {"since": since, "until": until})
     today = datetime.now(timezone(VN_OFFSET)).date()
     inventory = db.scalar(select(func.coalesce(func.sum(InventoryBatch.available_quantity), 0)).where(
         InventoryBatch.status == "ACTIVE", InventoryBatch.expires_at >= today,
@@ -145,6 +156,9 @@ def report(db: Session, start: date, end: date):
             "external_refunds_vnd": str(external_refunds) if external_refunds is not None else None,
             "net_collected_after_external_refunds_vnd": str(Decimal(collected) - external_refunds) if external_refunds is not None else None,
             "completed_wallet_refunds_vnd": str(refunds), "unexpired_available_batch_units_now": inventory,
+            "customer_payos_wallet_funding_vnd": str(customer_funding),
+            "seller_payos_wallet_funding_vnd": str(seller_funding),
+            "driver_prepaid_credits_vnd": str(driver_credits) if driver_credits is not None else None,
             "sla_deliveries_evaluated": deliveries, "deliveries_within_sla": within_sla,
             "sla_on_time_pct": round(100 * within_sla / deliveries, 2) if deliveries else None,
             "reviews_submitted": review_count, "avg_submitted_rating": round(float(avg_rating), 2) if review_count else None,

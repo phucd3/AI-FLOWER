@@ -137,6 +137,10 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
             {full && m.comparison?.product_ids?.length > 0 && m.products?.length > 0 && <div className="compareTableWrap" role="region" tabIndex={0} aria-label="So sánh sản phẩm"><table className="compareTable"><thead><tr><th>Sản phẩm</th><th>Giá</th><th>Đánh giá</th><th>Lượt đánh giá</th><th>Giao hàng</th></tr></thead><tbody>{m.products.slice(0, 4).map(p => <tr key={`compare-${p.id}`}><td>{p.name}</td><td>{p.displayPrice ? formatMoney(p.displayPrice) : (p.minPrice === p.maxPrice ? formatMoney(p.minPrice) : `Từ ${formatMoney(p.minPrice)}`)}</td><td>{p.reviews > 0 && p.rating != null ? `⭐ ${p.rating}` : 'Chưa có đánh giá'}</td><td>{p.reviews}</td><td>{p.deliveryLabel}</td></tr>)}</tbody></table></div>}
             {m.shops?.length > 0 && <div className="chatShops">{m.shops.map(s => <div className="chatShop" key={s.id}><div className="chatShopIcon">🌸</div><div><b>{s.name}</b><small>Thông tin liên hệ được bảo mật</small>{s.review_count > 0 && s.rating != null && <small>⭐ {s.rating}</small>}</div><Link to={`/search?q=${encodeURIComponent(s.name)}`}>Xem shop</Link></div>)}</div>}
             {m.products?.length > 0 && <div className="chatProducts">{m.products.map(p => <AIProductCard key={p.id} p={p} compact={compact} onAdd={(product, variant, options, quantity) => addToCart(product, variant, options, quantity)}/>)}</div>}
+            {i === messages.length - 1 && m.intent === 'NO_MATCH' && m.suggestions?.includes('Bỏ giới hạn giá') &&
+              <button type="button" className="secondary smallBtn" disabled={loading} onClick={() => send('Bỏ giới hạn giá')}>
+                Bỏ giới hạn giá
+              </button>}
           </div>
         </div>
       ))}

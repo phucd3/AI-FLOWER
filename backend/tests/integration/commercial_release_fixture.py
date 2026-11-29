@@ -55,7 +55,7 @@ def install():
     guard()
 
     def payos_request(self, method, suffix='', payload=None):
-        if method != "POST" or payload["description"] != "NAP VI AIFLOWER":
+        if method != "POST" or payload["description"] != "AI FLOWER" or "funding=" not in payload["returnUrl"]:
             raise PaymentProtocolError("No live payOS calls from the fixture")
         link_id = format(payload["orderCode"], "032x")
         data = {"orderCode": payload["orderCode"], "amount": payload["amount"], "currency": "VND",
@@ -127,3 +127,79 @@ def prove_exposure():
         assert not pilot_capacity_available(db, Decimal("41"), ids[0], base + 100, 100)
         assert not pilot_capacity_available(db, Decimal("51"), ids[1], base + 1_000, 50)
     print("PASS PostgreSQL locks serialize concurrent exposures and cancelled orders do not recycle capacity")
+
+
+def prove_driver_wallet():
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from sqlalchemy import select, text
+    from app.models import DriverEarning, WalletTransaction
+    from app.services import driver_wallet
+    from app.services.payment_attempts import create_payos_attempt, record_payos_receipt
+    from app.services.wallet_service import get_or_create_wallet
+
+    guard()
+    with SessionLocal() as db:
+        admin_id = db.scalar(select(User.id).where(User.role == "ADMIN").order_by(User.id))
+        earning = db.scalars(select(DriverEarning)).one()
+        driver, order = earning.driver, earning.job.delivery.seller_order.order
+        assert order.payment.method == "COD"
+        driver_wallet.credit_prepaid_delivery(db, earning.id)
+        assert driver_wallet.summary(db, driver.id)["available"] == 0
+
+        def rejected(status, operation):
+            try:
+                operation()
+            except HTTPException as error:
+                assert error.status_code == status, error.detail
+            else:
+                raise AssertionError("Unexpected acceptance")
+
+        for method in ("WALLET", "PAYOS"):
+            savepoint = db.begin_nested()
+            earning.driver_amount = Decimal(60000)
+            order.payment.method = method
+            assert order.payment.status == "PAID"
+            if method == "WALLET":
+                wallet = get_or_create_wallet(db, order.customer_id)
+                order.payment.transaction_code = f"WALLET-{order.id}"
+                db.add(WalletTransaction(wallet_id=wallet.id, amount=order.payment.amount, balance_after=0,
+                                         tx_type="PAYMENT", status="COMPLETED", reference_id=str(order.id)))
+            else:
+                attempt = create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
+                                               amount=order.payment.amount, expires_at=datetime.now(timezone.utc))
+                db.execute(text("""
+                    UPDATE public.external_payment_attempts SET status='PAID', provider_transaction_id='fixture-driver-payment'
+                    WHERE id=:id
+                """), {"id": attempt["id"]})
+                record_payos_receipt(db, attempt, "fixture-driver-payment", "APPLIED")
+                order.payment.transaction_code = f"PAYOS-{attempt['reference']}"
+            db.flush()
+            driver_wallet.credit_prepaid_delivery(db, earning.id)
+            driver_wallet.credit_prepaid_delivery(db, earning.id)
+            assert driver_wallet.summary(db, driver.id)["available"] == Decimal(60000)
+            bank = db.scalar(text("""
+                INSERT INTO public.driver_bank_accounts (driver_id, bank_code, last_four, encrypted_details, verified_at, verified_by)
+                VALUES (:driver,'VCB','4321',:encrypted, CURRENT_TIMESTAMP,:admin) RETURNING id
+            """), {"driver": driver.id, "encrypted": b"disposable-fixture", "admin": admin_id})
+            rejected(422, lambda: driver_wallet.create_withdrawal(db, driver, bank, 49999, "low-amount", driver.user_id))
+            withdrawal = driver_wallet.create_withdrawal(db, driver, bank, 50000, "withdrawal-key", driver.user_id)
+            assert driver_wallet.create_withdrawal(db, driver, bank, 50000, "withdrawal-key", driver.user_id).id == withdrawal.id
+            rejected(409, lambda: driver_wallet.create_withdrawal(db, driver, bank, 50000, "second-key", driver.user_id))
+            assert driver_wallet.summary(db, driver.id)["available"] == Decimal(10000)
+            for status in ("APPROVED", "PROCESSING"):
+                driver_wallet.review(db, withdrawal.id, admin_id, SimpleNamespace(
+                    status=status, evidence_ref=None, reason=None, amount=None, beneficiary_last_four=None))
+            terms = SimpleNamespace(status="PAID", evidence_ref="fixture-bank-transfer", reason=None,
+                                    amount=50000, beneficiary_last_four="4321")
+            rejected(409, lambda: driver_wallet.review(db, withdrawal.id, admin_id, terms))
+            second = User(full_name="Fixture Reviewer", email=f"reviewer-{method.lower()}@example.org",
+                          role="ADMIN", status="ACTIVE", password_hash="unused")
+            db.add(second)
+            db.flush()
+            assert driver_wallet.review(db, withdrawal.id, second.id, terms).status == "PAID"
+            data = driver_wallet.summary(db, driver.id)
+            assert data["available"] == Decimal(10000) and data["reserved"] == 0 and data["withdrawn"] == Decimal(50000)
+            savepoint.rollback()
+    print("PASS Driver wallet: COD excluded, WALLET and payOS credited once, withdrawal floor and independent payout review")

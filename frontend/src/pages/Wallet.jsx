@@ -27,7 +27,7 @@ const FUNDING_LABELS = {
   EXPIRED: 'Link thanh toán đã hết hạn', REVIEW: 'Cần đối soát giao dịch',
 };
 
-function WalletFundingStatus({ funding, busy, onCheck }) {
+export function WalletFundingStatus({ funding, busy, onCheck }) {
   const label = funding.requires_review ? FUNDING_LABELS.REVIEW : FUNDING_LABELS[funding.status];
   const qr = funding.qr_payload ? qrSvgPath(funding.qr_payload) : null;
   const checkable = funding.status === 'PENDING' || funding.status === 'UNKNOWN' || funding.requires_review;
@@ -190,6 +190,9 @@ export default function Wallet() {
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
             <Plus size={18} /> {liveTopup ? 'Nạp tiền' : demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
           </button>}
+          {COMMERCIAL_LIVE && fundingOptions && !fundingOptions.available && !activeFunding && (
+            <span className="walletFundingUnavailable">Nạp qua payOS chưa mở cho tài khoản này.</span>
+          )}
           </div>
         </div>
 

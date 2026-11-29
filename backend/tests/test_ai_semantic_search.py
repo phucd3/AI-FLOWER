@@ -170,6 +170,24 @@ def test_followup_amount_retains_hard_budget_until_explicitly_cleared():
     assert _parse_ai_context("Bỏ giới hạn giá.", history)["budget"] is None
 
 
+def test_commercial_flower_and_price_restates_search_and_price_followup_inherits_it(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    history = [{"role": "user", "content": "Hoa hồng đỏ dưới 500k, giao Đà Nẵng ngày mai lúc 17h"}]
+    fresh = "Bó hoa ly giá tầm 200k thì sao"
+    context = _parse_ai_context(fresh, history)
+    assert (context["flower_type"], context["budget_mode"], context["budget"]) == ("Ly", "target", 200_000)
+    assert all(context[key] is None for key in ("color", "city", "requested_date", "requested_time_slot"))
+    history.append({"role": "user", "content": fresh})
+    context = _parse_ai_context("vậy giá trên 300k", history)
+    assert (context["flower_type"], context["budget_mode"], context["budget"]) == ("Ly", "min", 300_000)
+    assert not _passes_hard_budget_filter([Decimal(300_000)], context["budget"], context["budget_mode"],
+                                          strict_min=context["budget_strict_min"])
+    assert _passes_hard_budget_filter([Decimal(320_000)], context["budget"], context["budget_mode"],
+                                      strict_min=context["budget_strict_min"])
+
+
 def test_rose_name_is_not_a_color_and_existing_academic_catalog_can_match():
     from types import SimpleNamespace
     from app.api.routes import _matches_ai_flower_type, _parse_ai_context

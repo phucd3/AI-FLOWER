@@ -1,0 +1,130 @@
+"""Prepaid delivery credits and manually reconciled Driver withdrawals."""
+
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import text
+
+from app.config import settings
+from app.services import seller_finance_service as finance
+
+
+MINIMUM_VND = 50_000
+
+
+def schema_exists(db):
+    return (settings.commercial_live and db.get_bind().dialect.name == 'postgresql'
+            and db.scalar(text("SELECT to_regclass('public.driver_wallet_credits') IS NOT NULL")))
+
+
+def credit_prepaid_delivery(db, earning_id):
+    if not schema_exists(db):
+        return
+    db.execute(text("""
+        INSERT INTO public.driver_wallet_credits (earning_id, driver_id, amount, payment_method, created_at)
+        SELECT earning_id, driver_id, amount, payment_method, created_at
+        FROM public.verified_driver_wallet_earnings WHERE earning_id = :id
+        ON CONFLICT (earning_id) DO NOTHING
+    """), {'id': earning_id})
+
+
+def summary(db, driver_id):
+    return db.execute(text("""
+        SELECT credited, reserved, withdrawn, credited - reserved - withdrawn AS available
+        FROM (
+            SELECT COALESCE((SELECT SUM(amount) FROM public.driver_wallet_credits WHERE driver_id = :id), 0) AS credited,
+                   COALESCE(SUM(amount) FILTER (WHERE status IN ('PENDING','APPROVED','PROCESSING')), 0) AS reserved,
+                   COALESCE(SUM(amount) FILTER (WHERE status = 'PAID'), 0) AS withdrawn
+            FROM public.driver_withdrawals WHERE driver_id = :id
+        ) AS amounts
+    """), {'id': driver_id}).mappings().one()
+
+
+def lock_driver(db, driver_id):
+    status = db.scalar(text("SELECT status FROM public.driver_profiles WHERE id = :id FOR UPDATE"), {'id': driver_id})
+    if status is None or status == 'SUSPENDED':
+        raise HTTPException(409, "Ví tài xế chưa khả dụng")
+
+
+def banks(db, driver_id=None, *, pending=False):
+    return db.execute(text("""
+        SELECT id, driver_id, bank_code, last_four, verified_at FROM public.driver_bank_accounts
+        WHERE (CAST(:driver AS integer) IS NULL OR driver_id = :driver) AND (NOT :pending OR verified_at IS NULL)
+        ORDER BY id DESC LIMIT 100
+    """), {'driver': driver_id, 'pending': pending}).all()
+
+
+def bank(db, bank_id, *, lock=False):
+    query = "SELECT * FROM public.driver_bank_accounts WHERE id = :id"
+    return db.execute(text(query + (" FOR UPDATE" if lock else "")), {'id': bank_id}).one_or_none()
+
+
+def create_withdrawal(db, driver, bank_id, amount, key, actor_id):
+    lock_driver(db, driver.id)
+    values = {'driver': driver.id, 'bank': bank_id, 'amount': amount, 'key': key}
+    prior = db.execute(text("""
+        SELECT * FROM public.driver_withdrawals WHERE driver_id = :driver AND request_key = :key
+    """), values).one_or_none()
+    if prior:
+        if prior.bank_account_id != bank_id or prior.amount != amount:
+            raise HTTPException(409, "Khóa yêu cầu đã được dùng với thông tin khác")
+        return prior
+    beneficiary = bank(db, bank_id)
+    if beneficiary is None or beneficiary.driver_id != driver.id:
+        raise HTTPException(404, "Không tìm thấy tài khoản nhận tiền")
+    if not beneficiary.verified_at:
+        raise HTTPException(409, "Tài khoản nhận tiền đang chờ xác minh")
+    if not MINIMUM_VND <= amount <= settings.seller_withdrawal_max_vnd:
+        raise HTTPException(422, "Số tiền nằm ngoài hạn mức rút")
+    if summary(db, driver.id)['available'] < amount:
+        raise HTTPException(409, "Số dư tài xế khả dụng không đủ")
+    values['id'] = uuid4().hex
+    row = db.execute(text("""
+        INSERT INTO public.driver_withdrawals (id, driver_id, bank_account_id, amount, request_key, status)
+        VALUES (:id, :driver, :bank, :amount, :key, 'PENDING') RETURNING *
+    """), values).one()
+    finance.event(db, actor_id, 'DRV_PAYOUT', row.id, 'PENDING')
+    return row
+
+
+def withdrawals(db, driver_id=None):
+    return db.execute(text("""
+        SELECT * FROM public.driver_withdrawals
+        WHERE CAST(:driver AS integer) IS NULL OR driver_id = :driver
+        ORDER BY created_at DESC, id DESC LIMIT 100
+    """), {'driver': driver_id}).all()
+
+
+def reserve_payout_evidence(db, reference, *, driver: bool):
+    if not schema_exists(db):
+        return
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:ref, 0))"), {'ref': 'payout:' + reference})
+    other_table = 'seller_withdrawals' if driver else 'driver_withdrawals'
+    if db.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.{other_table} WHERE payout_reference = :ref)"),
+                 {'ref': reference}):
+        raise HTTPException(409, "Mã chứng từ đã được dùng cho một yêu cầu rút tiền khác")
+
+
+def review(db, withdrawal_id, actor, terms):
+    row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                     {'id': withdrawal_id}).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+    target = terms.status
+    beneficiary = bank(db, row.bank_account_id)
+    if finance.is_payout_review_replay(db, 'DRV_PAYOUT', row, beneficiary, actor, terms):
+        return row
+    finance.validate_payout_transition(row, beneficiary, actor, terms)
+    if target in ('APPROVED', 'PROCESSING'):
+        lock_driver(db, row.driver_id)
+    terminal_review = target in ('PAID', 'FAILED')
+    if terminal_review:
+        reserve_payout_evidence(db, terms.evidence_ref, driver=True)
+    change = db.execute(text("""
+        UPDATE public.driver_withdrawals SET status = :status,
+            processing_by = COALESCE(:processing, processing_by), payout_reference = COALESCE(:evidence, payout_reference)
+        WHERE id = :id RETURNING *
+    """), {'status': target, 'processing': actor if target == 'PROCESSING' else None,
+           'evidence': terms.evidence_ref if terminal_review else None, 'id': row.id}).one()
+    finance.event(db, actor, 'DRV_PAYOUT', row.id, target, evidence=terms.evidence_ref, reason=terms.reason)
+    return change
