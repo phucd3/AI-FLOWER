@@ -314,6 +314,9 @@ def main(reuse_staging=False):
         assert photo.startswith(f"{media_path}/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()
         docker("stop", "-t", "2", api)
+        # The stopped --rm container may still be releasing its name. Use a
+        # different container name and keep the same media volume and database.
+        api += "-replacement"
         start_api()
         assert hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest() == before
         if reuse_staging:
