@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
@@ -180,6 +181,16 @@ async function checkResponsiveScreens(customer, accounts, productId) {
 
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
+  // Caddy was just attached to the internal Docker network. Chromium can
+  // receive ERR_NETWORK_CHANGED while the runner settles. Warm up the
+  // transport with read-only probes before sending the first registration.
+  let stableChecks = 0
+  for (let attempt = 0; attempt < 12 && stableChecks < 3; attempt += 1) {
+    const ready = await page.goto(origin + '/ready', { timeout: 2000 }).catch(() => null)
+    stableChecks = ready?.status() === 200 ? stableChecks + 1 : 0
+    if (stableChecks < 3) await delay(2500)
+  }
+  assert.equal(stableChecks, 3, 'the disposable browser network must serve three consecutive /ready checks')
   page.on('requestfailed', request => {
     const target = new URL(request.url())
     if (target.origin === origin && target.pathname === '/api/v1/auth/register') {
