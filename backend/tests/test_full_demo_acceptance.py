@@ -711,7 +711,7 @@ class TestFullDemoAcceptance:
         shop = db.get(Shop, 1)
         shop.address = "Synthetic pickup address"
         db.commit()
-        day = date.today()
+        day = routes._business_today() + timedelta(days=1)
         slot = "10:00-11:00"
         unverified = routes.delivery_quote(delivery_type="EXPRESS", delivery_date=day, time_slot=slot,
                                           user=buyer, db=db, **base)
@@ -733,7 +733,7 @@ class TestFullDemoAcceptance:
                              requested_time_slot=slot, payment_method="COD", delivery_type="EXPRESS",
                              delivery_quote_token=quote["delivery_quote_token"],
                              expected_total=Decimal("215000"), **base)
-        fields = {name: getattr(address, name) for name in CustomerAddressIn.model_fields}
+        fields = CustomerAddressIn.model_validate(address, from_attributes=True).model_dump()
         edit = CustomerAddressIn(**{**fields, "address": "Changed address at the same coordinates"})
         routes.update_customer_address(address.id, edit, buyer, db)
         with pytest.raises(HTTPException, match="DESTINATION_UNVERIFIED"):

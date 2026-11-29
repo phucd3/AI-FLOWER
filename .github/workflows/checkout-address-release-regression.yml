@@ -130,7 +130,18 @@ jobs:
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
           docker build --tag ai-flower-commercial-api:blockers --file backend/Dockerfile backend
-          docker build --tag ai-flower-commercial-web:blockers --build-arg VITE_COMMERCIAL_LIVE=true --file frontend/Dockerfile frontend
+          docker build --tag ai-flower-commercial-web:blockers \
+            --build-arg VITE_COMMERCIAL_LIVE=true \
+            --build-arg VITE_COMMERCIAL_TERMS_APPROVED=true \
+            --build-arg VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS=true \
+            --build-arg VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED=true \
+            --build-arg 'VITE_COMMERCIAL_OPERATOR_NAME=Disposable browser fixture' \
+            --build-arg 'VITE_COMMERCIAL_OPERATOR_ADDRESS=Fixture address' \
+            --build-arg VITE_COMMERCIAL_SUPPORT_EMAIL=qa@example.org \
+            --build-arg VITE_COMMERCIAL_ORDERS_RETENTION_MONTHS=24 \
+            --build-arg VITE_COMMERCIAL_DELIVERY_EVIDENCE_RETENTION_MONTHS=12 \
+            --build-arg VITE_COMMERCIAL_PAYMENTS_RETENTION_MONTHS=120 \
+            --file frontend/Dockerfile frontend
           git archive 61c96d1698435e4eebf9abda924da9837139f02f:backend |
             docker build --tag ai-flower-commercial-api:rollback -
 
