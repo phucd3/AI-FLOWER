@@ -162,6 +162,7 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   await openScreen(seller, '/seller', '.sellerCenter h1', viewports[0])
   await checkWidths(seller, 'Seller overview')
   await seller.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await seller.route('https://tiles.openfreemap.org/**', route => route.abort())
   await openScreen(seller, '/seller?tab=shop', '.commercialLocation', viewports[0])
   await seller.getByRole('button', { name: /Xem vị trí trên bản đồ|Chọn vị trí trên bản đồ/ }).click()
   await seller.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
@@ -232,6 +233,7 @@ try {
   const product = checked(await request(page, '/products'))[0]
   await page.goto(origin + '/settings')
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await page.route('https://tiles.openfreemap.org/**', route => route.abort())
   await page.route('**/api/v1/locations/address-search', route => route.fulfill({
     json: [{ ref_id: 'auto:fixture', label: 'Fixture delivery location' }],
   }))

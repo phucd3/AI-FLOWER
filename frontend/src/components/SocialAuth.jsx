@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { Check, Link2, LockKeyhole, ShieldCheck } from 'lucide-react'
+import PasswordField from './PasswordField'
 import { COOKIE_SESSION, api } from '../services/api'
 import './socialAuth.css'
 
 const labels = { google: 'Google', facebook: 'Facebook' }
 const resultText = {
   linked: 'Đã liên kết tài khoản đăng nhập.',
-  link_required: 'Hãy đăng nhập tài khoản AI FLOWER bằng email và mật khẩu, sau đó vào Cài đặt → Đăng nhập liên kết để thêm phương thức vừa chọn.',
+  link_required: 'Hãy xác minh tài khoản AI FLOWER hiện có bằng email và mật khẩu, sau đó vào Cài đặt → Đăng nhập liên kết để thêm phương thức vừa chọn.',
   register_required: 'Email Google này chưa có tài khoản AI FLOWER. Hãy chuyển sang trang Đăng ký, đồng ý điều khoản và chọn Tiếp tục với Google để tạo tài khoản Khách hàng.',
   social_role_unsupported: 'Tài khoản thuộc vai trò Quản trị viên hoặc Tài xế không hỗ trợ đăng nhập hay liên kết Google. Vui lòng đăng nhập bằng email và mật khẩu.',
   verify_email_first: 'Hãy đăng ký hoặc xác thực email bằng OTP, sau đó đăng nhập và liên kết Google trong Cài đặt.',
@@ -34,7 +36,7 @@ function SocialResult() {
   const { pathname, search } = useLocation()
   const result = new URLSearchParams(search).get('social')
   if (!Object.hasOwn(resultText, result)) return null
-  return <p className="socialResult" role={result === 'linked' ? 'status' : 'alert'}>
+  return <p className="socialResult" data-kind={result === 'linked' ? 'success' : 'error'} role={result === 'linked' ? 'status' : 'alert'}>
     {resultText[result]}
     {result === 'register_required' && pathname !== '/register' && <> <Link to="/register">Đi tới trang Đăng ký</Link></>}
     {result === 'link_required' && pathname !== '/login' && <> <Link to="/login">Đi tới trang Đăng nhập</Link></>}
@@ -92,47 +94,98 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
 
 export function SocialConnections() {
   const [data, setData] = useState(null)
+  const [provider, setProvider] = useState(null)
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const headingId = useId()
+  const confirmId = useId()
+  const actionTrigger = useRef(null)
   useEffect(() => {
     if (!COOKIE_SESSION) return
     let mounted = true
     api.socialLinks().then(result => { if (mounted) setData(result) }).catch(() => {})
     return () => { mounted = false }
   }, [])
-  const change = async (provider, linked) => {
-    if (busy || !password) return
+  const closeConfirmation = () => {
+    setProvider(null)
+    setPassword('')
+    setError('')
+    requestAnimationFrame(() => actionTrigger.current?.focus())
+  }
+  const isLinked = data?.linked.includes(provider)
+
+  const change = async event => {
+    event.preventDefault()
+    if (busy || !provider || !password) return
     setBusy(true)
-    setMessage('')
     setError('')
     try {
-      if (linked) {
+      if (isLinked) {
         await api.unlinkSocial(provider, password)
-        setData(await api.socialLinks())
+        setData(current => ({ ...current, linked: current.linked.filter(item => item !== provider) }))
         setMessage(`Đã hủy liên kết ${labels[provider]}.`)
+        closeConfirmation()
       } else await begin(provider, 'link', password)
     } catch (err) { setError(err.message) }
     finally { setBusy(false); setPassword('') }
   }
   if (!data?.providers.length) return null
-  return <section className="dataCard socialConnections">
-    <h2>Đăng nhập liên kết</h2>
-    <p>Xác nhận mật khẩu hiện tại để liên kết hoặc hủy liên kết.</p>
-    <SocialResult />
-    <label>Mật khẩu xác nhận liên kết
-      <input type="password" autoComplete="current-password" value={password} maxLength={72}
-        onChange={event => setPassword(event.target.value)} />
-    </label>
-    <div className="socialButtons">
-      {[...new Set([...data.providers, ...data.linked])].filter(provider => Object.hasOwn(labels, provider)).map(provider => {
-        const linked = data.linked.includes(provider)
-        return <button type="button" className="secondary" disabled={busy || !password} key={provider}
-          onClick={() => change(provider, linked)}>{linked ? 'Hủy liên kết' : 'Liên kết'} {labels[provider]}</button>
-      })}
+  return <section className="dataCard socialConnections" aria-labelledby={headingId}>
+    <div className="socialConnectionsHeader">
+      <span className="socialSecurityIcon"><ShieldCheck size={22} aria-hidden="true" /></span>
+      <div>
+        <h2 id={headingId}>Đăng nhập liên kết</h2>
+        <p>Quản lý các phương thức đăng nhập vào tài khoản AI FLOWER.</p>
+      </div>
     </div>
-    {message && <p className="socialResult" role="status">{message}</p>}
-    {error && <p className="socialResult" role="alert">{error}</p>}
+    {!provider && !message && <SocialResult />}
+    {message && <p className="socialResult" data-kind="success" role="status">{message}</p>}
+    <ul className="socialProviderList">
+      {[...new Set([...data.providers, ...data.linked])].filter(item => Object.hasOwn(labels, item)).map(item => {
+        const linked = data.linked.includes(item)
+        return <li className="socialProviderRow" key={item}>
+          <span className="socialProviderIcon" aria-hidden="true">
+            {item === 'google' ? <img src="/brand/google/g-logo.png" alt="" width="20" height="20" /> : <Link2 size={20} />}
+          </span>
+          <div className="socialProviderInfo">
+            <strong>{labels[item]}</strong>
+            <span className="socialProviderStatus" data-linked={linked}>
+              {linked && <Check size={14} aria-hidden="true" />}{linked ? 'Đã liên kết' : 'Chưa liên kết'}
+            </span>
+          </div>
+          <button type="button" className="secondary socialProviderAction" disabled={busy}
+            aria-expanded={provider === item} aria-controls={provider === item ? confirmId : undefined}
+            aria-label={`${linked ? 'Hủy liên kết' : 'Liên kết'} ${labels[item]}`}
+            onClick={event => {
+              actionTrigger.current = event.currentTarget
+              if (provider === item) { closeConfirmation(); return }
+              setPassword('')
+              setError('')
+              setMessage('')
+              setProvider(item)
+            }}>{linked ? 'Hủy liên kết' : 'Liên kết'}</button>
+        </li>
+      })}
+    </ul>
+    {provider && <form className="socialConfirmation" id={confirmId} onSubmit={change} key={provider}>
+      <div>
+        <h3>{isLinked ? 'Hủy liên kết' : 'Liên kết'} {labels[provider]}</h3>
+        <p>{isLinked
+          ? 'Sau khi hủy, bạn sẽ đăng nhập bằng mật khẩu hoặc phương thức liên kết khác.'
+          : `Nhập mật khẩu AI FLOWER hiện tại để tiếp tục với ${labels[provider]}.`}</p>
+      </div>
+      <PasswordField label="Mật khẩu hiện tại" name="password" autoComplete="current-password" value={password}
+        icon={<LockKeyhole size={17} />} maxLength={72} autoFocus onChange={event => setPassword(event.target.value)} />
+      <Link className="socialRecovery" to="/forgot-password">Quên mật khẩu?</Link>
+      {error && <p className="socialResult" data-kind="error" role="alert">{error}</p>}
+      <div className="socialConfirmationActions">
+        <button type="button" className="secondary" disabled={busy} onClick={closeConfirmation}>Quay lại</button>
+        <button type="submit" className="primary" disabled={busy || !password}>
+          {busy ? 'Đang xử lý…' : isLinked ? 'Xác nhận hủy liên kết' : `Tiếp tục với ${labels[provider]}`}
+        </button>
+      </div>
+    </form>}
   </section>
 }

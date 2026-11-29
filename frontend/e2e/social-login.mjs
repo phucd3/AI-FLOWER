@@ -189,7 +189,21 @@ try {
       await owner.page.goto(origin + '/seller?tab=settings')
       await owner.page.getByRole('heading', { name: 'Đăng nhập liên kết' }).waitFor()
     }
+    const confirmConnection = async (page, action, label, password) => {
+      const trigger = page.getByRole('button', { name: `${action} ${label}`, exact: true })
+      await trigger.click()
+      await page.getByLabel('Mật khẩu hiện tại', { exact: true }).fill(password)
+      const confirmation = action === 'Liên kết' ? `Tiếp tục với ${label}` : 'Xác nhận hủy liên kết'
+      await page.getByRole('button', { name: confirmation, exact: true }).click()
+    }
     await openSecurity()
+    const linkGoogle = owner.page.getByRole('button', { name: 'Liên kết Google', exact: true })
+    assert.equal(await owner.page.getByLabel('Mật khẩu hiện tại', { exact: true }).count(), 0)
+    await linkGoogle.click()
+    assert.equal(await linkGoogle.getAttribute('aria-expanded'), 'true')
+    assert.equal(await owner.page.getByRole('button', { name: 'Tiếp tục với Google', exact: true }).isEnabled(), false)
+    await owner.page.getByRole('button', { name: 'Quay lại', exact: true }).click()
+    assert.equal(await owner.page.getByLabel('Mật khẩu hiện tại', { exact: true }).count(), 0)
     const invalidPassword = await request(owner.page, '/auth/social/google/start', { action: 'link', password: 'incorrect-test-password' })
     assert.equal(invalidPassword.status, 401)
     const externalSeller = { subject: 'existing-seller-google', email: 'academic-seller@example.com' }
@@ -197,9 +211,8 @@ try {
     for (const [provider, label, profile] of [['google', 'Google', externalSeller], ['facebook', 'Facebook', facebook]]) {
       await openSecurity()
       const transport = await handoff(owner.context, provider, profile)
-      await owner.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.seller)
       await Promise.all([owner.page.waitForURL(linked), transport(),
-        owner.page.getByRole('button', { name: `Liên kết ${label}`, exact: true }).click()])
+        confirmConnection(owner.page, 'Liên kết', label, fixture.seller)])
     }
     assert.deepEqual((await request(owner.page, '/auth/social/links')).data.linked.sort(), ['facebook', 'google'])
     assert.equal((await request(owner.page, '/auth/me')).data.role, 'SELLER')
@@ -210,8 +223,7 @@ try {
     await competing.page.goto(origin + '/settings')
     const competeTransport = await handoff(competing.context, 'google', externalSeller)
     const conflict = competing.page.waitForURL(reason('conflict'))
-    await competing.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.customer)
-    await competing.page.getByRole('button', { name: 'Liên kết Google', exact: true }).click()
+    await confirmConnection(competing.page, 'Liên kết', 'Google', fixture.customer)
     await competeTransport()
     await conflict
     assert.deepEqual((await request(competing.page, '/auth/social/links')).data.linked, [])
@@ -220,8 +232,7 @@ try {
       ...externalSeller, subject: 'different-google-with-seller-email',
     })
     const wrongAccount = competing.page.waitForURL(reason('link_email_conflict'))
-    await competing.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.customer)
-    await competing.page.getByRole('button', { name: 'Liên kết Google', exact: true }).click()
+    await confirmConnection(competing.page, 'Liên kết', 'Google', fixture.customer)
     await wrongAccountTransport()
     await wrongAccount
     await competing.page.getByRole('alert').filter({ hasText: 'thuộc một tài khoản AI FLOWER khác' }).waitFor()
@@ -241,8 +252,7 @@ try {
     const googleSeller = await socialLogin('google', externalSeller, seller)
     const sessionBeforeUnlink = (await googleSeller.context.cookies()).find(row => row.name === '__Host-ai_flower_session')
     await googleSeller.page.goto(origin + '/seller?tab=settings')
-    await googleSeller.page.getByLabel('Mật khẩu xác nhận liên kết').fill(fixture.seller)
-    await googleSeller.page.getByRole('button', { name: 'Hủy liên kết Google', exact: true }).click()
+    await confirmConnection(googleSeller.page, 'Hủy liên kết', 'Google', fixture.seller)
     await googleSeller.page.getByText('Đã hủy liên kết Google.').waitFor()
     assert.deepEqual((await request(googleSeller.page, '/auth/social/links')).data.linked, ['facebook'])
     const old = await session()

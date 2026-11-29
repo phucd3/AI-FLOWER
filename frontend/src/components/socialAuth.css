@@ -1,9 +1,6 @@
-.socialAuth, .socialConnections {
+.socialAuth {
   display: grid;
   gap: 12px;
-}
-
-.socialAuth {
   margin-block: 16px;
 }
 
@@ -21,19 +18,175 @@
   border-top: 1px solid var(--c-border);
 }
 
-.socialConnections {
-  padding: 20px;
-}
-
-.socialConnections label {
+.dataCard.socialConnections {
   display: grid;
-  gap: 6px;
-  max-width: 26rem;
+  gap: 16px;
+  padding: clamp(16px, 3vw, 28px);
+  min-width: 0;
 }
 
-.socialConnections input {
+.socialConnectionsHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.socialConnectionsHeader h2,
+.socialConfirmation h3 {
+  margin: 0 0 3px;
+  font-size: clamp(17px, 2vw, 21px);
+  line-height: 1.32;
+}
+
+.socialConnectionsHeader p,
+.socialConfirmation p:not(.socialResult) {
+  margin: 0;
+  color: var(--c-muted, #6d5d5f);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.socialSecurityIcon,
+.socialProviderIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+
+.socialSecurityIcon {
+  background: #f8e9ed;
+  color: #923c59;
+}
+
+.socialProviderList {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.socialProviderRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--c-border, #e9dfdb);
+  border-radius: 14px;
+  background: #fdfaf9;
+}
+
+.socialProviderIcon {
+  border: 1px solid var(--c-border, #e9dfdb);
+  background: #fff;
+  color: #593c46;
+}
+
+.socialProviderInfo strong {
+  display: block;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.socialProviderStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--c-muted, #6d5d5f);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.socialProviderStatus[data-linked="true"] {
+  color: #276046;
+  font-weight: 700;
+}
+
+.socialProviderRow .socialProviderAction {
+  min-height: 44px;
+  padding-inline: 10px;
+  font-size: 13px;
+}
+
+.socialProviderAction[aria-expanded="true"] {
+  border-color: #ce9bab;
+  background: #fff2f5;
+}
+
+.socialConfirmation {
+  display: grid;
+  gap: 12px;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid #eed8de;
+  border-radius: 14px;
+  background: #fffbfb;
+}
+
+.socialConfirmation h3 {
+  font-size: 16px;
+}
+
+.socialConfirmation .authPassword {
   min-width: 0;
-  width: 100%;
+  max-width: 29rem;
+}
+
+.socialConfirmation .authField input {
+  min-height: 22px;
+  padding-block: 0;
+}
+
+.socialRecovery {
+  justify-self: start;
+  color: #863e55;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.socialConfirmationActions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.socialConfirmationActions button {
+  min-height: 44px;
+  padding-inline: 14px;
+  font-size: 14px;
+}
+
+.socialConnections .socialResult {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.socialConnections .socialResult[data-kind="success"] {
+  background: #edf7ef;
+  color: #245840;
+}
+
+.socialConnections .socialResult[data-kind="error"] {
+  background: #fff1f1;
+  color: #8b3647;
+}
+
+.socialConnections :is(button, a):focus-visible {
+  outline: 2px solid #be718b;
+  outline-offset: 2px;
+}
+
+@media (max-width: 420px) {
+  .socialConfirmationActions button {
+    flex: 1 1 8rem;
+  }
 }
 
 .socialButtons {

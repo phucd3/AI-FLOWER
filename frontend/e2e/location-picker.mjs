@@ -8,6 +8,7 @@ const browser = await chromium.launch({ executablePath, args: ['--no-proxy-serve
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await page.route('https://tiles.openfreemap.org/**', route => route.abort())
   await page.route('**/api/v1/locations/address-search', route => route.fulfill({
     json: [{ ref_id: 'auto:fixture', label: '48 Ngọc Trục, Đại Mỗ, Hà Nội' }],
   }))

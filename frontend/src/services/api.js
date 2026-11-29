@@ -25,7 +25,10 @@ async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/auth/login') && token && getToken() === token) {
+    // Social linking uses 401 for an incorrect confirmation password. An absent
+    // or expired storefront session on these endpoints is returned as 403.
+    const passwordConfirmation = /^\/auth\/social\/(google|facebook)\/(start|unlink)$/.test(path)
+    if (res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && token && getToken() === token) {
       clearToken()
       window.dispatchEvent(new Event('flowerai-session-expired'))
     }
