@@ -44,6 +44,24 @@ jobs:
           ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
           git --source /repo --redact=100 --log-opts=--all
 
+      - name: Verify secret scanner with a synthetic canary
+        shell: bash
+        run: |
+          canary="$(mktemp)"
+          trap 'rm -f "$canary"' EXIT
+          token="ghp_$(openssl rand -hex 18)"
+          printf 'token = "%s"\n' "$token" > "$canary"
+          set +e
+          docker run --rm -v "$canary:/tmp/canary:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9 \
+            dir --redact=100 --no-banner /tmp/canary
+          status=$?
+          set -e
+          if [[ "$status" -ne 1 ]]; then
+            echo "Gitleaks canary check failed with status $status" >&2
+            exit 1
+          fi
+
       - name: Backend unit regression
         working-directory: backend
         run: |
