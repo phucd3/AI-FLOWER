@@ -37,7 +37,8 @@ def seed():
         shop = Shop(seller=seller, name="Fixture Flower Shop", address="Fixture pickup", city="Hồ Chí Minh", district="Quận 1",
                     latitude=Decimal("10.774"), longitude=Decimal("106.70"), delivery_radius_km=12,
                     express_radius_km=8, opening_time="07:00", closing_time="21:00")
-        product = Product(shop=shop, category=Category(name="Fixture Flowers"), name="Fixture Rose", base_price=180000)
+        product = Product(shop=shop, category=Category(name="Fixture Flowers"), name="Fixture Rose", base_price=180000,
+                          image_url="/media/fixture-cover.png", video_urls=["/media/fixture-product.webm"])
         variant = ProductVariant(product=product, sku="TEST-ROSE", name="Fixture bouquet", price=180000, stock_quantity=10)
         db.add_all([DeliverySlot(shop=shop, time_slot="17:00-18:00", capacity=10),
                     DeliveryZone(shop=shop, zone_name="Fixture Zone", radius_km=12, pricing_modifier=1),
@@ -51,7 +52,8 @@ def install():
     guard()
 
     def mail(email, code, _purpose):
-        if email not in {"browser-pilot@example.org", "pending-seller@example.org", "pending-driver@example.org"}:
+        if email not in {"browser-pilot@example.org", "pending-seller@example.org", "pending-driver@example.org",
+                         "outside-checkout@example.org"}:
             raise AssertionError("Unexpected fixture recipient")
         Path("/tmp/fixture-commercial-otp").write_text(code, encoding="ascii")
 

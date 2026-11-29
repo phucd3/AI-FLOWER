@@ -581,6 +581,7 @@ footer { min-height: 105px; padding-inline: 6%; background: #fffdfb; }
 .authHead h1 { margin: 10px 0 8px; font-size: clamp(27px, 2.6vw, 35px); font-weight: 500; line-height: 1.14; }
 .authHead p { margin: 0; color: #81766f; font-size: 13px; line-height: 1.65; }
 .authForm { display: grid; gap: 14px; margin-top: 20px; }
+.authRegistrationFields { display: grid; gap: 14px; margin: 0; padding: 0; min-inline-size: 0; border: 0; }
 .authStepBody { animation: authRise .45s ease both; }
 .authField { position: relative; display: block; padding: 25px 15px 11px; border: 1px solid #e6ddd6; border-radius: 14px; background: #fffdfb; transition: border-color .25s ease, box-shadow .3s ease, background .25s ease, transform .25s ease; }
 .authField:hover { border-color: #ddcfc7; }

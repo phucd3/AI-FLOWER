@@ -84,6 +84,77 @@ async function checkWidths(page, label, interact) {
   }
 }
 
+async function checkAssistantAndVideo(page, product) {
+  await page.goto(origin)
+  const media = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 80
+    canvas.height = 120
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#955368'
+    ctx.fillRect(0, 0, 80, 120)
+    const video = await new Promise(resolve => {
+      const stream = canvas.captureStream(15)
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
+      const chunks = []
+      recorder.ondataavailable = event => chunks.push(event.data)
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(track => track.stop())
+        resolve(Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer())))
+      }
+      recorder.start()
+      const change = setInterval(() => ctx.fillRect(0, 0, 80, 120), 60)
+      setTimeout(() => { clearInterval(change); recorder.stop() }, 1500)
+    })
+    return { video, png: canvas.toDataURL().split(',')[1] }
+  })
+  const cover = Buffer.from(media.png, 'base64')
+  await page.route('**/media/fixture-cover.png', route => route.fulfill({ contentType: 'image/png', body: cover }))
+  await page.route('**/media/fixture-product.webm', route => route.fulfill({ contentType: 'video/webm', body: Buffer.from(media.video) }))
+  const reply = { reply: 'Kết quả hoa kiểm thử', products: [product] }
+  await page.route('**/api/v1/ai/chat', route => route.fulfill({ json: reply }))
+  await page.route('**/api/v1/ai/search', route => route.fulfill({ json: reply }))
+  let analysisAttempts = 0
+  await page.route('**/api/v1/ai/image-search', route => ++analysisAttempts === 1
+    ? route.fulfill({ status: 503, json: { detail: 'Fixture temporary error' } })
+    : route.fulfill({ json: reply }))
+  await page.getByRole('button', { name: 'AI', exact: true }).click()
+  await page.getByRole('button', { name: 'Hoa tặng mẹ dưới 500.000 ₫' }).click()
+  await page.getByText('Kết quả hoa kiểm thử').waitFor()
+  await page.getByLabel('Chọn ảnh hoa mẫu').setInputFiles({ name: 'test.png', mimeType: 'image/png', buffer: cover })
+  await checkWidths(page, 'floating assistant attachment')
+  await page.getByRole('button', { name: 'Phân tích ảnh' }).click()
+  await page.getByRole('button', { name: 'Thử lại' }).click()
+  await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
+  await page.getByRole('button', { name: 'Mở trang AI đầy đủ' }).click()
+  await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).waitFor()
+  await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
+  await checkWidths(page, 'full assistant shared conversation')
+  await page.goto(origin + '/product/' + product.id)
+  const gallery = page.locator('.productGalleryView')
+  const video = gallery.locator('video')
+  await video.waitFor()
+  assert(await video.evaluate(item => item.autoplay && item.muted && !item.loop))
+  await gallery.locator('img').waitFor()
+  const videoButton = page.getByRole('button', { name: 'Xem video', exact: true })
+  const imageButton = page.getByRole('button', { name: /Xem ảnh \d+/ }).first()
+  // Hold the second download so a short video cannot finish before the manual switch.
+  let releaseVideo
+  const videoResponse = new Promise(resolve => { releaseVideo = resolve })
+  await page.route('**/media/fixture-product.webm', async route => {
+    await videoResponse
+    await route.abort()
+  })
+  try {
+    await videoButton.click()
+    assert.equal(await videoButton.getAttribute('aria-pressed'), 'true')
+    await imageButton.click()
+    assert.equal(await imageButton.getAttribute('aria-pressed'), 'true')
+  } finally { releaseVideo() }
+  assert.equal(await video.count(), 0)
+  console.log('PASS assistant retry and shared text/image conversation, plus muted video-first gallery and automatic cover fallback')
+}
+
 async function checkResponsiveScreens(customer, accounts, productId) {
   for (const [path, selector] of [
     [`/product/${productId}`, '.productDetailPage .productDetailOverview h1'], ['/cart', '.cartLine'],
@@ -122,7 +193,8 @@ try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
   await page.goto(origin + '/terms')
   await page.getByRole('heading', { name: 'Điều khoản thương mại và quyền riêng tư' }).waitFor()
-  await page.getByText('Bản dự thảo chờ Owner duyệt.').waitFor()
+  await page.locator('article[data-terms-version="public-registration-2026-11-v1"][data-terms-approved="true"]').waitFor()
+  await page.getByText(/VIETMAP xử lý các tọa độ/).waitFor()
   for (const demo of ['/mis-demo.html', '/ecommerce-demo.html', '/academic/catalog/rose.webp']) {
     assert.equal(await page.evaluate(async path => (await fetch(path)).status, demo), 404)
   }
@@ -130,7 +202,8 @@ try {
   await page.getByRole('radio', { name: /Tài xế/ }).waitFor()
   await page.getByRole('button', { name: 'Tiếp tục với Google' }).waitFor()
   const options = await request(page, '/auth/social/registration')
-  assert.equal(options.data.terms_version, 'pilot-fixture-v1')
+  assert.equal(options.data.terms_version, 'public-registration-2026-11-v1')
+  assert.equal(options.data.commercial_email_public, true)
   assert.equal(options.data.google_public, true)
   const forSignup = { full_name: 'Fixture Browser', email: 'browser-pilot@example.org', password: passwords.CUSTOMER,
     confirm_password: passwords.CUSTOMER, role: 'CUSTOMER', accept_terms: true, terms_version: options.data.terms_version }
@@ -164,7 +237,6 @@ try {
   await addressForm.getByLabel('Quận / huyện').fill('Quận 1')
   await addressForm.getByLabel('Địa chỉ chi tiết').fill('Fixture delivery address')
   assert.equal(await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).count(), 0)
-  await addressForm.getByRole('button', { name: 'Tìm địa chỉ' }).click()
   await addressForm.getByRole('button', { name: 'Fixture delivery location' }).click()
   await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
   assert.equal(await addressForm.getByLabel('Địa chỉ chi tiết').inputValue(), 'Fixture delivery gate')
@@ -208,21 +280,39 @@ try {
   await page.getByRole('button', { name: 'Tìm địa chỉ' }).click()
   await page.getByRole('button', { name: 'Fixture delivery location' }).click()
   await page.getByRole('button', { name: 'Lưu địa chỉ để xác minh' }).click()
-  await page.getByText('Đã lưu địa chỉ. Admin cần xác minh điểm giao trước khi có báo giá.').waitFor()
+  await page.getByText('Đã lưu địa chỉ. Có thể xem phí dự kiến trong lúc chờ Admin xác minh.').waitFor()
   const newId = await addressBook.inputValue()
   assert.notEqual(newId, String(address.id))
+  const estimate = checked(await request(page, `/delivery-estimate?address_id=${newId}`))
+  assert.equal(estimate.destination_verified, false)
+  assert.equal(estimate.fees.STANDARD, Math.round(estimate.fees.EXPRESS * .6))
+  assert.equal(estimate.shops[0].distance_source, 'ROAD')
+  assert(!estimate.delivery_quote_token)
+  await page.getByRole('list', { name: 'Phí dự kiến theo kiện' }).waitFor()
+  assert(await page.getByRole('button', { name: /Xác nhận đặt hàng/ }).isDisabled())
   const dateForUnverified = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
   const unverified = checked(await request(page, `/delivery-quote?address_id=${newId}&delivery_date=${dateForUnverified}&delivery_type=STANDARD`))
   assert.equal(unverified.eligible, false)
   assert.match(JSON.stringify(unverified), /DESTINATION_UNVERIFIED/)
   await addressBook.selectOption(String(address.id))
   const date = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
+  const closure = `/seller/shops/${product.shop_id}/delivery-closures/${date}`
+  checked(await request(accounts.SELLER, closure, 'PUT', { closed: true }))
+  const closed = checked(await request(page, `/delivery-slots?delivery_date=${date}&suggest_next=true`))
+  assert(closed.slots.length && closed.slots.every(slot => slot.shops.every(shop => shop.reason === 'shop_closed_date')))
+  assert(closed.next_available?.delivery_date > date)
+  checked(await request(accounts.SELLER, closure, 'PUT', { closed: false }))
+  await page.locator('#checkout-date').fill(date)
+  await page.getByRole('radio', { name: /Tiêu chuẩn/i }).check()
+  await page.locator('.checkoutSlotGrid').getByRole('button', { name: /17:00-18:00/ }).click()
+  await page.getByRole('button', { name: /Xác nhận đặt hàng/ }).waitFor()
   const quote = checked(await request(page, `/delivery-quote?address_id=${address.id}&delivery_date=${date}&delivery_type=STANDARD`))
   assert(quote.eligible, JSON.stringify(quote))
   assert.equal(quote.distance_source, 'ROAD')
   assert.equal(Number(quote.shops[0].distance_km), 2)
   assert.equal(quote.shops[0].estimated_minutes, 13)
   assert.equal(quote.shops[0].fee, 9000)
+  assert(Math.abs(Date.parse(quote.quote_expires_at) - Date.now() - 300000) < 15000)
   const body = { address_id: address.id, recipient_name: address.recipient_name, recipient_phone: address.recipient_phone,
     shipping_address: address.address, shipping_city: address.city, shipping_district: address.district,
     requested_delivery_date: date, requested_time_slot: '17:00-18:00', delivery_type: 'STANDARD', payment_method: 'COD',
@@ -308,6 +398,7 @@ try {
   }, { today, tomorrow })
   assert(csv.includes(`${today},${tomorrow},TEST,orders,1`))
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
+  await checkAssistantAndVideo(page, product)
 
   for (const entry of [
     { role: 'SELLER', phone: '0901000001', business_name: 'Synthetic Shop', shop_address: 'Fixture only' },
@@ -328,6 +419,29 @@ try {
     await applicant.close()
   }
 
+  const outsider = await browser.newPage({ ignoreHTTPSErrors: true })
+  await outsider.goto(origin + '/register')
+  const outsiderData = { ...forSignup, email: 'outside-checkout@example.org' }
+  const initial = checked(await request(outsider, '/auth/register', 'POST', outsiderData), 202)
+  const outsiderOtp = execFileSync('docker', ['exec', apiContainer, 'cat', '/tmp/fixture-commercial-otp'], { encoding: 'utf8' }).trim()
+  checked(await request(outsider, '/auth/verify-email', 'POST', { email: outsiderData.email, code: outsiderOtp, password: outsiderData.password }))
+  await browserLogin(outsider, outsiderData.email, outsiderData.password, 'CUSTOMER')
+  const blocked = await request(outsider, '/orders/checkout', 'POST', body, { 'Idempotency-Key': randomUUID() })
+  assert.equal(blocked.status, 503)
+  assert.equal(blocked.data.detail, 'COMMERCIAL_CHECKOUT_UNAVAILABLE')
+  for (let i = 0; i < 2; i++) assert.deepEqual(checked(await request(outsider, '/auth/register', 'POST', outsiderData), 202), initial)
+  assert.equal((await request(outsider, '/auth/register', 'POST', outsiderData)).status, 429)
+  assert.equal(execFileSync('docker', ['exec', apiContainer, 'cat', '/tmp/fixture-commercial-otp'], { encoding: 'utf8' }).trim(), outsiderOtp)
+  let limitedByIP = false
+  for (let i = 0; i < 11; i++) {
+    const response = await request(outsider, '/auth/register', 'POST', { ...outsiderData, role: 'ADMIN' })
+    if (response.status === 429) { limitedByIP = true; break }
+    assert.equal(response.status, 422)
+  }
+  assert(limitedByIP)
+  await outsider.close()
+  console.log('PASS public email for three roles, duplicate response with no extra email, PostgreSQL IP/email limits and non-pilot checkout denial')
+
   async function oauthCallback(browserPage, input, email, subject) {
     const oauth = checked(await request(browserPage, '/auth/social/google/start', 'POST', input))
     const details = new URL(oauth.authorization_url).searchParams
@@ -341,7 +455,7 @@ try {
   }
   const google = await browser.newPage({ ignoreHTTPSErrors: true })
   await google.goto(origin + '/register')
-  const registration = { action: 'register', terms_version: 'pilot-fixture-v1', role: 'ADMIN' }
+  const registration = { action: 'register', terms_version: options.data.terms_version, role: 'ADMIN' }
   const callback = await oauthCallback(google, registration, 'fixture-google@gmail.com', 'commercial-fixture-1')
   await google.goto(callback.href)
   assert.equal(checked(await request(google, '/auth/me')).role, 'CUSTOMER')

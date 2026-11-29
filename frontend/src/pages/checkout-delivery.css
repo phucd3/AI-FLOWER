@@ -1,0 +1,18 @@
+.checkoutPage .checkoutDeliveryOption small,
+.checkoutPage .checkoutEstimate small { display: block; color: var(--c-muted); line-height: 1.5; }
+.checkoutPage .checkoutEstimatePrice { display: block; margin-top: .45rem; color: var(--c-primary); font-size: .9rem; }
+.checkoutPage .checkoutEstimate { display: grid; gap: .5rem; margin-top: .75rem; }
+.checkoutPage .checkoutEstimate .checkout-parcels { margin: 0; }
+.checkoutPage .checkoutAddressStatus { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; color: var(--c-muted); font-size: .83rem; }
+.checkoutPage .checkoutSlots { margin: 0; border: 0; padding: 0; min-inline-size: 0; }
+.checkoutPage .checkoutSlots legend, .checkoutPage .checkoutVoucher { font-size: .86rem; font-weight: 650; color: var(--c-text); }
+.checkoutPage .checkoutSlotGrid { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); margin-top: .65rem; }
+.checkoutPage .checkoutSlotGrid button { display: grid; gap: .3rem; text-align: left; padding: .65rem; background: var(--c-canvas); color: var(--c-text); border: 1px solid var(--c-border); border-radius: 11px; min-height: 58px; }
+.checkoutPage .checkoutSlotGrid button[aria-pressed="true"] { border-color: var(--c-primary); background: var(--c-primary-light); }
+.checkoutPage .checkoutSlotGrid button:disabled { background: var(--c-canvas); color: var(--c-muted); cursor: not-allowed; }
+.checkoutPage .checkoutSlotGrid small, .checkoutPage .checkoutSlotHelp small { color: var(--c-muted); font-size: .76rem; line-height: 1.45; }
+.checkoutPage .checkoutSlotHelp { display: grid; gap: .4rem; margin-top: .6rem; }
+.checkoutPage .checkoutSlotHelp p { margin: 0; font-size: .84rem; }
+.checkoutPage .checkoutSlotHelp button { justify-self: start; }
+.checkoutPage .checkoutVoucher { display: grid; gap: .36rem; width: 100%; margin: .4rem 0; }
+.checkoutPage .checkoutVoucher input { box-sizing: border-box; width: 100%; min-width: 0; padding: .65rem .8rem; font: inherit; color: var(--c-text); background: var(--c-canvas); border: 1px solid var(--c-border); border-radius: 10px; }

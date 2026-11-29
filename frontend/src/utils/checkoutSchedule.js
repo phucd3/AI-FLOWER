@@ -21,11 +21,49 @@ export function deliverySlotStatus(info, date, now) {
   return 'unavailable'
 }
 
+const DELIVERY_REASONS = {
+  CALENDAR_DISABLED: 'Lịch giao hàng chưa được mở.',
+  NO_ACTIVE_SLOTS: 'Cửa hàng chưa có khung giờ giao đang hoạt động.',
+  ROUTING_NOT_CONFIGURED: 'Dịch vụ báo phí theo tuyến đường chưa được cấu hình.',
+  DESTINATION_COORDINATES_MISSING: 'Địa chỉ đã lưu chưa có ghim. Hãy chọn điểm trên bản đồ và lưu lại.',
+  DESTINATION_UNVERIFIED: 'Điểm giao cần được xác minh trước khi đặt hàng.',
+  PICKUP_UNVERIFIED: 'Điểm lấy hàng của cửa hàng đang chờ xác minh.',
+  SHOP_CITY_UNSUPPORTED: 'Cửa hàng chưa hỗ trợ giao đến tỉnh hoặc thành phố này.',
+  ROUTE_CANNOT_MEET_WINDOW: 'Tuyến xe máy không kịp đến trong khung giờ này. Hãy chọn giờ muộn hơn.',
+  ROUTE_EXCEEDS_EXPRESS_SLA: 'Tuyến này vượt thời gian giao nhanh. Hãy thử giao tiêu chuẩn.',
+  EXPRESS_OUTSIDE_RADIUS: 'Điểm giao nằm ngoài bán kính giao nhanh. Hãy thử giao tiêu chuẩn.',
+  zone_not_configured: 'Cửa hàng chưa cấu hình vùng giao.',
+  outside_delivery_zone: 'Địa chỉ nằm ngoài vùng giao của cửa hàng.',
+  outside_radius: 'Địa chỉ nằm ngoài bán kính giao của cửa hàng.',
+  outside_operating_hours: 'Ngoài giờ hoạt động của cửa hàng.',
+  invalid_operating_hours: 'Cửa hàng cần cập nhật giờ hoạt động.',
+  shop_closed_date: 'Cửa hàng nghỉ ngày này.',
+  slot_not_configured: 'Cửa hàng không mở khung giờ này.',
+  past_or_preparation: 'Đã qua hoặc không đủ thời gian chuẩn bị.',
+  express_disabled: 'Cửa hàng chưa mở giao nhanh.',
+  scheduled_disabled: 'Cửa hàng chưa mở giao tiêu chuẩn.',
+  full: 'Khung giờ đã hết chỗ.',
+  express_capacity_full: 'Đã hết công suất giao nhanh trong ngày.',
+  preorder_window: 'Sản phẩm cần thêm thời gian đặt trước.',
+  calendar_missing: 'Sản phẩm đặt trước chưa có lịch cho ngày này.',
+  capacity: 'Sản phẩm đã hết công suất theo ngày.',
+  stock: 'Tồn kho hoặc số lô còn hạn không đủ cho ngày này.',
+  stock_unknown: 'Chưa xác nhận được tồn kho.',
+  products_unavailable_on_date: 'Sản phẩm không khả dụng vào ngày giao.',
+}
+
+export function deliveryReason(reason, fallback = 'Chưa thể báo phí cho tuyến này.') {
+  return DELIVERY_REASONS[reason] || fallback
+}
+
 export function checkoutErrorMessage(error) {
   const raw = error?.message || ''
   if (/customer coordinates missing/i.test(raw)) return 'Địa chỉ nhận hoa chưa có tọa độ. Hãy chọn địa chỉ đã lưu hoặc chọn một vị trí chính xác từ gợi ý địa chỉ.'
   if (raw === 'PAYMENT_PROVIDER_UNAVAILABLE') return 'Phương thức thanh toán này hiện chưa khả dụng.'
   if (raw === 'SLOT_FULL' || /slot is full/i.test(raw)) return 'Khung giờ đã đầy. Hãy chọn một khung giờ khác.'
+  if (DELIVERY_REASONS[raw]) return DELIVERY_REASONS[raw]
+  if (raw === 'DELIVERY_QUOTE_CHANGED') return 'Báo giá đã thay đổi hoặc hết hạn. Vui lòng kiểm tra lại trước khi đặt hàng.'
+  if (error?.status === 429) return 'Bạn đã gửi nhiều yêu cầu. Hãy chờ một chút rồi thử lại.'
   if (error?.status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
   if (/[À-ỹĐđ]/.test(raw)) return raw
   return 'Chưa thể hoàn tất yêu cầu. Vui lòng kiểm tra địa chỉ, lịch giao và thử lại.'

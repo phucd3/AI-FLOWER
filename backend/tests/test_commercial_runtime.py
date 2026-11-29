@@ -174,6 +174,9 @@ def test_public_email_signup_does_not_expand_checkout_or_google(monkeypatch):
         commercial_settings(**{**options, "commercial_terms_version": "owner-pilot-2026-11-v1"})
     with pytest.raises(ValidationError, match="requires Resend"):
         commercial_settings(**{**options, "resend_api_key": ""})
+    with pytest.raises(ValidationError, match="capacity reserved"):
+        commercial_settings(**options, commercial_public_signup_otp_daily_limit=30,
+                            public_registration_otp_daily_limit=30)
     with pytest.raises(ValidationError, match="confirmed Owner accounts"):
         commercial_settings(**options, commercial_checkout_enabled=True, commercial_pilot_customer_ids={2},
                             commercial_owner_customer_ids={1}, road_distance_provider="vietmap",

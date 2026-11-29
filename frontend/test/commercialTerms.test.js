@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commercialTermsPublication, commercialTermsVersion } from '../src/utils/commercialTerms.js'
+import { canShowPublicEmailSignup, commercialTermsPublication, commercialTermsVersion } from '../src/utils/commercialTerms.js'
 
 const release = {
   VITE_COMMERCIAL_TERMS_APPROVED: 'true',
@@ -45,4 +45,14 @@ test('public registration terms have a separate version and explicit approval', 
   assert.equal(commercialTermsPublication(publicDraft).approved, false)
   assert.equal(commercialTermsPublication({ ...publicDraft,
     VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED: 'true' }).approved, true)
+})
+
+test('public registration waits for approved matching terms in the deployed browser build', () => {
+  const options = { email_public: true, commercial_email_public: true, terms_version: 'public-registration-2026-11-v1' }
+  const draft = { ...release, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS: 'true' }
+  const published = { ...draft, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED: 'true' }
+  assert.equal(canShowPublicEmailSignup(options, release), false)
+  assert.equal(canShowPublicEmailSignup(options, draft), false)
+  assert.equal(canShowPublicEmailSignup(options, published), true)
+  assert.equal(canShowPublicEmailSignup({ ...options, email_public: false }, published), false)
 })

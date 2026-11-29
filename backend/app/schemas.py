@@ -448,6 +448,7 @@ class CustomerAddressOut(CustomerAddressIn):
     id: int
     created_at: datetime
     updated_at: datetime|None = None
+    routing_verified: bool = False
 
 class PaymentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)

@@ -12,7 +12,7 @@ from math import ceil
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 from typing import Annotated, Literal
-from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body
+from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import EmailStr
@@ -67,6 +67,7 @@ from app.services.delivery_quote_service import (
 )
 from app.services.delivery_tariff_service import DeliveryTariffError, quote_delivery_fee, quote_parcel_fees
 from app.services.parcel_pricing import parcel_metrics, shipping_profiles
+from app.services.product_media import canonical_product_images, save_product_image
 from app.services.road_distance_service import (
     RoadDistanceError,
     MotorcycleRouteProvider,
@@ -1502,7 +1503,15 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
 def list_customer_addresses(user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
-    return db.scalars(select(CustomerAddress).where(CustomerAddress.customer_id == user.id).order_by(CustomerAddress.is_default.desc(), CustomerAddress.updated_at.desc(), CustomerAddress.id.desc())).all()
+    addresses = db.scalars(select(CustomerAddress).where(CustomerAddress.customer_id == user.id).order_by(CustomerAddress.is_default.desc(), CustomerAddress.updated_at.desc(), CustomerAddress.id.desc())).all()
+    return [_address_view(db, address) for address in addresses]
+
+
+def _address_view(db, address):
+    value = CustomerAddressOut.model_validate(address)
+    if settings.commercial_live:
+        value.routing_verified = bool(approval_revision(db, "customer-address", address))
+    return value
 
 @router.post("/customer/addresses", response_model=CustomerAddressOut, status_code=201)
 def create_customer_address(payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1514,7 +1523,7 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
     db.add(address)
     db.commit()
     db.refresh(address)
-    return address
+    return _address_view(db, address)
 
 @router.put("/customer/addresses/{address_id}", response_model=CustomerAddressOut)
 def update_customer_address(address_id: int, payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1533,7 +1542,7 @@ def update_customer_address(address_id: int, payload: CustomerAddressIn, user: U
         revoke_location_approval(db, "customer-address", address.id)
     db.commit()
     db.refresh(address)
-    return address
+    return _address_view(db, address)
 
 @router.delete("/customer/addresses/{address_id}")
 def delete_customer_address(address_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1574,6 +1583,9 @@ async def upload_product_image(file: UploadFile = File(...), user: User = Depend
         raise HTTPException(413, "Ảnh sản phẩm không được vượt quá 5MB")
     _, extension = _validated_photo(content, file.filename or "", file.content_type or "")
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    if settings.commercial_live:
+        image_url = await run_in_threadpool(save_product_image, MEDIA_DIR, user.id, extension, content)
+        return {"image_url": image_url}
     filename = f"{uuid4().hex}{extension}"
     target = MEDIA_DIR / filename
     target.write_bytes(content)
@@ -1928,6 +1940,18 @@ def _public_product(product: Product) -> ProductOut:
         "shop_district": None,
     })
 
+
+def _with_canonical_product_images(product):
+    if not settings.commercial_live:
+        return product
+    cover, gallery, variants = canonical_product_images(
+        MEDIA_DIR, settings.frontend_origins, product.image_url, product.image_urls,
+        [variant.image_urls for variant in product.variants],
+    )
+    return product.model_copy(update={"image_url": cover, "image_urls": gallery, "variants": [
+        variant.model_copy(update={"image_urls": images}) for variant, images in zip(product.variants, variants)
+    ]})
+
 @router.get("/seller/shop", response_model=ShopOut)
 def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
@@ -1961,6 +1985,10 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
     if location_fingerprint("shop", shop) != previous_location:
         revoke_location_approval(db, "shop", shop.id)
+    if (settings.commercial_live and "delivery_radius_km" in payload.model_fields_set and shop.delivery_radius_km
+            and not db.scalar(select(DeliveryZone.id).where(DeliveryZone.shop_id == shop.id).limit(1))):
+        db.add(DeliveryZone(shop_id=shop.id, zone_name="Vùng giao của cửa hàng",
+                            radius_km=shop.delivery_radius_km, pricing_modifier=1, is_active=True))
     db.commit(); db.refresh(shop)
     return ShopOut.model_validate(shop).model_copy(update={"delivery_fee": None, "express_fee": None})
 
@@ -2216,6 +2244,7 @@ def create_seller_product(payload: ProductCreateIn, user: User = Depends(current
     shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
     if not shop:
         raise HTTPException(400, "Hãy thiết lập thông tin shop trước khi thêm sản phẩm")
+    payload = _with_canonical_product_images(payload)
     product = Product(shop_id=shop.id, category_id=payload.category_id, name=payload.name, description=payload.description, image_url=payload.image_url, image_urls=payload.image_urls, video_urls=payload.video_urls, flower_type=payload.flower_type, color=payload.color, occasion=payload.occasion, base_price=payload.base_price)
     db.add(product); db.flush()
     for v in payload.variants:
@@ -2232,6 +2261,7 @@ def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User 
     product = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options)).join(Shop).where(Product.id == product_id, Shop.seller_id == seller.id))
     if not product:
         raise HTTPException(404, "Không tìm thấy sản phẩm")
+    payload = _with_canonical_product_images(payload)
     product.name=payload.name; product.description=payload.description; product.image_url=payload.image_url; product.image_urls=payload.image_urls; product.video_urls=payload.video_urls; product.flower_type=payload.flower_type; product.color=payload.color; product.occasion=payload.occasion; product.base_price=payload.base_price; product.category_id=payload.category_id; product.status=payload.status
     existing_variants = {v.id: v for v in product.variants}
     incoming_variant_ids = set()
@@ -3823,7 +3853,7 @@ def mark_conversation_read(conversation_id: int, user: User = Depends(current_us
 def product(product_id: int, db: Session = Depends(get_db)):
     obj = db.scalar(select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE"))
     if not obj: raise HTTPException(404, "Product not found")
-    return _public_product(obj)
+    return _with_canonical_product_images(_public_product(obj))
 
 @router.get("/products/{product_id}/reviews", response_model=list[ReviewOut])
 def product_reviews(product_id: int, db: Session = Depends(get_db)):
@@ -4140,7 +4170,8 @@ def _ensure_shop_delivery_slots(db, shop):
     db.add_all(DeliverySlot(shop_id=shop.id, time_slot=slot, is_active=True) for slot in DEFAULT_DELIVERY_SLOTS)
     db.flush()
 
-def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False):
+def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False,
+                     configuration=None):
     try:
         normalize_slot(slot)
     except DeliveryValidationError:
@@ -4151,8 +4182,13 @@ def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *,
             return False, 0, shop.hourly_delivery_capacity or 5, "past_or_preparation"
         if db.get(ShopDeliveryClosure, (shop.id, delivery_date)):
             return False, 0, shop.hourly_delivery_capacity or 5, "shop_closed_date"
-    configured = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot))
-    has_configuration = db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) > 0
+    if configuration is None:
+        configured = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot))
+        has_configuration = configured is not None or db.scalar(
+            select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) > 0
+    else:
+        configured = configuration.get(slot)
+        has_configuration = bool(configuration)
     # Checkout already materializes defaults for shops without any configuration.
     # Preview those defaults without writing, while respecting explicit closures.
     if configured:
@@ -4183,10 +4219,83 @@ def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *,
     available = reserved < cap and (delivery_type != "EXPRESS" or express_reserved < int(shop.express_capacity or 5))
     return available, int(reserved), cap, ("full" if reserved >= cap else None)
 
+
+def _commercial_slots(db, delivery_date, delivery_type, items, shops, suggest_next):
+    result = {"delivery_date": delivery_date, "slots": [], "server_time": datetime.now(timezone.utc),
+              "timezone": "Asia/Ho_Chi_Minh", "next_available": None}
+    if not settings.delivery_calendar_enabled:
+        return {**result, "reason": "CALENDAR_DISABLED"}
+    if not shops:
+        return {**result, "reason": "CART_EMPTY"}
+    config = {shop_id: {} for shop_id in shops}
+    for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id.in_(shops))):
+        config[row.shop_id][row.time_slot] = row
+    slots = sorted({slot for shop_id, rows in config.items()
+                    for slot in ([row.time_slot for row in rows.values() if row.is_active]
+                                 if rows else DEFAULT_DELIVERY_SLOTS)}, key=lambda item: _slot_minutes(item)[0])
+    if not slots:
+        return {**result, "reason": "NO_ACTIVE_SLOTS"}
+
+    variants = {}
+    quantities = defaultdict(int)
+    permanent_reasons = {}
+    for item in items:
+        shop = item.product.shop if item.product else None
+        if not shop or not item.variant:
+            return {**result, "reason": "products_unavailable_on_date"}
+        try:
+            validate_commerce_status(shop, item.product, item.variant)
+        except DeliveryValidationError as exc:
+            permanent_reasons[shop.id] = exc.code.lower()
+        quantities[item.variant.id] += item.quantity
+        variants[item.variant.id] = (item.variant, shop.id)
+
+    def day_slots(day):
+        blocked = permanent_reasons.copy()
+        for variant_id, (variant, shop_id) in variants.items():
+            ok, _, _, reason = availability_for_variant(variant, day, db, quantities[variant_id])
+            if not ok:
+                blocked.setdefault(shop_id, reason)
+        for slot in slots:
+            states = []
+            for shop_id, shop in shops.items():
+                ok, reserved, capacity, reason = _shop_slot_state(
+                    shop, day, slot, db, delivery_type, allow_bootstrap_defaults=True, configuration=config[shop_id],
+                )
+                states.append({"shop_id": shop_id, "shop_name": shop.name, "available": ok and shop_id not in blocked,
+                               "reserved": reserved, "capacity": capacity, "reason": reason or blocked.get(shop_id),
+                               "inventory_reason": blocked.get(shop_id)})
+            available = all(row["available"] for row in states)
+            starts, ends = delivery_window(day, slot)
+            yield {"slot": slot, "available": available, "shops": states, "starts_at_utc": starts,
+                   "ends_at_utc": ends, "timezone": "Asia/Ho_Chi_Minh",
+                   "remaining_capacity": min(row["capacity"] - row["reserved"] for row in states) if available else 0}
+
+    result["slots"] = list(day_slots(delivery_date))
+    if suggest_next and not permanent_reasons and not any(row["available"] for row in result["slots"]):
+        for offset in range(1, 8):
+            day = delivery_date + timedelta(days=offset)
+            candidate = next((row["slot"] for row in day_slots(day) if row["available"]), None)
+            if candidate:
+                result["next_available"] = {"delivery_date": day, "slot": candidate}
+                break
+    return result
+
+
 @router.get("/delivery-slots")
-def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delivery_type: str = "STANDARD", user: User=Depends(current_user), db: Session=Depends(get_db)):
+def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delivery_type: str = "STANDARD",
+                   user: User=Depends(current_user), db: Session=Depends(get_db), suggest_next: bool = False):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể xem khung giờ giao hàng")
+    delivery_type = delivery_type.upper()
+    if delivery_type not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}:
+        raise HTTPException(400, "Unsupported delivery type")
+    if settings.commercial_live:
+        if delivery_date < _business_today() or (suggest_next and delivery_date > date.max - timedelta(days=7)):
+            raise HTTPException(400, "Ngày giao không hợp lệ.")
+        items, shops = _quote_cart(db, user.id, _parse_cart_item_ids(cart_item_ids))
+        return {**_commercial_slots(db, delivery_date, delivery_type, items, shops, suggest_next),
+                "checkout_allowed": settings.commercial_checkout_enabled and user.id in settings.commercial_pilot_customer_ids}
     cart=db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop)).where(Cart.user_id==user.id))
     # Availability is judged per selected cart line: deferred items must not
     # mark slots full for the subset being checked out now.
@@ -4198,9 +4307,6 @@ def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delive
         shop=ci.product.shop if ci.product else None
         if shop and shop.id not in seen:
             seen.add(shop.id); shops.append(shop)
-    delivery_type = delivery_type.upper()
-    if delivery_type not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}:
-        raise HTTPException(400, "Unsupported delivery type")
     available_slots = sorted({row.time_slot for shop in shops for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()} | {slot for shop in shops if not db.scalar(select(func.count(DeliverySlot.id)).where(DeliverySlot.shop_id == shop.id)) for slot in DEFAULT_DELIVERY_SLOTS}, key=lambda value: _slot_minutes(value)[0])
     result=[]
     for slot in available_slots:
@@ -4298,6 +4404,10 @@ def _fetch_road_estimates(db, points, delivery_date, time_slot):
         departure = _slot_departure(delivery_date, normalize_slot(time_slot))
     except DeliveryValidationError as exc:
         raise HTTPException(400, exc.message)
+    return _fetch_road_points(db, points, departure)
+
+
+def _fetch_road_points(db, points, departure=None):
     # Close the auth/request read transaction before provider timeouts or retries.
     # Only scalars cross this boundary. The caller rereads and verifies them.
     db.rollback()
@@ -4308,6 +4418,105 @@ def _fetch_road_estimates(db, points, delivery_date, time_slot):
         except RoadDistanceError as exc:
             failures[shop_id] = exc.code
     return estimates, failures
+
+
+def _parcel_fee(tariff, distance, pricing, items, profiles):
+    quote = quote_delivery_fee(tariff, distance)
+    packing = None
+    if pricing:
+        packing_tariff = "EXPRESS" if settings.commercial_live else tariff
+        packing = parcel_metrics(pricing, packing_tariff, items, profiles)
+        if settings.commercial_live and tariff == "STANDARD":
+            express = quote_delivery_fee("EXPRESS", distance).fee_vnd + packing["parcel_surcharge_vnd"]
+            standard = (Decimal(express) * Decimal("0.60")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            packing["parcel_surcharge_vnd"] = int(standard) - quote.fee_vnd
+    return quote, packing, quote.fee_vnd + (packing["parcel_surcharge_vnd"] if packing else 0)
+
+
+def _estimate_inputs(db, customer_id, address_id, wanted):
+    address = _quote_address(db, customer_id, address_id)
+    items, shops = _quote_cart(db, customer_id, wanted)
+    pickup_revisions = {shop_id: approval_revision(db, "shop", shop) for shop_id, shop in shops.items()}
+    valid_destination = location_fingerprint("customer-address", address)
+    points = {
+        shop_id: (shop.latitude, shop.longitude, address.latitude, address.longitude)
+        for shop_id, shop in shops.items() if valid_destination and pickup_revisions[shop_id]
+    }
+    signature = (valid_destination, approval_revision(db, "customer-address", address), pickup_revisions,
+                 sorted((item.id, item.variant_id, item.quantity) for item in items))
+    return address, items, shops, points, signature
+
+
+@router.get("/delivery-estimate")
+def delivery_estimate(address_id: Annotated[int, Query(gt=0)], cart_item_ids: str | None = None,
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not settings.commercial_live:
+        raise HTTPException(404, "Delivery estimate unavailable")
+    if user.role != "CUSTOMER":
+        raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
+    if settings.road_distance_provider != "vietmap":
+        return {"reason": "ROUTING_NOT_CONFIGURED", "shops": [], "fees": {}}
+    customer_id = user.id
+    wanted = _parse_cart_item_ids(cart_item_ids)
+    address, items, shops, points, signature = _estimate_inputs(db, customer_id, address_id, wanted)
+    if not items or not shops:
+        return {"reason": "CART_EMPTY", "shops": [], "fees": {}}
+    if not signature[0]:
+        return {"reason": "DESTINATION_COORDINATES_MISSING", "shops": [], "fees": {}}
+    estimates, failures = _fetch_road_points(db, points)
+    address, items, shops, _, current = _estimate_inputs(db, customer_id, address_id, wanted)
+    if current != signature:
+        raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
+    pricing = settings.parcel_pricing
+    profiles = shipping_profiles(db, items) if pricing else {}
+    details = []
+    for shop_id, shop in shops.items():
+        row = {"shop_id": shop_id, "shop_name": shop.name, "fees": {}}
+        details.append(row)
+        if not signature[2][shop_id]:
+            row["reason"] = "PICKUP_UNVERIFIED"
+            continue
+        if shop_id in failures:
+            row["reason"] = failures[shop_id]
+            continue
+        distance, eta = estimates[shop_id]
+        allowed, _, reason = check_zone_eligibility(shop_id, distance, db)
+        if address.city and shop.city and _norm_text(address.city) != _norm_text(shop.city):
+            row["reason"] = "SHOP_CITY_UNSUPPORTED"
+            continue
+        if not allowed:
+            row["reason"] = reason
+            continue
+        row.update(distance_km=snapshot_distance_km(distance), estimated_minutes=eta, distance_source="ROAD")
+        parcel = [item for item in items if item.product.shop_id == shop_id]
+        try:
+            for mode in ("EXPRESS", "STANDARD"):
+                row["fees"][mode] = _parcel_fee(mode, distance, pricing, parcel, profiles)[2]
+        except DeliveryTariffError as exc:
+            row.update(reason=exc.code, fees={})
+    totals = {mode: sum(row["fees"][mode] for row in details) for mode in ("EXPRESS", "STANDARD")} if (
+        all(row["fees"] for row in details) and all(item.product and item.product.shop and item.variant for item in items)
+    ) else {}
+    return {"reason": next((row["reason"] for row in details if row.get("reason")), None),
+            "destination_verified": bool(signature[1]), "fees": totals, "shops": details}
+
+
+def _route_mode_reason(shop, delivery_type, distance):
+    if not settings.commercial_live or delivery_type not in {"EXPRESS", "FAST"}:
+        return None
+    radius = shop.express_radius_km if shop.express_radius_km is not None else shop.delivery_radius_km
+    return "EXPRESS_OUTSIDE_RADIUS" if radius is not None and distance > radius else None
+
+
+def _route_window_reason(delivery_type, eta, delivery_date, slot):
+    if not settings.commercial_live or eta is None:
+        return None
+    if delivery_type in {"EXPRESS", "FAST"} and eta > 120:
+        return "ROUTE_EXCEEDS_EXPRESS_SLA"
+    _, end = delivery_window(delivery_date, slot)
+    if datetime.now(timezone.utc) + timedelta(minutes=eta) > end:
+        return "ROUTE_CANNOT_MEET_WINDOW"
+    return None
 
 
 @router.get("/delivery-quote")
@@ -4426,24 +4635,27 @@ def delivery_quote(
             reason = reason or "EXPRESS_DISABLED"
         elif requested_type == "FAST" and not shop.fast_enabled:
             reason = reason or "FAST_DISABLED"
+        elif live_routing:
+            reason = reason or _route_mode_reason(shop, requested_type, road_distance)
         available, reserved, capacity, slot_reason = _shop_slot_state(
             shop, delivery_date, time_slot, db, requested_type, allow_bootstrap_defaults=True
         )
         if not available and reason is None:
             reason = slot_reason or "CAPACITY_FULL"
+        if live_routing and reason is None:
+            reason = _route_window_reason(requested_type, estimated_minutes, delivery_date, time_slot)
         if settings.delivery_calendar_enabled and reason is None:
             if any((not item.variant or not availability_for_variant(item.variant, delivery_date, db, item.quantity)[0])
                    for item in cart_items if item.product.shop_id == shop.id):
                 reason = "products_unavailable_on_date"
         tariff_quote = None
         packing = None
+        parcel_fee = None
         if road_distance is not None and reason is None:
             try:
-                tariff_quote = quote_delivery_fee(tariff_type, road_distance)
-                if pricing:
-                    packing = parcel_metrics(pricing, tariff_type, [
-                        item for item in cart_items if item.product.shop_id == shop.id
-                    ], profiles)
+                tariff_quote, packing, parcel_fee = _parcel_fee(tariff_type, road_distance, pricing, [
+                    item for item in cart_items if item.product.shop_id == shop.id
+                ], profiles)
             except DeliveryTariffError as exc:
                 reason = exc.code
         elif reason is None:
@@ -4473,7 +4685,7 @@ def delivery_quote(
             "reserved": reserved,
             "capacity": capacity,
             "packing": packing,
-            "fee": tariff_quote.fee_vnd + (packing["parcel_surcharge_vnd"] if packing else 0) if shop_eligible else None,
+            "fee": parcel_fee if shop_eligible else None,
         })
     eligible = all(row["eligible"] for row in details) and all(
         ci.product and ci.product.shop and ci.variant for ci in cart_items
@@ -4723,6 +4935,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             if shop.id in route_failures:
                 raise HTTPException(503, route_failures[shop.id])
             actual_distance, shop_etas[shop.id] = estimates[shop.id]
+            reason = _route_window_reason(normalized_type, shop_etas[shop.id], payload.requested_delivery_date,
+                                          payload.requested_time_slot)
+            if reason:
+                raise HTTPException(409, reason)
         elif (payload.latitude is not None and payload.longitude is not None
                 and shop.latitude is not None and shop.longitude is not None):
             try:
@@ -4741,6 +4957,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             if zone_reason == "zone_not_configured":
                 raise HTTPException(409, f"Khu vực giao hàng chưa được cấu hình cho shop {shop.name} (zone_not_configured)")
             raise HTTPException(409, f"Địa chỉ vượt bán kính khu vực giao hàng của shop {shop.name}")
+        if live_routing and (reason := _route_mode_reason(shop, normalized_type, actual_distance)):
+            raise HTTPException(409, reason)
         if payload.delivery_type == "EXPRESS" and not shop.express_enabled:
             raise HTTPException(409, f"Express không khả dụng tại shop {shop.name}")
         if shop.service_area and payload.shipping_district:
@@ -4775,16 +4993,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         for shop_id, distance in shop_distances.items():
             if distance is None:
                 raise DeliveryTariffError("DISTANCE_UNAVAILABLE", "Road distance is unavailable")
-        shop_delivery_fees = {
-            shop_id: Decimal(fee)
-            for shop_id, fee in quote_parcel_fees(tariff_type, shop_distances).items()
-        }
+        shop_delivery_fees = {shop_id: Decimal(fee)
+                              for shop_id, fee in quote_parcel_fees(tariff_type, shop_distances).items()}
         if pricing:
             profiles = shipping_profiles(db, checkout_items)
             for shop_id, rows in shop_groups.items():
-                packing = parcel_metrics(pricing, tariff_type, [row[0] for row in rows], profiles)
+                _, packing, fee = _parcel_fee(tariff_type, shop_distances[shop_id], pricing,
+                                             [row[0] for row in rows], profiles)
                 packing_by_shop[shop_id] = packing
-                shop_delivery_fees[shop_id] += packing["parcel_surcharge_vnd"]
+                shop_delivery_fees[shop_id] = Decimal(fee)
         total_delivery_fee = sum(shop_delivery_fees.values(), Decimal("0"))
     except DeliveryTariffError as exc:
         raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)

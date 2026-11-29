@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Maximize2, MessageCircle, PackageCheck, Play, ShieldC
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../context/StoreContext'
 import ProductCard from '../components/ProductCard'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 import { reviewRating } from '../services/reviewRating'
 import { buildProductGallery, nextProductImage } from '../utils/productGallery'
 
@@ -47,10 +47,19 @@ function ProductDetails({ id }) {
   const markImageFailed = url => setFailedImages(current => ({ ...current, [url]: true }))
   const [isVideoMuted, setIsVideoMuted] = useState(true)
   const mainVideoRef = useRef(null)
+  const dialogVideoRef = useRef(null)
+  const [mediaProduct, setMediaProduct] = useState(null)
+  const [videoNotice, setVideoNotice] = useState('')
   const [reviewsList, setReviewsList] = useState(null)
   const [reviewSummary, setReviewSummary] = useState(null)
 
   useEffect(() => { window.scrollTo({ top: 0, left: 0, behavior: 'auto' }) }, [id])
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE) return
+    let active = true
+    api.product(id).then(value => { if (active) setMediaProduct(value) }).catch(() => {})
+    return () => { active = false }
+  }, [id])
 
   useEffect(() => {
     const dialog = zoomDialog.current
@@ -106,14 +115,26 @@ function ProductDetails({ id }) {
     } else { setIsVideoMuted(prev => !prev) }
   }
 
-  const { entries: gallery, byVariant } = buildProductGallery(product, window.location.origin)
+  const { entries: gallery, byVariant } = buildProductGallery(mediaProduct || product, window.location.origin, COMMERCIAL_LIVE)
   const activeMedia = Math.max(0, gallery.findIndex(item => item.key === mediaKey))
   const mainItem = gallery[activeMedia]
-  const selectMedia = key => { setMediaKey(key); setZoomedMedia(null) }
+  const selectMedia = key => {
+    mainVideoRef.current?.pause()
+    dialogVideoRef.current?.pause()
+    setVideoNotice('')
+    setIsVideoMuted(true)
+    setMediaKey(key)
+    setZoomedMedia(null)
+  }
   const finishVideo = () => {
     const image = nextProductImage(gallery.filter(item => !failedImages[item.url]), byVariant.get(variant?.id))
-    if (image) { setMediaKey(image.key); setZoomedMedia(current => current ? { type: 'image', url: image.url } : null) }
+    if (image) {
+      setIsVideoMuted(true)
+      setMediaKey(image.key)
+      setZoomedMedia(current => current ? { type: 'image', url: image.url } : null)
+    }
   }
+  const videoFailed = () => { setVideoNotice('Video hiện không phát được. Bạn có thể xem ảnh sản phẩm.'); finishVideo() }
   const handleSwipe = event => {
     const start = swipeStart.current
     swipeStart.current = null
@@ -172,18 +193,24 @@ function ProductDetails({ id }) {
               <button type="button" onClick={() => setZoomedMedia({ type: 'image', url: mainItem.url })} aria-label="Phóng to"
                 style={{ display: 'block', width: '100%', height: '100%', background: 'none', border: 'none', cursor: 'zoom-in', padding: 0 }}>
                 <img src={mainItem.url} onError={() => markImageFailed(mainItem.url)} alt={`${product.name} - ảnh ${activeMedia + 1}`}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.5s var(--ease-spring)' }}
-                  onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.04)'}
+                  style={{ width: '100%', height: '100%', objectFit: COMMERCIAL_LIVE ? 'contain' : 'cover', transition: 'transform 0.5s var(--ease-spring)' }}
+                  onMouseEnter={e => { if (!COMMERCIAL_LIVE) e.currentTarget.style.transform = 'scale(1.04)' }}
                   onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'} />
               </button>
             )}
             {mainItem.type === 'video' && (
               <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-                <video key={mainItem.key} ref={mainVideoRef} src={mainItem.url} controls autoPlay playsInline preload="metadata" muted={isVideoMuted} onEnded={finishVideo}
+                <video key={mainItem.key} ref={mainVideoRef} src={mainItem.url} controls autoPlay={COMMERCIAL_LIVE && !zoomedMedia}
+                  playsInline preload="metadata" muted={isVideoMuted} onEnded={finishVideo} onError={videoFailed}
+                  onPlay={() => { dialogVideoRef.current?.pause(); setVideoNotice('') }}
                   onVolumeChange={() => { if (mainVideoRef.current) setIsVideoMuted(mainVideoRef.current.muted) }}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  style={{ width: '100%', height: '100%', objectFit: COMMERCIAL_LIVE ? 'contain' : 'cover' }} />
                 <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', gap: 8 }}>
-                  {[{ label: 'Bản to', icon: <Maximize2 size={14}/>, action: () => { mainVideoRef.current?.pause(); setZoomedMedia({ type: 'video', url: mainItem.url }) } },
+                  {[{ label: 'Mở video toàn màn hình', icon: <Maximize2 size={14}/>, action: () => {
+                    const time = mainVideoRef.current?.currentTime || 0
+                    mainVideoRef.current?.pause()
+                    setZoomedMedia({ type: 'video', url: mainItem.url, time })
+                  } },
                     { label: '', icon: isVideoMuted ? <VolumeX size={14}/> : <Volume2 size={14}/>, action: toggleVideoMute }].map((btn, i) => (
                     <button key={i} type="button" onClick={btn.action} aria-label={btn.label || (isVideoMuted ? 'Bật tiếng' : 'Tắt tiếng')}
                       style={{ background: 'rgba(0,0,0,0.6)', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.8rem', backdropFilter: 'blur(8px)' }}>
@@ -198,6 +225,7 @@ function ProductDetails({ id }) {
             )}
           </div>
 
+          {videoNotice && <p className="productVideoNotice" role="status">{videoNotice}</p>}
           {/* Thumbnails */}
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
             {gallery.map((item, index) => {
@@ -437,7 +465,10 @@ function ProductDetails({ id }) {
           onCancel={event => { event.preventDefault(); closeZoom() }}>
           <button type="button" className="productMediaClose" autoFocus onClick={closeZoom} aria-label="Đóng"><X size={22} /></button>
           {zoomedMedia.type === 'video' ? (
-            <video key={zoomedMedia.url} src={zoomedMedia.url} controls autoPlay playsInline preload="auto" muted={isVideoMuted} onEnded={finishVideo} />
+            <video key={zoomedMedia.url} ref={dialogVideoRef} src={zoomedMedia.url} controls autoPlay playsInline preload="auto"
+              muted={isVideoMuted} onPlay={() => mainVideoRef.current?.pause()}
+              onLoadedMetadata={event => { event.currentTarget.currentTime = Math.min(zoomedMedia.time || 0, event.currentTarget.duration || 0) }}
+              onEnded={finishVideo} onError={videoFailed} />
           ) : failedImages[zoomedMedia.url] ? <p>Ảnh không khả dụng.</p> : (
             <img src={zoomedMedia.url} alt={`${product.name} - ảnh phóng to`} onError={() => markImageFailed(zoomedMedia.url)} />
           )}

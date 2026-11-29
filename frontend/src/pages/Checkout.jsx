@@ -6,10 +6,11 @@ import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
-import { businessDate, checkoutErrorMessage, deliverySlotStatus } from '../utils/checkoutSchedule'
+import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
 import { toast } from '../utils/toast'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
+import './checkout-delivery.css'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
 
@@ -64,7 +65,7 @@ export default function Checkout() {
   const [city, setCity] = useState('')
   const [district, setDistrict] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
-  const [slot, setSlot] = useState('17:00-18:00')
+  const [slot, setSlot] = useState(COMMERCIAL_LIVE ? '' : '17:00-18:00')
   const [method, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
   const [note, setNote] = useState('')
   const [message, setMessage] = useState('')
@@ -89,6 +90,9 @@ export default function Checkout() {
   const [savingAddress, setSavingAddress] = useState(false)
   const [addressSaveMessage, setAddressSaveMessage] = useState('')
   const [addressSaveError, setAddressSaveError] = useState('')
+  const [estimateSnapshot, setEstimate] = useState(null)
+  const [estimateAttempt, retryEstimate] = useState(0)
+  const [refreshingAddress, setRefreshingAddress] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -140,19 +144,20 @@ export default function Checkout() {
     const timer = window.setInterval(() => setClock(Date.now()), 15000)
     return () => window.clearInterval(timer)
   }, [])
-  const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, checkoutIds])
+  const cartKey = checkoutCart.map(x => [x.cartId, x.quantity, x.lineTotal].join(':')).join(',')
+  const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, cartKey])
   useEffect(() => {
     let live = true
     if (!user || !deliveryDate || !checkoutCart.length) return
     setLoadingSlots(true)
     setSlotError(false)
     setSlotSnapshot(null)
-    api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType)
+    api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType, COMMERCIAL_LIVE)
       .then(data => {
         if (!live) return
         const serverTime = Date.parse(data.server_time)
         if (Number.isFinite(serverTime)) setClockOffset(serverTime - Date.now())
-        setSlotSnapshot({ key: slotKey, slots: data.slots })
+        setSlotSnapshot({ key: slotKey, ...data })
       })
       .catch(() => { if (live) setSlotError(true) })
       .finally(() => { if (live) setLoadingSlots(false) })
@@ -171,13 +176,27 @@ export default function Checkout() {
 
   const deliveryParams = useMemo(() => ({
     delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
-    shipping_city: city, shipping_district: district,
     ...(addressId ? { address_id: addressId } : {}),
-    ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}),
+    ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
+      ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}) } : {}),
     ...(itemsParam ? { cart_item_ids: itemsParam } : {})
   }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam])
-  const cartKey = checkoutCart.map(x => [x.cartId, x.quantity, x.lineTotal].join(':')).join(',')
-  const quoteAddressReady = Boolean(addressId || (!COMMERCIAL_LIVE && address.trim() && latitude !== '' && longitude !== ''))
+  const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
+  const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
+  const quoteAddressReady = COMMERCIAL_LIVE ? storedPin && savedLocation.routing_verified
+    : Boolean(addressId || (address.trim() && latitude !== '' && longitude !== ''))
+  const estimateKey = JSON.stringify([user?.id, cartKey, addressId, estimateAttempt])
+  const estimate = estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
+  const estimateFee = estimate?.value?.fees?.[deliveryType]
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE || !user || !cartKey || !storedPin) return
+    const controller = new AbortController()
+    const params = { address_id: addressId, ...(itemsParam ? { cart_item_ids: checkoutIds.join(',') } : {}) }
+    api.deliveryEstimate(params, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, value }) })
+      .catch(error => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, error: checkoutErrorMessage(error) }) })
+    return () => controller.abort()
+  }, [estimateKey, storedPin])
   const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAttempt])
   const baseQuote = quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
@@ -216,9 +235,15 @@ export default function Checkout() {
   }, [code, deliveryParams, baseQuote, cartKey, user, previewKey])
 
   useEffect(() => {
+    if (COMMERCIAL_LIVE) {
+      if (!loadingSlots && slotSnapshot?.key === slotKey && slot && !slots.some(info => info.slot === slot && info.status === 'available')) {
+        setSlot('')
+      }
+      return
+    }
     if (!slots.length || slots.some(info => info.slot === slot && info.status === 'available')) return
     setSlot(slots.find(info => info.status === 'available')?.slot || '')
-  }, [slots, slot])
+  }, [slots, slot, loadingSlots, slotKey, slotSnapshot])
 
   useEffect(() => {
     if (COMMERCIAL_LIVE) return
@@ -293,6 +318,25 @@ export default function Checkout() {
 
   const clearCommercialPin = () => setCommercialPin({ latitude: '', longitude: '' })
 
+  const refreshRoutingApproval = async () => {
+    setRefreshingAddress(true)
+    setAddressSaveError('')
+    try {
+      const latest = await api.addresses()
+      setAddresses(latest)
+      const selected = latest.find(item => String(item.id) === addressId)
+      if (!selected || (selected.address !== address || selected.latitude !== savedLocation?.latitude ||
+          selected.longitude !== savedLocation?.longitude || selected.city !== savedLocation?.city ||
+          selected.district !== savedLocation?.district)) selectAddress('')
+      setAddressSaveMessage(selected?.routing_verified ? 'Điểm giao đã được xác minh.' : '')
+      retryEstimate(value => value + 1)
+    } catch (error) {
+      setAddressSaveError(checkoutErrorMessage(error))
+    } finally {
+      setRefreshingAddress(false)
+    }
+  }
+
   const saveCommercialAddress = async () => {
     if (savingAddress || addressId || !hasLocationPin(latitude, longitude)) return
     if (name.trim().length < 2 || phone.trim().length < 8 || address.trim().length < 5 || !city) {
@@ -308,7 +352,7 @@ export default function Checkout() {
       })
       setAddresses(current => [saved, ...current])
       setAddressId(String(saved.id))
-      setAddressSaveMessage('Đã lưu địa chỉ. Admin cần xác minh điểm giao trước khi có báo giá.')
+      setAddressSaveMessage('Đã lưu địa chỉ. Có thể xem phí dự kiến trong lúc chờ Admin xác minh.')
     } catch (error) {
       setAddressSaveError(error.message || 'Chưa lưu được địa chỉ.')
     } finally {
@@ -318,10 +362,12 @@ export default function Checkout() {
 
   const quotedSubtotal = quote?.subtotal == null ? checkoutSubtotal : Number(quote.subtotal)
   const finalTotal = Number(voucher?.total ?? quote?.total_amount ?? (quotedSubtotal + (deliveryFee ?? 0)))
+  const checkoutAllowed = !COMMERCIAL_LIVE || slotSnapshot?.checkout_allowed === true
+  const selectedSlots = slotSnapshot?.key === slotKey ? slotSnapshot : null
   const isWalletInsufficient = method === 'WALLET' && wallet && Number(wallet.balance) < finalTotal
 
   const placeOrder = async () => {
-    if (submitting.current) return
+    if (submitting.current || !checkoutAllowed) return
     if (!slotAvailable || (method === 'PAYOS' && !payosAvailable)) {
       setMessage('Vui lòng chọn khung giờ và phương thức thanh toán đang khả dụng.')
       return
@@ -484,15 +530,16 @@ export default function Checkout() {
               <div className="checkoutFields">
                 <div>
                   <label htmlFor="checkout-recipient" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
-                  <input id="checkout-recipient" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required
+                  <input id="checkout-recipient" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                 </div>
                 <div>
                   <label htmlFor="checkout-phone" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
-                  <input id="checkout-phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required
+                  <input id="checkout-phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                 </div>
 
+                {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}
                 <div className="checkoutWideField">
                   {COMMERCIAL_LIVE ? <CommercialLocationPicker address={address} city={city} district={district}
                     latitude={latitude} longitude={longitude} disabled={savingAddress}
@@ -537,6 +584,15 @@ export default function Checkout() {
                     disabled={savingAddress || !hasLocationPin(latitude, longitude)} onClick={saveCommercialAddress}>
                     {savingAddress ? 'Đang lưu địa chỉ…' : 'Lưu địa chỉ để xác minh'}
                   </button>}
+                  {addressId && <div className="checkoutAddressStatus" role="status">
+                    <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
+                      : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
+                        : 'Điểm giao đang chờ xác minh. Bạn có thể xem phí dự kiến trước.'}</span>
+                    {storedPin && !savedLocation.routing_verified && <button type="button" className="secondary smallBtn"
+                      disabled={refreshingAddress} onClick={refreshRoutingApproval}>
+                      {refreshingAddress ? 'Đang kiểm tra…' : 'Kiểm tra xác minh'}
+                    </button>}
+                  </div>}
                   {addressSaveMessage && <p role="status">{addressSaveMessage}</p>}
                   {addressSaveError && <p className="formError" role="alert">{addressSaveError}</p>}
                 </div>}
@@ -562,20 +618,47 @@ export default function Checkout() {
                   <Truck size={18} />
                 </div>
                 <div>
-                  <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Thời gian & Phương thức giao</h2>
-                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Chọn lịch nhận hoa phù hợp</small>
+                  <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--c-botanical)', fontFamily: 'var(--font-display)' }}>Giao hàng</h2>
+                  <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Chi phí theo tuyến xe máy và lịch nhận hoa</small>
                 </div>
               </div>
 
               <div className="checkoutFields">
-                <div>
+                <div className={COMMERCIAL_LIVE ? 'checkoutWideField checkoutDeliveryDate' : undefined}>
                   <label htmlFor="checkout-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
                   <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => setDeliveryDate(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
                 </div>
 
-                <div>
+                {COMMERCIAL_LIVE ? <fieldset className="checkoutWideField checkoutSlots">
+                  <legend>Khung giờ giao · Giờ Việt Nam</legend>
+                  {loadingSlots && <p role="status">Đang kiểm tra khung giờ…</p>}
+                  {!loadingSlots && selectedSlots?.reason && <p role="status">{deliveryReason(selectedSlots.reason, 'Chưa có lịch giao.')}</p>}
+                  <div className="checkoutSlotGrid">
+                    {slots.map(info => <button key={info.slot} type="button" disabled={info.status !== 'available'}
+                      aria-pressed={slot === info.slot} onClick={() => setSlot(info.slot)}>
+                      <strong>{info.slot}</strong>
+                      <small>{info.status === 'available' ? `Còn ${info.remaining_capacity} chỗ` : info.status === 'past' ? 'Đã qua'
+                        : deliveryReason(info.shops?.find(shop => !shop.available)?.reason, 'Chưa khả dụng')}</small>
+                    </button>)}
+                  </div>
+                  {!loadingSlots && slots.length > 0 && !slots.some(info => info.status === 'available') && (
+                    <div className="checkoutSlotHelp">
+                      <p role="status">Chưa có khung giờ đáp ứng toàn bộ giỏ hàng cho ngày này.</p>
+                      {[...new Map(slots.flatMap(info => info.shops || []).filter(shop => !shop.available && shop.reason)
+                        .map(shop => [`${shop.shop_id}:${shop.inventory_reason || shop.reason}`, shop])).values()].map(shop => (
+                        <small key={`${shop.shop_id}:${shop.inventory_reason || shop.reason}`}>
+                          {shop.shop_name} · {deliveryReason(shop.inventory_reason || shop.reason, 'Cần kiểm tra lịch giao')}
+                        </small>
+                      ))}
+                      {selectedSlots?.next_available && <button type="button" className="secondary"
+                        onClick={() => { setDeliveryDate(selectedSlots.next_available.delivery_date); setSlot(selectedSlots.next_available.slot) }}>
+                        Thử {selectedSlots.next_available.delivery_date} · {selectedSlots.next_available.slot}
+                      </button>}
+                    </div>
+                  )}
+                </fieldset> : <div>
                   <label htmlFor="checkout-slot" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Khung giờ giao mong muốn (1 tiếng)</label>
                   <select id="checkout-slot" disabled={loadingSlots || !slots.length} value={slot} onChange={e => setSlot(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
@@ -593,14 +676,14 @@ export default function Checkout() {
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>
                     {loadingSlots ? 'Đang kiểm tra khung giờ…' : slotError ? 'Chưa tải được lịch giao.' : slotAvailable ? 'Giờ Việt Nam (UTC+7). Theo dõi đơn để xem tiến độ giao thực tế.' : 'Hãy chọn ngày có khung giờ khả dụng.'}
                   </small>
-                </div>
+                </div>}
 
                 {slotError && <button type="button" className="secondary smallBtn" onClick={() => retrySlots(value => value + 1)}>Tải lại lịch giao</button>}
                 <div className="checkoutWideField">
                   <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 8 }}>Gói dịch vụ vận chuyển</label>
                   <div className="checkoutDeliveryMethods">
                     {['STANDARD', 'EXPRESS'].map(code => (
-                      <label key={code} style={{
+                      <label className="checkoutDeliveryOption" key={code} style={{
                         padding: '14px', borderRadius: 12, border: `2px solid ${deliveryType === code ? 'var(--c-primary)' : 'var(--c-border)'}`,
                         background: deliveryType === code ? 'var(--c-primary-light)' : 'var(--c-canvas)',
                         cursor: 'pointer', display: 'flex', gap: 10, alignItems: 'flex-start'
@@ -608,11 +691,32 @@ export default function Checkout() {
                         <input type="radio" name="deliveryType" aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
                         <span>
                           <b style={{ display:'block', fontSize: '0.88rem', color: 'var(--c-text)' }}>{deliveryMethodLabel(code)}</b>
-                          {code === 'STANDARD' && <small>Đơn có thể được ghép chuyến. Mục tiêu giao trong 120 phút kể từ xác nhận đơn. Phí cơ bản mỗi kiện bằng 60% phí giao nhanh cùng quãng đường.</small>}
+                          <small>{code === 'STANDARD'
+                            ? 'Có thể ghép chuyến. Phí mỗi kiện bằng 60% phí giao nhanh trên cùng tuyến.'
+                            : 'Ưu tiên điều phối, mục tiêu trong 120 phút kể từ khi xác nhận đơn đủ điều kiện.'}</small>
+                          {COMMERCIAL_LIVE && estimate?.value?.fees?.[code] != null &&
+                            <strong className="checkoutEstimatePrice">{money(estimate.value.fees[code])} dự kiến</strong>}
                         </span>
                       </label>
                     ))}
                   </div>
+                  {COMMERCIAL_LIVE && <div className="checkoutEstimate" aria-label="Phí vận chuyển dự kiến">
+                    {storedPin && !estimate && <small role="status">Đang tính phí cả hai gói…</small>}
+                    {!storedPin && <small role="status">Lưu điểm giao đã ghim để xem phí dự kiến.</small>}
+                    {(estimate?.error || estimate?.value?.reason) && <div className="checkoutSlotHelp">
+                      <small role="status">{estimate.error || deliveryReason(estimate.value.reason)}</small>
+                      <button type="button" className="secondary smallBtn" onClick={() => retryEstimate(value => value + 1)}>Tính lại phí dự kiến</button>
+                    </div>}
+                    {Boolean(estimate?.value?.shops?.length) && <ul className="checkout-parcels" aria-label="Phí dự kiến theo kiện">
+                      {estimate.value.shops.map(shop => <li key={shop.shop_id}>
+                        <strong>{shop.shop_name}</strong>
+                        {shop.distance_source === 'ROAD' && <span>{Number(shop.distance_km).toLocaleString('vi-VN')} km · {shop.estimated_minutes} phút</span>}
+                        <small>{shop.reason ? deliveryReason(shop.reason)
+                          : `Tiêu chuẩn ${money(shop.fees.STANDARD)} · Giao nhanh ${money(shop.fees.EXPRESS)}`}</small>
+                      </li>)}
+                    </ul>}
+                    {estimateFee != null && <small>Phí và thời gian thực tế được xác nhận theo khung giờ đã chọn.</small>}
+                  </div>}
                 </div>
 
                 <div className="checkoutWideField">
@@ -736,7 +840,7 @@ export default function Checkout() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem' }}>
                   <span style={{ color: 'var(--c-muted)' }}>Phí vận chuyển</span>
                   <b role="status" style={{ color: deliveryFee == null ? 'var(--c-muted)' : 'var(--c-text)' }}>
-                    {deliveryFee != null ? money(deliveryFee) : !quoteAddressReady ? (COMMERCIAL_LIVE ? 'Cần lưu điểm giao để xác minh' : 'Cần địa chỉ có tọa độ')
+                    {deliveryFee != null ? money(deliveryFee) : estimateFee != null ? `${money(estimateFee)} dự kiến` : !quoteAddressReady ? (COMMERCIAL_LIVE ? 'Cần điểm giao đã xác minh' : 'Cần địa chỉ có tọa độ')
                       : !slotAvailable ? 'Cần khung giờ khả dụng'
                       : quote || quoteError ? 'Chưa có báo giá' : 'Đang tính…'}
                   </b>
@@ -756,8 +860,8 @@ export default function Checkout() {
                   </div>
                 ))}
 
-                <label>Mã ưu đãi
-                  <input value={voucherCode} onChange={e => setVoucherCode(e.target.value)} />
+                <label className="checkoutVoucher">Mã ưu đãi
+                  <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={64} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
                 </label>
                 {code && !voucher && <small role="status">{currentPreview?.error || (quote?.eligible
                   ? 'Đang kiểm tra mã ưu đãi…' : 'Mã sẽ được kiểm tra khi có báo giá giao hàng.')}</small>}
@@ -770,9 +874,9 @@ export default function Checkout() {
               </div>
 
               <div style={{ borderTop: '2px solid var(--c-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span style={{ fontWeight: 700, color: 'var(--c-text)' }}>Tổng thanh toán</span>
+                <span style={{ fontWeight: 700, color: 'var(--c-text)' }}>{deliveryFee == null && estimateFee != null ? 'Tổng dự kiến' : 'Tổng thanh toán'}</span>
                 <strong style={{ fontSize: '1.35rem', color: 'var(--c-primary)', fontWeight: 800 }}>
-                  {deliveryFee == null ? 'Chưa thể tính' : money(finalTotal)}
+                  {deliveryFee == null ? (estimateFee == null ? 'Chưa thể tính' : money(checkoutSubtotal + Number(estimateFee))) : money(finalTotal)}
                 </strong>
               </div>
 
@@ -781,13 +885,14 @@ export default function Checkout() {
                   ? 'Hãy chọn địa chỉ đã được xác minh. Bạn có thể lưu địa chỉ trong phần tài khoản và liên hệ hỗ trợ để xác minh.'
                   : quote?.reason === 'PICKUP_UNVERIFIED'
                     ? 'Điểm lấy hàng của shop đang chờ xác minh.'
-                    : 'Chưa thể báo phí giao cho địa chỉ và khung giờ đã chọn.')}</span>
+                    : deliveryReason(quote?.reason, 'Chưa thể báo phí giao cho địa chỉ và khung giờ đã chọn.'))}</span>
                 <button type="button" className="secondary smallBtn" onClick={() => setQuoteAttempt(x => x + 1)}>Tính lại phí giao</button>
               </div>}
               {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
               {slotAvailable && !quote?.eligible && !quoteError && <p role="status">Cần báo giá giao hàng hợp lệ trước khi đặt đơn.</p>}
+              {COMMERCIAL_LIVE && selectedSlots?.checkout_allowed === false && <p role="status">Tài khoản này chưa được phép đặt hàng trong đợt thử nghiệm.</p>}
               <button
-                disabled={busy || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
+                disabled={busy || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
                 onClick={placeOrder}
                 style={{
                   width: '100%', padding: '16px', borderRadius: 12, border: 'none',

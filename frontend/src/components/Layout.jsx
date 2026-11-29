@@ -236,7 +236,11 @@ export default function Layout({ children }) {
     </aside>
 
     <div className="routeView" key={location.pathname}>{children}</div>
-    {!isAuthPage && !['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
+    {COMMERCIAL_LIVE ? <AIChat key={user?.id || 'guest'}
+      full={location.pathname === '/ai' && user?.role === 'CUSTOMER' && !user?.approval_required}
+      standalone hidden={Boolean(isAuthPage || ['/cart', '/checkout'].includes(location.pathname) ||
+        (location.pathname === '/ai' && (user?.role !== 'CUSTOMER' || user?.approval_required)))}/>
+      : !isAuthPage && !['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
     {!isAuthPage && showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 
     <footer className="siteFooter">

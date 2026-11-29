@@ -19,7 +19,7 @@ function identity(source, origin) {
   return keys
 }
 
-export function buildProductGallery(product, origin) {
+export function buildProductGallery(product, origin, videoFirst = true) {
   const entries = []
   const seen = new Map()
   const byVariant = new Map()
@@ -39,7 +39,7 @@ export function buildProductGallery(product, origin) {
     for (const key of keys) seen.set(key, item)
     return item
   }
-  for (const video of product.video_urls || []) add(video, 'video')
+  if (videoFirst) for (const video of product.video_urls || []) add(video, 'video')
   add(product.image_url, 'image')
   for (const image of product.image_urls || []) add(image, 'image')
   for (const variant of product.variants || []) {
@@ -48,6 +48,7 @@ export function buildProductGallery(product, origin) {
       if (item && !byVariant.has(variant.id)) byVariant.set(variant.id, item.key)
     }
   }
+  if (!videoFirst) for (const video of product.video_urls || []) add(video, 'video')
   const fallback = entries.find(item => item.type === 'image')
   for (const variant of product.variants || []) {
     if (!byVariant.has(variant.id) && fallback) byVariant.set(variant.id, fallback.key)

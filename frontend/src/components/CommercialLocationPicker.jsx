@@ -2,13 +2,16 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { LocateFixed, MapPin, Search } from 'lucide-react'
 import { api } from '../services/api'
 import { cityCenters, vietnamCenter } from '../data/locations'
+import { commercialTermsPublication, commercialTermsVersion, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
 import './commercial-location.css'
 
 const PinMap = lazy(() => import('./CommercialPinMap'))
+const automaticLookup = commercialTermsVersion(import.meta.env) === PUBLIC_REGISTRATION_TERMS_VERSION &&
+  commercialTermsPublication(import.meta.env).approved
 
 export function hasLocationPin(latitude, longitude) {
   return latitude !== '' && longitude !== '' && latitude != null && longitude != null &&
-    Number.isFinite(Number(latitude)) && Number.isFinite(Number(longitude))
+    Math.abs(Number(latitude)) <= 90 && Math.abs(Number(longitude)) <= 180
 }
 
 export default function CommercialLocationPicker({
@@ -20,9 +23,11 @@ export default function CommercialLocationPicker({
   const [message, setMessage] = useState('')
   const [mapOpen, setMapOpen] = useState(false)
   const active = useRef(null)
-  useEffect(() => () => active.current?.abort(), [])
+  const searchTimer = useRef(null)
+  useEffect(() => () => { active.current?.abort(); window.clearTimeout(searchTimer.current) }, [])
   useEffect(() => {
     active.current?.abort()
+    window.clearTimeout(searchTimer.current)
     setMatches([])
     setMessage('')
     setBusy('')
@@ -30,6 +35,7 @@ export default function CommercialLocationPicker({
 
   const cancelLookup = () => {
     active.current?.abort()
+    window.clearTimeout(searchTimer.current)
     setMatches([])
     setMessage('')
     setBusy('')
@@ -53,8 +59,8 @@ export default function CommercialLocationPicker({
     }
   }
 
-  const search = () => run('search', async signal => {
-    const text = [address, district, city].map(part => part?.trim()).filter(Boolean).join(', ').slice(0, 255)
+  const search = (value = address) => run('search', async signal => {
+    const text = [value, district, city].map(part => part?.trim()).filter(Boolean).join(', ').slice(0, 255)
     const results = await api.searchAddresses(text, signal)
     if (signal.aborted) return
     setMatches(results)
@@ -103,13 +109,20 @@ export default function CommercialLocationPicker({
     <div className="commercialLocationSearch">
       <input id={inputId} autoComplete="street-address" maxLength={255} minLength={5} required
         disabled={disabled} value={address || ''} placeholder="Số nhà, tên đường và phường/xã"
-        onChange={event => { cancelLookup(); onChangeAddress(event.target.value) }}
+        onChange={event => {
+          const value = event.target.value
+          cancelLookup()
+          onChangeAddress(value)
+          if (automaticLookup && value.trim().length >= 5) {
+            searchTimer.current = window.setTimeout(() => search(value), 800)
+          }
+        }}
         onKeyDown={event => {
           if (event.key !== 'Enter') return
           event.preventDefault()
           if (searchable && !busy && !disabled) search()
         }}/>
-      <button className="secondary" type="button" disabled={disabled || !searchable || Boolean(busy)} onClick={search}>
+      <button className="secondary" type="button" disabled={disabled || !searchable || Boolean(busy)} onClick={() => search()}>
         <Search size={16}/>{busy === 'search' ? 'Đang tìm…' : 'Tìm địa chỉ'}
       </button>
     </div>
@@ -118,7 +131,7 @@ export default function CommercialLocationPicker({
         <button type="button" disabled={disabled || Boolean(busy)} onClick={() => select(item.ref_id)}><MapPin size={16}/>{item.label}</button>
       </li>)}
     </ul>}
-    <small className="commercialLocationStatus">Tìm kiếm chỉ gửi địa chỉ đến VIETMAP. Nhập tên và điện thoại ở các ô riêng.</small>
+    <small className="commercialLocationStatus">{automaticLookup ? 'Khi bạn nhập địa chỉ' : 'Khi bạn chọn Tìm địa chỉ'}, VIETMAP dùng nội dung địa chỉ để đưa ra gợi ý. Nhập tên và điện thoại ở các ô riêng.</small>
     <div className="commercialLocationActions">
       <button className="secondary" type="button" aria-expanded={mapOpen} disabled={disabled} onClick={() => setMapOpen(current => !current)}>
         <MapPin size={16}/>{mapOpen ? 'Đóng bản đồ' : pin ? 'Xem vị trí trên bản đồ' : 'Chọn vị trí trên bản đồ'}

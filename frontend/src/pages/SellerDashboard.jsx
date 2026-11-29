@@ -310,7 +310,9 @@ function ShopForm({ shop, onSaved }) {
       <label>Bán kính giao nhanh (km)<input type="number" min="0" step="0.5" value={form.express_radius_km ?? ''} onChange={e => setField('express_radius_km', e.target.value)} placeholder="Dùng bán kính mặc định nếu để trống" /></label>
       <label>Công suất giao nhanh<input type="number" min="1" max="500" value={form.express_capacity ?? 5} onChange={e => setField('express_capacity', e.target.value)} /></label>
     </div>
-    <div className="deliveryCompact"><div><b>Lịch giao hàng</b><small>Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.</small></div><span className="settingsStatus">Tự động</span></div>
+    <div className="deliveryCompact"><div><b>Lịch giao hàng</b><small>{COMMERCIAL_LIVE
+      ? 'Điền giờ mở, giờ đóng và công suất. Khi chưa có lịch riêng, hệ thống dùng các khung trong giờ hoạt động. Bán kính giao được lưu sẽ tạo vùng giao đầu tiên cho cửa hàng chưa có vùng.'
+      : 'Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.'}</small></div><span className="settingsStatus">Tự động</span></div>
     <label className="fullField">Mô tả shop<textarea rows="3" value={form.description || ''} onChange={e => setField('description', e.target.value)} placeholder="Shop chuyên hoa tươi, hoa sinh nhật..." /></label>
     <button className="primary saveBtn" disabled={saving}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
   </form>
@@ -531,7 +533,7 @@ function ProductCategoryField({ categoryId, onChange }) {
   </div>
 }
 
-function ProductEditor({ product, onSaved, onCancel }) {
+function ProductEditor({ product, onSaved, onCancel, library = [] }) {
   const [form, setForm] = useState(product
     ? { ...product, image_urls: (product.image_urls?.length ? product.image_urls : [product.image_url].filter(Boolean)).slice(0, 1), variants: (product.variants || []).filter(v => v.is_active !== false).map(v => ({ ...v, image_urls: (v.image_urls || []).slice(0, 1), price: String(v.price) })), options: (product.options || []).map(o => ({ ...o, price: String(o.price) })) }
     : { name: '', description: '', image_url: '', image_urls: [], flower_type: COMMERCIAL_LIVE ? '' : 'Hoa tươi', color: '', occasion: '', base_price: COMMERCIAL_LIVE ? '' : '450000', category_id: null, variants: [emptyVariant()], options: [] })
@@ -545,6 +547,7 @@ function ProductEditor({ product, onSaved, onCancel }) {
   const [mediaTarget, setMediaTarget] = useState(null)
   const [copyError, setCopyError] = useState('')
   const [copyHints, setCopyHints] = useState(null)
+  const [showLibrary, setShowLibrary] = useState(false)
   const saveLock = useRef(false)
   const busy = saving || imageUploading || videoUploading || generatingCopy
 
@@ -723,6 +726,19 @@ function ProductEditor({ product, onSaved, onCancel }) {
             <div className="imageUploadBox">
               <b>Ảnh sản phẩm chính</b>
               <small>Ảnh chính dùng chung cho các biến thể không có ảnh riêng. JPG, PNG hoặc WEBP, tối đa 5 MB.</small>
+              {COMMERCIAL_LIVE && library.length > 0 && <button className="secondary smallBtn" type="button"
+                aria-expanded={showLibrary} onClick={() => setShowLibrary(current => !current)} disabled={busy}>
+                {showLibrary ? 'Đóng thư viện ảnh' : 'Chọn ảnh từ thư viện'}
+              </button>}
+              {COMMERCIAL_LIVE && showLibrary && <div className="imageThumbs" aria-label="Ảnh sản phẩm của cửa hàng">
+                {library.map((url, index) => <button type="button" className="imageThumbWrap" key={url}
+                  aria-label={`Dùng ảnh thư viện ${index + 1} làm ảnh chính`} disabled={busy}
+                  onClick={() => {
+                    setDirty(true)
+                    setForm(current => ({ ...current, image_url: url, image_urls: [url] }))
+                    setShowLibrary(false)
+                  }}><SellerProductImage url={url} alt="" /></button>)}
+              </div>}
               {form.image_urls.length > 0
                 ? <div className="editorMediaRow"><div className="editorImage"><SellerProductImage url={form.image_urls[0]} alt="Ảnh đại diện sản phẩm" /></div>
                     <button type="button" className="ghostDanger smallBtn" disabled={busy} onClick={() => removeImage(0)}><X size={14} /> Xoá ảnh</button></div>
@@ -884,8 +900,11 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
   }
 
   const closeAdd = () => { setCreating(false); onCloseAdd?.() }
-  if (creating) return <ProductEditor onSaved={() => { closeAdd(); onReload() }} onCancel={closeAdd} />
-  if (editing) return <ProductEditor product={editing} onSaved={() => { setEditing(null); onReload() }} onCancel={() => setEditing(null)} />
+  const mediaLibrary = COMMERCIAL_LIVE
+    ? [...new Set(products.flatMap(item => [item.image_url, ...(item.image_urls || []),
+      ...(item.variants || []).flatMap(variant => variant.image_urls || [])]).filter(Boolean))] : []
+  if (creating) return <ProductEditor library={mediaLibrary} onSaved={() => { closeAdd(); onReload() }} onCancel={closeAdd} />
+  if (editing) return <ProductEditor product={editing} library={mediaLibrary} onSaved={() => { setEditing(null); onReload() }} onCancel={() => setEditing(null)} />
 
   return <section className="productManagerShell">
     <ConfirmDialog

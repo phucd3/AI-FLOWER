@@ -1,4 +1,4 @@
-import { commercialTermsPublication, commercialTermsVersion } from '../utils/commercialTerms'
+import { commercialTermsPublication, commercialTermsVersion, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
 
 const CONTENT = [
   ['Phạm vi Owner Pilot', [
@@ -30,17 +30,28 @@ const CONTENT = [
 export default function CommercialTerms() {
   const { operator, address, support, validSupport, periods, approved } = commercialTermsPublication(import.meta.env)
   const version = commercialTermsVersion(import.meta.env)
-  const publicRegistration = version === 'public-registration-2026-11-v1'
+  const publicRegistration = version === PUBLIC_REGISTRATION_TERMS_VERSION
   const sections = publicRegistration ? [
     ['Phạm vi đăng ký và giao dịch', [
-      'AI FLOWER vận hành thương mại tại aiflower.id.vn. Khi đăng ký email công khai được mở, mọi người có thể tạo tài khoản Khách hàng, Người bán hoặc Tài xế. Quyền đặt hàng và thanh toán trong giai đoạn thử nghiệm chỉ dành cho tài khoản được cấp quyền riêng. Tạo tài khoản không đồng nghĩa với quyền giao dịch. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
-      ...CONTENT[0][1].slice(1),
+      'AI FLOWER vận hành thương mại tại aiflower.id.vn. Khi đăng ký email công khai được mở, người dùng có email hợp lệ có thể đăng ký làm Khách hàng, Người bán hoặc Tài xế. Khách hàng được kích hoạt sau khi xác thực mã OTP. Người bán và Tài xế phải xác thực email và chờ Admin duyệt hồ sơ trước khi sử dụng chức năng nghiệp vụ.',
+      'Đặt hàng và thanh toán trong giai đoạn thử nghiệm dành cho tài khoản được cấp quyền riêng theo giới hạn của Owner Pilot. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
+      CONTENT[0][1][1],
+      'Người đăng ký đồng ý điều khoản hiện hành trước khi gửi yêu cầu. Nếu đăng ký qua Google được mở riêng, phương thức đó chỉ dành cho tài khoản Khách hàng.',
     ]],
-    ...CONTENT.slice(1),
+    CONTENT[1],
+    ['Dữ liệu và mục đích sử dụng', [
+      CONTENT[2][1][0],
+      'Tên, điện thoại, địa chỉ và tọa độ giao nhận được dùng để lưu điểm giao nhận, báo giá, phân công và giao hàng. Khi người dùng nhập địa chỉ, AI FLOWER gửi nội dung trường địa chỉ và khu vực đến VIETMAP để gợi ý và xác định tọa độ. Tên người nhận và số điện thoại được nhập ở các trường riêng. VIETMAP xử lý các tọa độ cần thiết để tính tuyến xe máy, quãng đường và thời gian dự kiến.',
+      'Khi người dùng mở bản đồ, trình duyệt yêu cầu ô bản đồ OpenStreetMap cho khu vực đang xem. Nhà cung cấp bản đồ có thể nhận địa chỉ IP và thông tin kỹ thuật của yêu cầu. Trình duyệt chỉ yêu cầu quyền truy cập vị trí thiết bị khi người dùng chọn dùng vị trí hiện tại. Người dùng có thể từ chối và ghim thủ công. Tọa độ đã chọn được lưu khi người dùng lưu địa chỉ hoặc hồ sơ cửa hàng.',
+      'Driver và Admin có thẩm quyền dùng vị trí chuyến giao, OTP và ảnh chứng từ để xác minh giao nhận. Vui lòng chụp kiện hàng hoặc chứng từ cần thiết, tránh ghi hình người, giấy tờ tùy thân hoặc thông tin không liên quan.',
+      ...CONTENT[2][1].slice(2),
+    ]],
+    ...CONTENT.slice(3),
   ] : CONTENT
 
   return <main className="page" style={{ maxWidth: 820 }}>
-    <article aria-labelledby="commercial-terms-title" style={{ lineHeight: 1.65, overflowWrap: 'anywhere' }}>
+    <article aria-labelledby="commercial-terms-title" data-terms-version={version} data-terms-approved={approved}
+      style={{ lineHeight: 1.65, overflowWrap: 'anywhere' }}>
       <h1 id="commercial-terms-title">Điều khoản thương mại và quyền riêng tư</h1>
       <p>Phiên bản <strong>{version}</strong></p>
       {!approved && <p role="status"><strong>Bản dự thảo chờ Owner duyệt.</strong></p>}

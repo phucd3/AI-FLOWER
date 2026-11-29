@@ -1,5 +1,6 @@
 /* Scoped assistant layout; keep the message area scrollable and the composer visible. */
-.assistant-ui .chatPanel, .assistant-ui .chatPanel * { font-family: 'Plus Jakarta Sans','Segoe UI',system-ui,sans-serif !important; }
+.assistant-ui .chatPanel { font-family: var(--font-body, 'Plus Jakarta Sans'), 'Segoe UI', system-ui, sans-serif; }
+.assistant-ui :is(button, input) { font-family: inherit; }
 .assistant-ui:not(.fullChat) { width:min(460px,calc(100vw - 24px)); max-height:calc(100dvh - 92px); }
 .assistant-ui:not(.fullChat) .chatPanel { display:flex; flex-direction:column; max-height:calc(100dvh - 92px); }
 .assistant-ui .chatHead { flex-shrink:0; min-height:64px; height:auto; padding:12px; gap:8px; background:#fff; }
@@ -15,11 +16,18 @@
 .assistant-ui .attachmentInfo { display:grid; min-width:0; gap:2px; font-size:12px; }
 .assistant-ui .attachmentInfo span { font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
 .assistant-ui .imagePreview .attachmentRemove { width:36px; height:36px; }
-.assistant-ui .imagePreview .imageSend { grid-column:1/-1; width:100%; height:auto; min-height:40px; border-radius:9px; margin:0; display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; font-size:13px; white-space:normal; background:#853c51!important;color:white!important; }
+.assistant-ui .imagePreview .imageSend { grid-column:1/-1; width:100%; height:auto; min-height:44px; border-radius:9px; margin:0; display:flex; align-items:center; justify-content:center; gap:8px; padding:8px 12px; font-size:13px; white-space:normal; background:var(--c-primary, #853c51);color:white; }
+.assistant-ui .assistantChangeImage { justify-self:start; border:0; padding:3px 0; color:var(--c-primary); background:transparent; text-decoration:underline; }
+.assistant-ui .assistantQuickQuestions { display:flex; flex-wrap:wrap; gap:5px; padding:6px 12px; }
+.assistant-ui .assistantQuickQuestions button { padding:.4rem .6rem; border:1px solid var(--c-border); border-radius:999px; background:var(--c-canvas); color:var(--c-botanical); font-size:12px; text-align:left; }
+.assistant-ui .assistantFeedback { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 12px; margin:0; color:var(--c-text); font-size:.82rem; }
+.assistant-ui .chatProductMain, .assistant-ui .chatProductInfo { min-width:0; }
+.assistant-ui .chatProductInfo b, .assistant-ui .chatMetaGrid small { overflow-wrap:anywhere; }
+.assistant-ui .chatProductActions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .assistant-ui .chatInput { flex-shrink:0; min-height:48px; gap:6px; }
 .assistant-ui .chatInput > input:not([type=file]) { min-width:0; width:0; flex:1; font-size:13px; }
 .assistant-ui .hint { flex-shrink:0; font-size:11px; line-height:1.4; padding:8px 12px; }
-.assistant-ui :is(button,input):focus-visible { outline:2px solid #853c51; outline-offset:2px; }
+.assistant-ui :is(button,input):focus-visible { outline:2px solid var(--c-primary, #853c51); outline-offset:2px; }
 @media(max-width:600px) {
  .assistant-ui:not(.fullChat) { right:10px; bottom:calc(68px + env(safe-area-inset-bottom,0px)); width:calc(100vw - 20px); }
  .assistant-ui .chatHead .continueChat { max-width:90px; white-space:normal; }

@@ -111,7 +111,7 @@ def test_registration_schema_rejects_invalid_email_and_short_password(values):
 def test_login_returns_token_only_for_active_user_with_valid_password(monkeypatch):
     user = _user()
     db = FakeSession(existing=user)
-    monkeypatch.setattr(routes, "verify_password", lambda password, stored: password == "Strong123" and stored == "stored-hash")
+    monkeypatch.setattr(routes.onboarding, "verify_password", lambda password, stored: password == "Strong123" and stored == "stored-hash")
     monkeypatch.setattr(routes, "create_token", lambda _user: "synthetic-test-token")
 
     result = routes.login(LoginIn(username=user.email, password="Strong123"), db)
@@ -126,7 +126,7 @@ def test_login_returns_token_only_for_active_user_with_valid_password(monkeypatc
 )
 def test_login_rejects_bad_credentials_missing_users_and_unverified_users(monkeypatch, existing, password, status):
     db = FakeSession(existing=existing)
-    monkeypatch.setattr(routes, "verify_password", lambda candidate, _stored: candidate == "Strong123")
+    monkeypatch.setattr(routes.onboarding, "verify_password", lambda candidate, _stored: candidate == "Strong123")
 
     with pytest.raises(HTTPException) as error:
         routes.login(LoginIn(username="customer@example.com", password=password), db)

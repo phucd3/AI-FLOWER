@@ -52,10 +52,11 @@ def main(reuse_staging=False):
         "DATABASE_URL": f"postgresql://flower_commercial_api:{runtime}@{host}/{DB}",
         "CORS_FRONTEND_ORIGINS": ORIGIN, "JWT_EXPIRE_MINUTES": "30",
         "MEDIA_ROOT": media_path, "RAILWAY_VOLUME_MOUNT_PATH": mount_path,
-        "PUBLIC_REGISTRATION_ENABLED": "true", "EMAIL_PROVIDER": "resend", "EMAIL_FROM": "qa@example.org",
+        "PUBLIC_REGISTRATION_ENABLED": "true", "COMMERCIAL_PUBLIC_EMAIL_SIGNUP_ENABLED": "true",
+        "EMAIL_PROVIDER": "resend", "EMAIL_FROM": "qa@example.org",
         "RESEND_API_KEY": "fixture-only", "SOCIAL_GOOGLE_ENABLED": "true", "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "true",
         "SOCIAL_GOOGLE_CLIENT_ID": "fixture.apps.googleusercontent.com", "SOCIAL_GOOGLE_CLIENT_SECRET": "fixture-only",
-        "SOCIAL_GOOGLE_REDIRECT_ORIGIN": ORIGIN, "COMMERCIAL_TERMS_VERSION": "pilot-fixture-v1",
+        "SOCIAL_GOOGLE_REDIRECT_ORIGIN": ORIGIN, "COMMERCIAL_TERMS_VERSION": "public-registration-2026-11-v1",
         "COMMERCIAL_TERMS_URL": ORIGIN + "/terms",
         **{f"FIXTURE_{role}_PASSWORD": password for role, password in passwords.items()},
     }
