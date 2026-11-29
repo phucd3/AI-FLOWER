@@ -148,7 +148,7 @@ def memory_db():
         zone = DeliveryZone(id=1, shop_id=1, zone_name="Q1", radius_km=Decimal("10.0"), is_active=True)
         prod = Product(id=1, shop_id=1, name="Red Roses", base_price=Decimal("100000"), status="ACTIVE")
         var = ProductVariant(id=1, product_id=1, name="Bouquet 10", price=Decimal("100000"), stock_quantity=50, is_active=True)
-        cal = AvailabilityCalendar(id=1, variant_id=1, available_date=date.today(), capacity=50, reserved_quantity=0, is_closed=False)
+        cal = AvailabilityCalendar(id=1, variant_id=1, available_date=routes._business_today(), capacity=50, reserved_quantity=0, is_closed=False)
         cart = Cart(id=1, user_id=1)
         cart_item = CartItem(id=1, cart_id=1, product_id=1, variant_id=1, quantity=1)
 
@@ -255,14 +255,14 @@ class TestWalletService:
 
     def test_delivery_completion_waits_for_cod_review(self, memory_db):
         order = Order(customer_id=1, total_amount=200, shipping_address="fixture", recipient_name="Fixture",
-                      recipient_phone="0", requested_delivery_date=date.today(), status="DELIVERING", payment_status="UNPAID")
+                      recipient_phone="0", requested_delivery_date=routes._business_today(), status="DELIVERING", payment_status="UNPAID")
         memory_db.add(order)
         memory_db.flush()
         seller_order = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=200, status="DELIVERING")
         memory_db.add(seller_order)
         memory_db.flush()
         delivery = Delivery(seller_order_id=seller_order.id, shop_id=1, recipient_name="Fixture",
-                            recipient_phone="0", address="fixture", delivery_date=date.today(), time_slot="10:00-11:00",
+                            recipient_phone="0", address="fixture", delivery_date=routes._business_today(), time_slot="10:00-11:00",
                             status="DELIVERING")
         payment = Payment(order_id=order.id, method="COD", amount=200, status="PENDING")
         driver_user = User(email="fixture-driver@example.invalid", password_hash="fixture",
@@ -296,7 +296,7 @@ class TestWalletService:
 
     def test_wallet_checkout_payment_and_cancel_refund(self, memory_db, monkeypatch):
         """Full end-to-end: topup -> checkout with WALLET -> cancel order -> automatic refund."""
-        today = date.today()
+        today = routes._business_today()
         cust = memory_db.get(User, 1)
 
         # 1. Topup 1,000,000 VND
@@ -365,7 +365,7 @@ class TestWalletService:
 
     def test_wallet_checkout_insufficient_balance(self, memory_db, monkeypatch):
         """Checkout with WALLET fails with HTTP 400 when user has insufficient funds."""
-        today = date.today()
+        today = routes._business_today()
         cust = memory_db.get(User, 1)
 
         # User has only 10,000 VND, but order costs ~125,000 VND

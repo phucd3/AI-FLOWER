@@ -67,7 +67,7 @@ def checkout(demo_db, method, booking="fixture-booking"):
     order = routes.checkout(CheckoutIn(
         recipient_name="Fixture", recipient_phone="0000000000", shipping_address="Synthetic address",
         shipping_city="Hồ Chí Minh", shipping_district="Quận 1", latitude=10.776, longitude=106.7,
-        requested_delivery_date=date.today(), requested_time_slot="10:00-11:00",
+        requested_delivery_date=routes._business_today(), requested_time_slot="10:00-11:00",
         payment_method=method, delivery_type="EXPRESS",
     ), Response(), buyer, db, "provider-" + booking)
     delivery = order.seller_orders[0].delivery
@@ -161,7 +161,7 @@ def test_provider_cancellation_records_one_review_with_original_financial_state(
     else:
         # Pre-v4.4 order with no surviving allocation: a full new lot is not a valid source.
         order.items[0].inventory_reservation = None
-        db.add(InventoryBatch(variant_id=1, batch_code="new", expires_at=date.today() + timedelta(days=5),
+        db.add(InventoryBatch(variant_id=1, batch_code="new", expires_at=routes._business_today() + timedelta(days=5),
                               quantity=10, available_quantity=10))
     db.commit()
     before = (order.status, delivery.status, delivery.seller_order.status, delivery.job.status, order.payment.status)

@@ -122,7 +122,7 @@ def demo_db(monkeypatch):
     TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     session = TestingSession()
 
-    today = date.today()
+    today = routes._business_today()
     cust = User(id=1, email="customer@example.com", password_hash=hash_password("password123"), full_name="Alice Customer", role="CUSTOMER", status="ACTIVE")
     seller_user = User(id=2, email="seller@example.com", password_hash=hash_password("password123"), full_name="Bob Seller", role="SELLER", status="ACTIVE")
     driver_user = User(id=3, email="driver@example.com", password_hash=hash_password("driver123"), full_name="David Driver", role="DRIVER", status="ACTIVE")
@@ -201,7 +201,7 @@ class TestFullDemoAcceptance:
     @pytest.mark.parametrize("source", ["VARIANT", "BATCH", "PRE_ORDER"])
     def test_same_variant_options_retain_stock_source_on_cancel(self, demo_db, source):
         db, buyer = demo_db["db"], demo_db["users"]["customer"]
-        day = date.today()
+        day = routes._business_today()
         variant = db.get(ProductVariant, 1)
         variant.stock_quantity = 0 if source == "BATCH" else 5
         variant.availability_type = "PRE_ORDER" if source == "PRE_ORDER" else "IN_STOCK"
@@ -262,7 +262,7 @@ class TestFullDemoAcceptance:
         monkeypatch.setattr(routes.settings, "app_env", "demo")
         monkeypatch.setattr(routes.settings, "road_distance_provider", "simulated_demo")
         monkeypatch.setattr(routes, "get_road_distance_km", get_road_distance_km)
-        day = date.today()
+        day = routes._business_today()
         other = User(email="other.shop@example.com", password_hash="unused", full_name="Shop Fixture", role="SELLER")
         db.add(other)
         db.flush()
@@ -390,7 +390,7 @@ class TestFullDemoAcceptance:
                 body = {
                     "recipient_name": "Commerce Fixture", "recipient_phone": "0000000000",
                     "shipping_address": "Synthetic address", "shipping_city": "Hồ Chí Minh", "shipping_district": "Quận 1",
-                    "latitude": 10.776, "longitude": 106.7, "requested_delivery_date": date.today().isoformat(),
+                    "latitude": 10.776, "longitude": 106.7, "requested_delivery_date": routes._business_today().isoformat(),
                     "requested_time_slot": "10:00-11:00", "payment_method": "WALLET", "delivery_type": "EXPRESS",
                 }
                 headers = {"Idempotency-Key": "commerce-checkout"}
@@ -428,7 +428,7 @@ class TestFullDemoAcceptance:
         """Customer views wallet, tops up, orders with WALLET payment, and cancels for refund."""
         db = demo_db["db"]
         cust = demo_db["users"]["customer"]
-        today = date.today()
+        today = routes._business_today()
 
         # 1. Initial wallet should be 0 VND
         w = routes.get_my_wallet(user=cust, db=db)
@@ -567,7 +567,7 @@ class TestFullDemoAcceptance:
                 shipping_district="Quận 1",
                 latitude=Decimal("10.7740"),
                 longitude=Decimal("106.7030"),
-                requested_delivery_date=date.today(),
+                requested_delivery_date=routes._business_today(),
                 requested_time_slot="10:00-11:00",
                 payment_method="WALLET",
                 delivery_type="EXPRESS",
@@ -637,7 +637,7 @@ class TestFullDemoAcceptance:
         monkeypatch.setattr(routes.settings, "road_distance_provider", "vietmap")
         monkeypatch.setattr(routes, "_road_distance_provider", lambda: pytest.fail("Unexpected routing call"))
         payload = CheckoutIn(recipient_name="Fixture buyer", recipient_phone="0900000000",
-                             shipping_address="Synthetic address", requested_delivery_date=date.today(),
+                             shipping_address="Synthetic address", requested_delivery_date=routes._business_today(),
                              requested_time_slot="10:00-11:00", payment_method=method)
         with pytest.raises(HTTPException, match=detail) as error:
             routes.checkout(payload, Response(), buyer, db, "missing-provider")
@@ -664,7 +664,7 @@ class TestFullDemoAcceptance:
         payload = CheckoutIn(recipient_name='Fixture', recipient_phone='0901234567',
                              shipping_address='Fixture address', shipping_city='Hồ Chí Minh',
                              shipping_district='Quận 1', latitude=Decimal('10.7760'), longitude=Decimal('106.7000'),
-                             requested_delivery_date=date.today() + timedelta(days=1), requested_time_slot='10:00-11:00',
+                             requested_delivery_date=routes._business_today() + timedelta(days=1), requested_time_slot='10:00-11:00',
                              payment_method='PAYOS', delivery_type='EXPRESS')
         order = routes.checkout(payload, Response(), buyer, db, 'payos-checkout-key')
         repeated = routes.checkout(payload, Response(), buyer, db, 'payos-checkout-key')

@@ -147,7 +147,7 @@ def checkout_db(monkeypatch):
         slot = DeliverySlot(id=1, shop_id=1, time_slot="09:00-10:00", capacity=20, is_active=True)
         prod = Product(id=1, shop_id=1, name="Red Roses", base_price=Decimal("100000"), status="ACTIVE")
         variant = ProductVariant(id=1, product_id=1, name="10-stem Bouquet", price=Decimal("100000"), stock_quantity=50, is_active=True)
-        cal = AvailabilityCalendar(id=1, variant_id=1, available_date=date.today(), capacity=50, reserved_quantity=0, is_closed=False)
+        cal = AvailabilityCalendar(id=1, variant_id=1, available_date=routes._business_today(), capacity=50, reserved_quantity=0, is_closed=False)
 
         cart1 = Cart(id=1, user_id=1)
         ci1 = CartItem(id=1, cart_id=1, product_id=1, variant_id=1, quantity=1)
@@ -175,7 +175,7 @@ def _make_checkout_payload(note: str = "Standard order") -> CheckoutIn:
         recipient_name="Alice",
         recipient_phone="0901234567",
         delivery_note=note,
-        requested_delivery_date=date.today(),
+        requested_delivery_date=routes._business_today(),
         requested_time_slot="09:00-10:00",
         delivery_type="EXPRESS",
         payment_method="COD",
