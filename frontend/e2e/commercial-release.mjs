@@ -374,7 +374,8 @@ try {
   assert.equal(job.delivery.sla_deadline_at.slice(0, 16), `${date}T11:00`)
   assert(['SEARCHING_DRIVER', 'CREATED'].includes(job.status), 'offline driver must not be auto-assigned')
   {
-    checked(await request(accounts.DRIVER, '/drivers/status', 'POST', { status: 'BUSY' }))
+    execFileSync('docker', ['exec', apiContainer, 'python', '-c',
+      'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["make_driver_available_for_manual_dispatch"]()'])
     await adminRouting.goto(origin + '/admin')
     await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
     const jobCard = adminRouting.getByRole('group', { name: `Cuốc giao ${job.id}` })

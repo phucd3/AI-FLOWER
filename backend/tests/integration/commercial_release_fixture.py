@@ -105,6 +105,16 @@ def install():
     routes._road_distance_provider = RouteFixture
 
 
+
+def make_driver_available_for_manual_dispatch():
+    guard()
+    with SessionLocal.begin() as db:
+        driver = db.get(DriverProfile, 1)
+        assert driver is not None and driver.status == "OFFLINE"
+        # Keep the job waiting so the browser exercises the Admin assignment.
+        driver.status = "AVAILABLE"
+
+
 def prove_exposure():
     guard()
     barrier = Barrier(2)
