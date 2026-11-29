@@ -105,7 +105,11 @@ def test_gemini_uses_native_task_types_and_privacy_filter(monkeypatch):
     assert "buyer@example.com" not in str(calls)
 
 
-@pytest.mark.parametrize("body", [b"{}", b"x" * (128 * 1024 + 1), b'{"embedding":{"values":[true]}}'])
+@pytest.mark.parametrize("body", [
+    pytest.param(b"{}", id="missing-embedding"),
+    pytest.param(b"x" * (128 * 1024 + 1), id="oversize-response"),
+    pytest.param(b'{"embedding":{"values":[true]}}', id="invalid-vector"),
+])
 def test_gemini_fails_closed_on_invalid_responses(monkeypatch, body):
     provider = GeminiEmbeddingProvider("gemini-retrieval-test", "fixture-key", 2)
     monkeypatch.setattr(provider.opener, "open", lambda *args, **kwargs: BytesIO(body))

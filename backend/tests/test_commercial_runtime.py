@@ -217,3 +217,19 @@ def test_restore_of_demo_ledger_blocks_commercial_start(table, column, value):
         connection.execute(text(f"INSERT INTO {table} ({column}) VALUES (:value)"), {"value": value})
         with pytest.raises(RuntimeError, match="contains demo payments or wallet top-ups"):
             commercial_runtime.verify_ledger(connection.engine)
+def test_authenticated_commercial_ingress_preserves_https_canonical_redirect(monkeypatch):
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+    from app import main
+
+    monkeypatch.setattr(main.settings, "app_env", "commercial_live")
+    monkeypatch.setattr(main.settings, "commercial_proxy_secret", SecretStr("fixture-secret"))
+    monkeypatch.setattr(main, "limit_request", lambda *_: None)
+    client = TestClient(main.app, base_url="http://pilot.example.org")
+    headers = {"X-Forwarded-Proto": "https", "X-Academic-Client-IP": "192.0.2.1"}
+    assert client.get("/api/v1/products/", headers=headers, follow_redirects=False).status_code == 403
+
+    headers["X-Commercial-Proxy-Key"] = "fixture-secret"
+    response = client.get("/api/v1/products/", headers=headers, follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://pilot.example.org/api/v1/products"

@@ -229,6 +229,21 @@ class TestWalletService:
         assert replay.id == original.id
         assert get_or_create_wallet(memory_db, 1).balance == 42
 
+    def test_wallet_debit_replay_rejects_unsettled_ledger_record(self, memory_db):
+        topup_wallet(memory_db, 1, Decimal("200000"))
+        wallet = get_or_create_wallet(memory_db, 1)
+        memory_db.add(WalletTransaction(wallet_id=wallet.id, amount=Decimal("50000"),
+                                        balance_after=wallet.balance, tx_type="PAYMENT",
+                                        reference_id="26", status="FAILED"))
+        memory_db.commit()
+
+        with pytest.raises(HTTPException) as conflict:
+            pay_with_wallet(memory_db, 1, Decimal("50000"), 26)
+
+        assert conflict.value.status_code == 409
+        assert wallet.balance == Decimal("200000")
+        assert memory_db.query(WalletTransaction).filter_by(reference_id="26").count() == 1
+
     def test_simulated_funding_disabled_outside_demo(self, memory_db, monkeypatch):
         monkeypatch.setattr(routes.settings, "app_env", "production")
         user = memory_db.get(User, 1)

@@ -1,9 +1,11 @@
 import ast
+from datetime import datetime, timedelta
 from pathlib import Path
 from decimal import Decimal
 
 import pytest
 
+from app.services.delivery_service import delivery_sla_window
 from app.services.delivery_tariff_service import (
     DeliveryTariffError,
     quote_express_fees,
@@ -72,3 +74,18 @@ def test_express_is_not_unconditionally_rejected():
     express_guard = source[express_guard_start:source.index("shop_groups =")]
     assert "raise HTTPException(400, \"Unsupported delivery_type\")" in express_guard
     assert "STANDARD_TARIFF_UNCONFIGURED" not in express_guard
+
+
+@pytest.mark.parametrize("mode", ["STANDARD", "SCHEDULED", "EXPRESS", "FAST"])
+def test_commercial_sla_starts_on_confirmation_for_each_delivery_mode(mode):
+    confirmed_at = datetime(2026, 11, 29, 10, 5)
+
+    assert delivery_sla_window(None, mode, commercial_live=True) == (None, None)
+    assert delivery_sla_window(confirmed_at, mode, commercial_live=True) == (
+        confirmed_at, confirmed_at + timedelta(minutes=120),
+    )
+
+
+@pytest.mark.parametrize("mode", ["EXPRESS", "FAST"])
+def test_noncommercial_express_sla_keeps_legacy_behavior(mode):
+    assert delivery_sla_window(datetime(2026, 11, 29, 10, 5), mode, commercial_live=False) == (None, None)

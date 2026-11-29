@@ -162,6 +162,10 @@ async def enforce_storefront_ingress(request, call_next):
             await run_in_threadpool(limit_request, request, client_network(request.headers))
     except HTTPException as exc:
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+    if settings.commercial_live and request.headers.getlist("x-forwarded-proto") == ["https"]:
+        # Caddy sets this header and authenticates above. Keep Starlette's
+        # canonical-path redirects on the same HTTPS storefront origin.
+        request.scope["scheme"] = "https"
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"

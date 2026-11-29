@@ -173,9 +173,14 @@ def academic_card(occasion, recipient):
 
 def commercial_advice(result, context):
     if (not settings.commercial_live or not settings.ai_gemini_llm_enabled or settings.recovery_mode
-            or result.intent not in {"PRODUCT_SEARCH", "RECOMMENDATION", "SHOPPING_ASSIST"}):
+            or result.intent not in {"PRODUCT_SEARCH", "RECOMMENDATION", "SHOPPING_ASSIST"}
+            or context.get("sort_preference") or context.get("followup_index") or context.get("asks_reviews")):
         return result
-    eligible = [card for card in result.products if card.eligible_to_order is True and card.stock_quantity and card.min_price is not None][:8]
+    eligible = [card for card in result.products
+                if (card.stock_quantity or 0) > 0 and card.min_price is not None
+                and (card.eligible_to_order is True or (
+                    card.eligible_to_order is None and card.eligibility_reason == "QUANTITY_NOT_SPECIFIED"
+                ))][:8]
     if len(eligible) < 2:
         return result
     audience = next((key for phrase, key in (("me", "mother"), ("nguoi yeu", "partner"),
@@ -184,13 +189,15 @@ def commercial_advice(result, context):
     style = next((label for phrase, label in (("toi gian", "tối giản"), ("ruc ro", "rực rỡ"),
                   ("trang nha", "trang nhã"), ("co dien", "cổ điển"))
                   if f" {phrase} " in f" {context['normalized']} "), None)
+    target_budget = context.get("budget") if context.get("budget_mode") == "target" else None
     request = {
         "preferences": controlled_query(context), "recipient": audience, "style_preference": style,
         "budget_min_vnd": int(context["budget_min"]) if context.get("budget_min") is not None else None,
         "budget_max_vnd": int(context["budget_max"]) if context.get("budget_max") is not None else None,
+        "budget_target_vnd": int(target_budget) if target_budget is not None else None,
         "options": [{"option": index, "attributes": controlled_query(card.model_dump()),
                      "min_price_vnd": str(card.min_price), "available_units": int(card.stock_quantity),
-                     "requested_units": card.selected_variant_order_quantity or card.requested_quantity or 1}
+                     "requested_units": card.selected_variant_order_quantity or card.requested_quantity}
                     for index, card in enumerate(eligible, 1)],
     }
     try:
@@ -201,8 +208,10 @@ def commercial_advice(result, context):
         return result
     chosen = eligible[selected - 1]
     variant = f" Bạn có thể chọn biến thể {chosen.selected_variant_name}." if chosen.selected_variant_name else ""
+    quantity_prompt = (" Bạn cần bao nhiêu bông, bó hoặc sản phẩm để mình kiểm tra biến thể và khả năng đặt hàng?"
+                       if chosen.eligibility_reason == "QUANTITY_NOT_SPECIFIED" else "")
     return result.model_copy(update={
-        "reply": f"Trong các mẫu còn hàng đáp ứng yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}",
+        "reply": f"Trong các mẫu còn hàng đáp ứng yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}{quantity_prompt}",
         "products": [chosen, *(card for card in result.products if card.id != chosen.id)],
         "retrieval_mode": "gemini_catalog_advice",
     })

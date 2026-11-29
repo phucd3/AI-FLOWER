@@ -7,9 +7,9 @@ from starlette.concurrency import run_in_threadpool
 from app.auth import current_user
 from app.database import get_db
 from app.models import User
-from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists
+from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
-from app.services.payos import MAX_BODY, PayOSUnavailable, decode_payload, order_code
+from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, decode_payload, order_code
 from app.services.payos_orders import (
     apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of, lock_order, payment_view,
     reconciliation_available, reserve_attempt, store_hosted_link,
@@ -104,8 +104,12 @@ def _receive_notification(raw: bytes, db: Session):
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
             raise HTTPException(503, 'payOS link requires reconciliation')
-        observation = adapter.verify_notification(intent_of(attempt), body)
-        apply_observation(db, order, attempt, observation)
+        try:
+            observation = adapter.verify_notification(intent_of(attempt), body)
+        except PayOSAmountMismatch as error:
+            record_payos_receipt(db, attempt, error.transaction_id, 'REVIEW', amount_vnd=error.amount_vnd)
+        else:
+            apply_observation(db, order, attempt, observation)
         db.commit()
     except PaymentProtocolError:
         db.rollback()

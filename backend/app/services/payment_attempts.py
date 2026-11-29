@@ -83,8 +83,17 @@ def bind_payos_link(db: Session, attempt, link_id: str, checkout_url=None, qr_pa
     '''), dict(id=attempt['id'], link=link_id, url=checkout_url, qr=qr_payload))
 
 
-def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition: str) -> bool:
-    values = dict(id=attempt['id'], transaction_id=transaction_id, amount=attempt['amount_vnd'],
+def payos_review_required(db: Session, attempt_id) -> bool:
+    return db.execute(text('''
+        SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
+        WHERE attempt_id = :id AND disposition = 'REVIEW')
+    '''), {'id': attempt_id}).scalar_one()
+
+
+def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition: str,
+                         *, amount_vnd: int | None = None) -> bool:
+    amount = attempt['amount_vnd'] if amount_vnd is None else amount_vnd
+    values = dict(id=attempt['id'], transaction_id=transaction_id, amount=amount,
                   disposition=disposition)
     inserted = db.execute(text('''
         INSERT INTO public.external_payment_receipts (provider, transaction_id, attempt_id, amount_vnd, disposition)
@@ -99,7 +108,7 @@ def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition:
         WHERE provider = 'PAYOS' AND transaction_id = :transaction_id
     '''), values).one()
     if previous.attempt_id != attempt['id'] or previous.amount_vnd != values['amount']:
-        raise PaymentProtocolError('payOS receipt belongs to a different attempt')
+        raise PaymentProtocolError('payOS receipt conflicts with a recorded transaction')
     return False
 
 

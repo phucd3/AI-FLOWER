@@ -18,6 +18,7 @@ from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, Dis
 from app.services.location_service import calculate_distance_km, estimate_eta
 from app.services.dispatch_service import dispatch_score
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
+from app.services.delivery_service import DELIVERY_SLA
 from app.services.routing_location_service import (
     approval_revision, created_routing_proof, is_payos_delivery, legacy_attestation,
     original_pickup_revision, verified_payos_route,
@@ -33,7 +34,6 @@ ASSIGNMENT_TIMEOUT = timedelta(minutes=2)
 OTP_TTL = timedelta(hours=24)
 MAX_OTP_ATTEMPTS = 5
 STANDARD_MAX_PARCELS = 3
-STANDARD_SLA = timedelta(minutes=120)
 STANDARD_ROUTE_BUFFER_MINUTES = 15
 ROUTE_PLAN_TTL = timedelta(minutes=1)
 ROUTE_RETRY_INTERVAL = timedelta(minutes=1)
@@ -155,7 +155,7 @@ def _ensure_standard_sla(delivery: Delivery) -> bool:
     # Never move the fulfillment clock when a driver changes or a route is rebuilt.
     if delivery.sla_started_at is None:
         delivery.sla_started_at = order.confirmed_at
-        delivery.sla_deadline_at = order.confirmed_at + STANDARD_SLA
+        delivery.sla_deadline_at = order.confirmed_at + DELIVERY_SLA
     return delivery.sla_deadline_at is not None
 
 

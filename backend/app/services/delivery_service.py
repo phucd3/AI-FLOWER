@@ -65,6 +65,15 @@ def validate_shop_delivery_hours(opening_time: str | None, closing_time: str | N
 
 
 VIETNAM_TIME = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
+DELIVERY_SLA = timedelta(minutes=120)
+
+
+def delivery_sla_window(confirmed_at: datetime | None, delivery_type: str, *,
+                        commercial_live: bool) -> tuple[datetime | None, datetime | None]:
+    tracked_modes = {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"} if commercial_live else {"STANDARD", "SCHEDULED"}
+    if confirmed_at is None or delivery_type not in tracked_modes:
+        return None, None
+    return confirmed_at, confirmed_at + DELIVERY_SLA
 
 
 def delivery_window(delivery_date: date, time_slot: str) -> tuple[datetime, datetime]:

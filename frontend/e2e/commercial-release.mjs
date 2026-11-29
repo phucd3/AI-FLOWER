@@ -123,6 +123,8 @@ async function checkAssistantAndVideo(page, product) {
   await page.goto(origin + '/product/' + product.id)
   const gallery = page.locator('.productGalleryView')
   const video = gallery.locator('video')
+  await gallery.waitFor()
+  assert.equal(await page.getByText('-20%', { exact: true }).count(), 0, 'commercial products must not show an invented discount')
   await video.waitFor()
   assert(await video.evaluate(item => item.autoplay && item.muted && !item.loop))
   await gallery.locator('img').waitFor()
@@ -423,6 +425,22 @@ try {
   }, { today, tomorrow })
   assert(csv.includes(`${today},${tomorrow},TEST,orders,1`))
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
+
+  checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
+  const expressQuote = checked(await request(page, `/delivery-quote?address_id=${providerAddress.id}&delivery_date=${date}&delivery_type=EXPRESS`))
+  assert(expressQuote.eligible, JSON.stringify(expressQuote))
+  const expressOrder = checked(await request(page, '/orders/checkout', 'POST', {
+    ...body, delivery_type: 'EXPRESS', delivery_quote_token: expressQuote.delivery_quote_token,
+    expected_total: expressQuote.total_amount,
+  }, { 'Idempotency-Key': randomUUID() }), 201)
+  const expressDelivery = expressOrder.seller_orders[0].delivery
+  const allJobs = checked(await request(admin, '/admin/delivery-jobs'))
+  const expressJob = allJobs.find(row => row.delivery_id === expressDelivery.id)
+  assert(expressJob?.delivery.sla_started_at && expressJob.delivery.sla_deadline_at)
+  assert.equal(Date.parse(expressJob.delivery.sla_deadline_at) - Date.parse(expressJob.delivery.sla_started_at), 120 * 60 * 1000)
+  assert.equal(checked(await request(page, `/orders/${expressOrder.id}/cancel`, 'POST')).status, 'CANCELLED')
+  console.log('PASS browser HTTP: commercial Express starts a 120-minute SLA at order confirmation')
+
   await checkAssistantAndVideo(page, product)
 
   for (const entry of [

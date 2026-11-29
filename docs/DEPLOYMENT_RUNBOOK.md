@@ -55,6 +55,26 @@ Frontend build dùng `VITE_API_BASE=/api/v1`. Caddy chuyển `/api`, `/media`, `
 6. Đối với đơn payOS có trạng thái vận chuyển `ROUTING_REVIEW`, kiểm tra hai địa điểm thực tế và yêu cầu giao ghi trên đơn. Admin có thể xác minh lại bằng `PUT /api/v1/admin/delivery-jobs/{job_id}/legacy-routing-attestation` với ID địa chỉ của khách khớp bản lưu trên đơn, fingerprint mới của shop và tham chiếu bằng chứng. Sau khi xác minh, sử dụng lại luồng Seller và dispatch thông thường. Nếu địa chỉ không còn khớp hoặc Vietmap chưa khả dụng, giữ đơn để vận hành xử lý. Biên nhận đến muộn vẫn đi qua đối soát thanh toán. Mọi quyết định hoàn tiền payOS cần quy tắc hoàn tiền và chứng từ đã được duyệt.
 7. Rollback trước hết bằng cách tắt tạo link và giữ revision hỗ trợ đối soát cho các link đã phát hành. Dùng migrator với `psql -v ON_ERROR_STOP=1` trên đúng DB staging. Chỉ rollback bảng revision bằng `20261123_payos_routing_quote.down.sql` khi bảng còn rỗng. Chỉ rollback ledger bằng `20261122_external_checkout.down.sql` khi attempts và receipts còn rỗng. Giữ schema và sửa tiến khi đã lưu revision hoặc có dữ liệu ledger để bảo toàn bằng chứng giao nhận và thanh toán.
 
+#### Đối soát biên nhận payOS cần rà soát
+
+1. Với đơn đang chờ thanh toán, `requires_review=true` giữ đơn và ẩn link thanh toán. Hỗ trợ hướng dẫn khách kiểm tra sao kê và chờ đối soát trước khi chuyển thêm. Admin có thể gọi `POST /api/v1/admin/orders/{order_id}/payments/payos/reconcile` để kiểm tra trạng thái từ payOS. API trả cờ rà soát hoặc `409` nếu kết quả chưa đủ để xác nhận. Bảng đối soát Admin hiện phục vụ các hồ sơ tài chính nghiệp vụ và chưa có danh sách biên nhận payOS chờ rà soát.
+2. DBA được cấp quyền đọc kiểm tra biên nhận theo ID đơn trên database thương mại đã xác minh là `ai_flower_commercial`. So sánh mã đơn payOS, mã link, tham chiếu ngân hàng và số tiền với kênh merchant thương mại đã duyệt và sao kê. `REVIEW` lưu bằng chứng và không xác nhận đơn hoặc ghi thu. Với bản có hỗ trợ biên nhận sai số tiền, giá trị `received_vnd` khác `expected_vnd` trong hàng `REVIEW` là chênh lệch cần đối soát. Chênh lệch ở hàng `APPLIED` là lỗi bất biến sổ cái. Bản Checkout `2bd6c40` trả `400` cho webhook sai số tiền, nên cần tra cứu kênh payOS và sao kê khi không có biên nhận trong DB. [payOS API](https://payos.vn/docs/api/)
+
+   ```sql
+   \prompt 'ID đơn hàng: ' order_id
+   BEGIN READ ONLY;
+   SELECT a.order_id, a.reference AS payos_order_code, a.provider_link_id,
+          a.amount_vnd AS expected_vnd, r.amount_vnd AS received_vnd,
+          r.transaction_id, r.disposition, r.created_at
+   FROM public.external_payment_attempts a
+   JOIN public.external_payment_receipts r ON r.attempt_id = a.id
+   WHERE a.provider = 'PAYOS' AND r.provider = 'PAYOS' AND a.order_id = :'order_id'::integer
+   ORDER BY r.created_at, r.transaction_id;
+   COMMIT;
+   ```
+
+3. Với tiền đã về sai số, tới muộn hoặc thu thêm, lưu tham chiếu đối soát và chứng từ trong hồ sơ nội bộ có kiểm soát quyền. Finance xác minh độc lập và áp dụng chính sách đã duyệt để xử lý khoản tiền qua merchant hoặc ngân hàng. Chỉ ghi đã hoàn khi có bằng chứng tiền thực sự chuyển và người duyệt độc lập. Nếu đơn vẫn chờ thanh toán và phải làm lại, Admin dùng luồng hủy đơn hiện có sau khi Finance xác nhận cách xử lý tiền. Giữ nguyên biên nhận để đối chiếu về sau. Luồng này hiện cần xử lý thủ công và chưa có thao tác xác nhận lại đơn đang chờ hoặc đóng biên nhận `REVIEW` trong ứng dụng.
+
 ### Cổng xác nhận staging
 
 - [ ] CI cục bộ đạt backend, frontend, PostgreSQL, payOS mock, Playwright, hai Docker production build và Gitleaks.

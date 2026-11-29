@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
 import os
@@ -30,8 +31,8 @@ from app.models import (
 from app.schemas import CheckoutIn
 from app.services.driver_service import dispatch_pickup_verified, prepare_live_dispatch
 from app.services.payment_attempts import payos_attempt, payos_routing_quote
-from app.services.payment_providers import PaymentIntent, PaymentProtocolError
-from app.services.payos import PayOSCheckout, PayOSUnavailable, decode_payload, sign_data
+from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
+from app.services.payos import PayOSAmountMismatch, PayOSCheckout, PayOSUnavailable, decode_payload, sign_data
 from app.services.road_distance_service import MotorcycleRoute, RoadDistanceError
 from app.services.routing_location_service import created_routing_proof, location_fingerprint, review_location
 from app.services import payos_orders
@@ -96,6 +97,45 @@ def test_partial_transfer_and_invalid_signature_do_not_settle():
     body['data']['amount'] = 50000
     with pytest.raises(PaymentProtocolError, match='signature'):
         adapter.verify_notification(intent, body)
+
+
+def test_signed_matching_link_and_order_with_wrong_amount_raises_for_review():
+    key = secrets.token_hex(16)
+    intent = PaymentIntent('93', 'fixture', 125000, LINK)
+    transfer = dict(orderCode=93, amount=50000, paymentLinkId=LINK, reference='transfer-1', currency='VND', code='00')
+    adapter = PayOSCheckout('fixture', 'fixture', key)
+    with pytest.raises(PayOSAmountMismatch) as mismatch:
+        adapter.verify_notification(intent, signed(key, transfer))
+    assert (mismatch.value.transaction_id, mismatch.value.amount_vnd) == ('transfer-1', 50000)
+    with pytest.raises(PaymentProtocolError, match='Unbound'):
+        adapter.verify_notification(intent, signed(key, dict(transfer, paymentLinkId='a' * 32)))
+
+
+@pytest.mark.parametrize('verified_route', [True, False])
+def test_commercial_payos_confirmed_express_starts_sla_even_during_routing_review(monkeypatch, verified_route):
+    monkeypatch.setattr(settings, 'app_env', 'commercial_live')
+    proof = {'pickup_revision': 'pickup', 'destination_revision': 'destination', 'address_id': 1}
+    monkeypatch.setattr(payos_orders, 'payos_routing_quote', lambda *_: proof)
+    monkeypatch.setattr(payos_orders, 'verified_payos_route', lambda *_: verified_route)
+    monkeypatch.setattr(payos_orders, 'payos_review_required', lambda *_: False)
+    monkeypatch.setattr(payos_orders, 'record_payos_receipt', lambda *_: True)
+    monkeypatch.setattr(payos_orders, 'record_observation', lambda *_: True)
+    monkeypatch.setattr(payos_orders, 'ensure_delivery_job', lambda *_, **__: None)
+    payment = SimpleNamespace(method='PAYOS', status='PENDING', amount=Decimal('125000'))
+    delivery = SimpleNamespace(delivery_type='EXPRESS')
+    parcel = SimpleNamespace(status='PENDING', delivery=delivery)
+    order = SimpleNamespace(id=1, customer_id=1, payment=payment, seller_orders=[parcel], status='PENDING_PAYMENT',
+                            total_amount=payment.amount, requested_delivery_date=date.today() + timedelta(days=2),
+                            requested_time_slot='17:00-18:00')
+    attempt = dict(id=uuid4(), reference='93', status='PENDING', amount_vnd=125000,
+                   expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
+
+    payos_orders.apply_observation(None, order, attempt, PaymentObservation(PaymentStatus.PAID, 'transfer-1'))
+
+    assert order.status == 'CONFIRMED'
+    assert delivery.status == ('WAITING_FOR_DRIVER' if verified_route else 'ROUTING_REVIEW')
+    assert delivery.sla_started_at == order.confirmed_at
+    assert delivery.sla_deadline_at == order.confirmed_at + timedelta(minutes=120)
 
 
 @pytest.fixture
@@ -307,10 +347,10 @@ def test_pg_webhook_race_and_paid_refund_boundary(pilot, monkeypatch):
     assert result['status'] == 'PENDING' and result['checkout_url'].endswith(LINK)
     event = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND', paymentLinkId=LINK,
                  code='00', reference='bank-' + secrets.token_hex(10))
-    for mismatch in ({'amount': 100}, {'paymentLinkId': 'b'*32}):
-        with sessions() as db, pytest.raises(HTTPException) as wrong:
-            payos_routes._receive_notification(json.dumps(signed(key, {**event, **mismatch})).encode(), db)
-        assert wrong.value.status_code == 400
+    with sessions() as db, pytest.raises(HTTPException) as wrong:
+        wrong_link = dict(event, paymentLinkId='b' * 32)
+        payos_routes._receive_notification(json.dumps(signed(key, wrong_link)).encode(), db)
+    assert wrong.value.status_code == 400
     with sessions() as db:
         sample = dict(event, orderCode=123, amount=3000, reference='signed-registration-sample')
         before = db.execute(text('SELECT count(*) FROM public.external_payment_receipts')).scalar_one()
@@ -447,6 +487,32 @@ def test_pg_duplicate_webhook_races_with_seller_settlement(pilot, monkeypatch):
         assert db.get(Order, order_id).payment.status == 'PAID'
         assert finance.seller_summary(db, db.get(Seller, seller_id))['reconciliation_difference'] == '0.00'
 
+def test_pg_signed_wrong_amount_records_review_without_settling(pilot, monkeypatch):
+    import json
+
+    sessions, key, (order_id, buyer_id, _, _) = pilot
+    link = secrets.token_hex(16)
+    _, attempt = _create(pilot, monkeypatch, lambda _method, _path, data, _headers: create_response(key, data, link))
+    transfer = dict(orderCode=int(attempt['reference']), amount=50000, currency='VND', paymentLinkId=link,
+                    code='00', reference='wrong-amount-' + secrets.token_hex(10))
+    matching_transfer = dict(transfer, amount=125000, reference='exact-amount-' + secrets.token_hex(10))
+    for event in (transfer, transfer, matching_transfer):
+        with sessions() as db:
+            payos_routes._receive_notification(json.dumps(signed(key, event)).encode(), db)
+
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        view = payos_routes.get_status(order_id, Response(), db.get(User, buyer_id), db)
+        assert view['requires_review'] and view['status'] == 'UNKNOWN' and view['checkout_url'] is None
+        assert (order.status, order.payment.status) == ('PENDING_PAYMENT', 'PENDING')
+        assert order.seller_orders[0].delivery.job is None
+        receipts = db.execute(text('''
+            SELECT amount_vnd, disposition FROM public.external_payment_receipts
+            WHERE attempt_id = :id ORDER BY amount_vnd
+        '''), {'id': attempt['id']}).all()
+        assert receipts == [(50000, 'REVIEW'), (125000, 'REVIEW')]
+
+
 def test_pg_timeout_reconcile_late_payment_and_rollback_guard(pilot, monkeypatch, pg):
     sessions, key, (order_id, _, _, admin_id) = pilot
     def unavailable(*_args):
@@ -515,7 +581,7 @@ def test_pg_expired_webhook_and_admin_replay_only_record_one_review_receipt(pilo
         tampered = signed(key, paid)
         tampered['data'] = {**paid, 'amount': 124999}
         assert client.post(webhook_url, json=tampered).status_code == 400
-        assert client.post(webhook_url, json=signed(key, {**paid, 'amount': 124999})).status_code == 400
+        assert client.post(webhook_url, json=signed(key, {**paid, 'amount': 0})).status_code == 400
         assert client.post(webhook_url, json=signed(key, {**paid, 'orderCode': paid['orderCode'] + 10000})).status_code == 204
         assert client.get(status_url, headers=buyer_headers).json()['status'] == 'EXPIRED'
         for _ in range(2):

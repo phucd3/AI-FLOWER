@@ -56,7 +56,10 @@ from app.services.inventory_service import (
     reserve_variant_stock,
 )
 from app.services.delivery_zone_service import check_zone_eligibility, evaluate_zone_eligibility
-from app.services.delivery_service import DEFAULT_DELIVERY_SLOTS, DeliveryValidationError, delivery_window, normalize_slot, validate_commerce_status, validate_shop_delivery_hours
+from app.services.delivery_service import (
+    DEFAULT_DELIVERY_SLOTS, DELIVERY_SLA, DeliveryValidationError, delivery_sla_window, delivery_window,
+    normalize_slot, validate_commerce_status, validate_shop_delivery_hours,
+)
 from app.services.routing_location_service import (
     approval_revision, attest_legacy_location, is_payos_delivery, location_fingerprint, review_location,
     revoke_location_approval,
@@ -4581,10 +4584,11 @@ def _route_mode_reason(shop, delivery_type, distance):
 def _route_window_reason(delivery_type, eta, delivery_date, slot):
     if not settings.commercial_live or eta is None:
         return None
-    if delivery_type in {"EXPRESS", "FAST"} and eta > 120:
+    travel_time = timedelta(minutes=eta)
+    if delivery_type in {"EXPRESS", "FAST"} and travel_time > DELIVERY_SLA:
         return "ROUTE_EXCEEDS_EXPRESS_SLA"
     _, end = delivery_window(delivery_date, slot)
-    if datetime.now(timezone.utc) + timedelta(minutes=eta) > end:
+    if datetime.now(timezone.utc) + travel_time > end:
         return "ROUTE_CANNOT_MEET_WINDOW"
     return None
 
@@ -5194,6 +5198,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             cumulative = (discount * eligible_so_far / eligible_subtotal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             line_discounts[item.id] = cumulative - allocated
             allocated = cumulative
+    sla_start, sla_deadline = delivery_sla_window(
+        order.confirmed_at, payload.delivery_type, commercial_live=settings.commercial_live,
+    )
     for shop_id,rows in shop_groups.items():
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
         seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
@@ -5203,8 +5210,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         db.add(so); db.flush()
         distance = shop_distances.get(shop.id)
         delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
-        sla_start = order.confirmed_at if payload.delivery_type in {"STANDARD", "SCHEDULED"} else None
-        delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_start + timedelta(minutes=120) if sla_start else None,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
+        delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_deadline,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
         db.add(delivery)
         db.flush()
         if shop.id in packing_by_shop:

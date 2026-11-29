@@ -16,7 +16,9 @@ from app.services.location_proof_service import issue_location_proof, proof_loca
 
 router = APIRouter(prefix="/locations")
 MAX_RESPONSE_BYTES = 64 * 1024
-REF_ID_PATTERN = r"^(auto|geocode):[a-zA-Z0-9_+/=-]{1,460}$"
+# The provider also returns namespaced IDs (e.g. vm:ADDRESS:<opaque>).
+# Keep the full ID for Place v4, which treats it as an opaque query value.
+REF_ID_PATTERN = r"^(?:auto:|geocode:|vm:[A-Z_]{1,24}:)[a-zA-Z0-9_+/=-]{1,460}$"
 REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM = 0.05
 
 

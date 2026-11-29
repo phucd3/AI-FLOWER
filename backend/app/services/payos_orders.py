@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -12,9 +12,10 @@ from app import commercial_runtime
 from app.models import Order
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
+from app.services.delivery_service import delivery_sla_window
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
-    bind_payos_link, create_payos_attempt, payos_attempt, payos_routing_quote, payos_routing_schema_exists,
+    bind_payos_link, create_payos_attempt, payos_attempt, payos_review_required, payos_routing_quote, payos_routing_schema_exists,
     payos_schema_exists, record_observation, record_payos_receipt,
 )
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
@@ -101,10 +102,7 @@ def intent_of(attempt) -> PaymentIntent:
 
 
 def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
-    has_review = bool(attempt and db.execute(text('''
-        SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
-        WHERE attempt_id = :id AND disposition = 'REVIEW')
-    '''), {'id': attempt['id']}).scalar_one())
+    has_review = bool(attempt and payos_review_required(db, attempt['id']))
     now = datetime.now(timezone.utc)
     pending_order = order.status == 'PENDING_PAYMENT' and order.payment.status == 'PENDING'
     payable = False
@@ -164,7 +162,8 @@ def apply_observation(db: Session, order, attempt, observation):
     applicable = bool(payment and payment.method == 'PAYOS' and payment.status == 'PENDING'
                       and attempt['status'] in ('PENDING', 'UNKNOWN') and on_time
                       and payment.amount == order.total_amount == attempt['amount_vnd']
-                      and len(parcels) == 1 and parcels[0].status == 'PENDING' and parcels[0].delivery)
+                      and len(parcels) == 1 and parcels[0].status == 'PENDING' and parcels[0].delivery
+                      and not payos_review_required(db, attempt['id']))
     if not record_payos_receipt(db, attempt, observation.transaction_id, 'APPLIED' if applicable else 'REVIEW'):
         return
     if not applicable:
@@ -177,14 +176,14 @@ def apply_observation(db: Session, order, attempt, observation):
     payment.transaction_code = f'PAYOS-{attempt["reference"]}'
     order.status = parcels[0].status = 'CONFIRMED'
     delivery = parcels[0].delivery
+    delivery.sla_started_at, delivery.sla_deadline_at = delivery_sla_window(
+        confirmed_at, delivery.delivery_type, commercial_live=settings.commercial_live
+    )
     proof = payos_routing_quote(db, order.id)
     if not verified_payos_route(db, delivery, proof):
         delivery.status = ROUTING_REVIEW
         ensure_delivery_job(db, delivery, order.customer_id)
         return
     delivery.status = 'WAITING_FOR_DRIVER' if delivery.delivery_type in ('FAST', 'EXPRESS') else 'SCHEDULED'
-    if delivery.delivery_type in ('STANDARD', 'SCHEDULED'):
-        delivery.sla_started_at = confirmed_at
-        delivery.sla_deadline_at = confirmed_at + timedelta(minutes=120)
     ensure_delivery_job(db, delivery, order.customer_id, pickup_revision=proof['pickup_revision'],
                         destination_revision=proof['destination_revision'], routing_address_id=proof['address_id'])

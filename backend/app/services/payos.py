@@ -22,6 +22,15 @@ class PayOSUnavailable(RuntimeError):
     """Provider outcome is unknown. Do not repeat a create request."""
 
 
+class PayOSAmountMismatch(PaymentProtocolError):
+    """A successful signed transfer was bound to the link but its amount differs."""
+
+    def __init__(self, transaction_id: str, amount_vnd: int):
+        super().__init__('payOS transfer amount mismatch')
+        self.transaction_id = transaction_id
+        self.amount_vnd = amount_vnd
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -142,12 +151,16 @@ class PayOSCheckout:
 
     def verify_notification(self, intent: PaymentIntent, body: dict) -> PaymentObservation:
         data = self.signed_data(body)
-        self._bind(data, intent)
         link_id = _id(data.get('paymentLinkId'), LINK_ID)
+        code, amount = data.get('orderCode'), data.get('amount')
         if (body.get('success') is not True or data.get('code') != '00' or data.get('currency') != 'VND'
-                or not intent.provider_link_id or intent.provider_link_id != link_id):
+                or intent.provider_link_id != link_id or type(code) is not int or code != order_code(intent.reference)
+                or type(amount) is not int or not 0 < amount <= 2**63 - 1):
             raise PaymentProtocolError('Unbound or unsuccessful payOS webhook')
-        return PaymentObservation(PaymentStatus.PAID, _id(data.get('reference'), BANK_REFERENCE), link_id)
+        transaction_id = _id(data.get('reference'), BANK_REFERENCE)
+        if amount != intent.amount_vnd:
+            raise PayOSAmountMismatch(transaction_id, amount)
+        return PaymentObservation(PaymentStatus.PAID, transaction_id, link_id)
 
     def query(self, intent: PaymentIntent, request_id: str = '') -> PaymentObservation:
         data = self.signed_data(self._request('GET', f'/{order_code(intent.reference)}'))

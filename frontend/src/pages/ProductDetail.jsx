@@ -272,10 +272,12 @@ function ProductDetails({ id }) {
           <div style={{ background: 'var(--c-primary-light)', borderRadius: 'var(--r-xl)', padding: '18px 20px', border: '1px solid var(--c-primary-glow)' }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
               <strong style={{ fontSize: 'clamp(1.8rem, 3vw, 2.4rem)', color: 'var(--c-primary)', fontWeight: 800, letterSpacing: '-0.02em' }}>{money(price)}</strong>
-              <s style={{ color: 'var(--c-muted)', fontSize: '1rem' }}>{money(price * 1.25)}</s>
-              <span style={{ background: 'var(--c-primary)', color: '#fff', padding: '2px 10px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 700 }}>-20%</span>
+              {!COMMERCIAL_LIVE && <>
+                <s style={{ color: 'var(--c-muted)', fontSize: '1rem' }}>{money(price * 1.25)}</s>
+                <span style={{ background: 'var(--c-primary)', color: '#fff', padding: '2px 10px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 700 }}>-20%</span>
+              </>}
             </div>
-            <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem', display: 'block', marginTop: 4 }}>Giá tốt hôm nay · Có thể áp dụng mã giảm giá của shop</small>
+            {!COMMERCIAL_LIVE && <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem', display: 'block', marginTop: 4 }}>Giá tốt hôm nay · Có thể áp dụng mã giảm giá của shop</small>}
           </div>
 
           {[{ icon: <Truck size={16}/>, t: 'Giao hoa', s: 'Xem phương thức và phí giao tại bước thanh toán' },

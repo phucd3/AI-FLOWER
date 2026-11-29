@@ -20,7 +20,8 @@ def client(monkeypatch):
     return TestClient(app), user
 
 
-def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
+@pytest.mark.parametrize('ref_id', ('auto:example==', 'geocode:example_-', 'vm:ADDRESS:example_-/+='))
+def test_sanitize_provider_matches_and_coordinates(client, monkeypatch, ref_id):
     http, user = client
     user.role = "SELLER"
     calls = []
@@ -28,7 +29,7 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
     def provider(path, key, params):
         calls.append((path, params))
         if path == "autocomplete":
-            return [{"display": "  10   Test Street ", "ref_id": "auto:example==", "key": key},
+            return [{"display": "  10   Test Street ", "ref_id": ref_id, "key": key},
                     {"display": "bad", "ref_id": "https://example.org"}]
         return {"address": "10 Test Street", "city": "Thành phố Hà Nội", "district": "Nam Từ Liêm", "ward": "Đại Mỗ",
                 "lat": 21.000000001, "lng": 105.8}
@@ -36,8 +37,8 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
     monkeypatch.setattr(address_search, "vietmap_lookup", provider)
     found = http.post("/locations/address-search", json={"text": "10 Test Street"})
     assert found.status_code == 200
-    assert found.json() == [{"ref_id": "auto:example==", "label": "10 Test Street"}]
-    resolved = http.post("/locations/address-place", json={"ref_id": "auto:example=="})
+    assert found.json() == [{"ref_id": ref_id, "label": "10 Test Street"}]
+    resolved = http.post("/locations/address-place", json={"ref_id": ref_id})
     value = resolved.json()
     assert {key: value[key] for key in ("address", "city", "district", "latitude", "longitude")} == {
         "address": "10 Test Street, Đại Mỗ", "city": "Hà Nội", "district": "Nam Từ Liêm",
@@ -49,8 +50,9 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
     claims = _decode(value["location_verification_token"], user, "shop", proof_location)
     assert claims["source"] == "VIETMAP_PLACE_V4"
     assert calls == [("autocomplete", {"text": "10 Test Street", "display_type": 2}),
-                     ("place", {"refid": "auto:example=="})]
+                     ("place", {"refid": ref_id})]
     assert http.post("/locations/address-place", json={"ref_id": "https://example.org"}).status_code == 422
+    assert http.post("/locations/address-place", json={"ref_id": "vm:ADDRESS:example&apikey=other"}).status_code == 422
 
 
 def test_reverse_lookup_auto_proofs_only_nearby_provider_matches(client, monkeypatch):

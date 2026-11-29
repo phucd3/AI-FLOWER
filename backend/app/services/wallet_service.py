@@ -109,7 +109,8 @@ def pay_with_wallet(
         )
     )
     if existing_pay_tx:
-        if existing_pay_tx.wallet_id != wallet.id or existing_pay_tx.amount != amount:
+        if (existing_pay_tx.wallet_id != wallet.id or existing_pay_tx.amount != amount
+                or existing_pay_tx.status != "COMPLETED"):
             raise HTTPException(409, "Giao dịch ví không khớp với đơn hàng")
         return existing_pay_tx
 

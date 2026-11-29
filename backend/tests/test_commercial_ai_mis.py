@@ -14,7 +14,7 @@ from app.api import commercial_mis, routes
 from app.commercial_runtime import EMBEDDING_NAMESPACE
 from app.config import settings
 from app.database import Base
-from app.models import Order, OrderItem, Payment, SellerOrder, User
+from app.models import Order, OrderItem, Payment, Product, ProductVariant, SellerOrder, User
 from app.schemas import AIChatOut, AIProductCard, AISearchIn
 from app.services import academic_gemini
 from app.services.intent_model import IntentModelError
@@ -160,6 +160,43 @@ def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):
 
     monkeypatch.setattr(academic_gemini, "_generate", throttled)
     assert academic_gemini.commercial_advice(result, parsed) is result
+
+
+def test_commercial_advice_prompts_for_quantity_without_confirming_order(demo_db, monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_gemini_llm_enabled", True)
+    db = demo_db["db"]
+    product, _ = demo_rose(db)
+    in_stock = Product(shop_id=product.shop_id, name="Hồng đỏ mới", flower_type="Hoa hồng", color="Đỏ",
+                       base_price=190000, variants=[ProductVariant(name="Bó 10 bông", price=190000, stock_quantity=4)])
+    sold_out = Product(shop_id=product.shop_id, name="Đã hết", flower_type="Hoa hồng", color="Đỏ", base_price=170000,
+                       variants=[ProductVariant(name="Bó 10 bông", price=170000, stock_quantity=0)])
+    db.add_all([in_stock, sold_out])
+    db.commit()
+    calls = []
+    monkeypatch.setattr(academic_gemini, "_generate", lambda mode, data: calls.append((mode, json.loads(data))) or 2)
+
+    def ask(message, conversation=None):
+        return routes.ai_search(AISearchIn(message=message, conversation=conversation or []),
+                                demo_db["users"]["customer"], db)
+
+    message = "Gợi ý hoa hồng đỏ tặng mẹ khoảng 200k"
+    result = ask(message)
+    assert result.retrieval_mode == "gemini_catalog_advice"
+    assert [card.id for card in result.products] == [in_stock.id, product.id]
+    assert all(card.eligible_to_order is None and card.requested_quantity is None for card in result.products)
+    assert "Bạn cần bao nhiêu" in result.reply and in_stock.name in result.reply
+    assert len(calls) == 1
+    mode, request = calls[0]
+    assert mode == "catalog_advice" and request["budget_target_vnd"] == 200000 and request["recipient"] == "mother"
+    assert [option["requested_units"] for option in request["options"]] == [None, None]
+    assert [option["available_units"] for option in request["options"]] == [5, 4]
+
+    followup = ask("Mẫu nào rẻ hơn?", [{"role": "user", "content": message},
+                                       {"role": "assistant", "product_ids": [in_stock.id, product.id]}])
+    assert followup.retrieval_mode == "deterministic_fallback"
+    assert [card.id for card in followup.products] == [product.id, in_stock.id]
+    assert len(calls) == 1
 
 
 def test_commercial_vision_allowlist_and_seller_hints_are_controlled(monkeypatch):
