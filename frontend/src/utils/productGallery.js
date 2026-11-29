@@ -39,6 +39,7 @@ export function buildProductGallery(product, origin) {
     for (const key of keys) seen.set(key, item)
     return item
   }
+  for (const video of product.video_urls || []) add(video, 'video')
   add(product.image_url, 'image')
   for (const image of product.image_urls || []) add(image, 'image')
   for (const variant of product.variants || []) {
@@ -47,7 +48,14 @@ export function buildProductGallery(product, origin) {
       if (item && !byVariant.has(variant.id)) byVariant.set(variant.id, item.key)
     }
   }
-  for (const video of product.video_urls || []) add(video, 'video')
+  const fallback = entries.find(item => item.type === 'image')
+  for (const variant of product.variants || []) {
+    if (!byVariant.has(variant.id) && fallback) byVariant.set(variant.id, fallback.key)
+  }
   if (!entries.length) entries.push({ type: 'emoji', url: product.emoji || '🌸', key: 'placeholder' })
   return { entries, byVariant }
+}
+
+export function nextProductImage(entries, preferredKey) {
+  return entries.find(item => item.type === 'image' && item.key === preferredKey) || entries.find(item => item.type === 'image') || null
 }

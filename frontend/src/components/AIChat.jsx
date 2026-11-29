@@ -4,6 +4,7 @@ import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, M
 import { sendAIMessage, sendAIImage, formatMoney } from '../services/aiService'
 import { useStore } from '../context/StoreContext'
 import AIProductCard from './AIProductCard'
+import './ai-assistant-ui.css'
 
 const HISTORY_KEY = 'flowerai_ai_history_v1'
 const MAX_HISTORY = 8
@@ -116,14 +117,14 @@ export default function AIChat({ full = false }) {
 
   return <>
     {compact && !open && <button className="aiFab" onClick={() => user ? setOpen(true) : navigate('/login', { state: { from: window.location.pathname } })}><Sparkles size={19}/> AI</button>}
-    {open && <div className={`chatOverlay ${full ? 'fullChat' : ''}`}>
+    {open && <div className={`chatOverlay assistant-ui ${full ? 'fullChat' : ''}`}>
       <div className="chatPanel">
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>
           <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
           <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
           {compact && <button className="continueChat" title="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
-          {compact && <button className="close" onClick={() => setOpen(false)}><X size={18}/></button>}
+          {compact && <button className="close" aria-label="Đóng trợ lý AI" onClick={() => setOpen(false)}><X size={18}/></button>}
         </div>
         {full ? <div className="fullChatLayout">
           <aside className="recentChats">
@@ -132,7 +133,7 @@ export default function AIChat({ full = false }) {
           </aside>
           <main className="chatMain">{renderChatBody()}</main>
         </div> : renderChatBody()}
-        {preview && <div className="imagePreview"><img src={preview.url} alt="Ảnh chuẩn bị gửi"/><span>Ảnh mẫu đã sẵn sàng. Bấm gửi để tìm hoa tương tự.</span><button onClick={() => setPreview(null)}><X size={14}/></button><button className="imageSend" onClick={sendImage} disabled={loading}>Phân tích ảnh</button></div>}
+        {preview && <div className="imagePreview"><img src={preview.url} alt="Ảnh chuẩn bị gửi"/><div className="attachmentInfo"><b>Ảnh hoa mẫu</b><span>Ảnh đã sẵn sàng để tìm hoa tương tự.</span></div><button type="button" className="attachmentRemove" aria-label="Bỏ ảnh mẫu" onClick={() => setPreview(null)} disabled={loading}><X size={18}/></button><button type="button" className="imageSend" onClick={sendImage} disabled={loading}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Phân tích ảnh'}</button></div>}
         <div className="chatInput">
           <label title="Tìm hoa bằng hình ảnh"><Image size={19}/><input ref={fileRef} type="file" accept="image/*" aria-label="Chọn ảnh hoa mẫu" onChange={onFile}/></label>
           <input value={text} onChange={e => setText(e.target.value)}

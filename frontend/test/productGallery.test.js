@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildProductGallery } from '../src/utils/productGallery.js'
+import { buildProductGallery, nextProductImage } from '../src/utils/productGallery.js'
 import { businessDate, deliverySlotStatus, checkoutErrorMessage } from '../src/utils/checkoutSchedule.js'
 
 const origin = 'https://staging.example.com'
@@ -48,4 +48,13 @@ test('slot time uses the Vietnam business date and differentiates capacity from 
   assert.equal(deliverySlotStatus({ slot: '17:00-18:00', shops: [{ reason: 'full' }] }, '2026-11-23', now), 'full')
   assert.equal(deliverySlotStatus({ slot: '17:00-18:00', shops: [{ reason: 'slot_not_configured' }] }, '2026-11-23', now), 'unavailable')
   assert.match(checkoutErrorMessage({ message: 'customer coordinates missing' }), /chưa có tọa độ/)
+})
+
+
+test('videos lead and ended video can select the variant or first shared image', () => {
+  const { entries, byVariant } = gallery({ image_url: '/media/main.jpg', video_urls: ['/media/clip.mp4'], variants: [{ id: 1 }, { id: 2, image_urls: ['/media/other.jpg'] }] })
+  assert.equal(entries[0].type, 'video')
+  assert.equal(nextProductImage(entries, byVariant.get(1)).url, '/media/main.jpg')
+  assert.equal(nextProductImage(entries, byVariant.get(2)).url, '/media/other.jpg')
+  assert.equal(nextProductImage(gallery({ video_urls: ['/media/clip.mp4'] }).entries), null)
 })

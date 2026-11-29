@@ -722,7 +722,7 @@ function ProductEditor({ product, onSaved, onCancel }) {
             <h3>Hình ảnh và video</h3>
             <div className="imageUploadBox">
               <b>Ảnh sản phẩm chính</b>
-              <small>1 ảnh JPG, PNG hoặc WEBP, tối đa 5 MB. Xoá ảnh hiện tại để thay ảnh khác.</small>
+              <small>Ảnh chính dùng chung cho các biến thể không có ảnh riêng. JPG, PNG hoặc WEBP, tối đa 5 MB.</small>
               {form.image_urls.length > 0
                 ? <div className="editorMediaRow"><div className="editorImage"><SellerProductImage url={form.image_urls[0]} alt="Ảnh đại diện sản phẩm" /></div>
                     <button type="button" className="ghostDanger smallBtn" disabled={busy} onClick={() => removeImage(0)}><X size={14} /> Xoá ảnh</button></div>
@@ -767,18 +767,20 @@ function ProductEditor({ product, onSaved, onCancel }) {
                   <label>SKU<input value={variant.sku || ''} onChange={e => updateRow('variants', index, 'sku', e.target.value)} placeholder="Mã riêng (tuỳ chọn)" /></label>
                 </div>
                 <div className="imageUploadRow compact">
+                  <button type="button" className="secondary smallBtn" disabled={busy || !form.image_urls?.length} onClick={() => updateRow('variants', index, 'image_urls', [])}>Dùng chung ảnh sản phẩm</button>
                   <label className="imageUploadBtn small">
                     <ImagePlus size={14} /> {imageUploading ? 'Đang tải ảnh…' : 'Thêm ảnh biến thể'}
                     <input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy || Boolean(variant.image_urls?.length)} onChange={e => uploadVariantImages(e, index)} />
                   </label>
                   <div className="imageThumbs">
+                    {!variant.image_urls?.length && form.image_urls?.[0] && <div className="imageThumbWrap small"><SellerProductImage url={form.image_urls[0]} alt="Ảnh chính dùng chung" /></div>}
                     {(variant.image_urls || []).map((url, imageIndex) => <div key={`${url}-${imageIndex}`} className="imageThumbWrap small">
                       <SellerProductImage url={url} alt={`Ảnh biến thể ${index + 1}`} />
                       <button type="button" onClick={() => removeVariantImage(index, imageIndex)} disabled={busy} aria-label="Xoá ảnh biến thể"><X size={11} /></button>
                     </div>)}
                   </div>
                 </div>
-                <small>1 ảnh JPG, PNG hoặc WEBP, tối đa 5 MB.</small>
+                <small>Không cần tải lại ảnh chính. Chỉ thêm ảnh riêng nếu mẫu hoa thực sự khác.</small>
                 {mediaTarget === index && showMediaError}
               </div>)}
             </div>
