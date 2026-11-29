@@ -188,6 +188,24 @@ def test_commercial_flower_and_price_restates_search_and_price_followup_inherits
                                       strict_min=context["budget_strict_min"])
 
 
+def test_commercial_budget_reply_distinguishes_leading_flowers_from_mixed_bouquets(monkeypatch):
+    from types import SimpleNamespace
+    from app.api.routes import _commercial_budget_reply, _primary_catalog_flower
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    lily = SimpleNamespace(name="Ly Mix Pastel", flower_type="Ly kép, hoa hồng",
+                           min_price=Decimal(300_000), variants=[{"price": 300_000}])
+    mixed = SimpleNamespace(name="Pink Melody", flower_type="Hoa hồng kiểu Nhật, lily hồng",
+                             min_price=Decimal(280_000), variants=[{"price": 280_000}])
+    assert _primary_catalog_flower(lily, "Ly")
+    assert not _primary_catalog_flower(mixed, "Ly")
+    context = _parse_ai_context("Bó hoa ly giá tầm 200k thì sao", [])
+    reply = _commercial_budget_reply(context, [lily, mixed])
+    assert "Ly Mix Pastel với giá 300.000 ₫, cao hơn 100.000 ₫" in reply
+    assert "bó phối có hoa ly, Pink Melody có giá từ 280.000 ₫" in reply
+
+
 def test_rose_name_is_not_a_color_and_existing_academic_catalog_can_match():
     from types import SimpleNamespace
     from app.api.routes import _matches_ai_flower_type, _parse_ai_context

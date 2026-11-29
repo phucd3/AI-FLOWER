@@ -2934,6 +2934,13 @@ def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
             and bool(re.search(r"(?<!\w)(?:bo|gio|lang)\s+hong(?!\w)", _norm_text(product.name))))
 
 
+def _primary_catalog_flower(product, requested_type):
+    if not requested_type:
+        return True
+    leading_type = (product.flower_type or product.name).split(",", 1)[0]
+    return _matches_ai_flower_type(product, _norm_text(leading_type), requested_type)
+
+
 def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, variants=None):
     if variants is None:
         variants = [v for v in (product.variants or []) if v.is_active]
@@ -3301,6 +3308,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         scored.sort(key=lambda x: _review_score(x[1]), reverse=True)
     elif settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target" and not ctx["occasion"]:
         scored.sort(key=lambda row: (
+            not _primary_catalog_flower(row[1], ctx["flower_type"]),
             min((abs(variant.price - ctx["budget"]) for variant in row[-2]), default=abs(row[-1] - ctx["budget"])),
             -row[0],
         ))
@@ -3406,8 +3414,15 @@ def _commercial_budget_reply(ctx, cards):
         difference = nearest - ctx["budget"]
         variation = (f", {'cao hơn' if difference > 0 else 'thấp hơn'} {vnd(abs(difference))} so với mức bạn hỏi"
                      if difference else "")
-        return (f"Mẫu {flower} gần mức {amount} nhất là {first.name} với giá {vnd(nearest)}{variation}. "
-                "Chọn biến thể và ngày nhận để kiểm tra khả năng giao.")
+        primary = _primary_catalog_flower(first, ctx["flower_type"])
+        kind = flower if primary else f"phối có {flower}"
+        reply = f"Mẫu {kind} gần mức {amount} nhất là {first.name} với giá {vnd(nearest)}{variation}."
+        if ctx["flower_type"] and primary:
+            mixed = min((card for card in cards if not _primary_catalog_flower(card, ctx["flower_type"])
+                         and card.min_price < nearest), key=lambda card: card.min_price, default=None)
+            if mixed:
+                reply += f" Nếu thích bó phối có {flower}, {mixed.name} có giá từ {vnd(mixed.min_price)}."
+        return reply + " Chọn biến thể và ngày nhận để kiểm tra khả năng giao."
     return (f"Mình tìm thấy {len(cards)} mẫu {flower} có biến thể giá {constraint}. "
             "Chọn biến thể và ngày nhận để kiểm tra khả năng giao.")
 
@@ -3654,8 +3669,9 @@ def _search_catalog(payload, user, db, ctx):
         ranked_cards.sort(key=lambda item: item[0], reverse=True)
         if (settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target"
                 and not (ctx["sort_preference"] or ctx["occasion"])):
-            ranked_cards.sort(key=lambda item: min(
-                abs(Decimal(str(variant["price"])) - ctx["budget"]) for variant in item[1].variants
+            ranked_cards.sort(key=lambda item: (
+                not _primary_catalog_flower(item[1], ctx["flower_type"]),
+                min(abs(Decimal(str(variant["price"])) - ctx["budget"]) for variant in item[1].variants),
             ))
         cards = [card for _, card in ranked_cards[:payload.max_products]]
         if not any(card.relevance_score is not None for card in cards):
