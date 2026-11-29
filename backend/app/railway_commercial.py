@@ -107,6 +107,10 @@ def verify_provider_location_schema(engine=runtime_engine):
         raise RuntimeError("Commercial provider location verification migration or runtime ACL is not ready")
 
 
+def apply_wallet_funding_migration(connection):
+    connection.exec_driver_sql((MIGRATIONS / "20261129_customer_wallet_funding.up.sql").read_text(encoding="utf-8"))
+
+
 def provision_first_admin(connection, mode, email, password, *, reuse_staging=False):
     bootstrap(connection, mode, reuse_staging=reuse_staging)
     try:
@@ -160,6 +164,7 @@ def bootstrap(connection, mode, *, reuse_staging=False):
         connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_commercial_provenance_data_mode ON public.commercial_provenance (data_mode)")
         apply_provider_location_migration(connection)
         migrate_order_provenance(connection)
+        apply_wallet_funding_migration(connection)
         return
     if connection.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public')").scalar():
         raise RuntimeError("Commercial bootstrap requires an empty application schema")
@@ -199,6 +204,7 @@ def bootstrap(connection, mode, *, reuse_staging=False):
         sql = (MIGRATIONS / filename).read_text(encoding="utf-8").replace("flower_staging_api", target.RUNTIME_ROLE)
         connection.exec_driver_sql(sql)
     apply_provider_location_migration(connection)
+    apply_wallet_funding_migration(connection)
     connection.exec_driver_sql("""
         CREATE TABLE public.commercial_provenance (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),

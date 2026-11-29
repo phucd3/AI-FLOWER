@@ -1795,6 +1795,26 @@
 .walletTopupActions button:disabled { opacity: .6; cursor: not-allowed !important; }
 .walletOverview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; }
 .walletOverview > * { min-width: 0; }
+.walletFundingStatus {
+  padding: clamp(16px, 3vw, 24px);
+  margin-bottom: 24px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-xl);
+  background: var(--c-surface);
+}
+.walletFundingHeading, .walletFundingPay {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.walletFundingHeading { justify-content: space-between; }
+.walletFundingHeading h2 { margin: 0 0 4px; color: var(--c-botanical); font-size: 1.2rem; }
+.walletFundingStatus p { margin: 0 0 8px; color: var(--c-muted); }
+.walletFundingStatus small { color: var(--c-muted); }
+.walletFundingPay svg { background: #fff; display: block; width: min(224px, 100%); height: auto; }
+.walletFundingPay > div { flex: 1 1 210px; }
 .walletTopupDialog {
   width: min(500px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);

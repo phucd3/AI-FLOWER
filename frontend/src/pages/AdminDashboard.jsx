@@ -832,7 +832,8 @@ export default function AdminDashboard() {
                     </thead>
                     <tbody>
                       {walletTxs.map(tx => {
-                        const isPositive = tx.tx_type === 'TOPUP' || tx.tx_type === 'REFUND'
+                        const isTopup = tx.tx_type === 'TOPUP' || tx.tx_type === 'PAYOS_TOPUP'
+                        const isPositive = isTopup || tx.tx_type === 'REFUND'
                         return (
                           <tr key={tx.id}>
                             <td style={{ color: 'var(--c-muted)', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
@@ -840,8 +841,8 @@ export default function AdminDashboard() {
                             </td>
                             <td style={{ fontWeight: 600 }}>#{tx.wallet_id}</td>
                             <td>
-                              <span className={`badge ${tx.tx_type === 'TOPUP' ? 'badge-success' : tx.tx_type === 'REFUND' ? 'badge-info' : 'badge-danger'}`}>
-                                {tx.tx_type}
+                              <span className={`badge ${isTopup ? 'badge-success' : tx.tx_type === 'REFUND' ? 'badge-info' : 'badge-danger'}`}>
+                                {tx.tx_type === 'PAYOS_TOPUP' ? 'Nạp ví payOS' : tx.tx_type}
                               </span>
                             </td>
                             <td>

@@ -169,7 +169,7 @@ def request_withdrawal(db, seller, bank_id, amount, key):
         raise HTTPException(404, "Không tìm thấy tài khoản thụ hưởng")
     if not bank.verified_at:
         raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")
-    if not settings.seller_withdrawal_min_vnd <= amount <= settings.seller_withdrawal_max_vnd:
+    if not settings.seller_payout_minimum_vnd <= amount <= settings.seller_withdrawal_max_vnd:
         raise HTTPException(422, "Số tiền nằm ngoài hạn mức rút")
     if Decimal(seller_summary(db, seller)["reconciliation_difference"]) != ZERO:
         raise HTTPException(409, "Ví doanh thu cần kiểm tra đối soát trước khi rút")

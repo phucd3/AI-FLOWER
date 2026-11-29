@@ -49,8 +49,21 @@ def seed():
 def install():
     from app.api import address_search
     from app.api import routes
+    from app.services.payos import PayOSCheckout, sign_data
+    from app.services.payment_providers import PaymentProtocolError
     from app.services.road_distance_service import MotorcycleRoute
     guard()
+
+    def payos_request(self, method, suffix='', payload=None):
+        if method != "POST" or payload["description"] != "NAP VI AIFLOWER":
+            raise PaymentProtocolError("No live payOS calls from the fixture")
+        link_id = format(payload["orderCode"], "032x")
+        data = {"orderCode": payload["orderCode"], "amount": payload["amount"], "currency": "VND",
+                "status": "PENDING", "paymentLinkId": link_id, "checkoutUrl": f"https://pay.payos.vn/web/{link_id}",
+                "qrCode": "00020101021253037045405100005802VN"}
+        return {"code": "00", "data": data, "signature": sign_data(self.checksum_key, data)}
+
+    PayOSCheckout._request = payos_request
 
     def mail(email, code, _purpose):
         if email not in {"browser-pilot@example.org", "pending-seller@example.org", "pending-driver@example.org",

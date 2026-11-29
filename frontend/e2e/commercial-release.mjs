@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
@@ -155,7 +155,8 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   ]) {
     await openScreen(customer, path, selector, viewports[0])
     await checkWidths(customer, path, path === '/wallet' ? async () => {
-      assert.equal(await customer.getByRole('button', { name: /nạp tiền|rút tiền/i }).count(), 0)
+      await customer.getByRole('button', { name: 'Nạp tiền', exact: true }).waitFor()
+      assert.equal(await customer.getByRole('button', { name: /rút tiền/i }).count(), 0)
     } : undefined)
   }
   const seller = accounts.SELLER
@@ -384,6 +385,11 @@ try {
   assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode === '000000' ? '111111' : '000000' })).status, 400)
   const done = checked(await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode }))
   assert.equal(done.status, 'DELIVERED')
+  const sellerMetrics = checked(await request(accounts.SELLER, '/seller/ai/insights')).metrics
+  assert.equal(sellerMetrics.delivered_orders, 1)
+  assert.equal(sellerMetrics.overdue_orders, 0)
+  assert.equal(sellerMetrics.upcoming_orders, 0)
+  assert.equal(Number(sellerMetrics.revenue), 0)
   assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode })).status, 409)
   const cash = checked(await evidence(driver, `${jobPath}/cod-collection`, 'evidence_file', { amount: done.cod.total }), 201)
   checked(await request(accounts.ADMIN, `/admin/cod-collection/reports/${cash.report_id}/review`, 'POST', { approved: true, reason: 'fixture reconciliation' }))
@@ -447,6 +453,50 @@ try {
   assert.equal(Date.parse(expressJob.delivery.sla_deadline_at) - Date.parse(expressJob.delivery.sla_started_at), 120 * 60 * 1000)
   assert.equal(checked(await request(page, `/orders/${expressOrder.id}/cancel`, 'POST')).status, 'CANCELLED')
   console.log('PASS browser HTTP: commercial Express starts a 120-minute SLA at order confirmation')
+
+  await openScreen(page, '/wallet', '.walletPage h1', 360)
+  const initialBalance = Number(checked(await request(page, '/wallet/me')).balance)
+  const createFunding = page.getByRole('button', { name: 'Nạp tiền', exact: true })
+  await createFunding.click()
+  await page.getByLabel('Số tiền nạp tùy chỉnh').fill('10000')
+  const [createdFunding] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/v1/wallet/fundings') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Tạo mã VietQR' }).click(),
+  ])
+  assert.equal(createdFunding.status(), 200)
+  const walletFunding = await createdFunding.json()
+  await page.getByRole('img', { name: 'Mã VietQR nạp ví' }).waitFor()
+  await checkWidths(page, 'Wallet payOS funding')
+  assert.equal(walletFunding.status, 'PENDING')
+  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance)
+  const otherCustomer = await browser.newPage({ ignoreHTTPSErrors: true })
+  await browserLogin(otherCustomer, 'customer@example.org', passwords.CUSTOMER, 'CUSTOMER')
+  assert.equal((await request(otherCustomer, `/wallet/fundings/${walletFunding.id}/reconcile`, 'POST')).status, 404)
+  assert.equal(checked(await request(otherCustomer, '/wallet/fundings')).fundings.length, 0)
+  await otherCustomer.close()
+  assert.equal((await request(accounts.SELLER, '/wallet/fundings')).status, 403)
+  const idempotencyKey = createdFunding.request().postDataJSON().idempotency_key
+  const replayFunding = checked(await request(page, '/wallet/fundings', 'POST', { amount: 10000, idempotency_key: idempotencyKey }))
+  assert.equal(replayFunding.id, walletFunding.id)
+  assert.equal((await request(page, '/wallet/fundings', 'POST', { amount: 10001, idempotency_key: idempotencyKey })).status, 409)
+  assert.equal((await request(page, '/wallet/fundings', 'POST', { amount: 1000001, idempotency_key: randomUUID() })).status, 422)
+
+  const signedLink = new URL(walletFunding.checkout_url).pathname.split('/').at(-1)
+  const notice = { paymentLinkId: signedLink, orderCode: parseInt(signedLink, 16), code: '00',
+    currency: 'VND', reference: 'wallet-funding-fixture', amount: 10000 }
+  const signedFields = Object.keys(notice).sort().map(key => `${key}=${notice[key]}`).join('&')
+  const signature = createHmac('sha256', 'fixture-payos-only').update(signedFields).digest('hex')
+  const hook = body => request(page, '/payments/payos/webhook', 'POST', { code: '00', success: true, data: notice, ...body })
+  assert.equal((await hook({ signature: '0'.repeat(64) })).status, 400)
+  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance)
+  const retries = await Promise.all([hook({ signature }), hook({ signature })])
+  assert(retries.every(result => result.status === 204), JSON.stringify(retries))
+  await page.getByRole('button', { name: 'Kiểm tra thanh toán' }).click()
+  await page.getByText('Đã nạp 10.000 đ vào ví AI FLOWER.', { exact: false }).waitFor()
+  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance + 10000)
+  const movements = checked(await request(page, '/wallet/transactions'))
+  assert.equal(movements.filter(row => row.tx_type === 'PAYOS_TOPUP' && row.reference_id === walletFunding.id).length, 1)
+  console.log('PASS wallet funding UI and API: provider link and QR, owner access, bounds, signed receipt and one credit on replay')
 
   await checkAssistantAndVideo(page, product)
 

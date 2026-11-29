@@ -1535,7 +1535,7 @@ export default function SellerDashboard() {
     {needsShop && tab !== 'shop' && tab !== 'settings' && <section className="dataCard"><h2>Tạo cửa hàng để bắt đầu</h2><button type="button" className="primary" onClick={() => setTab('shop')}>Khởi tạo cửa hàng</button></section>}
     {tab === 'overview' && !needsShop && <>
       <div className="sellerStatsGrid">
-        <StatCard icon={<Wallet size={17} />} label="Doanh thu (thực nhận)" value={metrics ? compactMoney(metrics.revenue) : '—'} hint={metrics ? money(metrics.revenue) : ''} tone="good" />
+        <StatCard icon={<Wallet size={17} />} label={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} value={metrics ? compactMoney(metrics.revenue) : '—'} hint={metrics ? money(metrics.revenue) : ''} tone="good" />
         <StatCard icon={<ShoppingBag size={17} />} label="Đơn hàng" value={orderCount ?? '—'} hint={activeOrders == null ? 'Chưa tải được dữ liệu' : activeOrders ? `${activeOrders} đang xử lý` : 'Không có đơn chờ'} tone="default" />
         <StatCard icon={<Package size={17} />} label="Sản phẩm" value={activeProducts ?? '—'} hint={metrics?.out_of_stock_count ? `${metrics.out_of_stock_count} hết hàng` : loaded || metrics ? 'Danh mục sẵn sàng' : 'Chưa tải được dữ liệu'} tone={metrics?.out_of_stock_count > 0 ? 'critical' : 'default'} />
         <StatCard icon={<Star size={17} />} label="Tỉ lệ giao thành công" value={metrics ? `${metrics.delivery_rate}%` : '—'} hint={metrics ? `Huỷ ${metrics.cancellation_rate}%` : ''} tone="default" />
@@ -1544,7 +1544,7 @@ export default function SellerDashboard() {
         <SellerAICopilot insights={insights} refreshing={insights.refreshing} onRefresh={insights.refresh} onNavigate={path => window.location.assign(path)} />
         <div className="sellerSide">
           <section className="dataCard">
-            <SectionHeading eyebrow="DOANH THU 7 NGÀY" title="Dòng tiền gần đây" icon={<TrendingUp size={20} />} />
+            <SectionHeading eyebrow="7 NGÀY GẦN ĐÂY" title={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} icon={<TrendingUp size={20} />} />
             <MiniBars data={insights.data?.revenue_7d} />
           </section>
           <section className="dataCard">

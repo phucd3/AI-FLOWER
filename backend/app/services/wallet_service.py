@@ -89,6 +89,29 @@ def topup_wallet(
     return tx
 
 
+def record_payos_funding_credit(
+    db: Session, user_id: int, amount: Decimal, funding_id: str,
+) -> WalletTransaction:
+    """Credit a provider-confirmed receipt in the same transaction as its reconciliation."""
+    wallet = get_or_create_wallet(db, user_id, lock=True)
+    if amount <= 0 or wallet.currency != "VND" or wallet.balance + amount > Decimal("999999999999.99"):
+        raise HTTPException(409, "Khoản nạp cần được đối soát thủ công.")
+    wallet.balance += amount
+    entry = WalletTransaction(
+        wallet_id=wallet.id,
+        amount=amount,
+        balance_after=wallet.balance,
+        tx_type="PAYOS_TOPUP",
+        idempotency_key=f"payos-wallet:{funding_id}",
+        reference_id=funding_id,
+        status="COMPLETED",
+        description="Nạp tiền vào ví qua payOS",
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
 def pay_with_wallet(
     db: Session,
     user_id: int,

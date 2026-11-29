@@ -101,6 +101,23 @@ def verify_ledger(engine):
         """))
         if contaminated:
             raise RuntimeError("Commercial database contains demo payments or wallet top-ups")
+        if connection.scalar(text("SELECT to_regclass('public.customer_wallet_fundings') IS NOT NULL")):
+            unbound = connection.scalar(text("""
+                SELECT EXISTS (
+                    SELECT FROM public.wallet_transactions ledger
+                    JOIN public.wallets wallet ON wallet.id = ledger.wallet_id
+                    WHERE ledger.tx_type = 'PAYOS_TOPUP' AND NOT EXISTS (
+                        SELECT FROM public.customer_wallet_fundings funding
+                        JOIN public.external_payment_receipts receipt ON receipt.wallet_funding_id = funding.id
+                        WHERE funding.ledger_id = ledger.id AND funding.customer_id = wallet.user_id
+                          AND funding.status = 'PAID' AND ledger.status = 'COMPLETED'
+                          AND receipt.disposition = 'APPLIED'
+                          AND receipt.amount_vnd = funding.amount_vnd AND ledger.amount = funding.amount_vnd
+                    )
+                )
+            """))
+            if unbound:
+                raise RuntimeError("Commercial wallet credit has no matching payOS receipt")
 
 
 def verify_provenance(engine, mode):

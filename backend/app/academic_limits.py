@@ -115,13 +115,15 @@ def limit_request(request: Request, ip: str) -> None:
         "/api/v1/delivery-estimate", "/api/v1/delivery-quote", "/api/v1/delivery-slots", "/api/v1/vouchers/validate",
     ):
         scope, limit = "delivery-preview", 18
-    elif path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
-        scope, limit = "restricted", 60
     elif request.method not in READ_METHODS and (
         path == "/api/v1/orders/checkout"
         or re.fullmatch(r"/api/v1/orders/\d+/payments/(?:demo|payos)", path)
+        or path == "/api/v1/wallet/fundings"
+        or re.fullmatch(r"/api/v1/(?:admin/)?wallet/fundings/[0-9a-f-]{36}/reconcile", path)
     ):
         scope, limit = "payment", 15
+    elif path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
+        scope, limit = "restricted", 60
     elif request.method not in READ_METHODS:
         scope, limit = "mutation", 45
     else:

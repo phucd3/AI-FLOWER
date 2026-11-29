@@ -209,12 +209,12 @@ def revenue(user: User = Depends(current_user), db: Session = Depends(get_db)):
             "refund_recovered": "0.00",
             "reconciliation_difference": "0.00",
             "currency": "VND",
-            "withdrawal_min": settings.seller_withdrawal_min_vnd,
+            "withdrawal_min": settings.seller_payout_minimum_vnd,
             "withdrawal_max": settings.seller_withdrawal_max_vnd,
             "beneficiary_encryption_configured": bool(settings.seller_bank_encryption_key.get_secret_value()),
         }
     result = finance.seller_summary(db, seller)
-    result.update(currency="VND", withdrawal_min=settings.seller_withdrawal_min_vnd,
+    result.update(currency="VND", withdrawal_min=settings.seller_payout_minimum_vnd,
                   withdrawal_max=settings.seller_withdrawal_max_vnd,
                   beneficiary_encryption_configured=bool(settings.seller_bank_encryption_key.get_secret_value()))
     if reconciliation.enabled():

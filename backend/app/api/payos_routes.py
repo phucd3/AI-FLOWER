@@ -1,12 +1,16 @@
 """Authenticated order payment endpoints and the signed payOS webhook."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
+from uuid import UUID
 
 from app.auth import current_user
 from app.database import get_db
 from app.models import User
+from app.config import settings
+from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
 from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, decode_payload, order_code
@@ -38,6 +42,88 @@ def _payos_order(db, order_id, customer_id=None):
 def _require_customer(user):
     if user.role != 'CUSTOMER':
         raise HTTPException(403, 'Customer role required')
+
+
+class WalletFundingIn(BaseModel):
+    amount: int = Field(strict=True, ge=funding.MIN_AMOUNT, le=funding.MAX_AMOUNT)
+    idempotency_key: UUID
+
+
+@router.get('/wallet/fundings')
+def wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer(user)
+    response.headers['Cache-Control'] = 'no-store'
+    present = settings.commercial_live and funding.schema_exists(db)
+    return {
+        'available': present and funding.can_create(db, user.id),
+        'minimum_vnd': funding.MIN_AMOUNT,
+        'maximum_vnd': funding.MAX_AMOUNT,
+        'fundings': [funding.view(db, row) for row in funding.recent(db, user.id)] if present else [],
+    }
+
+
+@router.post('/wallet/fundings')
+def create_wallet_funding(
+    payload: WalletFundingIn, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    _require_customer(user)
+    if not funding.can_create(db, user.id):
+        raise _offline()
+    response.headers['Cache-Control'] = 'no-store'
+    row, created = funding.reserve(db, user.id, payload.idempotency_key, payload.amount)
+    if not created:
+        return funding.view(db, row)
+    intent, funding_id = funding.intent_of(row), row['id']
+    db.commit()
+    try:
+        hosted = funding.gateway(funding_id).create(intent)
+    except (PayOSUnavailable, PaymentProtocolError):
+        response.status_code = 202
+        return funding.view(db, funding.funding(db, funding_id, user.id))
+    current = funding.funding(db, funding_id, user.id, lock=True)
+    funding.store_link(db, current, hosted)
+    view = funding.view(db, funding.funding(db, funding_id, user.id))
+    db.commit()
+    return view
+
+
+def _reconcile_wallet_funding(funding_id, response, db, customer_id=None):
+    _require_ledger(db)
+    if not settings.commercial_live or not funding.schema_exists(db):
+        raise _offline()
+    response.headers['Cache-Control'] = 'no-store'
+    row = funding.funding(db, funding_id, customer_id)
+    if row is None:
+        raise HTTPException(404, 'Không tìm thấy giao dịch nạp ví.')
+    if row['status'] == 'PAID':
+        return funding.view(db, row)
+    intent = funding.intent_of(row)
+    db.rollback()
+    try:
+        result = funding.gateway(funding_id).query(intent)
+        current = funding.funding(db, funding_id, customer_id, lock=True)
+        funding.apply_observation(db, current, result)
+        view = funding.view(db, funding.funding(db, funding_id, customer_id))
+        db.commit()
+        return view
+    except (PayOSUnavailable, PaymentProtocolError):
+        db.rollback()
+        raise HTTPException(409, 'Chưa thể xác nhận giao dịch nạp. Hãy kiểm tra lại hoặc liên hệ hỗ trợ.') from None
+
+
+@router.post('/wallet/fundings/{funding_id}/reconcile')
+def reconcile_wallet_funding(funding_id: UUID, response: Response,
+                             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer(user)
+    return _reconcile_wallet_funding(funding_id, response, db, user.id)
+
+
+@router.post('/admin/wallet/fundings/{funding_id}/reconcile')
+def admin_reconcile_wallet_funding(funding_id: UUID, response: Response,
+                                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
+        raise HTTPException(403, 'Financial Admin role required')
+    return _reconcile_wallet_funding(funding_id, response, db)
 
 
 @router.get('/payments/payos/availability')
@@ -99,7 +185,17 @@ def _receive_notification(raw: bytes, db: Session):
         order_code(str(code))
         hint = payos_attempt_by_code(db, str(code))
         if hint is None:
-            return  # payOS sends a signed sample when registering the webhook.
+            if settings.commercial_live and funding.schema_exists(db):
+                row = funding.funding_by_code(db, code)
+                if row is not None:
+                    try:
+                        observation = adapter.verify_notification(funding.intent_of(row), body)
+                    except PayOSAmountMismatch as error:
+                        funding.record_receipt(db, row, error.transaction_id, error.amount_vnd, 'REVIEW')
+                    else:
+                        funding.apply_observation(db, row, observation)
+                    db.commit()
+            return  # A signed sample with no matching payment is also valid.
         order = _payos_order(db, hint['order_id'])
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:

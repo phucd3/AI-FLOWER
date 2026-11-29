@@ -107,6 +107,7 @@ class PayOSCheckout:
     checksum_key: str = field(repr=False)
     return_url: str = ''
     transport: Callable = field(default=_transport, repr=False)
+    description: str = 'AIFLOWER'
 
     def _request(self, method: str, suffix: str = '', payload: dict | None = None) -> dict:
         return self.transport(method, '/v2/payment-requests' + suffix, payload,
@@ -137,7 +138,7 @@ class PayOSCheckout:
         if not self.return_url or type(intent.expires_at) is not int or not 0 < intent.expires_at < 2**31:
             raise PaymentProtocolError('Invalid payOS create parameters')
         data = dict(orderCode=order_code(intent.reference), amount=intent.amount_vnd,
-                    description='AIFLOWER', returnUrl=self.return_url, cancelUrl=self.return_url)
+                    description=self.description, returnUrl=self.return_url, cancelUrl=self.return_url)
         body = self._request('POST', payload={**data, 'expiredAt': intent.expires_at,
                                               'signature': sign_data(self.checksum_key, data)})
         response = self.signed_data(body)

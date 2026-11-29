@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     social_facebook_app_secret: SecretStr = SecretStr('')
     payos_enabled: bool = False
     commercial_public_payos_enabled: bool = False
+    commercial_payos_wallet_funding_enabled: bool = False
     seller_finance_enabled: bool = False
     financial_reconciliation_enabled: bool = False
     financial_admin_user_ids: set[int] = Field(default_factory=set)
@@ -240,6 +241,10 @@ class Settings(BaseSettings):
                 and (self.commercial_public_checkout_enabled or customer_id in self.commercial_pilot_customer_ids))
 
     @property
+    def seller_payout_minimum_vnd(self) -> int:
+        return max(50_000, self.seller_withdrawal_min_vnd) if self.commercial_live else self.seller_withdrawal_min_vnd
+
+    @property
     def onboarding_available(self) -> bool:
         return self.commercial_live or self.public_registration_enabled
 
@@ -289,7 +294,8 @@ class Settings(BaseSettings):
             if self.commercial_railway_reuse_staging:
                 raise ValueError("Reusing the staging infrastructure requires APP_ENV=commercial_live")
             if (self.commercial_checkout_enabled or self.commercial_public_checkout_enabled
-                    or self.commercial_public_payos_enabled or self.commercial_pilot_customer_ids
+                    or self.commercial_public_payos_enabled or self.commercial_payos_wallet_funding_enabled
+                    or self.commercial_pilot_customer_ids
                     or self.commercial_payos_max_order_vnd is not None):
                 raise ValueError("Commercial checkout settings require APP_ENV=commercial_live")
             return self
@@ -378,6 +384,10 @@ class Settings(BaseSettings):
             raise ValueError("Commercial payOS reconciliation requires merchant credentials")
         if self.commercial_public_payos_enabled and not (self.payos_enabled and self.commercial_public_checkout_enabled):
             raise ValueError("Commercial public payOS requires payOS and public checkout")
+        if self.commercial_payos_wallet_funding_enabled and not (
+            self.payos_enabled and self.payos_reconciliation_enabled
+        ):
+            raise ValueError("Commercial wallet funding requires payOS checkout and reconciliation")
         if self.payos_enabled and (
             not self.payos_reconciliation_enabled or not self.commercial_checkout_enabled
             or (not self.commercial_public_payos_enabled and not self.payos_pilot_customer_ids)

@@ -25,7 +25,7 @@ from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
-from app.models import DeliveryAppointment, DeliveryPackingSnapshot, ShopDeliveryClosure, VariantShippingProfile
+from app.models import DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -5702,6 +5702,7 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
         raise HTTPException(403, "Seller role required")
     seller = _seller_for_user(user, db)
     now = _legacy_utc_now()
+    local_now = now + timedelta(hours=7)
     shop_ids = list(db.scalars(select(Shop.id).where(Shop.seller_id == seller.id)).all())
     shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
     products = list(db.scalars(
@@ -5725,12 +5726,14 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
             missing_images.append(product.name)
         if not (product.description or "").strip():
             missing_description += 1
+    sales_status = (SellerOrder.status == "DELIVERED" if settings.commercial_live
+                    else SellerOrder.status != "CANCELLED")
     sales = db.execute(
         select(OrderItem.product_id, OrderItem.product_name, func.sum(OrderItem.quantity), func.sum(OrderItem.line_total))
         .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id,
                                 SellerOrder.seller_id == OrderItem.seller_id,
                                 SellerOrder.shop_id == OrderItem.shop_id))
-        .where(OrderItem.seller_id == seller.id, SellerOrder.status != "CANCELLED")
+        .where(OrderItem.seller_id == seller.id, sales_status)
         .group_by(OrderItem.product_id, OrderItem.product_name)
         .order_by(func.sum(OrderItem.quantity).desc())
         .limit(5)
@@ -5776,15 +5779,29 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
         if status in {"CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP"}:
             pending_action += 1
         order = so.order
-        if order:
+        if order and status not in {"DELIVERED", "FAILED", "EXPIRED"}:
             deadline = _slot_deadline(order.requested_delivery_date, order.requested_time_slot)
-            if deadline and deadline < now:
+            if deadline and deadline < local_now:
                 overdue_orders.append(so)
-            elif order.requested_delivery_date and order.requested_delivery_date <= now.date() + timedelta(days=2):
+            elif deadline and deadline <= local_now + timedelta(hours=48):
                 upcoming_orders.append(so)
+        if order and not settings.commercial_live:
             if order.created_at and order.created_at >= now - timedelta(days=7):
                 day_key = order.created_at.date().isoformat()
                 revenue_by_day[day_key] = revenue_by_day.get(day_key, Decimal("0")) + Decimal(str(so.seller_payout or 0))
+    if settings.commercial_live:
+        revenue = Decimal("0")
+        start_day = local_now.date() - timedelta(days=6)
+        for seller_net, recorded_at in db.execute(
+            select(SellerSettlement.seller_net, SellerSettlement.created_at)
+            .join(SellerOrder, SellerOrder.id == SellerSettlement.seller_order_id)
+            .where(SellerOrder.seller_id == seller.id)
+        ):
+            revenue += seller_net
+            day = (recorded_at + timedelta(hours=7)).date()
+            if start_day <= day <= local_now.date():
+                day_key = day.isoformat()
+                revenue_by_day[day_key] = revenue_by_day.get(day_key, Decimal("0")) + seller_net
     total_orders = len(seller_orders)
     average_order_value = (subtotal_sum / total_orders) if total_orders else Decimal("0")
     delivery_rate = round(100 * delivered_orders / total_orders, 1) if total_orders else 0.0

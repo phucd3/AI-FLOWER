@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { CheckCircle2, Clock3, Landmark, Wallet } from 'lucide-react'
 import { api } from '../services/api'
 import './sellerFinance.css'
 
@@ -50,7 +51,7 @@ function useFinance(load) {
     reload()
     return () => { request.current++ }
   }, [])
-  const submit = async (event, operation) => {
+  const submit = async (event, operation, successMessage = 'Đã lưu thay đổi.') => {
     event.preventDefault()
     if (inFlight.current) return
     const form = event.currentTarget
@@ -62,7 +63,7 @@ function useFinance(load) {
     try {
       await operation(fields)
       form.reset()
-      setNotice('Đã lưu thay đổi.')
+      setNotice(successMessage)
       await reload()
     } catch (err) {
       setError(err.message)
@@ -83,12 +84,36 @@ function Feedback({ state }) {
 }
 
 function BankFields({ bank = '' }) {
+  const suggestions = useId()
   return <>
-    <label>Mã ngân hàng<input name="bank_code" defaultValue={bank} pattern="[A-Z0-9]{2,20}" maxLength={20} required /></label>
-    <label>Số tài khoản<input name="account_number" type="password" inputMode="numeric" autoComplete="off" pattern="[0-9]{6,26}" maxLength={26} required /></label>
-    <label>Tên thụ hưởng<input name="account_holder" autoComplete="off" minLength={2} maxLength={120} required /></label>
+    <label>Ngân hàng
+      <input name="beneficiary_bank_code" list={suggestions} defaultValue={bank} autoComplete="off"
+        autoCapitalize="characters" spellCheck={false} onChange={event => {
+          event.target.value = event.target.value.toUpperCase().replace(/\s/g, '')
+        }} placeholder="Ví dụ VCB" pattern="[A-Z0-9]{2,20}" maxLength={20} required />
+      <datalist id={suggestions}>
+        <option value="VCB">Vietcombank</option><option value="MB">MB Bank</option>
+        <option value="BIDV">BIDV</option><option value="ACB">ACB</option>
+        <option value="TCB">Techcombank</option><option value="VPB">VPBank</option>
+        <option value="VIB">VIB</option><option value="TPB">TPBank</option>
+        <option value="VTB">VietinBank</option><option value="AGRIBANK">Agribank</option>
+      </datalist>
+    </label>
+    <label>Số tài khoản ngân hàng
+      <input name="beneficiary_account_digits" type="text" inputMode="numeric" autoComplete="off"
+        spellCheck={false} placeholder="Nhập 6–26 chữ số" pattern="[0-9]{6,26}" maxLength={26} required />
+    </label>
+    <label>Tên chủ tài khoản
+      <input name="beneficiary_holder_name" autoComplete="off" spellCheck={false}
+        placeholder="Theo thông tin ngân hàng" minLength={2} maxLength={120} required />
+    </label>
   </>
 }
+
+const bankPayload = ({ beneficiary_bank_code, beneficiary_account_digits, beneficiary_holder_name, ...rest }) => ({
+  ...rest, bank_code: beneficiary_bank_code, account_number: beneficiary_account_digits,
+  account_holder: beneficiary_holder_name.trim(),
+})
 
 function ReferenceField() {
   return <label>Mã chứng từ nội bộ<input name="evidence_ref" pattern="[A-Za-z][A-Za-z0-9._:\-]{5,99}" maxLength={100} required /></label>
@@ -112,6 +137,7 @@ function History({ rows }) {
 
 export function SellerFinance() {
   const transaction = useRef(null)
+  const [withdrawAmount, setWithdrawAmount] = useState('')
   const state = useFinance(async () => {
     const [summary, history, banks, withdrawals] = await Promise.all([
       api.sellerFinance(), api.sellerFinanceHistory(), api.sellerBanks(), api.sellerWithdrawals(),
@@ -120,6 +146,13 @@ export function SellerFinance() {
   })
   const data = state.data
   const verified = data?.banks.filter(row => row.verified) || []
+  const available = Number(data?.summary.available || 0)
+  const pending = Number(data?.summary.pending_estimate || 0)
+  const minimum = Number(data?.summary.withdrawal_min)
+  const limit = Math.floor(Math.min(available, Number(data?.summary.withdrawal_max)))
+  const blocked = data?.summary.payout_blocked || Number(data?.summary.reconciliation_difference || 0) !== 0
+  const canWithdraw = verified.length > 0 && !blocked && limit >= minimum
+  const validAmount = /^\d+$/.test(withdrawAmount) && Number(withdrawAmount) >= minimum && Number(withdrawAmount) <= limit
   const withdraw = async fields => {
     const signature = fields.bank_account_id + ':' + fields.amount
     if (transaction.current?.signature !== signature) {
@@ -127,8 +160,9 @@ export function SellerFinance() {
     }
     await api.sellerWithdraw({ bank_account_id: Number(fields.bank_account_id), amount: Number(fields.amount) }, transaction.current.key)
     transaction.current = null
+    setWithdrawAmount('')
   }
-  return <section className="financePanel">
+  return <section className="financePanel sellerFinancePanel">
     <h2>Ví doanh thu</h2>
     <Feedback state={state} />
     {data && <>
@@ -137,27 +171,51 @@ export function SellerFinance() {
           ['Doanh thu thuần đã đối soát', 'recognized_net'], ['Đã nhận ngoài nền tảng', 'recognized_outside_platform'],
           ['Chờ quyết toán (ước tính)', 'pending_estimate'], ['Khả dụng', 'available'],
           ['Đang giữ để rút', 'reserved'], ['Đã rút', 'withdrawn'],
-        ].map(([title, key]) => <div key={key}><dt>{title}</dt><dd>{money(data.summary[key])}</dd></div>)}
+        ].map(([title, key]) => <div key={key} className={key === 'available' ? 'financeAvailable' : undefined}>
+          <dt>{title}</dt><dd>{money(data.summary[key])}</dd>
+        </div>)}
       </dl>
       {Number(data.summary.reconciliation_difference) !== 0 && <p role="alert">Ví cần đối soát. Liên hệ bộ phận vận hành.</p>}
-      <section className="financeBox">
-        <h3>Tài khoản thụ hưởng</h3>
-        <ul className="financeList">{data.banks.map(bank => <li key={bank.id}>{bank.bank_code} {bank.masked_number} · {bank.verified ? 'Đã xác minh' : 'Chờ xác minh'}</li>)}</ul>
+      <section className="financeBox sellerFinanceStep">
+        <h3><Landmark size={20} aria-hidden="true" /> Tài khoản nhận tiền</h3>
+        {data.banks.length > 0 && <ul className="financeBankList">{data.banks.map(bank => <li key={bank.id}>
+          <strong>{bank.bank_code} {bank.masked_number}</strong>
+          <span className={`financeBankState ${bank.verified ? 'verified' : 'pending'}`}>
+            {bank.verified ? <CheckCircle2 size={15} /> : <Clock3 size={15} />}
+            {bank.verified ? 'Đã xác minh' : 'Chờ Admin xác minh'}
+          </span>
+        </li>)}</ul>}
         {data.summary.beneficiary_encryption_configured
-          ? <form className="financeForm" onSubmit={event => state.submit(event, api.sellerAddBank)}>
-            <BankFields /><button className="secondary" disabled={state.busy}>Thêm tài khoản</button>
-          </form>
+          ? <>
+            <p className="financeHint">Dùng tài khoản ngân hàng chính chủ. Sau khi lưu, hệ thống chỉ hiển thị bốn số cuối.</p>
+            <form className="financeForm financeBankForm" autoComplete="off" onSubmit={event => state.submit(
+              event, fields => api.sellerAddBank(bankPayload(fields)), 'Đã lưu tài khoản. Admin sẽ xác minh thông tin thụ hưởng.',
+            )}>
+              <BankFields /><button className="secondary" disabled={state.busy}>Lưu tài khoản</button>
+            </form>
+          </>
           : <p>Đăng ký thụ hưởng đang đóng.</p>}
       </section>
-      <section className="financeBox">
-        <h3>Yêu cầu rút tiền</h3>
-        <p>Mỗi lần từ {money(data.summary.withdrawal_min)} đến {money(data.summary.withdrawal_max)}. Tiền được giữ cho đến khi có kết quả xử lý.</p>
-        {verified.length ? <form className="financeForm" onSubmit={event => state.submit(event, withdraw)}>
+      <section className="financeBox sellerFinanceStep">
+        <h3><Wallet size={20} aria-hidden="true" /> Yêu cầu rút tiền</h3>
+        <p className="financeHint">Mỗi lần từ {money(minimum)} đến {money(data.summary.withdrawal_max)}. Sau khi duyệt, bộ phận tài chính chuyển khoản thủ công.</p>
+        {canWithdraw ? <form className="financeForm" onSubmit={event => state.submit(
+          event, withdraw, 'Đã gửi yêu cầu. Khoản tiền được giữ trong lúc Admin xử lý.',
+        )}>
           <label>Tài khoản đã xác minh<select name="bank_account_id" required><option value="">Chọn tài khoản</option>{verified.map(bank => <option key={bank.id} value={bank.id}>{bank.bank_code} {bank.masked_number}</option>)}</select></label>
-          <label>Số tiền rút (VND)<input name="amount" type="number" min={data.summary.withdrawal_min} max={data.summary.withdrawal_max} step="1" required /></label>
-          <button className="primary" disabled={state.busy || Number(data.summary.reconciliation_difference) !== 0}>Gửi yêu cầu rút</button>
-        </form> : <p>Cần một tài khoản thụ hưởng đã xác minh.</p>}
-        {data.withdrawals.map(row => <details key={row.id}><summary>{money(row.amount)} · {labels[row.status]} · {row.bank.masked_number}</summary><History rows={row.history} /></details>)}
+          <label>Số tiền rút (VND)
+            <input name="amount" type="number" inputMode="numeric" min={minimum} max={limit} step="1" required
+              value={withdrawAmount} onChange={event => setWithdrawAmount(event.target.value)} />
+          </label>
+          <button className="primary" disabled={state.busy || !validAmount}>Gửi yêu cầu rút</button>
+        </form> : <ul className="financeWithdrawalRequirements">
+          {blocked && <li>Ví đang cần đối soát. Liên hệ bộ phận vận hành để kiểm tra.</li>}
+          {!verified.length && <li>{data.banks.length ? 'Admin đang chờ xác minh tài khoản nhận tiền.' : 'Thêm một tài khoản nhận tiền để Admin xác minh.'}</li>}
+          {limit < minimum && <li>Số dư khả dụng {money(available)}. Cần tối thiểu {money(minimum)} để rút.
+            {pending > 0 && <> Doanh thu chờ quyết toán hiện ước tính {money(pending)}.</>}</li>}
+        </ul>}
+        {data.withdrawals.length > 0 && <h4>Lịch sử yêu cầu rút</h4>}
+        {data.withdrawals.map(row => <details className="financeWithdrawalRow" key={row.id}><summary>{money(row.amount)} · {labels[row.status]} · {row.bank.masked_number}</summary><History rows={row.history} /></details>)}
       </section>
       <section className="financeBox"><h3>Sổ cái doanh thu</h3><Ledger rows={data.history.ledger} /></section>
       <section className="financeBox">
@@ -238,7 +296,7 @@ export function AdminSellerFinance() {
         {!data.banks.length && <p>Không có tài khoản chờ xác minh.</p>}
         {data.banks.map(bank => <details key={bank.id}>
           <summary>Seller #{bank.seller_id} · {bank.bank_code} {bank.masked_number}</summary>
-          <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminVerifyFinanceBank(bank.id, fields))}>
+          <form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields => api.adminVerifyFinanceBank(bank.id, bankPayload(fields)))}>
             <BankFields bank={bank.bank_code} /><ReferenceField />
             <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
           </form>

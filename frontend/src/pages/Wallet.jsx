@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, X, Zap } from 'lucide-react';
 import { api, COMMERCIAL_LIVE } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
+import { qrSvgPath } from '../utils/qrSvg';
 
 function money(n) { return Number(n || 0).toLocaleString('vi-VN') + ' đ'; }
 
@@ -20,9 +21,46 @@ const TX_COLOR = {
   REFUND: { bg: '#ebf8ff', color: '#2b6cb0', badgeBg: '#bee3f8', badgeColor: '#2b6cb0' },
   PAYMENT: { bg: '#fff5f5', color: '#c53030', badgeBg: '#fed7d7', badgeColor: '#9b2c2c' },
 };
+const FUNDING_LABELS = {
+  UNKNOWN: 'Đang kiểm tra link payOS', PENDING: 'Đang chờ thanh toán',
+  PAID: 'Đã nạp vào ví', FAILED: 'Giao dịch thất bại', CANCELLED: 'Giao dịch đã hủy',
+  EXPIRED: 'Link thanh toán đã hết hạn', REVIEW: 'Cần đối soát giao dịch',
+};
+
+function WalletFundingStatus({ funding, busy, onCheck }) {
+  const label = funding.requires_review ? FUNDING_LABELS.REVIEW : FUNDING_LABELS[funding.status];
+  const qr = funding.qr_payload ? qrSvgPath(funding.qr_payload) : null;
+  const checkable = funding.status === 'PENDING' || funding.status === 'UNKNOWN' || funding.requires_review;
+  return (
+    <section className="walletFundingStatus" aria-label="Giao dịch nạp ví qua payOS">
+      <div className="walletFundingHeading">
+        <div>
+          <h2>Nạp ví qua payOS</h2>
+          <p role="status">{label} · {money(funding.amount_vnd)}</p>
+        </div>
+        {checkable && <button type="button" className="secondary smallBtn" disabled={busy} onClick={onCheck}>
+          {busy ? 'Đang kiểm tra…' : 'Kiểm tra thanh toán'}
+        </button>}
+      </div>
+      {funding.checkout_url && <div className="walletFundingPay">
+        {qr && <svg viewBox={`0 0 ${qr.viewBoxSize} ${qr.viewBoxSize}`} role="img" aria-label="Mã VietQR nạp ví" shapeRendering="crispEdges">
+          <rect width={qr.viewBoxSize} height={qr.viewBoxSize} fill="#fff" />
+          <path d={qr.path} fill="#000" />
+        </svg>}
+        <div>
+          <p>Quét mã bằng ứng dụng ngân hàng hoặc mở trang payOS để thanh toán.</p>
+          <a className="primary" href={funding.checkout_url}>Mở payOS</a>
+        </div>
+      </div>}
+      {funding.requires_review && <p>Nếu ngân hàng đã trừ tiền, dùng mã tham chiếu để liên hệ hỗ trợ.</p>}
+      <small>Mã tham chiếu {funding.id}</small>
+    </section>
+  );
+}
 
 export default function Wallet() {
   const { user } = useStore();
+  const [searchParams] = useSearchParams();
   const [wallet, setWallet] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -33,12 +71,21 @@ export default function Wallet() {
   const [topupAmount, setTopupAmount] = useState('100000');
   const [topupNote, setTopupNote] = useState('Nạp tiền vào ví (Demo)');
   const [busy, setBusy] = useState(false);
+  const [fundingOptions, setFundingOptions] = useState(null);
+  const [checkingFunding, setCheckingFunding] = useState(false);
+  const checkedReturn = useRef(null);
   const pendingTopup = useRef(null);
   const submittingTopup = useRef(false);
   const topupDialog = useRef(null);
   const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo' || import.meta.env.VITE_ACADEMIC_DEMO === 'true') && wallet?.demo_topup_enabled === true;
+  const liveTopup = COMMERCIAL_LIVE && fundingOptions?.available === true;
+  const activeFunding = fundingOptions?.fundings.find(funding => ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
+  const returnId = searchParams.get('funding');
+  const returnedFunding = fundingOptions?.fundings.find(funding => funding.id === returnId);
+  const displayedFunding = activeFunding || returnedFunding;
+  const maxTopup = liveTopup ? fundingOptions.maximum_vnd : MAX_TOPUP;
   const amount = Number(topupAmount);
-  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && amount >= MIN_TOPUP && amount <= MAX_TOPUP;
+  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && amount >= MIN_TOPUP && amount <= maxTopup;
 
   useEffect(() => {
     if (showTopup && topupDialog.current && !topupDialog.current.open) topupDialog.current.showModal();
@@ -58,18 +105,51 @@ export default function Wallet() {
   };
 
   useEffect(() => { if (user) loadData(); }, [user]);
+  const loadFundings = async () => setFundingOptions(await api.walletFundings());
+  useEffect(() => {
+    if (COMMERCIAL_LIVE && user?.role === 'CUSTOMER') loadFundings().catch(() => setError('Không thể tải thông tin nạp ví.'));
+  }, [user]);
+
+  const checkFunding = async id => {
+    setCheckingFunding(true); setError('');
+    try {
+      const result = await api.reconcileWalletFunding(id);
+      await loadFundings();
+      if (result.status === 'PAID') {
+        setSuccess(`Đã nạp ${money(result.amount_vnd)} vào ví AI FLOWER.`);
+        await loadData();
+      }
+    } catch (err) {
+      setError(err.message || 'Chưa xác nhận được giao dịch nạp.');
+    } finally { setCheckingFunding(false); }
+  };
+
+  useEffect(() => {
+    if (!returnedFunding || returnedFunding.status === 'PAID' || checkedReturn.current === returnedFunding.id) return;
+    checkedReturn.current = returnedFunding.id;
+    checkFunding(returnedFunding.id);
+  }, [returnedFunding]);
 
   const handleTopup = async (e) => {
     e.preventDefault();
-    if (!demoTopup || submittingTopup.current || !validAmount) return;
+    if ((!demoTopup && !liveTopup) || submittingTopup.current || !validAmount) return;
     submittingTopup.current = true;
     try {
       setBusy(true); setError(''); setSuccess('');
-      const description = topupNote || 'Nạp tiền vào ví (Demo)';
+      const description = liveTopup ? 'payOS' : topupNote || 'Nạp tiền vào ví (Demo)';
       if (pendingTopup.current?.amount !== amount || pendingTopup.current?.description !== description || pendingTopup.current?.userId !== user.id) {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        const key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        const key = liveTopup ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          byte => byte.toString(16).padStart(2, '0')).join('');
         pendingTopup.current = { amount, description, userId: user.id, key };
+      }
+      if (liveTopup) {
+        const funding = await api.createWalletFunding({ amount, idempotency_key: pendingTopup.current.key });
+        setFundingOptions(previous => ({
+          ...previous, fundings: [funding, ...previous.fundings.filter(entry => entry.id !== funding.id)],
+        }));
+        closeTopup();
+        pendingTopup.current = null;
+        return;
       }
       await api.topupWallet({ amount, description, idempotency_key: pendingTopup.current.key });
       pendingTopup.current = null;
@@ -106,9 +186,9 @@ export default function Wallet() {
           </div>
           <div className="walletHeadingActions">
           <a className="ghost" href="#wallet-history"><History size={16} /> Lịch sử giao dịch</a>
-          {!COMMERCIAL_LIVE && <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
+          {(!COMMERCIAL_LIVE || (liveTopup && wallet?.is_active && !activeFunding)) && <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
-            <Plus size={18} /> {demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
+            <Plus size={18} /> {liveTopup ? 'Nạp tiền' : demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
           </button>}
           </div>
         </div>
@@ -176,6 +256,9 @@ export default function Wallet() {
           </div>
         </div>
 
+        {displayedFunding && <WalletFundingStatus funding={displayedFunding} busy={checkingFunding}
+          onCheck={() => checkFunding(displayedFunding.id)} />}
+
         {/* Transaction History */}
         <section id="wallet-history" className="walletHistory" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', overflow: 'hidden' }}>
           <div style={{ padding: '24px 28px', borderBottom: '1px solid var(--c-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -210,8 +293,9 @@ export default function Wallet() {
                 </thead>
                 <tbody>
                   {transactions.map((tx, idx) => {
-                    const isPositive = tx.tx_type === 'TOPUP' || tx.tx_type === 'REFUND';
-                    const colors = TX_COLOR[tx.tx_type] || TX_COLOR.PAYMENT;
+                    const type = tx.tx_type === 'PAYOS_TOPUP' ? 'TOPUP' : tx.tx_type;
+                    const isPositive = type === 'TOPUP' || type === 'REFUND';
+                    const colors = TX_COLOR[type] || TX_COLOR.PAYMENT;
                     return (
                       <tr key={tx.id} style={{ borderBottom: `1px solid var(--c-border)`, transition: 'background 0.15s', background: idx % 2 === 0 ? 'transparent' : 'rgba(0,0,0,0.01)' }}
                         onMouseEnter={e => e.currentTarget.style.background = 'var(--c-canvas)'}
@@ -221,7 +305,7 @@ export default function Wallet() {
                         </td>
                         <td style={{ padding: '14px 16px' }}>
                           <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: colors.badgeBg, color: colors.badgeColor }}>
-                            {TX_LABEL[tx.tx_type] || tx.tx_type}
+                            {TX_LABEL[type] || type}
                           </span>
                         </td>
                         <td style={{ padding: '14px 16px' }}>
@@ -281,13 +365,16 @@ export default function Wallet() {
               {/* Custom amount */}
               <div style={{ marginBottom: 16 }}>
                 <label htmlFor="wallet-topup-amount" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Số tiền nạp tùy chỉnh (VNĐ)</label>
-                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={MIN_TOPUP} max={MAX_TOPUP} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
+                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={MIN_TOPUP} max={maxTopup} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
                   style={{ width: '100%', padding: '12px 16px', borderRadius: 10, border: '2px solid var(--c-border)', fontSize: '1.1rem', fontWeight: 700, color: 'var(--c-text)', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
-                <small id="wallet-topup-range">Nhập số nguyên từ {money(MIN_TOPUP)} đến {money(MAX_TOPUP)}.</small>
+                <small id="wallet-topup-range">Nhập số nguyên từ {money(MIN_TOPUP)} đến {money(maxTopup)}.</small>
               </div>
 
               {/* Note */}
-              {demoTopup ? <div style={{ marginBottom: 24 }}>
+              {liveTopup ? <div className="walletTopupPreview">
+                <strong>Chuyển khoản VietQR qua payOS</strong>
+                <p>Số dư cập nhật khi payOS xác nhận đã nhận đúng số tiền.</p>
+              </div> : demoTopup ? <div style={{ marginBottom: 24 }}>
                 <label htmlFor="wallet-topup-note" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Ghi chú</label>
                 <input id="wallet-topup-note" type="text" value={topupNote} onChange={e => setTopupNote(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
@@ -311,9 +398,9 @@ export default function Wallet() {
                   style={{ flex: 1, padding: '13px', borderRadius: 10, border: '2px solid var(--c-border)', background: '#fff', color: 'var(--c-text)', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem' }}>
                   Hủy
                 </button>
-                <button type="submit" disabled={busy || !validAmount || !demoTopup}
+                <button type="submit" disabled={busy || !validAmount || (!demoTopup && !liveTopup)}
                   style={{ flex: 2, padding: '13px', borderRadius: 10, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', fontSize: '0.9rem', opacity: busy ? 0.7 : 1, boxShadow: '0 4px 16px rgba(30,57,42,0.25)' }}>
-                  {busy ? 'Đang xử lý...' : demoTopup ? `Nạp ${money(amount)}` : 'Tiếp tục thanh toán'}
+                  {busy ? 'Đang xử lý...' : liveTopup ? 'Tạo mã VietQR' : demoTopup ? `Nạp ${money(amount)}` : 'Tiếp tục thanh toán'}
                 </button>
               </div>
             </form>

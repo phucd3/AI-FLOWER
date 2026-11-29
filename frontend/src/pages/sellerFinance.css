@@ -8,6 +8,57 @@
 .financeMetrics dd { margin: 4px 0 0; font-size: 1.2rem; font-weight: 700; }
 .financeForm label { display: grid; min-width: 0; gap: 4px; }
 .financeForm input, .financeForm select { min-width: 0; width: 100%; box-sizing: border-box; }
+.financeForm :is(input, select) {
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-canvas);
+  color: var(--c-text);
+  font: inherit;
+}
+.financeForm :is(input, select):focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+.sellerFinancePanel { gap: 16px; }
+.sellerFinancePanel .financeMetrics > .financeAvailable {
+  background: var(--c-botanical);
+  border-color: var(--c-botanical);
+  color: white;
+}
+.financeAvailable dt { color: #eaf3ed; }
+.sellerFinanceStep { padding: clamp(16px, 2.3vw, 24px); }
+.sellerFinanceStep h3 { display: flex; gap: 10px; align-items: center; }
+.sellerFinanceStep h3 svg { flex: 0 0 auto; color: var(--c-primary); }
+.financeHint { color: var(--c-muted); }
+.financeBankForm { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.financeBankList { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.financeBankList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.financeBankState { display: inline-flex; align-items: center; gap: 5px; font-size: .85rem; font-weight: 600; }
+.financeBankState.verified { color: #17683b; }
+.financeBankState.pending { color: #825208; }
+.financeWithdrawalRequirements {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 12px 12px 32px;
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  background: var(--c-canvas);
+}
+.financeWithdrawalRow { border-top: 1px solid var(--c-border); padding-top: 10px; }
+.financePanel button:disabled { cursor: not-allowed; opacity: .6; }
+@media (max-width: 520px) {
+  .sellerFinancePanel .financeMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sellerFinancePanel .financeForm { grid-template-columns: minmax(0, 1fr); }
+}
 .financeList { display: grid; gap: 8px; padding-inline-start: 22px; margin: 0; }
 .financeList li > * { display: block; }
 .financePanel [role="alert"] { color: #9c2626; }

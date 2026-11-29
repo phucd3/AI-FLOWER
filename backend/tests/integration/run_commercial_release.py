@@ -178,6 +178,10 @@ def main(reuse_staging=False):
         jobs["RAILWAY_SERVICE_ID"] = jobs["FLOWER_COMMERCIAL_MIGRATION_SERVICE_ID"] = str(uuid4())
     env.update(COMMERCIAL_CHECKOUT_ENABLED="true", COMMERCIAL_PILOT_CUSTOMER_IDS="[5]",
                COMMERCIAL_PILOT_TOTAL_VND="1000000", COMMERCIAL_PILOT_CUSTOMER_DAILY_VND="500000",
+               PAYOS_ENABLED="true", PAYOS_RECONCILIATION_ENABLED="true", PAYOS_PILOT_CUSTOMER_IDS="[5]",
+               PAYOS_CLIENT_ID="fixture-only", PAYOS_API_KEY="fixture-only", PAYOS_CHECKSUM_KEY="fixture-payos-only",
+               PAYOS_FRONTEND_ORIGIN=ORIGIN, COMMERCIAL_PAYOS_MAX_ORDER_VND="500000",
+               COMMERCIAL_PAYOS_WALLET_FUNDING_ENABLED="true",
                DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only",
                VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
