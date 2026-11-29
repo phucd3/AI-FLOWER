@@ -1,7 +1,7 @@
 import { ReviewImages } from '../components/ReviewImages'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, Maximize2, MessageCircle, PackageCheck, Play, ShieldCheck, ShoppingBag, Star, Truck, Volume2, VolumeX, X } from 'lucide-react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useStore } from '../context/StoreContext'
 import ProductCard from '../components/ProductCard'
 import { api, COMMERCIAL_LIVE } from '../services/api'
@@ -28,9 +28,11 @@ export default function ProductDetail() {
 
 function ProductDetails({ id }) {
   const nav = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedVariantId = Number(searchParams.get('variant'))
   const { products, addToCart, loading, user } = useStore()
   const product = products.find(item => item.id === Number(id))
-  const [variantId, setVariantId] = useState(null)
+  const [variantId, setVariantId] = useState(() => (Number.isInteger(requestedVariantId) && requestedVariantId > 0 ? requestedVariantId : null))
   const variant = product?.variants?.find(item => item.id === variantId) || product?.variants?.[0]
   const [options, setOptions] = useState([])
   const [quantity, setQuantity] = useState(1)
@@ -150,10 +152,18 @@ function ProductDetails({ id }) {
   const rating = reviewsList == null ? reviewRating(product)
     : reviews ? reviewsList.reduce((sum, review) => sum + review.rating, 0) / reviews : null
   const addProduct = async () => {
-    try { await addToCart(product, variant, options, quantity); return true }
+    try { return await addToCart(product, variant, options, quantity) || true }
     catch (error) { alert(error.message); return false }
   }
-  const buyNow = async () => { if (await addProduct() && user) nav('/cart') }
+  const buyNow = async () => {
+    if (!user) {
+      nav('/login', { state: { from: `/product/${id}` } })
+      return
+    }
+    const added = await addProduct()
+    if (!added) return
+    nav(typeof added === 'object' && added.cartId ? `/checkout?items=${added.cartId}` : '/checkout')
+  }
 
   const btnBase = { border: 'none', borderRadius: 12, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, transition: 'all 0.2s var(--ease-spring)', fontSize: '0.95rem' }
 

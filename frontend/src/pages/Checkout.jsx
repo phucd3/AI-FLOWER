@@ -882,6 +882,11 @@ export default function Checkout() {
                       : quote || quoteError ? 'Chưa có báo giá' : 'Đang tính…'}
                   </b>
                 </div>
+                {quote?.eligible && !quoteExpired && Number.isFinite(quoteDeadline) && (
+                  <small style={{ fontSize: '0.75rem', color: 'var(--c-muted)' }} role="status">
+                    Báo giá hiệu lực 5 phút (tới {new Date(quoteDeadline).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}, còn khoảng {Math.max(1, Math.ceil((quoteDeadline - now) / 60000))} phút).
+                  </small>
+                )}
                 {COMMERCIAL_LIVE && quote?.eligible && deliveryFee != null && Boolean(quote.shops?.length) &&
                   <ul className="checkout-parcels" aria-label="Báo phí theo kiện">{quote.shops.map(shop => <li key={shop.shop_id}>
                     <strong>{shop.shop_name}</strong><span>{money(shop.fee)}</span>

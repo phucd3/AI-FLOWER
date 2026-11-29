@@ -693,7 +693,9 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
     try {
       const result = await api.sellerAiProductCopy({ name: form.name, flower_type: form.flower_type, color: form.color, occasion: form.occasion, variant_names: form.variants.map(v => v.name).filter(Boolean) })
       update('description', result.description)
-      if (result.highlights?.length) setCopyHints({ mode: result.generation_mode, items: result.highlights })
+      if (result.highlights?.length || result.tags?.length) {
+        setCopyHints({ mode: result.generation_mode, items: result.highlights || [], tags: result.tags || [] })
+      }
     } catch {
       setCopyError('Chưa tạo được mô tả. Bạn có thể thử lại hoặc nhập mô tả trực tiếp.')
     } finally {
@@ -730,6 +732,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
               {copyError && <p className="formError" role="alert">{copyError}</p>}
               {copyHints && <section aria-label={copyHints.mode === 'gemini_seller_hints' ? 'Gợi ý Gemini' : 'Gợi ý theo mẫu'}>
                 <p>{copyHints.mode === 'gemini_seller_hints' ? 'Gợi ý Gemini' : 'Gợi ý theo mẫu'}</p>
+                {copyHints.tags?.length > 0 && <p><small>Thuộc tính gợi ý: {copyHints.tags.join(' · ')}</small></p>}
                 <ul>{copyHints.items.map(item => <li key={item}>{item}</li>)}</ul>
               </section>}
             </div>

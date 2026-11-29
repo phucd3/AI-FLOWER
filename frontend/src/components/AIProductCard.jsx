@@ -38,13 +38,17 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
     }
   }
 
+  const matchedVariantId = p.selected_variant_id || p.displayVariantId || null
+  const detailPath = matchedVariantId ? `/product/${p.id}?variant=${encodeURIComponent(matchedVariantId)}` : `/product/${p.id}`
+  const hasMadeToOrder = (p.variants || []).some(v => v.availability_type === 'MADE_TO_ORDER')
+  const stockLabel = p.stock > 0 ? `${p.stock} sản phẩm` : hasMadeToOrder ? 'Làm theo đơn' : 'Hết hàng'
   const priceLabel = p.displayPrice != null
     ? formatMoney(p.displayPrice)
     : (p.minPrice === p.maxPrice ? formatMoney(p.minPrice) : `${formatMoney(p.minPrice)} – ${formatMoney(p.maxPrice)}`)
 
   return <div className={`chatProduct ${compact ? 'compactProduct' : 'richProduct'}`} data-testid="ai-product-card">
     <div className="chatProductTop">
-      <Link to={`/product/${p.id}`} className="chatProductMain">
+      <Link to={detailPath} className="chatProductMain">
         {imageUrl && !imgFailed ? (
           <div className="chatProductThumbWrap">
             <img className="chatProductThumb" src={imageUrl} alt={p.name} onError={() => setImgFailed(true)} />
@@ -56,10 +60,10 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
       </Link>
     </div>
     <div className="chatMetaGrid">
-      <div><strong>{priceLabel}</strong><small>{p.selected_variant_name || p.displayVariant?.name || 'Khoảng giá'}</small></div>
+      <div><strong>{priceLabel}</strong><small>{p.selected_variant_name || p.displayVariant?.name || (p.variants?.length > 1 ? `${p.variants.length} biến thể` : 'Khoảng giá')}</small></div>
       <div>{p.reviews > 0 && p.rating != null ? <><strong><Star size={12} fill="currentColor"/> {p.rating}</strong><small>{p.reviews} đánh giá</small></> : <small>Chưa có đánh giá</small>}</div>
       <div><strong><Truck size={12}/> {p.deliveryLabel}</strong><small>Ngày giao</small></div>
-      {!compact && <div><strong><Package size={12}/> {p.stock > 0 ? `${p.stock} sản phẩm` : 'Theo lịch đặt'}</strong><small>Tồn tổng tham khảo</small></div>}
+      {!compact && <div><strong><Package size={12}/> {stockLabel}</strong><small>Tồn tổng tham khảo</small></div>}
     </div>
     {!compact && p.recommendationReason && <div className="reason"><Sparkles size={11}/> {p.recommendationReason}</div>}
     {eligibility.canAddToCart ? (
@@ -80,7 +84,7 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
       </div>
     )}
     <div className="chatProductActions">
-      <Link className="chatDetail" to={`/product/${p.id}`}>Xem chi tiết <ChevronRight size={13}/></Link>
+      <Link className="chatDetail" to={detailPath}>Xem chi tiết <ChevronRight size={13}/></Link>
       {canAdd && onAdd && <button className="primary" type="button" onClick={addSelectedVariant} disabled={adding}>
         {adding ? 'Đang thêm vào giỏ…' : 'Thêm vào giỏ'}
       </button>}

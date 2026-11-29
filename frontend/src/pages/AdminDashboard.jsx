@@ -908,6 +908,30 @@ export default function AdminDashboard() {
                           <span className={`badge ${o.payment_status === 'PAID' ? 'badge-success' : o.payment_status === 'REFUNDED' ? 'badge-info' : 'badge-warning'}`}>
                             {o.payment_method} · {o.payment_status}
                           </span>
+                          {o.payment_method === 'PAYOS' && o.payment_status !== 'PAID' && o.status !== 'CANCELLED' && (
+                            <div style={{ marginTop: 6 }}>
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary"
+                                style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                                disabled={actionBusy}
+                                onClick={async () => {
+                                  setActionBusy(true); setError(''); setActionNotice('')
+                                  try {
+                                    const res = await api.adminReconcilePayos(o.id)
+                                    setActionNotice(`Đã đối soát payOS đơn #${o.id}: ${res.status}`)
+                                    await loadData()
+                                  } catch (err) {
+                                    setError(err.message || `Không thể đối soát payOS cho đơn #${o.id}`)
+                                  } finally {
+                                    setActionBusy(false)
+                                  }
+                                }}
+                              >
+                                Đối soát payOS
+                              </button>
+                            </div>
+                          )}
                         </td>
                         <td className="center">
                           <span className={`badge ${o.status === 'DELIVERED' ? 'badge-success' : o.status === 'CANCELLED' ? 'badge-danger' : 'badge-purple'}`}>

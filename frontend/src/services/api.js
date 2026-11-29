@@ -214,6 +214,7 @@ export const api = {
   payosAvailability: () => request('/payments/payos/availability'),
   payosStatus: id => request(`/orders/${id}/payments/payos`),
   createPayosLink: id => request(`/orders/${id}/payments/payos`, { method: 'POST' }),
+  adminReconcilePayos: id => request(`/admin/orders/${id}/payments/payos/reconcile`, { method: 'POST' }),
   demoPaymentStatus: id => request(`/orders/${id}/payments/demo`),
   finishDemoPayment: (id, outcome) => request(`/orders/${id}/payments/demo`, {
     method: 'POST', body: JSON.stringify({ outcome }),

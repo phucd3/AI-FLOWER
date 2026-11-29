@@ -2260,6 +2260,41 @@ def waste_inventory_batch(batch_id: int, user: User = Depends(current_user), db:
     db.commit(); db.refresh(batch)
     return batch
 
+def _sync_product_embedding(db: Session, product_id: int) -> None:
+    """Keep product_embeddings synced on product mutations without failing catalog writes."""
+    provider = configured_embedding_provider()
+    if not provider:
+        return
+    product = db.scalar(
+        select(Product)
+        .options(
+            selectinload(Product.shop), selectinload(Product.category),
+            selectinload(Product.variants), selectinload(Product.options),
+        )
+        .where(Product.id == product_id)
+    )
+    document = None
+    if product and product.status == "ACTIVE" and product.shop and product.shop.status == "ACTIVE":
+        if settings.academic_demo:
+            document = academic_gemini.controlled_document(product)
+        elif settings.commercial_live:
+            document = academic_gemini.controlled_commercial_document(product)
+        else:
+            document = product_embedding_document(product)
+    try:
+        with db.begin_nested():
+            if not document:
+                db.execute(
+                    text("DELETE FROM product_embeddings WHERE product_id=:pid AND embedding_model=:model AND embedding_version=:version"),
+                    {"pid": product_id, "model": provider.model_name, "version": provider.version},
+                )
+            else:
+                upsert_product_embedding(db, product_id, document, provider)
+        db.commit()
+    except (EmbeddingProviderError, SQLAlchemyError) as exc:
+        logger.warning("Product embedding sync skipped for product %s (%s)", product_id, type(exc).__name__)
+
+
 @router.post("/seller/products", response_model=ProductOut, status_code=201)
 def create_seller_product(payload: ProductCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
@@ -2274,6 +2309,7 @@ def create_seller_product(payload: ProductCreateIn, user: User = Depends(current
     for o in payload.options:
         db.add(ProductOption(product_id=product.id, **o.model_dump()))
     db.commit()
+    _sync_product_embedding(db, product.id)
     obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
     return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
 
@@ -2312,6 +2348,7 @@ def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User 
             db.add(ProductOption(product_id=product.id, **data))
     # Options have no active flag in the current schema; retained options remain usable.
     db.commit()
+    _sync_product_embedding(db, product.id)
     obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
     return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
 
@@ -2322,6 +2359,7 @@ def delete_seller_product(product_id: int, user: User = Depends(current_user), d
     if not product: raise HTTPException(404, "Không tìm thấy sản phẩm")
     product.status = "INACTIVE"
     db.commit()
+    _sync_product_embedding(db, product.id)
     return {"message":"Đã ẩn sản phẩm"}
 
 @router.get("/shops")
@@ -3314,7 +3352,11 @@ def _search_catalog(payload, user, db, ctx):
             "graduation": "Chúc mừng bạn tốt nghiệp! Chúc bạn tự tin và gặp nhiều niềm vui trên chặng đường mới.",
             "wedding": "Chúc hai bạn luôn yêu thương, đồng hành và xây dựng một mái ấm hạnh phúc.",
             "thanks": "Cảm ơn bạn vì đã quan tâm và đồng hành. Chúc bạn luôn vui và bình an!",
-        }.get(event, "Bạn muốn viết lời chúc cho dịp gì và gửi đến ai?")
+            "Giáng sinh": "Chúc bạn mùa Giáng sinh an lành, ấm áp và tràn ngập niềm vui bên những người thương yêu!",
+            "Khai trương": "Chúc mừng khai trương hồng phát, buôn may bán đắt và vạn sự hanh thông!",
+            "Kỷ niệm": "Chúc mừng ngày kỷ niệm thật nhiều yêu thương, gắn bó và những khoảnh khắc đáng nhớ!",
+            "Tình yêu": "Gửi bạn những đóa hoa tươi thắm nhất cùng thật nhiều yêu thương và bình yên mỗi ngày.",
+        }.get(event or ctx["occasion"], "Bạn muốn viết lời chúc cho dịp gì và gửi đến ai?")
         return AIChatOut(intent="CARD_MESSAGE", reply=draft or template,
                          retrieval_mode="gemini_card" if draft else "deterministic_fallback")
     chat_payload = AIChatMessageIn(message=payload.message, conversation=payload.conversation,
@@ -5892,7 +5934,22 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         ],
         None,
     )
+    now_utc = _legacy_utc_now()
+    sla_risk_deliveries = db.scalar(
+        select(func.count(Delivery.id)).where(
+            Delivery.status.not_in(["DELIVERED", "CANCELLED"]),
+            Delivery.sla_deadline_at.is_not(None),
+            Delivery.sla_deadline_at <= now_utc,
+        )
+    ) or 0
+    routing_review_deliveries = db.scalar(
+        select(func.count(Delivery.id)).where(Delivery.status == "ROUTING_REVIEW")
+    ) or 0
     logistics_alerts = []
+    if sla_risk_deliveries:
+        logistics_alerts.append(("sla_breach_risk", f"Có {sla_risk_deliveries} chuyến giao đã chạm hoặc quá hạn SLA 120 phút cần điều phối ngay."))
+    if routing_review_deliveries:
+        logistics_alerts.append(("routing_review", f"Có {routing_review_deliveries} kiện hàng cần Admin rà soát lại tọa độ giao nhận."))
     if pending_orders:
         logistics_alerts.append(("pending_orders", f"Cần theo dõi {pending_orders} đơn đang chờ xử lý để tránh trễ giao."))
     if total_orders and express_orders / total_orders >= 0.5:

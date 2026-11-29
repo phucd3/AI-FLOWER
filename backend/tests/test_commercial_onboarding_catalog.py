@@ -9,11 +9,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api import catalog_admin, onboarding, routes
+from app.api import catalog_admin, onboarding, routes, social_auth
 from app.auth import ACADEMIC_SESSION, hash_password
 from app.config import settings
 from app.database import Base, get_db
-from app.models import DriverProfile, EmailOtp, InventoryBatch, Product, ProductVariant, Seller, Shop, User
+from app.models import Cart, DriverProfile, EmailOtp, InventoryBatch, Product, ProductVariant, Seller, Shop, User
 from app.onboarding_models import Onboarding, OnboardingDecision
 
 
@@ -264,3 +264,45 @@ def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, m
     with sessions() as db:
         assert len(db.scalars(select(EmailOtp).where(EmailOtp.email == email)).all()) == 3
         assert len(db.scalars(select(User).where(User.email == email)).all()) == 1
+
+
+def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_duplicates(commercial, monkeypatch):
+    from types import SimpleNamespace
+    _, sessions, _ = commercial
+    monkeypatch.setattr(settings, "commercial_data_mode", "LIVE")
+    monkeypatch.setattr(settings, "commercial_owner_pilot_only", True)
+    monkeypatch.setattr(settings, "commercial_owner_signup_roles", {})
+    monkeypatch.setattr(settings, "social_google_public_signup_enabled", True)
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    if sessions.kw["bind"].dialect.name == "sqlite":
+        monkeypatch.setattr(social_auth, "lock_email", lambda *_args: None)
+
+    profile = SimpleNamespace(
+        subject="google-public-sub-1",
+        email="PublicBuyer@gmail.com",
+        email_verified=True,
+        hosted_domain="",
+        name="Public Google Buyer",
+    )
+    with sessions() as db:
+        with pytest.raises(social_auth.Rejected) as missing_terms:
+            social_auth.create_google_customer(db, profile, None)
+        assert missing_terms.value.reason == "signup_unavailable"
+
+        created = social_auth.create_google_customer(db, profile, "public-registration-2026-11-v1")
+        db.commit()
+        assert created.role == "CUSTOMER" and created.status == "ACTIVE"
+        assert created.email == "publicbuyer@gmail.com"
+        assert db.scalar(select(Cart.id).where(Cart.user_id == created.id)) is not None
+        assert db.get(Onboarding, created.id).status == "APPROVED"
+
+        duplicate_profile = SimpleNamespace(
+            subject="google-public-sub-2",
+            email="PublicBuyer@gmail.com",
+            email_verified=True,
+            hosted_domain="",
+            name="Duplicate Attempt",
+        )
+        with pytest.raises(social_auth.Rejected) as dup:
+            social_auth.create_google_customer(db, duplicate_profile, "public-registration-2026-11-v1")
+        assert dup.value.reason == "link_required"

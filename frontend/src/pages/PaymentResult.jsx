@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../services/api'
+import { qrSvgPath } from '../utils/qrSvg'
 
 const labels = {
   PENDING: ['Đang chờ thanh toán', 'Hãy kiểm tra lại trước khi thanh toán lần nữa.'],
@@ -76,6 +77,9 @@ export default function PaymentResult() {
 
   const status = current?.payos?.status ?? current?.order?.payment_status
   const hostedUrl = current?.payos?.checkout_url
+  const qrCode = status === 'PENDING' && typeof current?.payos?.qr_payload === 'string'
+    ? qrSvgPath(current.payos.qr_payload)
+    : null
   const [title, description] = Object.hasOwn(labels, status) ? labels[status] : labels.UNKNOWN
   return <main className="page">
     <div className="pageHeader"><h1>Kết quả thanh toán</h1></div>
@@ -90,6 +94,16 @@ export default function PaymentResult() {
           {current.payos?.routing_review && <p>Đơn hàng đang chờ xác minh lại điểm giao nhận. Bộ phận vận hành sẽ kiểm tra trước khi phân công tài xế.</p>}
         </>}
       </div>
+      {qrCode && <div style={{ margin: '16px 0', padding: 20, borderRadius: 14, background: '#fff', border: '1px solid var(--c-border)', textAlign: 'center', maxWidth: 320 }}>
+        <p style={{ margin: '0 0 10px', fontWeight: 700, color: 'var(--c-botanical)' }}>Quét mã VietQR bằng ứng dụng ngân hàng</p>
+        <svg viewBox={`0 0 ${qrCode.viewBoxSize} ${qrCode.viewBoxSize}`} width="220" height="220" role="img" aria-label={`Mã VietQR thanh toán đơn ${current?.order?.order_code || id}`} style={{ display: 'block', margin: '0 auto', background: '#fff' }}>
+          <rect width={qrCode.viewBoxSize} height={qrCode.viewBoxSize} fill="#fff" />
+          <path d={qrCode.path} fill="#111827" />
+        </svg>
+        {current?.order?.total_amount != null && <p style={{ margin: '10px 0 0', fontWeight: 700, color: 'var(--c-primary)' }}>
+          Số tiền: {Number(current.order.total_amount).toLocaleString('vi-VN')} ₫
+        </p>}
+      </div>}
       <div className="quick">
         {current?.demo?.status === 'PENDING' && <>
           <button type="button" className="primary" disabled={creating} onClick={() => finishDemo('SUCCESS')}>Mô phỏng thành công</button>

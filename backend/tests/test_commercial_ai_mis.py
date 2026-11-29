@@ -265,3 +265,100 @@ def test_commercial_vision_allowlist_and_seller_hints_are_controlled(monkeypatch
     assert academic_gemini.academic_seller_hints("Hoa hồng", "Đỏ") == ["Đối chiếu tồn kho của từng biến thể trước khi đăng."]
     assert academic_gemini.academic_seller_hints("email@example.org", "Đỏ") == []
     assert calls == [("vision", image, "image/png"), ("seller", "Hoa hồng", "Đỏ")]
+
+
+def test_commercial_controlled_query_supports_commercial_aliases(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    assert academic_gemini.controlled_query({
+        "flower_type": "Cành thông", "color": "Đỏ", "occasion": "Giáng sinh",
+    }) == "Tìm bó hoa Cành thông Đỏ Giáng sinh"
+
+
+def test_product_mutations_sync_embeddings_and_survive_provider_failure(demo_db, monkeypatch):
+    from sqlalchemy import text as sql_text
+    from app.schemas import ProductCreateIn, ProductUpdateIn, ProductVariantIn
+    from app.services.embedding_service import EmbeddingProviderError
+
+    db = demo_db["db"]
+    seller = demo_db["users"]["seller"]
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_gemini_embedding_enabled", True)
+
+    db.execute(sql_text("""
+        CREATE TABLE IF NOT EXISTS product_embeddings (
+            product_id INTEGER NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_version TEXT NOT NULL,
+            embedding TEXT NOT NULL,
+            document_hash TEXT NOT NULL,
+            embedded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (product_id, embedding_model, embedding_version)
+        )
+    """))
+    db.commit()
+
+    upserts = []
+    monkeypatch.setattr(routes, "configured_embedding_provider", lambda: SimpleNamespace(
+        model_name="gemini-embedding-2", version=EMBEDDING_NAMESPACE,
+    ))
+
+    def fake_upsert(_db, product_id, document, provider):
+        upserts.append((product_id, document))
+        _db.execute(sql_text("""
+            INSERT INTO product_embeddings (product_id, embedding_model, embedding_version, embedding, document_hash)
+            VALUES (:pid, :m, :v, '[]', :h)
+            ON CONFLICT (product_id, embedding_model, embedding_version) DO UPDATE SET document_hash=EXCLUDED.document_hash
+        """), {"pid": product_id, "m": provider.model_name, "v": provider.version, "h": document})
+        return True
+
+    monkeypatch.setattr(routes, "upsert_product_embedding", fake_upsert)
+
+    created = routes.create_seller_product(
+        ProductCreateIn(
+            name="Bó hoa cành thông Noel",
+            flower_type="Cành thông",
+            color="Đỏ",
+            occasion="Giáng sinh",
+            base_price=Decimal("250000"),
+            variants=[ProductVariantIn(name="Tiêu chuẩn", price=Decimal("250000"), stock_quantity=5)],
+        ),
+        seller,
+        db,
+    )
+    assert upserts[-1] == (created.id, "Bó hoa Cành thông Đỏ Giáng sinh")
+    assert db.execute(sql_text("SELECT count(*) FROM product_embeddings WHERE product_id=:pid"), {"pid": created.id}).scalar_one() == 1
+
+    routes.update_seller_product(
+        created.id,
+        ProductUpdateIn(
+            name="Bó hoa đồng tiền mới",
+            flower_type="Đồng tiền",
+            color="Hồng",
+            occasion="Sinh nhật",
+            base_price=Decimal("280000"),
+            variants=[ProductVariantIn(id=created.variants[0].id, name="Tiêu chuẩn", price=Decimal("280000"), stock_quantity=5)],
+        ),
+        seller,
+        db,
+    )
+    assert upserts[-1] == (created.id, "Bó hoa Đồng tiền Hồng Sinh nhật")
+
+    routes.delete_seller_product(created.id, seller, db)
+    assert db.execute(sql_text("SELECT count(*) FROM product_embeddings WHERE product_id=:pid"), {"pid": created.id}).scalar_one() == 0
+
+    def failing_upsert(*_args):
+        raise EmbeddingProviderError("quota exhausted")
+
+    monkeypatch.setattr(routes, "upsert_product_embedding", failing_upsert)
+    survived = routes.create_seller_product(
+        ProductCreateIn(
+            name="Bó hoa hồng dự phòng",
+            flower_type="Hoa hồng",
+            color="Đỏ",
+            base_price=Decimal("200000"),
+            variants=[ProductVariantIn(name="Tiêu chuẩn", price=Decimal("200000"), stock_quantity=3)],
+        ),
+        seller,
+        db,
+    )
+    assert survived.id > 0

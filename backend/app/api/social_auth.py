@@ -187,13 +187,13 @@ def create_google_customer(db, profile, registration_terms=None):
     if not email:
         raise Rejected('verify_email_first' if registration_terms else 'signup_unavailable')
     normalized = canonical(email)
-    if not owner_signup_permitted(normalized, "CUSTOMER"):
+    public = settings.social_google_public_signup_enabled and registration_terms == current_terms_version()
+    allowed_test = settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
+    if not public and not owner_signup_permitted(normalized, "CUSTOMER"):
         raise Rejected("signup_unavailable")
     lock_email(db, normalized)
     if db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is not None:
         raise Rejected('link_required')
-    public = settings.social_google_public_signup_enabled and registration_terms == current_terms_version()
-    allowed_test = settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
     if not (public or allowed_test):
         raise Rejected('signup_unavailable')
     name = ' '.join(profile.name.split())[:120]

@@ -50,8 +50,10 @@ def commercial_flower_matches(value, label):
 
 
 def controlled_query(context):
+    allowed_flowers = FLOWERS | COMMERCIAL_FLOWER_ALIASES.keys() if settings.commercial_live else FLOWERS
+    allowed_occasions = OCCASIONS | COMMERCIAL_OCCASION_ALIASES.keys() if settings.commercial_live else OCCASIONS
     attributes = tuple(value for key, allowed in (
-        ("flower_type", FLOWERS), ("color", COLORS), ("occasion", OCCASIONS),
+        ("flower_type", allowed_flowers), ("color", COLORS), ("occasion", allowed_occasions),
     ) if (value := context.get(key)) in allowed)
     return "Tìm bó hoa " + " ".join(attributes) if attributes else ""
 

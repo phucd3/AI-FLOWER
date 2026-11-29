@@ -161,7 +161,7 @@ try {
     }
     const pending = await session()
     const handoffPending = await handoff(pending.context, 'google', google, { abandon: true })
-    await pending.page.getByRole('button', { name: 'Đăng nhập bằng Google' }).click()
+    await pending.page.getByRole('button', { name: 'Tiếp tục với Google' }).click()
     const control = await handoffPending()
     const copied = await session()
     await copied.page.goto(control.callback)

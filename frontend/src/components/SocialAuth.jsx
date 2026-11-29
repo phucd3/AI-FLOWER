@@ -54,6 +54,9 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
     setError('')
     try {
       if (registering && options?.google_public && !acceptedTerms) {
+        const termsEl = document.getElementById('register-terms-checkbox')
+        termsEl?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        termsEl?.focus()
         throw new Error('Vui lòng đồng ý điều khoản và chính sách bảo mật để đăng ký bằng Google.')
       }
       const action = registering && options?.google_public ? 'register' : 'login'
@@ -71,7 +74,7 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
             key={provider} disabled={disabled || Boolean(active)} aria-busy={active === provider}
             onClick={() => login(provider)}>
             {provider === 'google' && <img src="/brand/google/g-logo.png" alt="" width="18" height="18" />}
-            {active === provider ? `Đang mở ${labels[provider]}…` : `${registering ? 'Tiếp tục với' : 'Đăng nhập bằng'} ${labels[provider]}`}
+            {active === provider ? `Đang mở ${labels[provider]}…` : `Tiếp tục với ${labels[provider]}`}
           </button>)}
       </div>
       {error && <p className="socialResult" role="alert">{error}</p>}

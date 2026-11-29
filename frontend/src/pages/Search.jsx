@@ -1,13 +1,44 @@
 import { Search, SlidersHorizontal, Sparkles, LoaderCircle, X } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useStore } from '../context/StoreContext'
+import { api } from '../services/api'
 import ProductCard from '../components/ProductCard'
 
-const CATEGORIES = ['Tất cả', 'Tình yêu', 'Sinh nhật', 'Khai trương', 'Cưới', 'Combo']
+const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'Tốt nghiệp', 'Giáng sinh', 'Khai trương']
+
+function normVi(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseSearchQuery(raw) {
+  let text = normVi(raw)
+  let queryMax = null
+  const budgetMatch = text.match(/(?:duoi|toi da|khong qua|<=)\s*([0-9]+(?:[.,][0-9]+)?)\s*(k|nghin|ngan|trieu|tr|d|vnd)?\b/)
+  if (budgetMatch) {
+    const rawNum = budgetMatch[1]
+    const unit = budgetMatch[2] || ''
+    let val = /^[0-9]{1,3}(?:[.,][0-9]{3})+$/.test(rawNum)
+      ? Number(rawNum.replace(/[.,]/g, ''))
+      : Number(rawNum.replace(/,/g, '.'))
+    if (unit === 'k' || unit === 'nghin' || unit === 'ngan') val *= 1000
+    else if (unit === 'trieu' || unit === 'tr') val *= 1000000
+    else if (val < 10000 && !unit) val *= 1000
+    if (Number.isFinite(val) && val > 0) queryMax = val
+    text = (text.slice(0, budgetMatch.index) + ' ' + text.slice(budgetMatch.index + budgetMatch[0].length)).trim()
+  }
+  const tokens = text.split(' ').filter(t => t && !['hoa', 'bo', 'tang', 'mua', 'tim', 'cho', 'mau'].includes(t))
+  return { queryMax, tokens }
+}
 
 export default function SearchPage() {
-  const { products, loading, error } = useStore()
+  const { products, loading, error, user } = useStore()
   const [params, setParams] = useSearchParams()
 
   const [q, setQ] = useState(params.get('q') || '')
@@ -17,6 +48,30 @@ export default function SearchPage() {
   const [minRating, setMinRating] = useState(params.get('rating') || '')
   const [showFilters, setShowFilters] = useState(false)
   const [searching, setSearching] = useState(false)
+  const [semanticState, setSemanticState] = useState({ query: '', ids: null, mode: '' })
+
+  const activeQuery = (params.get('q') ?? q).trim()
+
+  useEffect(() => {
+    if (user?.role !== 'CUSTOMER' || !activeQuery) {
+      setSemanticState({ query: '', ids: null, mode: '' })
+      return undefined
+    }
+    let alive = true
+    api.aiSearch({ message: activeQuery, max_products: 12 })
+      .then(result => {
+        if (!alive) return
+        if (result?.semantic_enabled && Array.isArray(result.products) && result.products.length > 0) {
+          setSemanticState({ query: activeQuery, ids: result.products.map(p => p.id), mode: result.retrieval_mode || 'semantic' })
+        } else {
+          setSemanticState({ query: activeQuery, ids: null, mode: '' })
+        }
+      })
+      .catch(() => {
+        if (alive) setSemanticState({ query: activeQuery, ids: null, mode: '' })
+      })
+    return () => { alive = false }
+  }, [activeQuery, user?.role])
 
   const updateParams = (next = {}) => {
     setSearching(true)
@@ -25,22 +80,37 @@ export default function SearchPage() {
       if (!values[key] || values[key] === 'Tất cả' || values[key] === 'relevance') delete values[key]
     })
     setParams(values)
-    setTimeout(() => setSearching(false), 400)
+    setTimeout(() => setSearching(false), 300)
   }
 
-  const priceOf = p => Number(p.variants?.[0]?.price ?? p.base_price ?? 0)
+  const priceOf = p => {
+    const prices = (p.variants || []).map(v => Number(v.price)).filter(v => Number.isFinite(v) && v > 0)
+    return prices.length ? Math.min(...prices) : Number(p.base_price ?? 0)
+  }
 
-  const filtered = products.filter(p =>
-    (cat === 'Tất cả' || p.category === cat) &&
-    (!maxPrice || priceOf(p) <= Number(maxPrice)) &&
-    (!minRating || Number(p.rating) >= Number(minRating)) &&
-    `${p.name} ${p.shop} ${p.description} ${p.color}`.toLowerCase().includes(q.toLowerCase())
-  )
+  const { queryMax, tokens } = parseSearchQuery(q)
+  const semanticIds = semanticState.query === activeQuery && semanticState.ids ? new Set(semanticState.ids) : null
+  const semanticOrder = semanticIds ? new Map(semanticState.ids.map((id, idx) => [id, idx])) : null
+
+  const filtered = products.filter(p => {
+    const catNorm = normVi(cat)
+    const occasionHay = normVi(`${p.category || ''} ${p.occasion || ''}`)
+    if (cat !== 'Tất cả' && !occasionHay.includes(catNorm)) return false
+    const pPrice = priceOf(p)
+    if (maxPrice && pPrice > Number(maxPrice)) return false
+    if (queryMax != null && pPrice > queryMax) return false
+    if (minRating && Number(p.rating) < Number(minRating)) return false
+    if (semanticIds && semanticIds.has(p.id)) return true
+    if (!tokens.length) return true
+    const hay = normVi(`${p.name} ${p.shop} ${p.description} ${p.flower_type} ${p.color} ${p.occasion} ${p.category}`)
+    return tokens.every(tok => hay.includes(tok))
+  })
 
   const list = [...filtered].sort((a, b) =>
     sort === 'priceAsc' ? priceOf(a) - priceOf(b) :
     sort === 'priceDesc' ? priceOf(b) - priceOf(a) :
-    sort === 'rating' ? Number(b.rating) - Number(a.rating) : 0
+    sort === 'rating' ? Number(b.rating) - Number(a.rating) :
+    semanticOrder ? ((semanticOrder.get(a.id) ?? 999) - (semanticOrder.get(b.id) ?? 999)) : 0
   )
 
   const clearSearch = () => {
@@ -172,7 +242,7 @@ export default function SearchPage() {
           {searching ? 'Đang sắp xếp kết quả…' : `${list.length} sản phẩm`}
         </p>
         <span style={{ fontSize: 11, color: 'var(--c-muted)' }}>
-          {sort === 'relevance' ? 'Đề xuất cho bạn' : 'Đã áp dụng sắp xếp'}
+          {semanticIds ? 'Tìm kiếm ngữ nghĩa AI' : sort === 'relevance' ? 'Đề xuất cho bạn' : 'Đã áp dụng sắp xếp'}
         </span>
       </div>
 

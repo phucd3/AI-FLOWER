@@ -349,7 +349,7 @@ export default function Register() {
               {form.password === form.confirm_password ? <><CheckCircle2 size={13} /> Mật khẩu xác nhận đã khớp</> : <><XCircle size={13} /> Mật khẩu xác nhận chưa khớp</>}
             </div>}
           </div>
-          {needsTerms && <section className="authBlock">
+          {needsTerms && <section id="register-terms-section" className="authBlock">
             {COMMERCIAL_LIVE ? <p><a href={options?.terms_url} target="_blank" rel="noopener noreferrer">Điều khoản và chính sách bảo mật</a></p> : <details>
               <summary>Điều khoản và chính sách bảo mật Academic Demo</summary>
               <p>AI FLOWER là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
@@ -357,7 +357,7 @@ export default function Register() {
               {form.role === 'SELLER' && <p>Người bán chịu trách nhiệm về thông tin cửa hàng và nội dung đăng tải. Quản trị viên phải duyệt hồ sơ trước khi mở gian hàng.</p>}
               {form.role === 'DRIVER' && <p>Tài xế chịu trách nhiệm về thông tin phương tiện và khu vực hoạt động. Quản trị viên phải duyệt hồ sơ trước khi nhận chuyến.</p>}
             </details>}
-            <label><input type="checkbox" checked={form.accept_terms} required={publicEmail}
+            <label><input id="register-terms-checkbox" type="checkbox" checked={form.accept_terms} required={publicEmail}
               onChange={event => set('accept_terms', event.target.checked)} /> Tôi đồng ý với điều khoản và chính sách bảo mật{form.role === 'SELLER' ? ' dành cho người bán' : form.role === 'DRIVER' ? ' dành cho tài xế' : ''}.</label>
           </section>}
           {error && <div className="authNotice" role="alert">{error}</div>}
