@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.api import routes
 from app.auth import create_token
-from app.models import DeliveryAppointment, DeliveryJob, Seller, SellerBankAccount, SellerOrder, User, Wallet, WalletTransaction
+from app.models import DeliveryAppointment, DeliveryJob, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, User, Wallet, WalletTransaction
 from app.services.delivery_service import delivery_window
 from app.services.seller_finance_service import CREDIT, HOLD, PAYOUT, RELEASE, utc_now
 from test_cod_handoffs import cash, demo_db  # noqa: F401
@@ -57,6 +57,16 @@ def test_cod_evidence_seller_credit_and_manual_withdrawal(cash, monkeypatch):
     assert bank_details["account_number"].encode() not in encrypted
     invalid = call("POST", "seller/finance/bank-accounts", "seller", 422, {**bank_details, "bank_code": "private-canary"})
     assert "private-canary" not in str(invalid)
+    monkeypatch.setattr(routes.settings, "financial_reconciliation_enabled", True)
+    monkeypatch.setattr(routes.settings, "financial_admin_user_ids", {cash.db.get(User, 99).id, second_admin.id})
+    seller_bank_details = call("POST", f"admin/finance/bank-accounts/{bank['id']}/beneficiary", "admin", 200)
+    assert seller_bank_details == {**bank_details, "account_holder": "FIXTURE BENEFICIARY"}
+    call("POST", f"admin/finance/bank-accounts/{bank['id']}/beneficiary", "seller", 403)
+    db.expire_all()
+    bank_view_event = db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == "BANK", SellerFinanceEvent.subject_id == str(bank["id"]),
+        SellerFinanceEvent.action == "BENEFICIARY_VIEWED"))
+    assert bank_view_event and bank_details["account_number"] not in str(bank_view_event.evidence_ref)
     withdrawal = {"bank_account_id": bank["id"], "amount": 40_000}
     call("POST", "seller/finance/withdrawals", "customer", 403, withdrawal, "fixture-customer-denied")
     call("POST", "seller/finance/withdrawals", "seller", 409, withdrawal, "fixture-unverified")
@@ -73,6 +83,18 @@ def test_cod_evidence_seller_credit_and_manual_withdrawal(cash, monkeypatch):
     call("POST", review, "admin", 409, {"status": "PAID"})
     call("POST", review, "admin", 200, {"status": "APPROVED"})
     call("POST", review, "admin", 200, {"status": "PROCESSING"})
+    processing_rows = call("GET", "admin/finance/withdrawals", "admin", 200)
+    processing_row = next(item for item in processing_rows if item["id"] == row["id"])
+    assert processing_row["can_view_beneficiary"] is True
+    other_row = next(item for item in call("GET", "admin/finance/withdrawals", "reviewer", 200)
+                     if item["id"] == row["id"])
+    assert other_row["can_view_beneficiary"] is False
+    beneficiary_url = f"admin/finance/withdrawals/{row['id']}/beneficiary"
+    call("POST", beneficiary_url, "reviewer", 404)
+    revealed = call("POST", beneficiary_url, "admin", 200)
+    assert revealed == {**bank_details, "account_holder": "FIXTURE BENEFICIARY"}
+    history = call("GET", "seller/finance/withdrawals", "seller", 200)[0]["history"]
+    assert [item["action"] for item in history].count("BENEFICIARY_VIEWED") == 1
     paid = dict(status="PAID", amount=40000, beneficiary_last_four="2345", evidence_ref="fixture-transfer-verified")
     call("POST", review, "admin", 409, paid)
     call("POST", review, "reviewer", 409, {**paid, "amount": 39999})

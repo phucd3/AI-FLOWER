@@ -7,6 +7,8 @@
 .financeMetrics dt, .financeList small { color: var(--c-muted); }
 .financeMetrics dd { margin: 4px 0 0; font-size: 1.2rem; font-weight: 700; }
 .financeForm label { display: grid; min-width: 0; gap: 4px; }
+.financeForm .financeConfirm { display: flex; align-items: flex-start; gap: 8px; grid-column: 1 / -1; }
+.financeForm .financeConfirm input { width: auto; min-height: auto; flex: 0 0 auto; margin-top: .25rem; }
 .financeForm input, .financeForm select { min-width: 0; width: 100%; box-sizing: border-box; }
 .financeForm :is(input, select) {
   min-height: 44px;

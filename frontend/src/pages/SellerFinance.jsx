@@ -10,6 +10,7 @@ const labels = {
   PAID: 'Đã chi', APPLIED: 'Đã áp dụng', REJECTED: 'Từ chối', FAILED: 'Thất bại',
   SELLER_SETTLEMENT: 'Ghi có quyết toán', SELLER_WITHDRAWAL_HOLD: 'Giữ tiền rút',
   SELLER_PAYOS_TOPUP: 'Nạp tiền qua payOS',
+  BENEFICIARY_VIEWED: 'Đã xem thông tin chuyển khoản',
   SELLER_WITHDRAWAL_RELEASE: 'Trả khoản đã giữ', SELLER_WITHDRAWAL_PAID: 'Xác nhận đã chi',
 }
 const transitions = {
@@ -321,10 +322,45 @@ export function SellerFinance() {
 
 function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal }) {
   const [target, setTarget] = useState('')
-  const options = transitions[row.status]
+  const [beneficiary, setBeneficiary] = useState(null)
+  const [beneficiaryError, setBeneficiaryError] = useState('')
+  const [loadingBeneficiary, setLoadingBeneficiary] = useState(false)
+  const beneficiaryId = useId()
+  const options = row.can_view_beneficiary ? undefined : transitions[row.status]
+  const toggleBeneficiary = async () => {
+    setBeneficiaryError('')
+    if (beneficiary) {
+      setBeneficiary(null)
+      return
+    }
+    setLoadingBeneficiary(true)
+    try {
+      const load = row.driver_id ? api.adminDriverPayoutBeneficiary : api.adminSellerPayoutBeneficiary
+      setBeneficiary(await load(row.id))
+    } catch (err) {
+      setBeneficiaryError(err.message)
+    } finally {
+      setLoadingBeneficiary(false)
+    }
+  }
   return <article className="financeBox">
     <h4>{row.driver_id ? 'Tài xế #' + row.driver_id : 'Seller #' + row.seller_id} · {money(row.amount)} · {labels[row.status]}</h4>
     <p>{row.bank.bank_code} {row.bank.masked_number}</p>
+    {row.can_view_beneficiary && <section aria-label="Chuyển khoản thủ công">
+      <button type="button" className="secondary smallBtn" onClick={toggleBeneficiary} disabled={loadingBeneficiary}
+        aria-expanded={Boolean(beneficiary)} aria-controls={beneficiaryId}>
+        {beneficiary ? 'Ẩn thông tin chuyển khoản' : loadingBeneficiary ? 'Đang tải…' : 'Xem thông tin chuyển khoản'}
+      </button>
+      <div id={beneficiaryId}>
+        {beneficiary && <dl className="financeMetrics">
+          <div><dt>Ngân hàng</dt><dd>{beneficiary.bank_code}</dd></div>
+          <div><dt>Số tài khoản</dt><dd>{beneficiary.account_number}</dd></div>
+          <div><dt>Tên chủ tài khoản</dt><dd>{beneficiary.account_holder}</dd></div>
+        </dl>}
+      </div>
+      {beneficiaryError && <p role="alert">{beneficiaryError}</p>}
+      <p className="financeHint">Dùng thông tin này để chuyển khoản thủ công. Admin khác đối chiếu chứng từ và xác nhận kết quả.</p>
+    </section>}
     <details><summary>Lịch sử xử lý</summary><History rows={row.history} /></details>
     {options && <form className="financeForm" onSubmit={event => state.submit(event, fields => review(row.id, {
       status: fields.status, evidence_ref: fields.evidence_ref, reason: fields.reason,
@@ -340,6 +376,47 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
       <button className="secondary" disabled={!target || state.busy}>Ghi nhận xử lý</button>
     </form>}
   </article>
+}
+
+function BankVerification({ bank, state, driver = false }) {
+  const [details, setDetails] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const reveal = async () => {
+    setLoading(true); setError('')
+    try {
+      const load = driver ? api.adminDriverBankBeneficiary : api.adminSellerBankBeneficiary
+      setDetails(await load(bank.id))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  const verify = driver ? api.adminVerifyDriverBank : api.adminVerifyFinanceBank
+  return <details key={bank.id}>
+    <summary>{driver ? `Tài xế #${bank.driver_id}` : `Seller #${bank.seller_id}`} · {bank.bank_code} {bank.masked_number}</summary>
+    <p className="financeHint">Xem thông tin đã đăng ký, so khớp với chứng từ ngân hàng rồi mới xác minh.</p>
+    {!details && <button type="button" className="secondary smallBtn" onClick={reveal} disabled={loading}>
+      {loading ? 'Đang tải…' : 'Xem thông tin tài khoản đã đăng ký'}
+    </button>}
+    {error && <p role="alert">{error}</p>}
+    {details && <>
+      <button type="button" className="secondary smallBtn" onClick={() => setDetails(null)}>Ẩn thông tin tài khoản</button>
+      <dl className="financeMetrics">
+        <div><dt>Ngân hàng</dt><dd>{details.bank_code}</dd></div>
+        <div><dt>Số tài khoản</dt><dd>{details.account_number}</dd></div>
+        <div><dt>Tên chủ tài khoản</dt><dd>{details.account_holder}</dd></div>
+      </dl>
+      <form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields =>
+        verify(bank.id, { ...details, evidence_ref: fields.evidence_ref }))}>
+        <label>Mã chứng từ ngân hàng đã đối chiếu<input name="evidence_ref" minLength="6" maxLength="100" required /></label>
+        <label className="financeConfirm"><input type="checkbox" name="beneficiary_confirmed" required />
+          Tôi đã so khớp ngân hàng, số tài khoản và tên chủ tài khoản với chứng từ.</label>
+        <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
+      </form>
+    </>}
+  </details>
 }
 
 export function AdminSellerFinance() {
@@ -376,14 +453,9 @@ export function AdminSellerFinance() {
     {data && <>
       <section className="financeBox">
         <h3>Xác minh thụ hưởng</h3>
+        <p className="financeHint">Nhập thông tin theo chứng từ ngân hàng để đối chiếu với tài khoản Seller đã lưu.</p>
         {!data.banks.length && <p>Không có tài khoản chờ xác minh.</p>}
-        {data.banks.map(bank => <details key={bank.id}>
-          <summary>Seller #{bank.seller_id} · {bank.bank_code} {bank.masked_number}</summary>
-          <form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields => api.adminVerifyFinanceBank(bank.id, bankPayload(fields)))}>
-            <BankFields bank={bank.bank_code} /><ReferenceField />
-            <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
-          </form>
-        </details>)}
+        {data.banks.map(bank => <BankVerification key={bank.id} bank={bank} state={state} />)}
       </section>
       <section className="financeBox">
         <h3>Kiện hàng chờ quyết toán</h3>
@@ -411,14 +483,7 @@ export function AdminSellerFinance() {
         <h3>Tài khoản nhận tiền và yêu cầu rút của tài xế</h3>
         {!data.driverFinance ? <p>Chưa tải được dữ liệu ví tài xế.</p> : <>
           {!data.driverFinance.banks.length && <p>Chưa có tài khoản tài xế chờ xác minh.</p>}
-          {data.driverFinance.banks.map(bank => <details key={bank.id}>
-            <summary>Tài xế #{bank.driver_id} · {bank.bank_code} {bank.masked_number}</summary>
-            <form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event,
-              fields => api.adminVerifyDriverBank(bank.id, bankPayload(fields)))}>
-              <BankFields bank={bank.bank_code} /><ReferenceField />
-              <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
-            </form>
-          </details>)}
+          {data.driverFinance.banks.map(bank => <BankVerification key={bank.id} bank={bank} state={state} driver />)}
           {data.driverFinance.withdrawals.map(row => <WithdrawalReview key={row.id + row.status}
             row={row} state={state} review={api.adminReviewDriverWithdrawal} />)}
           {!data.driverFinance.withdrawals.length && <p>Chưa có yêu cầu rút tiền của tài xế.</p>}

@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field, SecretStr, StringConstraints
 from sqlalchemy import String, cast, func, literal, or_, select, text
 from sqlalchemy.exc import IntegrityError
@@ -210,6 +210,52 @@ def timeline(db, subject, subject_id, *, admin=False):
     return [audit_view(row, admin=admin) for row in events]
 
 
+def _can_view_payout_beneficiary(user, row):
+    return bool(reconciliation.enabled() and reconciliation.can_review(user) and row and row.status == "PROCESSING"
+                and row.processing_by == user.id)
+
+
+def _payout_beneficiary(db, user, row, bank, subject):
+    if not _can_view_payout_beneficiary(user, row) or not bank or not bank.verified_at:
+        raise HTTPException(404, "Thông tin thụ hưởng chưa khả dụng cho phiên xử lý này")
+    try:
+        bank_code, account_number, account_holder = json.loads(bank_cipher().decrypt(bytes(bank.encrypted_details)))
+        if (bank_code != bank.bank_code or not isinstance(account_number, str)
+                or not re.fullmatch(r"[0-9]{6,26}", account_number)
+                or account_number[-4:] != bank.last_four
+                or not isinstance(account_holder, str) or not 2 <= len(account_holder) <= 120):
+            raise ValueError("Invalid beneficiary")
+    except (InvalidToken, ValueError, TypeError):
+        raise HTTPException(409, "Không thể đối chiếu thông tin tài khoản đã xác minh") from None
+    prior = db.scalar(select(SellerFinanceEvent.id).where(
+        SellerFinanceEvent.subject_type == subject, SellerFinanceEvent.subject_id == row.id,
+        SellerFinanceEvent.action == "BENEFICIARY_VIEWED",
+    ))
+    if not prior:
+        finance.event(db, user.id, subject, row.id, "BENEFICIARY_VIEWED")
+    return {"bank_code": bank_code, "account_number": account_number, "account_holder": account_holder}
+
+
+def _pending_bank_beneficiary(db, user, bank, subject):
+    if not reconciliation.enabled() or not reconciliation.can_review(user) or not bank or bank.verified_at:
+        raise HTTPException(404, "Thông tin thụ hưởng chưa khả dụng để xác minh")
+    try:
+        bank_code, account_number, account_holder = json.loads(bank_cipher().decrypt(bytes(bank.encrypted_details)))
+        if (bank_code != bank.bank_code or not isinstance(account_number, str)
+                or not re.fullmatch(r"[0-9]{6,26}", account_number)
+                or account_number[-4:] != bank.last_four
+                or not isinstance(account_holder, str) or not 2 <= len(account_holder) <= 120):
+            raise ValueError("Invalid beneficiary")
+    except (InvalidToken, ValueError, TypeError):
+        raise HTTPException(409, "Không thể đối chiếu thông tin tài khoản đã lưu") from None
+    if not db.scalar(select(SellerFinanceEvent.id).where(
+        SellerFinanceEvent.subject_type == subject, SellerFinanceEvent.subject_id == str(bank.id),
+        SellerFinanceEvent.action == "BENEFICIARY_VIEWED",
+    )):
+        finance.event(db, user.id, subject, bank.id, "BENEFICIARY_VIEWED")
+    return {"bank_code": bank_code, "account_number": account_number, "account_holder": account_holder}
+
+
 @router.get("/seller/finance")
 def revenue(user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = seller_actor(user, db)
@@ -317,6 +363,18 @@ def verify_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(curren
     return bank_view(row)
 
 
+@router.post("/admin/finance/bank-accounts/{bank_id}/beneficiary")
+def seller_bank_beneficiary(bank_id: int, response: Response,
+                            user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    write_lock(db)
+    row = db.scalar(select(SellerBankAccount).where(SellerBankAccount.id == bank_id).with_for_update())
+    result = _pending_bank_beneficiary(db, user, row, "BANK")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 def _require_driver_finance(db):
     if (not driver_wallet.schema_exists(db) or not settings.seller_finance_enabled
             or not settings.financial_admin_user_ids or settings.recovery_mode):
@@ -386,7 +444,9 @@ def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depen
     _require_driver_finance_admin(db, user)
     return {
         "banks": [{**bank_view(row), "driver_id": row.driver_id} for row in driver_wallet.banks(db, pending=True)],
-        "withdrawals": [_driver_withdrawal_view(db, row, admin=True) for row in driver_wallet.withdrawals(db)],
+        "withdrawals": [{**_driver_withdrawal_view(db, row, admin=True),
+                         "can_view_beneficiary": _can_view_payout_beneficiary(user, row)}
+                        for row in driver_wallet.withdrawals(db)],
     }
 
 
@@ -404,12 +464,36 @@ def verify_driver_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends
     return bank_view(verified)
 
 
+@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/beneficiary")
+def driver_bank_beneficiary(bank_id: int, response: Response,
+                            user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    bank = driver_wallet.bank(db, bank_id, lock=True)
+    result = _pending_bank_beneficiary(db, user, bank, "DRV_BANK")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 @router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/review")
 def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
     row = commit_conflict_safe(db, lambda: driver_wallet.review(db, withdrawal_id, user.id, payload))
     return _driver_withdrawal_view(db, row, admin=True)
+
+
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/beneficiary")
+def driver_payout_beneficiary(withdrawal_id: str, response: Response,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                     {"id": withdrawal_id}).one_or_none()
+    bank = driver_wallet.bank(db, row.bank_account_id) if row else None
+    result = _payout_beneficiary(db, user, row, bank, "DRV_PAYOUT")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.get("/seller/finance/withdrawals")
@@ -441,6 +525,7 @@ def admin_withdrawals(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depe
     rows = db.scalars(select(SellerWithdrawal).options(selectinload(SellerWithdrawal.bank_account))
                       .order_by(SellerWithdrawal.created_at.desc(), SellerWithdrawal.id.desc()).offset(offset).limit(100))
     return [{**withdrawal_view(row), "seller_id": row.bank_account.seller_id,
+             "can_view_beneficiary": _can_view_payout_beneficiary(user, row),
              "history": timeline(db, "WITHDRAWAL", row.id, admin=True)} for row in rows]
 
 
@@ -451,6 +536,18 @@ def review(withdrawal_id: str, payload: WithdrawalReviewIn, user: User = Depends
     write_lock(db)
     row = commit_conflict_safe(db, lambda: finance.review_withdrawal(db, withdrawal_id, user.id, payload))
     return {**withdrawal_view(row), "history": timeline(db, "WITHDRAWAL", row.id, admin=True)}
+
+
+@router.post("/admin/finance/withdrawals/{withdrawal_id}/beneficiary")
+def seller_payout_beneficiary(withdrawal_id: str, response: Response,
+                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    write_lock(db)
+    row = db.scalar(select(SellerWithdrawal).where(SellerWithdrawal.id == withdrawal_id).with_for_update())
+    result = _payout_beneficiary(db, user, row, row.bank_account if row else None, "WITHDRAWAL")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.get("/admin/finance/settlements")
