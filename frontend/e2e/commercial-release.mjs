@@ -367,16 +367,20 @@ try {
   const parcel = sellerOrders.find(row => row.order_id === order.id)
   assert(parcel)
   checked(await request(accounts.SELLER, `/seller/orders/${parcel.id}/status?status=PREPARING`, 'PATCH'))
+  checked(await request(accounts.DRIVER, '/drivers/status', 'POST', { status: 'OFFLINE' }))
   checked(await request(accounts.SELLER, `/seller/orders/${parcel.id}/status?status=READY`, 'PATCH'))
   const job = checked(await request(accounts.ADMIN, '/admin/delivery-jobs'))[0]
   assert(job)
   assert.equal(job.delivery.sla_deadline_at.slice(0, 16), `${date}T11:00`)
-  if (job.status === 'SEARCHING_DRIVER' || job.status === 'CREATED') {
+  assert(['SEARCHING_DRIVER', 'CREATED'].includes(job.status), 'offline driver must not be auto-assigned')
+  {
+    checked(await request(accounts.DRIVER, '/drivers/status', 'POST', { status: 'BUSY' }))
     await adminRouting.goto(origin + '/admin')
     await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
     const jobCard = adminRouting.getByRole('group', { name: `Cuốc giao ${job.id}` })
     await jobCard.getByRole('button', { name: 'Phân công tài xế', exact: true }).click()
     await jobCard.getByRole('combobox', { name: `Tài xế cho cuốc ${job.id}` }).selectOption('1')
+    await checkWidths(adminRouting, 'Admin driver assignment')
     await jobCard.getByRole('button', { name: 'Xác nhận phân công', exact: true }).click()
     await jobCard.getByText('Đã phân công tài xế', { exact: true }).waitFor()
   }
@@ -441,7 +445,15 @@ try {
   await reviews.getByText('Đã đánh giá', { exact: true }).waitFor()
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)
   const tomorrow = new Date(Date.now() + 86400000 + 7 * 3600000).toISOString().slice(0, 10)
-  const mis = checked(await request(accounts.ADMIN, `/admin/mis/overview?start=${today}&end=${tomorrow}`))
+  const misPath = `/admin/mis/overview?start=${today}&end=${tomorrow}`
+  let misResponse = await request(accounts.ADMIN, misPath)
+  if (misResponse.status === 429) {
+    const retry = Number(misResponse.retryAfter)
+    assert(retry > 0 && retry <= 60)
+    await delay(retry * 1000 + 250)
+    misResponse = await request(accounts.ADMIN, misPath)
+  }
+  const mis = checked(misResponse)
   assert.equal(mis.data_mode, 'TEST')
   assert.equal(mis.metrics.orders, 1)
   assert.equal(Number(mis.metrics.placed_order_value_vnd), Number(order.total_amount))
@@ -453,7 +465,9 @@ try {
   assert.equal(mis.orders_by_source[0].orders, 1)
   assert.equal(Number(mis.orders_by_source[0].gross_external_collections_vnd), Number(order.total_amount))
   const admin = accounts.ADMIN
-  await openScreen(admin, '/admin', '#commercial-mis-title', 360)
+  await admin.setViewportSize({ width: 360, height: 900 })
+  await admin.locator('.admin-tabs').getByRole('button', { name: /Tổng quan & AI Copilot/ }).click()
+  await admin.locator('#commercial-mis-title').waitFor()
   const filter = admin.locator('.mis-filter')
   await filter.locator('input[type=date]').nth(0).fill(today)
   await filter.locator('input[type=date]').nth(1).fill(tomorrow)

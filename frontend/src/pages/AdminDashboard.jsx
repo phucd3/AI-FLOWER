@@ -251,11 +251,15 @@ export default function AdminDashboard() {
     setAssignError('')
     setActionNotice('')
     try {
-      await api.adminAssignDriver(jobId, Number(selectedDriverId))
+      const assigned = await api.adminAssignDriver(jobId, Number(selectedDriverId))
+      setJobs(current => current.map(job => job.id === jobId ? { ...job, ...assigned } : job))
+      setDrivers(current => current.map(driver => driver.id === Number(selectedDriverId) ? { ...driver, status: 'BUSY' } : driver))
       setActionNotice(`Đã phân công tài xế #${selectedDriverId} cho Chuyến #${jobId}`)
       setAssigningJobId(null)
       setSelectedDriverId('')
-      await loadData()
+      // A successful assignment can replan other stops for the same driver.
+      const updatedJobs = await api.adminDeliveryJobs().catch(() => null)
+      if (updatedJobs) setJobs(updatedJobs)
     } catch (err) {
       setAssignError(err.message || 'Không thể phân công tài xế')
     } finally {
