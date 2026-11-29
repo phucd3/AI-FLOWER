@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commercialTermsPublication } from '../src/utils/commercialTerms.js'
+import { commercialTermsPublication, commercialTermsVersion } from '../src/utils/commercialTerms.js'
 
 const release = {
   VITE_COMMERCIAL_TERMS_APPROVED: 'true',
@@ -34,4 +34,15 @@ test('the approved operator displays the current brand with its original contact
   assert.equal(commercialTermsPublication(settings).operator, 'Test Operator – AI FLOWER')
   assert.equal(commercialTermsPublication(settings).support, release.VITE_COMMERCIAL_SUPPORT_EMAIL)
   assert.equal(settings.VITE_COMMERCIAL_OPERATOR_NAME, operator)
+})
+
+
+
+test('public registration terms have a separate version and explicit approval', () => {
+  assert.equal(commercialTermsVersion(release), 'owner-pilot-2026-11-v1')
+  const publicDraft = { ...release, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS: 'true' }
+  assert.equal(commercialTermsVersion(publicDraft), 'public-registration-2026-11-v1')
+  assert.equal(commercialTermsPublication(publicDraft).approved, false)
+  assert.equal(commercialTermsPublication({ ...publicDraft,
+    VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED: 'true' }).approved, true)
 })

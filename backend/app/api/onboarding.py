@@ -46,6 +46,20 @@ def owner_signup_permitted(email, role):
     return True
 
 
+def email_signup_permitted(email, role):
+    # This switch opens only email onboarding; OAuth and transaction pilot policy stay independent.
+    if (settings.commercial_live and settings.public_registration_enabled
+            and settings.commercial_public_email_signup_enabled):
+        return role in {"CUSTOMER", "SELLER", "DRIVER"}
+    return owner_signup_permitted(email, role)
+
+
+def pending_terms_current(pending):
+    if settings.commercial_live and settings.commercial_public_email_signup_enabled:
+        return pending.details.get("terms_version") == current_terms_version()
+    return True
+
+
 def lock_email(db, email):
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                {"key": f"academic-registration:{email}"})
@@ -117,7 +131,7 @@ def issue_otp(db, pending, current):
 
 def begin_registration(db, payload):
     email = canonical(payload.email)
-    if not owner_signup_permitted(email, payload.role):
+    if not email_signup_permitted(email, payload.role):
         raise HTTPException(403, "Email hoặc vai trò chưa được duyệt cho đợt thử nghiệm.")
     details = checked_details(payload)
     lock_email(db, email)
@@ -140,7 +154,8 @@ def resend_registration(db, email, password):
     lock_email(db, email)
     pending = db.get(PendingRegistration, email)
     current = now()
-    if (pending and pending.expires_at > current and owner_signup_permitted(email, pending.details["role"])
+    if (pending and pending.expires_at > current and pending_terms_current(pending)
+            and email_signup_permitted(email, pending.details["role"])
             and password_matches(password, pending.password_hash)):
         issue_otp(db, pending, current)
     return {"message": "Nếu yêu cầu còn hiệu lực, mã OTP sẽ được gửi lại."}
@@ -153,7 +168,8 @@ def verify_registration(db, email, code, password):
     otp = latest_otp(db, email)
     current = now()
     if (not pending or pending.expires_at <= current or not otp or otp.consumed_at is not None
-            or otp.expires_at <= current or not owner_signup_permitted(email, pending.details["role"])):
+            or otp.expires_at <= current or not pending_terms_current(pending)
+            or not email_signup_permitted(email, pending.details["role"])):
         raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
     if otp.attempts >= 5:
         raise HTTPException(429, "Bạn đã nhập sai OTP quá số lần cho phép.")

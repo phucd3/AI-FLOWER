@@ -153,6 +153,36 @@ def test_owner_signup_admits_only_approved_email_and_role_before_otp(monkeypatch
     assert blocked.value.status_code == 403
 
 
+def test_public_email_signup_does_not_expand_checkout_or_google(monkeypatch):
+    options = dict(commercial_data_mode="LIVE", public_registration_enabled=True,
+                   commercial_public_email_signup_enabled=True, email_provider="resend",
+                   email_from="verified@example.org", resend_api_key="fixture",
+                   commercial_terms_version="public-registration-2026-11-v1",
+                   commercial_terms_url="https://pilot.example.com/terms")
+    config = commercial_settings(**options)
+    monkeypatch.setattr(routes.onboarding, "settings", config)
+    for role in ("CUSTOMER", "SELLER", "DRIVER"):
+        assert routes.onboarding.email_signup_permitted("outsider@example.org", role)
+    assert not routes.onboarding.email_signup_permitted("outsider@example.org", "ADMIN")
+    assert not routes.onboarding.owner_signup_permitted("outsider@example.org", "CUSTOMER")
+    assert config.commercial_owner_pilot_only
+    assert not config.commercial_checkout_enabled and not config.payos_enabled
+    assert not config.social_google_public_signup_enabled
+    assert not routes.onboarding.pending_terms_current(SimpleNamespace(details={"terms_version": "old"}))
+    assert routes.onboarding.pending_terms_current(SimpleNamespace(details={"terms_version": config.commercial_terms_version}))
+    with pytest.raises(ValidationError, match="public registration terms version"):
+        commercial_settings(**{**options, "commercial_terms_version": "owner-pilot-2026-11-v1"})
+    with pytest.raises(ValidationError, match="requires Resend"):
+        commercial_settings(**{**options, "resend_api_key": ""})
+    with pytest.raises(ValidationError, match="confirmed Owner accounts"):
+        commercial_settings(**options, commercial_checkout_enabled=True, commercial_pilot_customer_ids={2},
+                            commercial_owner_customer_ids={1}, road_distance_provider="vietmap",
+                            vietmap_api_key="fixture", delivery_calendar_enabled=True)
+    config = commercial_settings(**{**options, "public_registration_enabled": False})
+    monkeypatch.setattr(routes.onboarding, "settings", config)
+    assert not routes.onboarding.email_signup_permitted("outsider@example.org", "CUSTOMER")
+
+
 def test_payos_pilot_checks_identity_and_amount(monkeypatch):
     config = commercial_settings(commercial_checkout_enabled=True, commercial_pilot_customer_ids={1, 2},
                                  road_distance_provider="vietmap", vietmap_api_key="fixture", delivery_calendar_enabled=True,

@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     commercial_terms_url: str = ""
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_pilot_only: bool = True
+    commercial_public_email_signup_enabled: bool = False
     commercial_owner_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_signup_roles: dict[str, Literal["CUSTOMER", "SELLER", "DRIVER"]] = Field(default_factory=dict, max_length=50)
     commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
@@ -276,6 +277,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
         if not self.commercial_live:
+            if self.commercial_public_email_signup_enabled:
+                raise ValueError("Commercial public email signup requires APP_ENV=commercial_live")
             if self.commercial_railway_reuse_staging:
                 raise ValueError("Reusing the staging infrastructure requires APP_ENV=commercial_live")
             if self.commercial_checkout_enabled or self.commercial_pilot_customer_ids or self.commercial_payos_max_order_vnd is not None:
@@ -321,7 +324,12 @@ class Settings(BaseSettings):
             if (not self.commercial_terms_version.strip() or f"{terms.scheme}://{terms.netloc}" not in self.frontend_origins
                     or terms.path in {"", "/"}):
                 raise ValueError("Commercial signup requires approved versioned terms on a storefront origin")
-            if self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only:
+            if (self.public_registration_enabled and self.commercial_public_email_signup_enabled
+                    and self.commercial_terms_version != "public-registration-2026-11-v1"):
+                raise ValueError("Public commercial email signup requires the public registration terms version")
+            if (self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only
+                    and ((self.public_registration_enabled and not self.commercial_public_email_signup_enabled)
+                         or self.social_google_public_signup_enabled)):
                 if not self.commercial_owner_signup_roles:
                     raise ValueError("Owner-only live signup requires approved email-to-role mappings")
                 if self.social_google_public_signup_enabled and "CUSTOMER" not in self.commercial_owner_signup_roles.values():

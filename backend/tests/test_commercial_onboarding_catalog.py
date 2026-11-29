@@ -166,3 +166,48 @@ def test_catalog_admin_and_batch_stock(commercial):
     product_variants = seller.get("/seller/products").json()[0]["variants"]
     assert product_variants[0]["stock_quantity"] == 20
     assert product_variants[0]["sellable_stock_quantity"] == 2
+
+
+
+@pytest.mark.parametrize("role", ["CUSTOMER", "SELLER", "DRIVER"])
+def test_public_commercial_email_onboarding_outside_owner_list(commercial, monkeypatch, role):
+    app, sessions, _ = commercial
+    monkeypatch.setattr(settings, "commercial_data_mode", "LIVE")
+    monkeypatch.setattr(settings, "commercial_owner_pilot_only", True)
+    monkeypatch.setattr(settings, "commercial_owner_signup_roles", {})
+    monkeypatch.setattr(settings, "commercial_public_email_signup_enabled", True)
+    monkeypatch.setattr(settings, "public_registration_enabled", True)
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    if sessions.kw["bind"].dialect.name == "sqlite":
+        # PostgreSQL test retains the real advisory lock.
+        monkeypatch.setattr(onboarding, "lock_email", lambda *_args: None)
+    monkeypatch.setattr(onboarding, "limit_otp_delivery", lambda *_args: None)
+    sent = {}
+    monkeypatch.setattr(onboarding, "send_otp_email", lambda email, code, purpose: sent.update({email: code}))
+    client = TestClient(app, base_url="https://pilot.example.org")
+    email = "new-public@example.org"
+    password = "publicFixture-123"
+    profile = {
+        "SELLER": {"phone": "0902223334", "business_name": "TEST New Shop", "shop_address": "TEST address"},
+        "DRIVER": {"phone": "0902223335", "vehicle_type": "MOTORBIKE", "vehicle_number": "TEST-123",
+                   "service_area": "TEST area"},
+    }.get(role, {})
+    payload = dict(email=email, full_name="TEST New Account", role=role, password=password,
+                   confirm_password=password, accept_terms=True, terms_version=settings.commercial_terms_version, **profile)
+    assert client.post("/auth/register", json={**payload, "role": "ADMIN"}).status_code == 422
+    assert client.post("/auth/register", json={**payload, "terms_version": "old"}).status_code == 422
+    assert not sent
+    assert client.post("/auth/register", json=payload).status_code == 202
+    verification = dict(email=email, code=sent[email], password=password)
+    verified = client.post("/auth/verify-email", json=verification)
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["approval_required"] == (role != "CUSTOMER")
+    assert client.post("/auth/verify-email", json=verification).status_code == 400
+    assert client.post("/auth/register", json=payload).status_code == 409
+    with sessions() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        assert user.role == role
+        assert user.status == ("ACTIVE" if role == "CUSTOMER" else "PENDING_REVIEW")
+        record = db.get(Onboarding, user.id)
+        assert record.status == ("APPROVED" if role == "CUSTOMER" else "PENDING")
+        assert record.terms_version == settings.commercial_terms_version

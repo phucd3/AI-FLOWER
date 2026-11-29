@@ -1,4 +1,4 @@
-import { commercialTermsPublication } from '../utils/commercialTerms'
+import { commercialTermsPublication, commercialTermsVersion } from '../utils/commercialTerms'
 
 const CONTENT = [
   ['Phạm vi Owner Pilot', [
@@ -29,13 +29,22 @@ const CONTENT = [
 
 export default function CommercialTerms() {
   const { operator, address, support, validSupport, periods, approved } = commercialTermsPublication(import.meta.env)
+  const version = commercialTermsVersion(import.meta.env)
+  const publicRegistration = version === 'public-registration-2026-11-v1'
+  const sections = publicRegistration ? [
+    ['Phạm vi đăng ký và giao dịch', [
+      'AI FLOWER vận hành thương mại tại aiflower.id.vn. Khi đăng ký email công khai được mở, mọi người có thể tạo tài khoản Khách hàng, Người bán hoặc Tài xế. Quyền đặt hàng và thanh toán trong giai đoạn thử nghiệm chỉ dành cho tài khoản được cấp quyền riêng. Tạo tài khoản không đồng nghĩa với quyền giao dịch. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
+      ...CONTENT[0][1].slice(1),
+    ]],
+    ...CONTENT.slice(1),
+  ] : CONTENT
 
   return <main className="page" style={{ maxWidth: 820 }}>
     <article aria-labelledby="commercial-terms-title" style={{ lineHeight: 1.65, overflowWrap: 'anywhere' }}>
       <h1 id="commercial-terms-title">Điều khoản thương mại và quyền riêng tư</h1>
-      <p>Phiên bản <strong>owner-pilot-2026-11-v1</strong></p>
+      <p>Phiên bản <strong>{version}</strong></p>
       {!approved && <p role="status"><strong>Bản dự thảo chờ Owner duyệt.</strong></p>}
-      {CONTENT.map(([title, paragraphs]) => <section key={title}>
+      {sections.map(([title, paragraphs]) => <section key={title}>
         <h2>{title}</h2>
         {paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
       </section>)}
