@@ -85,8 +85,10 @@ from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, Drive
     complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
     _set_delivery_otp,
     ensure_delivery_job, prepare_live_dispatch, record_transition, reject_job, report_failed_delivery)
-from app.services.delivery_geofence import (DELIVERY_PHOTO_MIN_DISTANCE_METERS, GeofenceValidationError,
-    haversine_distance_meters, require_minimum_distance, validate_coordinates)
+from app.services.delivery_geofence import (
+    DELIVERY_PHOTO_MIN_DISTANCE_METERS, RECIPIENT_PHOTO_RADIUS_METERS, GeofenceValidationError,
+    haversine_distance_meters, require_minimum_distance, require_recipient_proximity,
+)
 from app.config import settings
 from app.services.location_service import (calculate_distance_km,
     estimate_eta_with_provider as estimate_eta, express_eligibility, should_record_location_event)
@@ -288,6 +290,7 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
             "eta_max": delivery.eta_max,
             "city": delivery.shipping_city, "district": delivery.shipping_district,
             "latitude": delivery.recipient_latitude, "longitude": delivery.recipient_longitude,
+            "photo_radius_meters": RECIPIENT_PHOTO_RADIUS_METERS if settings.commercial_live else None,
             "shop": {"id": shop.id, "name": shop.name, "address": shop.address,
                      "city": shop.city, "district": shop.district,
                      "latitude": shop.latitude, "longitude": shop.longitude} if shop else None,
@@ -492,7 +495,7 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
             actor_user_id=user.id,
             metadata_json={"phase": "DELIVERY_COMPLETION", "latitude": float(latitude),
                            "longitude": float(longitude), "distance_meters": round(distance_meters, 3),
-                           "minimum_meters": DELIVERY_PHOTO_MIN_DISTANCE_METERS,
+                           **_delivery_photo_distance_limit(),
                            "checked_at": _legacy_utc_now().isoformat()},
         ))
         db.commit()
@@ -575,16 +578,28 @@ def _validated_photo(data: bytes, filename: str, content_type: str) -> tuple[str
 
 def _delivery_photo_distance(job: DeliveryJob, latitude, longitude) -> float:
     delivery = job.delivery
+    if settings.commercial_live:
+        if delivery is None or delivery.recipient_latitude is None or delivery.recipient_longitude is None:
+            raise GeofenceValidationError("Đơn thiếu tọa độ điểm giao. Hãy liên hệ điều phối.")
+        distance = haversine_distance_meters(
+            latitude, longitude, delivery.recipient_latitude, delivery.recipient_longitude,
+            destination_label="điểm giao",
+        )
+        require_recipient_proximity(distance)
+        return distance
+
     shop = delivery.shop if delivery else None
     if not shop or shop.latitude is None or shop.longitude is None:
         raise GeofenceValidationError("Không có tọa độ điểm nhận hàng hợp lệ của shop.")
-    lat, lon = validate_coordinates(latitude, longitude, "tài xế")
-    try:
-        distance = haversine_distance_meters(lat, lon, shop.latitude, shop.longitude)
-        require_minimum_distance(distance)
-    except GeofenceValidationError:
-        raise
+    distance = haversine_distance_meters(latitude, longitude, shop.latitude, shop.longitude)
+    require_minimum_distance(distance)
     return distance
+
+
+def _delivery_photo_distance_limit() -> dict:
+    if settings.commercial_live:
+        return {"reference": "RECIPIENT", "maximum_meters": RECIPIENT_PHOTO_RADIUS_METERS}
+    return {"reference": "SHOP", "minimum_meters": DELIVERY_PHOTO_MIN_DISTANCE_METERS}
 
 
 def _photo_phase(photo: DeliveryPhoto, job: DeliveryJob) -> str:
@@ -697,7 +712,7 @@ async def driver_upload_photo(
                        "latitude": float(latitude) if requested_phase == "DELIVERY" else None,
                        "longitude": float(longitude) if requested_phase == "DELIVERY" else None,
                        "distance_meters": round(distance_meters, 3) if distance_meters is not None else None,
-                       "minimum_meters": DELIVERY_PHOTO_MIN_DISTANCE_METERS if requested_phase == "DELIVERY" else None,
+                       **(_delivery_photo_distance_limit() if requested_phase == "DELIVERY" else {}),
                        "checked_at": photo.uploaded_at.isoformat()},
     ))
     db.commit()

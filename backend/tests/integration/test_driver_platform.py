@@ -98,8 +98,8 @@ def test_driver_auth_ownership_race_workflow_and_otp_earnings():
                                 recipient_phone="0912345678", address="20 Customer Road",
                                 delivery_date=order.requested_delivery_date, time_slot=order.requested_time_slot,
                                 delivery_fee=fee, delivery_type="STANDARD", status="DRIVER_ASSIGNED",
-                                recipient_latitude=Decimal("10.02") if index == 0 else None,
-                                recipient_longitude=Decimal("106.01") if index == 0 else None)
+                                recipient_latitude=Decimal("10.02") if index == 0 else Decimal("10.0"),
+                                recipient_longitude=Decimal("106.01") if index == 0 else Decimal("106.03"))
             db.add(delivery); db.flush(); delivery_ids.append(delivery.id)
             job = DeliveryJob(delivery_id=delivery.id, driver_id=profile.id, status=state,
                               assigned_at=datetime.now(timezone.utc).replace(tzinfo=None), accepted_at=datetime.now(timezone.utc).replace(tzinfo=None) if state != "DRIVER_ASSIGNED" else None,

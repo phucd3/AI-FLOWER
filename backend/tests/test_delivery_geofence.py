@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.config import settings
 from app.services.delivery_geofence import (
     DELIVERY_PHOTO_MIN_DISTANCE_METERS,
     GeofenceValidationError,
@@ -49,3 +50,27 @@ def test_job_geofence_rejects_999_meters():
     job = SimpleNamespace(delivery=SimpleNamespace(shop=SimpleNamespace(latitude=0, longitude=0)))
     with pytest.raises(GeofenceValidationError):
         _delivery_photo_distance(job, _latitude_for_distance(999), 0)
+
+
+@pytest.mark.parametrize("distance, allowed", [(0, True), (149, True), (151, False), (590, False)])
+def test_commercial_short_route_checks_distance_from_recipient(monkeypatch, distance, allowed):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    recipient = _latitude_for_distance(590)
+    delivery = SimpleNamespace(
+        shop=SimpleNamespace(latitude=0, longitude=0),
+        recipient_latitude=recipient, recipient_longitude=0,
+    )
+    job = SimpleNamespace(delivery=delivery)
+    latitude = recipient - _latitude_for_distance(distance)
+    if allowed:
+        assert _delivery_photo_distance(job, latitude, 0) == pytest.approx(distance)
+    else:
+        with pytest.raises(GeofenceValidationError, match="phạm vi 150 m"):
+            _delivery_photo_distance(job, latitude, 0)
+
+
+def test_commercial_job_missing_recipient_coordinates_fails_closed(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    job = SimpleNamespace(delivery=SimpleNamespace(recipient_latitude=None, recipient_longitude=None))
+    with pytest.raises(GeofenceValidationError, match="thiếu tọa độ điểm giao"):
+        _delivery_photo_distance(job, 0, 0)

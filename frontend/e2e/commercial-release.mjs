@@ -367,14 +367,18 @@ try {
   const jobPath = `/drivers/jobs/${job.id}`
   checked(await request(driver, `${jobPath}/accept`, 'POST'))
   const atShop = checked(await request(driver, `${jobPath}/arrived-shop`, 'POST'))
-  const coords = { latitude: 10.787, longitude: 106.70 }
+  const coords = { latitude: Number(atShop.delivery.latitude), longitude: Number(atShop.delivery.longitude) }
   for (let i = 0; i < 2; i++) checked(await evidence(driver, `${jobPath}/photos`, 'file', { phase: 'PICKUP' }), 201)
   checked(await evidence(driver, `${jobPath}/cod-advance`, 'evidence_file', { amount: atShop.cod.goods_amount }), 201)
   checked(await request(driver, `${jobPath}/picked-up`, 'POST'))
-  checked(await request(driver, `${jobPath}/arrived-customer`, 'POST'))
+  const arrived = checked(await request(driver, `${jobPath}/arrived-customer`, 'POST'))
+  assert.equal(arrived.delivery.photo_radius_meters, 150)
+  const outside = { latitude: coords.latitude + 0.003, longitude: coords.longitude }
+  assert.equal((await evidence(driver, `${jobPath}/photos`, 'file', { ...outside, phase: 'DELIVERY' })).status, 409)
   const codes = checked(await request(page, `/orders/${order.id}/delivery-otp`))
   const deliveryCode = codes.jobs.find(row => row.job_id === job.id).otp_code
   assert.match(deliveryCode, /^\d{6}$/)
+  assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...outside, otp: deliveryCode })).status, 409)
   let photo
   for (let i = 0; i < 2; i++) photo = checked(await evidence(driver, `${jobPath}/photos`, 'file', { ...coords, phase: 'DELIVERY' }), 201)
   assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode === '000000' ? '111111' : '000000' })).status, 400)

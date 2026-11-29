@@ -34,15 +34,16 @@ const locateDriver = () => new Promise((resolve, reject) => {
   { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 })
 })
 
-const distanceToShopMeters = (coordinates, shop) => {
-  const shopLat = Number(shop?.latitude)
-  const shopLon = Number(shop?.longitude)
-  if (!Number.isFinite(shopLat) || !Number.isFinite(shopLon)) return null
+const distanceToPointMeters = (coordinates, pointLatitude, pointLongitude) => {
+  if (pointLatitude == null || pointLongitude == null) return null
+  const latitude = Number(pointLatitude)
+  const longitude = Number(pointLongitude)
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
   const radians = value => value * Math.PI / 180
-  const dLat = radians(shopLat - coordinates.latitude)
-  const dLon = radians(shopLon - coordinates.longitude)
+  const dLat = radians(latitude - coordinates.latitude)
+  const dLon = radians(longitude - coordinates.longitude)
   const hav = Math.sin(dLat / 2) ** 2 + Math.cos(radians(coordinates.latitude))
-    * Math.cos(radians(shopLat)) * Math.sin(dLon / 2) ** 2
+    * Math.cos(radians(latitude)) * Math.sin(dLon / 2) ** 2
   return 2 * 6371008.8 * Math.asin(Math.sqrt(Math.min(1, hav)))
 }
 
@@ -97,30 +98,55 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
   const [failedReason, setFailedReason] = useState('RECIPIENT_UNAVAILABLE')
   const [contactOutcome, setContactOutcome] = useState('CONTACTED')
   const [gpsStatus, setGpsStatus] = useState(mode !== 'delivery' ? 'GPS không bắt buộc cho bước này.' : 'Đang kiểm tra GPS…')
-  const [distanceMeters, setDistanceMeters] = useState(null)
+  const [gpsReady, setGpsReady] = useState(false)
   const fileRef = useRef(null)
   const MIN = mode === 'failed_call' || mode === 'return' ? 1 : 2
   const phase = ({ pickup: 'PICKUP', delivery: 'DELIVERY', failed_call: 'FAILED_CALL', return: 'RETURN_TO_SHOP' })[mode]
 
-  const updateGpsStatus = async () => {
-    const coordinates = await locateDriver()
-    const distance = distanceToShopMeters(coordinates, job.delivery?.shop)
-    setDistanceMeters(distance)
-    setGpsStatus(distance == null
-      ? 'Shop chưa có tọa độ hợp lệ.'
-      : distance >= MIN_DELIVERY_DISTANCE_METERS
-        ? `Đủ khoảng cách geofence (${(distance / 1000).toFixed(2)} km).`
-        : `Cần di chuyển xa điểm nhận hàng ít nhất 1 km (hiện tại ${(distance / 1000).toFixed(2)} km).`)
+  const radius = job.delivery?.photo_radius_meters
+  const useRecipient = radius != null
+  const point = useRecipient ? job.delivery : job.delivery?.shop
+  const latitude = point?.latitude
+  const longitude = point?.longitude
+
+  const updateGpsStatus = useCallback(async () => {
+    let coordinates
+    try {
+      coordinates = await locateDriver()
+    } catch (err) {
+      setGpsReady(false)
+      setGpsStatus(err.message)
+      throw err
+    }
+    const distance = distanceToPointMeters(coordinates, latitude, longitude)
+    if (distance == null) {
+      setGpsReady(false)
+      setGpsStatus(useRecipient ? 'Đơn thiếu tọa độ điểm giao. Hãy liên hệ điều phối.' : 'Shop chưa có tọa độ hợp lệ.')
+    } else if (useRecipient) {
+      const ready = distance <= radius
+      const meters = Math.round(distance).toLocaleString('vi-VN')
+      setGpsReady(ready)
+      setGpsStatus(ready
+        ? `Đã xác nhận GPS tại điểm giao (cách ${meters} m).`
+        : `GPS cách điểm giao ${meters} m. Hãy đến trong phạm vi ${radius} m rồi cập nhật GPS.`)
+    } else {
+      const ready = distance >= MIN_DELIVERY_DISTANCE_METERS
+      const kilometers = (distance / 1000).toFixed(2)
+      setGpsReady(ready)
+      setGpsStatus(ready
+        ? `Đủ khoảng cách tới điểm lấy hàng (${kilometers} km).`
+        : `Cần di chuyển xa điểm lấy hàng ít nhất 1 km (hiện tại ${kilometers} km).`)
+    }
     return coordinates
-  }
+  }, [latitude, longitude, radius, useRecipient])
 
   useEffect(() => {
     if (mode !== 'delivery') return undefined
-    const refresh = () => updateGpsStatus().catch(err => setGpsStatus(err.message))
+    const refresh = () => updateGpsStatus().catch(() => {})
     refresh()
     const timer = window.setInterval(refresh, 20000)
     return () => window.clearInterval(timer)
-  }, [jobId, mode, job.delivery?.shop?.latitude, job.delivery?.shop?.longitude])
+  }, [jobId, mode, updateGpsStatus])
 
   useEffect(() => {
     let active = true
@@ -232,10 +258,10 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
         </span>
       </div>
       {mode === 'delivery' && (
-        <div className={`driverGeofenceStatus ${distanceMeters != null && distanceMeters >= MIN_DELIVERY_DISTANCE_METERS ? 'isReady' : 'isBlocked'}`} role="status">
+        <div className={`driverGeofenceStatus ${gpsReady ? 'isReady' : 'isBlocked'}`} role="status">
           <MapPin size={16} />
           <span>{gpsStatus}</span>
-          <button type="button" className="btnAction secondary" onClick={() => updateGpsStatus().catch(err => setGpsStatus(err.message))}>Cập nhật GPS</button>
+          <button type="button" className="btnAction secondary" onClick={() => updateGpsStatus().catch(() => {})}>Cập nhật GPS</button>
         </div>
       )}
       {needsOTP && <label>Mã giao hàng từ người nhận <input value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -260,7 +286,7 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
                 ? <img src={photo.url} alt={photo.name} />
                 : <AuthorizedDeliveryPhoto url={photo.url} alt={photo.name} />}
               {photo.uploading && <div className="photoOverlay"><div className="photoSpinner" /></div>}
-              {photo.error && <div className="photoOverlay error">⚠</div>}
+              {photo.error && <div className="photoOverlay error" title={photo.error} aria-label={photo.error}>⚠</div>}
               {!photo.uploading && (
                 <button
                   className="photoDelete"
