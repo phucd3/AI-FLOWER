@@ -454,8 +454,18 @@ try {
   const blocked = await request(outsider, '/orders/checkout', 'POST', body, { 'Idempotency-Key': randomUUID() })
   assert.equal(blocked.status, 503)
   assert.equal(blocked.data.detail, 'COMMERCIAL_CHECKOUT_UNAVAILABLE')
-  for (let i = 0; i < 2; i++) assert.deepEqual(checked(await request(outsider, '/auth/register', 'POST', outsiderData), 202), initial)
-  assert.equal((await request(outsider, '/auth/register', 'POST', outsiderData)).status, 429)
+  // The fixture may cross a 15-minute rate window during sign-in. Require
+  // throttling within a new window too, and check every accepted duplicate.
+  let limitedByEmail = false
+  for (let i = 0; i < 4; i++) {
+    const response = await request(outsider, '/auth/register', 'POST', outsiderData)
+    if (response.status === 429) {
+      limitedByEmail = true
+      break
+    }
+    assert.deepEqual(checked(response, 202), initial)
+  }
+  assert(limitedByEmail, 'repeated registration must hit the per-email limit within a rate window')
   assert.equal(execFileSync('docker', ['exec', apiContainer, 'cat', '/tmp/fixture-commercial-otp'], { encoding: 'utf8' }).trim(), outsiderOtp)
   let limitedByIP = false
   for (let i = 0; i < 11; i++) {
