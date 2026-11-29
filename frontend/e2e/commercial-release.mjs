@@ -18,7 +18,8 @@ function request(page, path, method = 'GET', data, headers = {}) {
   return page.evaluate(async ({ path, method, data, headers }) => {
     const res = await fetch(`/api/v1${path}`, { method, headers: { 'Content-Type': 'application/json', ...headers },
       body: data === undefined ? undefined : JSON.stringify(data) })
-    return { status: res.status, data: await res.json().catch(() => null) }
+    return { status: res.status, data: await res.json().catch(() => null),
+      retryAfter: res.headers.get('Retry-After') }
   }, { path, method, data, headers })
 }
 
@@ -457,7 +458,17 @@ try {
     const endpoint = entry.role === 'SELLER' ? '/seller/products' : '/drivers/jobs'
     assert.equal((await request(applicant, endpoint)).status, 403)
     const me = checked(await request(applicant, '/auth/me'))
-    checked(await request(accounts.ADMIN, `/admin/onboarding/${me.id}/decision`, 'POST', { status: 'APPROVED', expected_status: 'PENDING' }))
+    const approve = () => request(accounts.ADMIN, `/admin/onboarding/${me.id}/decision`, 'POST',
+      { status: 'APPROVED', expected_status: 'PENDING' })
+    let decision = await approve()
+    if (decision.status === 429) {
+      // The dashboard checks share the Admin account's fixed-minute budget.
+      const seconds = Number(decision.retryAfter)
+      assert(Number.isInteger(seconds) && seconds >= 1 && seconds <= 60)
+      await delay(seconds * 1000 + 250)
+      decision = await approve()
+    }
+    checked(decision)
     checked(await request(applicant, endpoint))
     await applicant.close()
   }
