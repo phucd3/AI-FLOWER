@@ -49,7 +49,7 @@ try {
       `map overflows viewport at ${width}px: ${JSON.stringify(dimensions.offenders)}`)
   }
   await page.getByRole('button', { name: 'Đặt ghim tại tâm bản đồ' }).click()
-  await page.getByText(/Đã tìm địa chỉ gần ghim/).waitFor()
+  await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
   assert.match(await output.textContent(), /fixture-reverse-proof/,
     'moving the map pin should reverse-geocode and refresh the proof')
   assert.equal(await confirmPin.isChecked(), false,
@@ -57,7 +57,7 @@ try {
   await page.context().grantPermissions(['geolocation'], { origin })
   await page.context().setGeolocation({ latitude: 21.0001, longitude: 105.8001, accuracy: 15 })
   await page.getByRole('button', { name: 'Dùng vị trí hiện tại' }).click()
-  await page.getByText(/Đã tìm địa chỉ gần ghim/).waitFor()
+  await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
   assert.match(await output.textContent(), /fixture-reverse-proof/)
   assert.equal(await confirmPin.isChecked(), false)
   await confirmPin.check()

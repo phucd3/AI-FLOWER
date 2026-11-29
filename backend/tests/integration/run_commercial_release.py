@@ -246,8 +246,8 @@ def main(reuse_staging=False):
         assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
         repeated_admin = container(f"{api}-admin-repeat", api_image, *args, values=admin, check=False)
         assert repeated_admin.returncode and b"already provisioned" in repeated_admin.stderr
-        location_smoke = container(f"{api}-location-migration-smoke", api_image, "python",
-                                   "/fixtures/provider_location_migration_smoke.py",
+        location_smoke = container(f"{api}-location-migration-smoke", api_image, "python", "-c",
+                                   'import runpy; runpy.run_path("/fixtures/provider_location_migration_smoke.py")["run"]()',
                                    values={**env, "AI_FLOWER_DISPOSABLE_PG_PROBE": "true"}, flags=fixture)
         assert b"PASS PostgreSQL 16 evidence/hash/source checks" in location_smoke.stdout
         if reuse_staging:

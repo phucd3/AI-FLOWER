@@ -280,6 +280,7 @@ try {
     address: providerPlace.address, city: providerPlace.city, district: providerPlace.district,
     latitude: providerPlace.latitude, longitude: providerPlace.longitude, is_default: false,
     location_verification_token: providerPlace.location_verification_token,
+    location_verification_confirmed: true,
   }), 201)
   assert.equal(providerAddress.routing_verified, true, 'an exact backend-signed Place result may auto-verify')
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
