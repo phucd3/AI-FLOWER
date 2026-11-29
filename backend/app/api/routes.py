@@ -5569,7 +5569,7 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         select(func.count(Order.id)).where(Order.status == "CANCELLED")
     ) or 0
     pending_orders = db.scalar(
-        select(func.count(Order.id)).where(Order.status.in_(["PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY_FOR_PICKUP"]))
+        select(func.count(Order.id)).where(Order.status.in_(["PENDING", "PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP"]))
     ) or 0
     express_orders = db.scalar(select(func.count(Order.id)).where(Order.delivery_type == "EXPRESS")) or 0
     top_product_rows = db.execute(
@@ -5590,15 +5590,19 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         ],
         None,
     )
-    ai_recommendations = []
+    logistics_alerts = []
     if pending_orders:
-        ai_recommendations.append(f"Cần theo dõi {pending_orders} đơn đang chờ xử lý để tránh trễ giao.")
+        logistics_alerts.append(("pending_orders", f"Cần theo dõi {pending_orders} đơn đang chờ xử lý để tránh trễ giao."))
     if total_orders and express_orders / total_orders >= 0.5:
-        ai_recommendations.append("Tỷ trọng đơn giao nhanh cao. Cần kiểm tra công suất của shop và bên giao hàng theo khu vực.")
+        logistics_alerts.append(("express_share", "Tỷ trọng đơn giao nhanh cao. Cần kiểm tra công suất của shop và bên giao hàng theo khu vực."))
     if cancelled:
-        ai_recommendations.append(f"Có {cancelled} đơn đã hủy; cần kiểm tra nguyên nhân ở seller, tồn kho hoặc checkout.")
-    if not ai_recommendations:
-        ai_recommendations.append("Chưa có cảnh báo vận hành nổi bật từ dữ liệu hiện tại.")
+        logistics_alerts.append(("cancelled_orders", f"Có {cancelled} đơn đã hủy. Cần kiểm tra cửa hàng, tồn kho và bước đặt đơn."))
+    priority = academic_gemini.logistics_priority(tuple(key for key, _ in logistics_alerts),
+                                                  total=total_orders, pending=pending_orders,
+                                                  express=express_orders, cancelled=cancelled)
+    if priority is not None:
+        logistics_alerts.insert(0, logistics_alerts.pop(priority))
+    ai_recommendations = [message for _, message in logistics_alerts] or ["Chưa có cảnh báo vận hành nổi bật từ dữ liệu hiện tại."]
     return {
         "total_users": total_users,
         "total_sellers": total_sellers,
@@ -5622,6 +5626,7 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
             else None
         ),
         "ai_recommendations": ai_recommendations,
+        "logistics_copilot_mode": "gemini_priority" if priority is not None else "rules",
         "top_products": (
             [dict(item, revenue=None) for item in top_products]
             if top_products is not None

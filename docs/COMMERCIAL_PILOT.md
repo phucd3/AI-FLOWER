@@ -58,9 +58,11 @@ Owner mở `/register` với ba địa chỉ đã duyệt, xác thực OTP rồi
 
 ### Điều kiện trước vận hành chính thức: quản lý hồ sơ khi đóng đăng ký
 
-Bản đang phục vụ ngày 29/11/2026 ẩn tab **Duyệt hồ sơ** và trả HTTP 404 cho cả danh sách, chi tiết và quyết định khi tắt `PUBLIC_REGISTRATION_ENABLED`. Bản ứng viên sửa ở cả Backend và Frontend. Trong bản thương mại, cờ này khóa đăng ký email, xác thực OTP đăng ký và gửi lại OTP. Admin vẫn quản lý được hồ sơ đã tồn tại. Seller và Driver đang chờ duyệt vẫn đăng nhập để theo dõi hồ sơ, trong khi các API nghiệp vụ tiếp tục yêu cầu tài khoản đã duyệt. Google Signup vẫn có cờ riêng. Lịch sử, quyền Admin và kiểm tra `expected_status` tiếp tục được áp dụng.
+Bản trước `cc3d8a2946fed1e557cdb79a33c5f4fd761476be` ẩn tab **Duyệt hồ sơ** và trả HTTP 404 cho cả danh sách, chi tiết và quyết định khi tắt `PUBLIC_REGISTRATION_ENABLED`. Bản sửa đã triển khai cả Backend và Frontend. Trong bản thương mại, cờ này khóa đăng ký email, xác thực OTP đăng ký và gửi lại OTP. Admin vẫn quản lý được hồ sơ đã tồn tại. Seller và Driver đang chờ duyệt vẫn đăng nhập để theo dõi hồ sơ, trong khi các API nghiệp vụ tiếp tục yêu cầu tài khoản đã duyệt. Google Signup vẫn có cờ riêng. Lịch sử, quyền Admin và kiểm tra `expected_status` tiếp tục được áp dụng. Hành vi tắt đăng ký đã PASS trên TEST.
 
 Triển khai riêng Backend rồi Frontend theo SHA của ứng viên. Pre-deploy giữ `python -m app.railway_commercial check-schema`. Bootstrap thương mại đã tạo bảng onboarding và catalog nên bản sửa dùng schema hiện có. Điểm phục hồi trước thay đổi ngày 29/11/2026 là Backend `deb1c593-32cb-45c8-8029-7810f4bf45ad` và Frontend `0a982fcc-b7a9-4af0-ad41-61e388efa4b4`. Kiểm tra `/ready` sau Backend, `/frontend-health` sau Frontend, rồi kiểm tra Admin và hai Dashboard bằng phiên Owner. Khi cần phục hồi cả hai service, đưa Frontend về deployment cũ trước Backend. Áp dụng thay đổi theo từng service để giữ patch môi trường đang staged.
+
+Ngày 29/11/2026, Owner xác nhận bản sửa đang ACTIVE với Backend `70109bc1-5ed6-4cac-b4ab-b2cf57326c9a` và Frontend `fc8ba2b6-d306-4f17-ae5c-f52b23f463fa`. Kiểm tra độc lập trên hostname pilot cho thấy `/ready` và `/frontend-health` trả 200, bundle chứa màn danh mục mới, API danh mục Admin và API Seller/Driver trả 401 ở phiên khách. Catalog công khai có 0 sản phẩm khi kiểm tra. Nghiệm thu tạo danh mục và Dashboard bằng phiên Owner đang chờ.
 
 ### Nhập catalog và tồn kho của Owner Pilot
 
@@ -68,6 +70,105 @@ Triển khai riêng Backend rồi Frontend theo SHA của ứng viên. Pre-deplo
 2. **Người bán → Cửa hàng:** kiểm tra địa chỉ lấy hàng, giờ hoạt động và khung giờ giao. Tại **Sản phẩm → Thêm sản phẩm**, nhập tên, loại hoa, mô tả, danh mục, giá cơ bản và ảnh có quyền sử dụng. Ảnh chính dùng JPG, PNG hoặc WEBP, tối đa 5 MB.
 3. **Giá và tồn kho:** nhập tên, SKU nếu có, giá và loại hàng cho từng biến thể. Nếu quản lý theo lô, nhập `0` vào tồn không theo lô, lưu rồi mở **Tồn kho → Nhập lô mới**. Nhập đúng mã lô, hạn dùng và số lượng thật. Hệ thống dùng tổng còn lại của các lô hợp lệ khi biến thể có lô hàng.
 4. Mở lại danh sách Seller và trang sản phẩm ở phiên Customer để đối chiếu giá, ảnh, danh mục và tồn. Ghi lại ID sản phẩm và biến thể để kiểm tra VIETMAP, AI, COD và MIS sau đó.
+
+### Chuẩn bị hai điểm giao nhận cho đơn COD đầu tiên
+
+Giữ `COMMERCIAL_CHECKOUT_ENABLED=false` trong lúc kiểm tra báo giá. Seller lưu tọa độ điểm lấy trong **Cửa hàng**. Với bản bổ sung giao diện vận hành, Customer vào **Cài đặt → Sổ địa chỉ**, nhập vĩ độ và kinh độ thật. Admin vào **Vận đơn & Tuyến giao → Xác minh điểm giao nhận**, tải từng điểm theo ID, đối chiếu địa chỉ và tọa độ, nhập mã phiếu xác minh và xác nhận. Đổi địa chỉ hoặc ghim sẽ yêu cầu xác minh lại. Với bản đang phục vụ `cc3d8a2`, dùng các thao tác API bên dưới để bù cho sổ địa chỉ chưa có trường tọa độ.
+
+Các thao tác dưới đây chỉ dùng origin thương mại Railway đã xác minh. Mở Developer Tools → Console trong tab đang đăng nhập đúng vai trò nếu chưa có giao diện cho thao tác. Cookie phiên được gửi cùng origin. Không chép cookie, OTP hoặc nội dung địa chỉ vào chat. Dùng dữ liệu thật và mã tham chiếu kiểm tra nội bộ.
+
+Trong phiên **Customer**, mở trang Cài đặt và chạy:
+
+~~~js
+await (async () => {
+  if (location.origin !== 'https://ai-flower-frontend-staging.up.railway.app') throw new Error('Sai hostname pilot')
+  const base = '/api/v1'
+  const read = async (path) => {
+    const res = await fetch(base + path, { cache: 'no-store' })
+    if (!res.ok) throw new Error(path + ' HTTP ' + res.status)
+    return res.json()
+  }
+  if ((await read('/auth/me')).role !== 'CUSTOMER') throw new Error('Cần phiên Customer')
+  const addresses = await read('/customer/addresses')
+  if (!addresses.length) throw new Error('Tạo địa chỉ giao hàng thật trước')
+  console.table(addresses.map(({ id, address, district, city }) => ({ id, address, district, city })))
+  const requestedId = prompt('ID địa chỉ giao cần ghim')
+  if (requestedId === null) return
+  const row = addresses.find(item => item.id === Number(requestedId))
+  if (!row) throw new Error('ID địa chỉ không thuộc phiên này')
+  const lat = prompt('Vĩ độ thật của điểm giao theo độ thập phân')
+  const lng = prompt('Kinh độ thật của điểm giao theo độ thập phân')
+  if (!lat?.trim() || !lng?.trim()) return
+  const latitude = Number(lat)
+  const longitude = Number(lng)
+  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180) throw new Error('Tọa độ không hợp lệ')
+  if (!confirm('Lưu tọa độ đã kiểm tra cho địa chỉ #' + row.id + '?')) return
+  const { recipient_name, recipient_phone, city, district, address, note, is_default } = row
+  const res = await fetch(base + '/customer/addresses/' + row.id, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient_name, recipient_phone, city, district, address, note, is_default, latitude, longitude }),
+  })
+  if (!res.ok) throw new Error('Lưu tọa độ HTTP ' + res.status)
+  const saved = await res.json()
+  console.info('Đã lưu ghim cho địa chỉ #' + saved.id + '. Chuyển ID này cho Admin để xác minh.')
+})()
+~~~
+
+Trong phiên **Admin**, chạy riêng cho `shop` và `customer-address`. Dùng ID shop từ sản phẩm đã đăng và ID địa chỉ của phiên Customer. Chỉ xác nhận sau khi đã đối chiếu điểm ghim thực tế. Mã tham chiếu là mã phiếu nội bộ đã dùng để xác minh, dài từ 5 ký tự.
+
+~~~js
+await (async () => {
+  if (location.origin !== 'https://ai-flower-frontend-staging.up.railway.app') throw new Error('Sai hostname pilot')
+  const base = '/api/v1'
+  const me = await fetch(base + '/auth/me', { cache: 'no-store' })
+  if (!me.ok || (await me.json()).role !== 'ADMIN') throw new Error('Cần phiên Admin')
+  const kind = prompt('Nhập shop hoặc customer-address')
+  if (kind === null) return
+  if (!['shop', 'customer-address'].includes(kind)) throw new Error('Sai loại điểm')
+  const id = Number(prompt('ID điểm cần xác minh'))
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('ID không hợp lệ')
+  const path = base + '/admin/routing-locations/' + kind + '/' + id
+  const review = await fetch(path, { cache: 'no-store' })
+  if (!review.ok) throw new Error('Đọc điểm HTTP ' + review.status)
+  const point = await review.json()
+  if (!point.fingerprint) throw new Error('Điểm chưa có đủ địa chỉ và tọa độ')
+  if (point.verified) { console.info('Điểm đã xác minh', kind, id); return }
+  const message = [point.address, point.district, point.city].filter(Boolean).join(', ') +
+    '\n' + point.latitude + ', ' + point.longitude + '\nXác nhận đã đối chiếu với điểm thật?'
+  if (!confirm(message)) return
+  const evidence = prompt('Mã phiếu xác minh nội bộ')
+  if (evidence === null) return
+  const evidence_reference = evidence.trim()
+  if (evidence_reference.length < 5 || evidence_reference.length > 255) throw new Error('Mã tham chiếu không hợp lệ')
+  const result = await fetch(path, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fingerprint: point.fingerprint, evidence_reference }),
+  })
+  if (!result.ok || !(await result.json()).verified) throw new Error('Xác minh thất bại HTTP ' + result.status)
+  console.info('Điểm đã xác minh', kind, id)
+})()
+~~~
+
+Sau khi bật cấu hình VIETMAP và lịch giao, Customer thêm biến thể còn hàng vào giỏ, chọn địa chỉ đã xác minh, ngày và giờ Việt Nam còn chỗ. Đọc báo giá trước khi mở checkout. Chỉ đạt khi `eligible=true`, nguồn `ROAD`, khoảng cách, ETA và phí có giá trị. `PICKUP_UNVERIFIED` chỉ về điểm shop. `DESTINATION_UNVERIFIED` chỉ về địa chỉ giao. Chỉ mở checkout giới hạn Customer Pilot đã xác minh với trần **1.000.000 ₫ toàn pilot** và **500.000 ₫ mỗi Customer mỗi ngày** sau khi báo giá đạt. Giữ payOS tắt trong ca COD.
+
+### Nghiệm thu provider trên hostname pilot
+
+- **Google Login:** Trong Google Auth Platform → Clients, dùng OAuth client thương mại với Authorized redirect URI `https://ai-flower-frontend-staging.up.railway.app/api/v1/auth/social/google/callback`. Trên Backend, đặt `SOCIAL_GOOGLE_REDIRECT_ORIGIN=https://ai-flower-frontend-staging.up.railway.app`, `SOCIAL_GOOGLE_CLIENT_ID`, `SOCIAL_GOOGLE_CLIENT_SECRET` (Seal), `SOCIAL_GOOGLE_ENABLED=true`. Giữ `SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED=false` và `SOCIAL_GOOGLE_SIGNUP_ENABLED=false` trong ca đầu. Khi `/api/v1/auth/social/providers` trả `google`, dùng Customer hiện có vào **Cài đặt → Đăng nhập liên kết → Liên kết Google**, sau đó đăng xuất và đăng nhập Google để đối chiếu cùng ID Customer.
+- **Google khi chuyển tên miền:** Giữ nguyên OAuth client và thêm Authorized redirect URI thứ hai `https://aiflower.id.vn/api/v1/auth/social/google/callback`. Liên kết Google lưu `client_id`, đổi sang client khác sẽ khiến liên kết cũ không đăng nhập được. Backend chỉ phục vụ OAuth trên một `SOCIAL_GOOGLE_REDIRECT_ORIGIN` tại một thời điểm. Chuyển giá trị này sang `https://aiflower.id.vn` cùng cấu hình CORS sau khi DNS và HTTPS đạt, rồi đăng nhập lại và so sánh ID Customer. Khi rollback, trả `SOCIAL_GOOGLE_REDIRECT_ORIGIN` về hostname pilot, giữ nguyên client và hai callback đã đăng ký.
+- **VIETMAP:** Trên Backend, cấu hình `ROAD_DISTANCE_PROVIDER=vietmap`, `VIETMAP_API_BASE_URL=https://maps.vietmap.vn`, `VIETMAP_API_KEY` (Seal) và `DELIVERY_CALENDAR_ENABLED=true`. Key phải có quyền Route v4 xe máy. Đối chiếu báo giá với hai điểm đã xác minh ở trên trước khi bật checkout.
+- **Gemini:** Bắt đầu Embedding bằng `AI_GEMINI_EMBEDDING_ENABLED=true`, `AI_EMBEDDING_PROVIDER=gemini`, `AI_EMBEDDING_MODEL=gemini-embedding-2`, `AI_EMBEDDING_VERSION=gemini-retrieval-commercial-v1`, `AI_EMBEDDING_DIMENSIONS=1536` và `AI_EMBEDDING_API_KEY` (Seal). Khi đã có catalog thật với thuộc tính hoa, màu, dịp, dùng phiên Admin gọi `POST /api/v1/admin/ai/product-embeddings/reindex?limit=1&offset=0` cho batch đầu. Kiểm tra kết quả model, namespace, số lượt lập chỉ mục hoặc giữ nguyên và `remaining_after_batch`. Hiệu chỉnh `AI_EMBEDDING_MIN_COSINE` trên catalog thương mại trước khi bật semantic. Dùng `AI_GEMINI_API_KEY` (Seal) cho các ca riêng LLM, Seller Copilot và Vision. Có thể kiểm tra LLM bằng lời chúc hợp lệ trước. Tư vấn Gemini từ catalog cần ít nhất hai lựa chọn thực sự đủ điều kiện đặt. Vision cần ID Customer Owner và SHA-256 ảnh được duyệt.
+- **Admin Logistics Copilot:** Bản bổ sung để `AI_GEMINI_ADMIN_LOGISTICS_COPILOT_ENABLED=false` mặc định. Khi có ít nhất hai cảnh báo, có thể bật riêng để Gemini ưu tiên thứ tự trên các cảnh báo có sẵn. Dữ liệu gửi chỉ gồm số tổng hợp và loại cảnh báo cố định. Quy tắc vẫn tạo tất cả cảnh báo. Gemini dùng chung ngân sách generation theo tiến trình, tối đa một tác vụ đồng thời. Mặc định 3 request/phút, 24 request/ngày và 12.000 token đầu vào/phút. Timeout text 4 giây, Vision 5 giây. Budget cục bộ bắt đầu lại sau restart, vì vậy quota Google AI Studio mới là giới hạn xuyên restart. Khóa tính năng khi chưa duyệt quota provider. Lỗi provider giữ thứ tự theo quy tắc và không điều phối chuyến tự động.
+
+Áp dụng từng cấu hình thương mại như một thay đổi có phạm vi riêng trên Backend, giữ patch môi trường đang staged. Sau khi COD thật hoàn tất, đối chiếu theo ID đơn và chuyến giao, số tiền ứng, số tiền thu và chứng từ. Xuất CSV tại **Admin → MIS thương mại** theo ngày Việt Nam và kiểm tra nguồn `LIVE OWNER PILOT`. Gate payOS thực hiện sau COD theo thông số merchant Owner đã duyệt.
+
+Ví Customer chỉ thanh toán và nhận khoản hoàn đủ điều kiện. Seller yêu cầu rút từ doanh thu khả dụng vào tài khoản thụ hưởng đã xác minh. Quy trình ghi nhận đã chuyển khoản cần hai Admin đủ quyền khác nhau. Sau khi chuyển khoản thực tế, Admin thứ hai đối chiếu số tiền, bốn số cuối tài khoản nhận và mã chứng từ để ghi trạng thái `PAID`.
+
+### Checkpoint thương mại trước cutover
+
+- Lưu SHA và deployment ACTIVE Backend/Frontend đang phục vụ cùng rollback khả dụng. Với bản `cc3d8a2`, điểm xuất phát là Backend `70109bc1-5ed6-4cac-b4ab-b2cf57326c9a`, Frontend `fc8ba2b6-d306-4f17-ae5c-f52b23f463fa` do Owner xác nhận. Xác minh lại trước cửa sổ chuyển.
+- Khi đã có dữ liệu kinh doanh, chuẩn bị bản phục hồi riêng database `ai_flower_commercial` và media thương mại thuộc cùng cửa sổ nhất quán. Đối chiếu ít nhất đơn, sổ giao dịch, ảnh chứng từ và trạng thái webhook. Ghi chủ thể duyệt và thời điểm. Bản sao staging cũ không thay cho checkpoint thương mại hiện tại.
+- Pilot cutover thanh toán dùng một shop. Chốt merchant và số tiền duyệt, thêm webhook cho `https://aiflower.id.vn/api/v1/payments/payos/webhook` sau khi hostname đó phục vụ Backend thương mại. Xác minh chữ ký với checksum key của đúng kênh merchant. Đối chiếu số tiền nguyên VND, mã đơn, link và biên nhận duy nhất. Sai số tiền hoặc giao dịch trùng đưa vào đối soát theo trạng thái hiện có. Giữ xử lý webhook cho giao dịch mở khi tắt tạo link mới.
 
 Khi cần ngừng nhận đơn, tắt `PAYOS_ENABLED` và `COMMERCIAL_CHECKOUT_ENABLED`. Giữ `PAYOS_RECONCILIATION_ENABLED` nếu còn link hoặc giao dịch cần đối soát. Giữ nguyên database và ledger. Thử provider trong môi trường cô lập trước khi chuyển traffic.
 

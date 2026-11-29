@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, X, Zap } from 'lucide-react';
-import { api } from '../services/api';
+import { api, COMMERCIAL_LIVE } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
 
@@ -102,14 +102,14 @@ export default function Wallet() {
           <div>
             <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>VÍ ĐIỆN TỬ</span>
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2rem, 4vw, 2.8rem)', color: 'var(--c-botanical)', margin: 0 }}>Ví AI FLOWER</h1>
-            <p style={{ color: 'var(--c-muted)', marginTop: 6 }}>Thanh toán tức thì và nhận hoàn tiền tự động khi hủy đơn hàng.</p>
+            <p style={{ color: 'var(--c-muted)', marginTop: 6 }}>{COMMERCIAL_LIVE ? 'Dùng số dư để thanh toán đơn đủ điều kiện và nhận các khoản hoàn về ví.' : 'Thanh toán tức thì và nhận hoàn tiền tự động khi hủy đơn hàng.'}</p>
           </div>
           <div className="walletHeadingActions">
           <a className="ghost" href="#wallet-history"><History size={16} /> Lịch sử giao dịch</a>
-          <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
+          {!COMMERCIAL_LIVE && <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
             <Plus size={18} /> {demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
-          </button>
+          </button>}
           </div>
         </div>
 
@@ -162,7 +162,7 @@ export default function Wallet() {
           <div style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '28px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', display: 'flex', flexDirection: 'column', gap: 20 }}>
             {[
               { icon: <Zap size={22}/>, t: 'Thanh toán tức thì', s: 'Không cần nhập lại thẻ hay quét mã QR khi đặt hàng.', c: 'var(--c-primary)' },
-              { icon: <Shield size={22}/>, t: 'Hoàn tiền tự động', s: 'Khi đơn hàng bị hủy, số tiền được hoàn ngay lập tức về ví.', c: 'var(--c-sage)' },
+              { icon: <Shield size={22}/>, t: COMMERCIAL_LIVE ? 'Nhận tiền hoàn' : 'Hoàn tiền tự động', s: COMMERCIAL_LIVE ? 'Kiểm tra khoản hoàn về ví trong lịch sử giao dịch.' : 'Khi đơn hàng bị hủy, số tiền được hoàn ngay lập tức về ví.', c: 'var(--c-sage)' },
               { icon: <History size={22}/>, t: 'Lịch sử minh bạch', s: 'Mọi biến động số dư đều được ghi nhận rõ ràng, dễ tra cứu.', c: '#E6900A' },
             ].map((f, i) => (
               <div key={i} style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>

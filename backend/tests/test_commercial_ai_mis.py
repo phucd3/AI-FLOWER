@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +31,32 @@ def test_commercial_semantic_uses_distinct_namespace_and_calibrated_cutoff():
     with pytest.raises(ValidationError, match="namespace"):
         commercial_settings(**{**profile, "ai_embedding_version": "gemini-retrieval-academic-v1"})
     assert commercial_settings(ai_embedding_min_cosine=.8, ai_hybrid_retrieval=True, **profile).ai_hybrid_retrieval
+
+
+def test_admin_logistics_only_ranks_fixed_aggregate_alerts_and_falls_back(monkeypatch):
+    with pytest.raises(ValidationError, match="configured Gemini key"):
+        commercial_settings(ai_gemini_admin_logistics_copilot_enabled=True)
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    keys = ("pending_orders", "cancelled_orders")
+    counts = dict(total=4, pending=2, express=0, cancelled=1)
+    calls = []
+    monkeypatch.setattr(academic_gemini, "_generate", lambda mode, payload: calls.append((mode, json.loads(payload))) or 2)
+    assert academic_gemini.logistics_priority(keys, **counts) is None
+    assert not calls
+    monkeypatch.setattr(settings, "ai_gemini_admin_logistics_copilot_enabled", True)
+    assert academic_gemini.logistics_priority(keys[:1], **counts) is None
+    assert academic_gemini.logistics_priority(keys, **counts) == 1
+    assert calls == [("logistics_priority", {"total_orders": 4, "pending_orders": 2, "express_orders": 0,
+                     "cancelled_orders": 1, "options": [{"option": 1, "alert": "pending_orders"},
+                                                        {"option": 2, "alert": "cancelled_orders"}]})]
+    monkeypatch.setattr(academic_gemini, "_generate", lambda *_: 3)
+    assert academic_gemini.logistics_priority(keys, **counts) is None
+
+    def unavailable(*_):
+        raise IntentModelError("TEST provider unavailable")
+
+    monkeypatch.setattr(academic_gemini, "_generate", unavailable)
+    assert academic_gemini.logistics_priority(keys, **counts) is None
 
 
 def test_commercial_search_sends_only_enums_and_rechecks_stock(demo_db, monkeypatch):

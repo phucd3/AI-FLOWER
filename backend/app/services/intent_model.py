@@ -207,6 +207,14 @@ class GeminiIntentProvider:
             [{"text": sanitized_payload}],
         ).preferred_option
 
+    def choose_logistics_priority(self, sanitized_payload: str) -> int:
+        return self._generate(
+            AdviceSelection,
+            "Chọn số thứ tự của cảnh báo vận hành cần xem trước dựa trên số liệu tổng hợp. "
+            "Chỉ xuất preferred_option từ danh sách. Không tạo chỉ dẫn mới, ETA hoặc quyết định điều phối.",
+            [{"text": sanitized_payload}],
+        ).preferred_option
+
     def analyze_evaluation_image(self, image: bytes, content_type: str) -> FlowerVision:
         self.last_usage = {}
         self.last_request_metrics = {}

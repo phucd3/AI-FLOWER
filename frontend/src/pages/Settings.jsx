@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { KeyRound, LogOut, MapPin, Save, ShieldCheck, UserRound, Plus, Pencil, Trash2, X } from 'lucide-react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import { cities } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
@@ -83,9 +83,17 @@ export default function Settings() {
   const saveAddress = async event => {
     event.preventDefault()
     if (!address) return
+    const hasLatitude = COMMERCIAL_LIVE && address.latitude != null && address.latitude !== ''
+    const hasLongitude = COMMERCIAL_LIVE && address.longitude != null && address.longitude !== ''
+    if (hasLatitude !== hasLongitude) {
+      setAddressError('Nhập cả vĩ độ và kinh độ của điểm giao.')
+      return
+    }
     setAddressError(''); setAddressMessage(''); setAddressSaving(true)
     try {
-      const payload = { ...address, latitude: null, longitude: null }
+      const { recipient_name, recipient_phone, city, district, note, is_default } = address
+      const payload = { recipient_name, recipient_phone, city, district, note, is_default, address: address.address,
+        latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null }
       if (address.id) await api.updateAddress(address.id, payload)
       else await api.createAddress(payload)
       setAddress(null)
@@ -93,6 +101,10 @@ export default function Settings() {
       await loadAddresses()
     } catch (error) { setAddressError(error.message || 'Không thể lưu địa chỉ.') }
     finally { setAddressSaving(false) }
+  }
+
+  const changeAddressLocation = (patch) => {
+    setAddress(current => ({ ...current, ...patch, latitude: '', longitude: '' }))
   }
 
   const deleteAddress = async item => {
@@ -156,13 +168,19 @@ export default function Settings() {
         <div className="settingsForm addressFormGrid">
           <label>Người nhận<input value={address.recipient_name} maxLength={120} required minLength={2} onChange={event => setAddress(current => ({ ...current, recipient_name: event.target.value }))}/></label>
           <label>Số điện thoại<input type="tel" value={address.recipient_phone} maxLength={30} minLength={8} required onChange={event => setAddress(current => ({ ...current, recipient_phone: event.target.value }))}/></label>
-          <label>Tỉnh / thành phố<select value={address.city || ''} onChange={event => setAddress(current => ({ ...current, city: event.target.value, district: '' }))}><option value="">Chọn tỉnh/thành</option>{cities.map(city => <option key={city}>{city}</option>)}</select></label>
-          <label>Quận / huyện<input value={address.district || ''} maxLength={100} onChange={event => setAddress(current => ({ ...current, district: event.target.value }))}/></label>
-          <label className="settingsWide">Địa chỉ chi tiết<input value={address.address} maxLength={255} required minLength={5} onChange={event => setAddress(current => ({ ...current, address: event.target.value }))}/></label>
+          <label>Tỉnh / thành phố<select value={address.city || ''} onChange={event => changeAddressLocation({ city: event.target.value, district: '' })}><option value="">Chọn tỉnh/thành</option>{cities.map(city => <option key={city}>{city}</option>)}</select></label>
+          <label>Quận / huyện<input value={address.district || ''} maxLength={100} onChange={event => changeAddressLocation({ district: event.target.value })}/></label>
+          <label className="settingsWide">Địa chỉ chi tiết<input value={address.address} maxLength={255} required minLength={5} onChange={event => changeAddressLocation({ address: event.target.value })}/></label>
+          {COMMERCIAL_LIVE && <>
+            <label>Vĩ độ điểm giao<input type="number" min="-90" max="90" step="any" value={address.latitude ?? ''} onChange={event => setAddress(current => ({ ...current, latitude: event.target.value }))} /></label>
+            <label>Kinh độ điểm giao<input type="number" min="-180" max="180" step="any" value={address.longitude ?? ''} onChange={event => setAddress(current => ({ ...current, longitude: event.target.value }))} /></label>
+          </>}
           <label className="settingsWide">Ghi chú<textarea rows="2" maxLength={2000} value={address.note || ''} onChange={event => setAddress(current => ({ ...current, note: event.target.value }))}/></label>
           <label className="settingsCheck settingsWide"><input type="checkbox" checked={Boolean(address.is_default)} onChange={event => setAddress(current => ({ ...current, is_default: event.target.checked }))}/> Đặt làm địa chỉ mặc định</label>
         </div>
-        <p className="settingsLocationNote">Vị trí bản đồ chưa được xác minh. Địa chỉ này không gán tọa độ tự động.</p>
+        <p className="settingsLocationNote">{COMMERCIAL_LIVE
+          ? 'Nhập tọa độ điểm nhận thực tế theo độ thập phân. Sau khi lưu, điểm giao cần được Admin xác minh để báo phí.'
+          : 'Vị trí bản đồ chưa được xác minh. Địa chỉ này không gán tọa độ tự động.'}</p>
         {addressError && <div className="formError" role="alert">{addressError}</div>}
         <div className="settingsActions"><button type="button" className="ghost" onClick={() => setAddress(null)}>Hủy</button><button className="primary" disabled={addressSaving}>{addressSaving ? 'Đang lưu…' : <><Save size={15}/> Lưu địa chỉ</>}</button></div>
       </form>}

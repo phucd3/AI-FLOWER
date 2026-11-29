@@ -50,7 +50,7 @@ def controlled_commercial_document(product):
 
 
 class GenerationBudget:
-    """Keep a single-process rolling day/minute budget for all three generation flags."""
+    """Keep one rolling day/minute budget per process for all generation features."""
 
     def __init__(self):
         self.lock = Lock()
@@ -93,7 +93,7 @@ GENERATION_BUDGET = GenerationBudget()
 @lru_cache(maxsize=64)
 def _generate(mode, *values):
     if not GENERATION_BUDGET.reserve():
-        raise IntentModelError("Academic generation budget unavailable")
+        raise IntentModelError("Gemini generation budget unavailable")
     error = None
     try:
         provider = GeminiIntentProvider(MODEL, settings.ai_gemini_api_key.get_secret_value(),
@@ -104,6 +104,8 @@ def _generate(mode, *values):
             return provider.draft_evaluation_card_message(*values).message
         if mode == "catalog_advice":
             return provider.choose_catalog_option(values[0])
+        if mode == "logistics_priority":
+            return provider.choose_logistics_priority(values[0])
         if mode == "seller":
             flower, color = values
             return provider.draft_evaluation_seller_copy(SellerProductFacts(
@@ -116,6 +118,22 @@ def _generate(mode, *values):
         raise
     finally:
         GENERATION_BUDGET.finish(error)
+
+
+def logistics_priority(alert_keys: tuple[str, ...], *, total: int, pending: int, express: int, cancelled: int) -> int | None:
+    """Return a zero-based position from fixed alert types and aggregate counts only."""
+    if (not settings.commercial_live or not settings.ai_gemini_admin_logistics_copilot_enabled
+            or settings.recovery_mode or len(alert_keys) < 2):
+        return None
+    payload = {
+        "total_orders": total, "pending_orders": pending, "express_orders": express, "cancelled_orders": cancelled,
+        "options": [{"option": index, "alert": key} for index, key in enumerate(alert_keys, 1)],
+    }
+    try:
+        chosen = _generate("logistics_priority", json.dumps(payload, separators=(",", ":")))
+    except (IntentModelError, ValueError):
+        return None
+    return chosen - 1 if type(chosen) is int and 1 <= chosen <= len(alert_keys) else None
 
 
 def approved_vision(image, content_type):

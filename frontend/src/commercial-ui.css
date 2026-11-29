@@ -13,8 +13,11 @@
   color: var(--commercial-ink);
 }
 
-.commercial-ui :is(.admin-page, .sellerCenter, .driverDashboard, h1, h2, h3, h4, option) {
-  font-family: var(--font-body);
+/* Override the legacy storefront's forced serif font within the commercial shell. */
+.commercial-ui:is(.app, .backOfficeShell),
+.commercial-ui:is(.app, .backOfficeShell) *,
+.commercial-ui .chatPanel :is(.chatHead, .hint, .quick, .chatInput) :is(b, span, button, input) {
+  font-family: var(--font-body) !important;
 }
 
 .commercial-ui :is(.backOfficeContent, .admin-card, .admin-card-body, .mis-section, .driverJobGrid > *, .customerSplitLayout > *, .productDetailOverview > *, .inventoryShell, .inventoryShell > *, fieldset) {
@@ -33,10 +36,6 @@
 .commercial-ui .backOfficeTopbar .brand :is(b, small) { color: var(--commercial-accent); }
 .commercial-ui .backOfficeActions { min-inline-size: 0; }
 .commercial-ui :is(.admin-tabs, .sellerTabBar, .driverTabs) { max-inline-size: 100%; }
-
-/* Legacy global controls force a serif font even inside the commercial role dashboards. */
-.commercial-ui :is(.sellerCenter, .driverDashboard, .driverLoadingScreen, .backOfficeTopbar)
-  :is(button, input, textarea, select, option) { font-family: var(--font-body) !important; }
 
 .commercial-ui .driverDashboard :is(.photoUploadPanel, .driverCashForm) label {
   display: grid; gap: 5px; min-inline-size: 0; margin-block: 8px; font-size: 0.85rem; font-weight: 650;
@@ -81,6 +80,17 @@
 
 .commercial-ui .cartLineBody { min-inline-size: 0; overflow-wrap: anywhere; }
 .commercial-ui .cartLineSave { display: none !important; }
+
+.commercial-ui .checkout-parcels { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.commercial-ui .checkout-parcels li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px;
+  padding: 8px 10px; border: 1px solid var(--c-border); border-radius: 8px;
+  font-size: 0.8rem; overflow-wrap: anywhere;
+}
+.commercial-ui .checkout-parcels small { grid-column: 1 / -1; color: var(--c-muted); }
+.commercial-ui .settingsAddress :is(p, span, small) { overflow-wrap: anywhere; }
+.commercial-ui .settingsAddress > div { min-width: 0; }
+.commercial-ui .walletHeadingActions a { min-height: 44px; }
 
 .mis-charts {
   display: grid;

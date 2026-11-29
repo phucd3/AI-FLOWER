@@ -58,8 +58,15 @@ function checked(result, status = 200) {
 const viewports = [360, 390, 768, 1024, 1440, 1920]
 
 async function assertFits(page, label) {
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+  const { overflow, staleFont } = await page.evaluate(() => {
+    const root = document.querySelector('.commercial-ui')
+    const font = getComputedStyle(root).fontFamily
+    return { overflow: document.documentElement.scrollWidth - innerWidth,
+      staleFont: [...root.querySelectorAll('main input, main select, main button, main textarea')]
+        .filter(node => node.getClientRects().length).some(node => getComputedStyle(node).fontFamily !== font) }
+  })
   assert(overflow <= 1, `${label} overflows by ${overflow}px at ${page.viewportSize().width}px`)
+  assert(!staleFont, `${label} has inconsistent controls at ${page.viewportSize().width}px`)
 }
 
 async function openScreen(page, path, selector, width) {
@@ -80,18 +87,11 @@ async function checkWidths(page, label, interact) {
 async function checkResponsiveScreens(customer, accounts, productId) {
   for (const [path, selector] of [
     [`/product/${productId}`, '.productDetailPage .productDetailOverview h1'], ['/cart', '.cartLine'],
-    ['/checkout', '.checkoutPage .customerSummary'], ['/wallet', '.walletPage h1'],
+    ['/checkout', '.checkoutPage .customerSummary'], ['/wallet', '.walletPage h1'], ['/settings', '.settingsAddressList'],
   ]) {
     await openScreen(customer, path, selector, viewports[0])
     await checkWidths(customer, path, path === '/wallet' ? async () => {
-      await customer.getByRole('button', { name: 'Xem trước nạp tiền' }).click()
-      const dialog = customer.getByRole('dialog')
-      const bounds = await dialog.boundingBox()
-      assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= customer.viewportSize().width)
-      const submit = dialog.getByRole('button', { name: 'Tiếp tục thanh toán' })
-      assert(await submit.isDisabled())
-      await dialog.getByRole('button', { name: 'Hủy' }).click()
-      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(await customer.getByRole('button', { name: /nạp tiền|rút tiền/i }).count(), 0)
     } : undefined)
   }
   const seller = accounts.SELLER
@@ -143,20 +143,46 @@ try {
   }
   console.log('PASS Browser/Caddy commercial registration with mock email, four roles, secure cookies and admin MIS marked TEST')
   const product = checked(await request(page, '/products'))[0]
-  const address = checked(await request(page, '/customer/addresses', 'POST', {
-    recipient_name: 'Fixture Customer', recipient_phone: '0900000000', address: 'Fixture delivery address',
-    city: 'Hồ Chí Minh', district: 'Quận 1', latitude: 10.787, longitude: 106.70,
-  }), 201)
+  await page.goto(origin + '/settings')
+  await page.getByRole('button', { name: 'Thêm địa chỉ' }).first().click()
+  const addressForm = page.locator('.settingsAddressEditor')
+  await addressForm.getByLabel('Người nhận').fill('Fixture Customer')
+  await addressForm.getByLabel('Số điện thoại').fill('0900000000')
+  await addressForm.locator('select').selectOption({ label: 'Hồ Chí Minh' })
+  await addressForm.getByLabel('Quận / huyện').fill('Quận 1')
+  await addressForm.getByLabel('Địa chỉ chi tiết').fill('Fixture delivery address')
+  await addressForm.getByLabel('Vĩ độ điểm giao').fill('10.787')
+  await addressForm.getByLabel('Kinh độ điểm giao').fill('106.70')
+  await addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click()
+  await page.getByText('Địa chỉ đã được lưu.').waitFor()
+  const [address] = checked(await request(page, '/customer/addresses'))
+  assert.equal(Number(address.latitude), 10.787)
+  const adminRouting = accounts.ADMIN
+  await adminRouting.goto(origin + '/admin')
+  await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
+  const routing = adminRouting.getByRole('region', { name: 'Xác minh điểm giao nhận' })
   for (const location of [`shop/${product.shop_id}`, `customer-address/${address.id}`]) {
     const path = `/admin/routing-locations/${location}`
-    const { fingerprint } = checked(await request(accounts.ADMIN, path))
-    assert.equal(checked(await request(accounts.ADMIN, path, 'PUT', { fingerprint, evidence_reference: 'fixture only' })).verified, true)
+    const [kind, id] = location.split('/')
+    await routing.locator('select').selectOption(kind)
+    await routing.getByLabel('ID điểm').fill(id)
+    await routing.getByRole('button', { name: 'Tải điểm' }).click()
+    await routing.getByLabel('Mã phiếu xác minh').fill('fixture only')
+    assert(await routing.getByRole('button', { name: 'Xác minh điểm' }).isDisabled())
+    await routing.getByRole('checkbox').check()
+    await routing.getByRole('button', { name: 'Xác minh điểm' }).click()
+    await routing.getByRole('heading', { name: 'Đã xác minh', exact: true }).waitFor()
+    assert.equal(checked(await request(accounts.ADMIN, path)).verified, true)
   }
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
   await checkResponsiveScreens(page, accounts, product.id)
   const date = new Date(Date.now() + 172800000).toISOString().slice(0, 10)
   const quote = checked(await request(page, `/delivery-quote?address_id=${address.id}&delivery_date=${date}&delivery_type=STANDARD`))
   assert(quote.eligible, JSON.stringify(quote))
+  assert.equal(quote.distance_source, 'ROAD')
+  assert.equal(Number(quote.shops[0].distance_km), 2)
+  assert.equal(quote.shops[0].estimated_minutes, 13)
+  assert.equal(quote.shops[0].fee, 9000)
   const body = { address_id: address.id, recipient_name: address.recipient_name, recipient_phone: address.recipient_phone,
     shipping_address: address.address, shipping_city: address.city, shipping_district: address.district,
     requested_delivery_date: date, requested_time_slot: '17:00-18:00', delivery_type: 'STANDARD', payment_method: 'COD',
@@ -262,21 +288,46 @@ try {
     await applicant.close()
   }
 
+  async function oauthCallback(browserPage, input, email, subject) {
+    const oauth = checked(await request(browserPage, '/auth/social/google/start', 'POST', input))
+    const details = new URL(oauth.authorization_url).searchParams
+    assert.equal(details.get('code_challenge_method'), 'S256')
+    assert.equal(details.get('redirect_uri'), `${origin}/api/v1/auth/social/google/callback`)
+    const code = Buffer.from(JSON.stringify({ email, subject, test: 'role', nonce: details.get('nonce'),
+      challenge: details.get('code_challenge') })).toString('base64url')
+    const callback = new URL(details.get('redirect_uri'))
+    callback.search = new URLSearchParams({ code, state: details.get('state') })
+    return callback
+  }
   const google = await browser.newPage({ ignoreHTTPSErrors: true })
   await google.goto(origin + '/register')
-  const oauth = checked(await request(google, '/auth/social/google/start', 'POST', { action: 'register', terms_version: 'pilot-fixture-v1', role: 'ADMIN' }))
-  const authURL = new URL(oauth.authorization_url)
-  const details = authURL.searchParams
-  assert.equal(details.get('code_challenge_method'), 'S256')
-  const providerCode = Buffer.from(JSON.stringify({ email: 'fixture-google@gmail.com', subject: 'commercial-fixture-1', test: 'role',
-    nonce: details.get('nonce'), challenge: details.get('code_challenge') })).toString('base64url')
-  const callback = new URL(details.get('redirect_uri'))
-  callback.search = new URLSearchParams({ code: providerCode, state: details.get('state') })
+  const registration = { action: 'register', terms_version: 'pilot-fixture-v1', role: 'ADMIN' }
+  const callback = await oauthCallback(google, registration, 'fixture-google@gmail.com', 'commercial-fixture-1')
   await google.goto(callback.href)
   assert.equal(checked(await request(google, '/auth/me')).role, 'CUSTOMER')
   await google.goto(callback.href)
   assert.equal(new URL(google.url()).searchParams.get('social'), 'invalid')
-  console.log('PASS Seller/Driver pending denied then Admin approval; signed Google fixture creates only Customer, callback replay denied')
+
+  const duplicate = await browser.newPage({ ignoreHTTPSErrors: true })
+  await duplicate.goto(origin + '/register')
+  const collision = await oauthCallback(duplicate, registration, 'fixture-google@gmail.com', 'commercial-fixture-duplicate')
+  await duplicate.goto(collision.href)
+  assert.equal(new URL(duplicate.url()).searchParams.get('social'), 'link_required')
+  assert.equal((await request(duplicate, '/auth/me')).status, 401)
+  await duplicate.close()
+
+  const existing = checked(await request(page, '/auth/me'))
+  const googleEmail = 'fixture-linked-customer@gmail.com'
+  const googleSubject = 'commercial-fixture-linked'
+  const link = await oauthCallback(page, { action: 'link', password: forSignup.password }, googleEmail, googleSubject)
+  await page.goto(link.href)
+  assert.equal(new URL(page.url()).searchParams.get('social'), 'linked')
+  assert.equal((await request(page, '/auth/logout', 'POST')).status, 204)
+  await page.goto(origin + '/login')
+  const repeatLogin = await oauthCallback(page, { action: 'login' }, googleEmail, googleSubject)
+  await page.goto(repeatLogin.href)
+  assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
+  console.log('PASS Seller/Driver approval and signed Google fixture: exact callback, Customer only, collision and replay rejected, link retains account ID')
 } finally {
   await browser.close()
 }

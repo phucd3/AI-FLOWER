@@ -1,6 +1,7 @@
 import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import AdminCatalogCategories from '../components/AdminCatalogCategories'
+import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -433,6 +434,7 @@ export default function AdminDashboard() {
                   <div>
                     <span className="badge badge-info" style={{ marginBottom: 4 }}>AI LOGISTICS COPILOT</span>
                     <h3 className="admin-card-title">Gợi ý phân bổ & Tối ưu luồng</h3>
+                    <p className="admin-card-sub">{summary.logistics_copilot_mode === 'gemini_priority' ? 'Gemini ưu tiên cảnh báo từ số liệu tổng hợp.' : 'Cảnh báo theo quy tắc vận hành.'}</p>
                   </div>
                 </div>
                 <div className="admin-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -491,6 +493,7 @@ export default function AdminDashboard() {
 
         {/* TAB 2: DELIVERIES */}
         {tab === 'deliveries' && <AdminCODReviewPanel />}
+        {tab === 'deliveries' && COMMERCIAL_LIVE && <AdminRoutingLocations />}
         {tab === 'deliveries' && <ReceiptQueue />}
         {tab === 'deliveries' && available.jobs && available.drivers && (
           <section className="admin-card">

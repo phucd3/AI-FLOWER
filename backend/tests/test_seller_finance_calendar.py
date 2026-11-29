@@ -58,6 +58,7 @@ def test_cod_evidence_seller_credit_and_manual_withdrawal(cash, monkeypatch):
     invalid = call("POST", "seller/finance/bank-accounts", "seller", 422, {**bank_details, "bank_code": "private-canary"})
     assert "private-canary" not in str(invalid)
     withdrawal = {"bank_account_id": bank["id"], "amount": 40_000}
+    call("POST", "seller/finance/withdrawals", "customer", 403, withdrawal, "fixture-customer-denied")
     call("POST", "seller/finance/withdrawals", "seller", 409, withdrawal, "fixture-unverified")
     verify_url = f"admin/finance/bank-accounts/{bank['id']}/verify"
     proof = {**bank_details, "evidence_ref": "fixture-bank-proof"}

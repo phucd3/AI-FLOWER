@@ -142,6 +142,7 @@ class Settings(BaseSettings):
     ai_gemini_llm_enabled: bool = False
     ai_gemini_vision_enabled: bool = False
     ai_gemini_seller_copilot_enabled: bool = False
+    ai_gemini_admin_logistics_copilot_enabled: bool = False
     ai_gemini_api_key: SecretStr = SecretStr("")
     ai_gemini_generation_rpm: int = Field(default=3, ge=1, le=10)
     ai_gemini_generation_rpd: int = Field(default=24, ge=1, le=100)
@@ -359,7 +360,8 @@ class Settings(BaseSettings):
             raise ValueError("Commercial payOS requires an explicit pilot allowlist, amount cap, reconciliation and checkout")
         if self.ai_embedding_url:
             raise ValueError("Commercial non-Gemini embedding endpoints are unavailable")
-        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled)) and not self.ai_gemini_api_key.get_secret_value().strip():
+        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled,
+                self.ai_gemini_admin_logistics_copilot_enabled)) and not self.ai_gemini_api_key.get_secret_value().strip():
             raise ValueError("Commercial generation requires a configured Gemini key")
         if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in self.commercial_vision_image_sha256):
             raise ValueError("Commercial Vision requires lowercase SHA-256 digests")

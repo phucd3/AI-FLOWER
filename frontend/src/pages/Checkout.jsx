@@ -545,7 +545,7 @@ export default function Checkout() {
                         <input type="radio" name="deliveryType" aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
                         <span>
                           <b style={{ display:'block', fontSize: '0.88rem', color: 'var(--c-text)' }}>{deliveryMethodLabel(code)}</b>
-                          {code === 'STANDARD' && <small>Đơn có thể được ghép chuyến. Mục tiêu giao trong 2 giờ. Phí mỗi kiện bằng 60% phí giao nhanh cùng quãng đường.</small>}
+                          {code === 'STANDARD' && <small>Đơn có thể được ghép chuyến. Mục tiêu giao trong 120 phút kể từ xác nhận đơn. Phí cơ bản mỗi kiện bằng 60% phí giao nhanh cùng quãng đường.</small>}
                         </span>
                       </label>
                     ))}
@@ -589,9 +589,9 @@ export default function Checkout() {
                     id: 'WALLET',
                     title: `Ví điện tử AI FLOWER`,
                     badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
-                    desc: 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
+                    desc: COMMERCIAL_LIVE ? 'Dùng số dư ví để thanh toán đơn đủ điều kiện.' : 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
-                    warn: isWalletInsufficient ? 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.' : null
+                    warn: isWalletInsufficient ? (COMMERCIAL_LIVE ? 'Số dư không đủ. Hãy chọn phương thức thanh toán khác.' : 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.') : null
                   },
                   {
                     id: 'COD',
@@ -600,8 +600,10 @@ export default function Checkout() {
                     icon: <Truck size={18} style={{ color: 'var(--c-sage)' }} />
                   },
                   { id: 'PAYOS', title: 'Chuyển khoản VietQR qua payOS', desc: 'Quét mã QR dành riêng cho đơn hàng trên trang payOS.', disabled: !payosAvailable },
-                  { id: 'MOMO', title: 'Ví MoMo', disabled: true },
-                  { id: 'CARD', title: 'Thẻ ngân hàng', disabled: true },
+                  ...(!COMMERCIAL_LIVE ? [
+                    { id: 'MOMO', title: 'Ví MoMo', disabled: true },
+                    { id: 'CARD', title: 'Thẻ ngân hàng', disabled: true },
+                  ] : []),
                 ]).map(opt => (
                   <label key={opt.id} style={{
                     padding: '16px 20px', borderRadius: 14,
@@ -676,7 +678,16 @@ export default function Checkout() {
                       : quote || quoteError ? 'Chưa có báo giá' : 'Đang tính…'}
                   </b>
                 </div>
-                {quote?.eligible && deliveryFee != null && quote.shops?.map(shop => (
+                {COMMERCIAL_LIVE && quote?.eligible && deliveryFee != null && Boolean(quote.shops?.length) &&
+                  <ul className="checkout-parcels" aria-label="Báo phí theo kiện">{quote.shops.map(shop => <li key={shop.shop_id}>
+                    <strong>{shop.shop_name}</strong><span>{money(shop.fee)}</span>
+                    {shop.distance_source === 'ROAD' && (shop.distance_km != null || shop.estimated_minutes != null) &&
+                      <small>{[
+                        shop.distance_km == null ? '' : `${Number(shop.distance_km).toLocaleString('vi-VN')} km đường xe máy`,
+                        shop.estimated_minutes == null ? '' : `Ước tính chạy xe ${shop.estimated_minutes} phút`,
+                      ].filter(Boolean).join(' · ')}</small>}
+                  </li>)}</ul>}
+                {!COMMERCIAL_LIVE && quote?.eligible && deliveryFee != null && quote.shops?.map(shop => (
                   <div key={shop.shop_id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <small style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{shop.shop_name}</small><small>{money(shop.fee)}</small>
                   </div>
