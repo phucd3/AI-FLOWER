@@ -27,13 +27,13 @@ def schema_exists(db):
 
 
 def can_create(db, user):
-    if not (settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
+    if not (user.status == 'ACTIVE' and settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
             and not settings.recovery_mode and reconciliation_available()
             and valid_frontend_origin(settings.payos_frontend_origin) and schema_exists(db)):
         return False
     if user.role == 'SELLER':
         return (settings.commercial_payos_seller_funding_enabled
-                and db.scalar(select(Seller.verification_status).where(Seller.user_id == user.id)) == 'APPROVED')
+                and db.scalar(select(Seller.verification_status).where(Seller.user_id == user.id)) == 'VERIFIED')
     return (user.role == 'CUSTOMER'
             and (settings.commercial_public_payos_enabled or user.id in settings.payos_pilot_customer_ids))
 

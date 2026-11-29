@@ -33,7 +33,7 @@ def seed():
         db.add(DriverProfile(user_id=3, full_name="Fixture Driver", phone="0900000001", vehicle_type="MOTORBIKE",
                              status="AVAILABLE", current_lat=Decimal("10.773"), current_lng=Decimal("106.70"),
                              location_updated_at=datetime.now(timezone.utc).replace(tzinfo=None)))
-        seller = Seller(user_id=2, business_name="Fixture Seller", verification_status="APPROVED")
+        seller = Seller(user_id=2, business_name="Fixture Seller", verification_status="VERIFIED")
         shop = Shop(seller=seller, name="Fixture Flower Shop", address="Fixture pickup", city="Hồ Chí Minh", district="Quận 1",
                     latitude=Decimal("10.774"), longitude=Decimal("106.70"), delivery_radius_km=12,
                     express_radius_km=8, opening_time="07:00", closing_time="21:00")
