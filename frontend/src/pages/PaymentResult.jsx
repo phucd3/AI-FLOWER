@@ -96,9 +96,10 @@ export default function PaymentResult() {
       </div>
       {qrCode && <div style={{ margin: '16px 0', padding: 20, borderRadius: 14, background: '#fff', border: '1px solid var(--c-border)', textAlign: 'center', maxWidth: 320 }}>
         <p style={{ margin: '0 0 10px', fontWeight: 700, color: 'var(--c-botanical)' }}>Quét mã VietQR bằng ứng dụng ngân hàng</p>
-        <svg viewBox={`0 0 ${qrCode.viewBoxSize} ${qrCode.viewBoxSize}`} width="220" height="220" role="img" aria-label={`Mã VietQR thanh toán đơn ${current?.order?.order_code || id}`} style={{ display: 'block', margin: '0 auto', background: '#fff' }}>
+        <svg viewBox={`0 0 ${qrCode.viewBoxSize} ${qrCode.viewBoxSize}`} width="272" height="272" role="img" shapeRendering="crispEdges"
+          aria-label={`Mã VietQR thanh toán đơn ${current?.order?.order_code || id}`} style={{ display: 'block', margin: '0 auto', maxWidth: '100%', height: 'auto', background: '#fff' }}>
           <rect width={qrCode.viewBoxSize} height={qrCode.viewBoxSize} fill="#fff" />
-          <path d={qrCode.path} fill="#111827" />
+          <path d={qrCode.path} fill="#000" />
         </svg>
         {current?.order?.total_amount != null && <p style={{ margin: '10px 0 0', fontWeight: 700, color: 'var(--c-primary)' }}>
           Số tiền: {Number(current.order.total_amount).toLocaleString('vi-VN')} ₫

@@ -20,12 +20,14 @@
     "leaflet": "1.9.4",
     "lucide-react": "latest",
     "maplibre-gl": "6.20.0",
+    "qrcode": "1.5.4",
     "react": "latest",
     "react-dom": "latest",
     "react-router-dom": "latest",
     "vite": "latest"
   },
   "devDependencies": {
+    "jsqr": "1.4.0",
     "playwright": "1.58.2"
   }
 }
