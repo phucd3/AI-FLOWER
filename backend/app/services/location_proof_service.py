@@ -79,13 +79,15 @@ def _decode(token: str, user, kind: str, location) -> dict:
         raise HTTPException(409, "LOCATION_VERIFICATION_EXPIRED_OR_INVALID") from None
     if (claims.get("sub") != str(user.id) or claims.get("role") != user.role or claims.get("kind") != kind
             or claims.get("location") != location_payload_digest(kind, location)
-            or claims.get("source") not in PROOF_SOURCES
-            or not re.fullmatch(r"[0-9a-f]{64}", str(claims.get("evidence", "")))):
+            or not isinstance(claims.get("source"), str) or claims.get("source") not in PROOF_SOURCES
+            or not re.fullmatch(r"[0-9a-f]{64}", str(claims.get("evidence", "")))
+            or not re.fullmatch(r"[0-9a-f]{32}", str(claims.get("jti", "")))):
         raise HTTPException(409, "LOCATION_VERIFICATION_MISMATCH")
     return claims
 
 
-def store_provider_approval(db, user, kind: str, subject_id: int, location, token: str | None) -> bool:
+def store_provider_approval(db, user, kind: str, subject_id: int, location, token: str | None,
+                            *, user_confirmed: bool = False) -> bool:
     """Persist only an authenticated, exact-match proof; otherwise leave manual review intact."""
     if not settings.commercial_live or not token:
         return False
@@ -93,6 +95,18 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
     fingerprint = location_fingerprint(kind, location)
     if not fingerprint:
         raise HTTPException(409, "LOCATION_VERIFICATION_MISMATCH")
+
+    # A provider suggestion is not the customer's delivery instruction until they
+    # explicitly confirm the pinned point and displayed address.
+    if not user_confirmed:
+        raise HTTPException(409, "LOCATION_CONFIRMATION_REQUIRED")
+
+    expires_at = datetime.fromtimestamp(float(claims["exp"]), tz=timezone.utc)
+    consumed = db.execute(text("""
+        SELECT public.consume_routing_location_proof(:proof_jti, :expires_at)
+    """), {"proof_jti": claims["jti"], "expires_at": expires_at}).scalar_one()
+    if not consumed:
+        raise HTTPException(409, "LOCATION_VERIFICATION_REPLAYED")
 
     # Preserve a current human approval instead of downgrading its audit source.
     current = db.execute(text("""
@@ -104,7 +118,7 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
 
     source = claims["source"]
     evidence_hash = claims["evidence"]
-    evidence_reference = f"{source}:{evidence_hash}"
+    evidence_reference = f"{source}:{evidence_hash}:USER_CONFIRMED"
     db.execute(text("""
         INSERT INTO public.routing_location_approvals
             (kind, subject_id, fingerprint, revision, approved_by, evidence_reference, approved_at,

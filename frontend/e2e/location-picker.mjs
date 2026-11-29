@@ -28,6 +28,11 @@ try {
   await page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' }).waitFor()
   const output = page.getByLabel('Kết quả địa chỉ')
   assert.match(await output.textContent(), /fixture-provider-proof/)
+  const confirmPin = page.getByRole('checkbox', { name: /Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận\/giao hàng/ })
+  await confirmPin.waitFor()
+  assert.equal(await confirmPin.isChecked(), false)
+  await confirmPin.check()
+  assert.match(await output.textContent(), /"location_verification_confirmed":true/)
   const map = page.locator('.commercialLocationMap')
   for (const width of [360, 390, 768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 })
@@ -43,14 +48,23 @@ try {
     assert(dimensions.scrollWidth <= dimensions.viewport + 1,
       `map overflows viewport at ${width}px: ${JSON.stringify(dimensions.offenders)}`)
   }
+  await page.getByRole('button', { name: 'Đặt ghim tại tâm bản đồ' }).click()
+  await page.getByText(/Đã tìm địa chỉ gần ghim/).waitFor()
+  assert.match(await output.textContent(), /fixture-reverse-proof/,
+    'moving the map pin should reverse-geocode and refresh the proof')
+  assert.equal(await confirmPin.isChecked(), false,
+    'a moved pin requires the user to confirm the new address')
   await page.context().grantPermissions(['geolocation'], { origin })
   await page.context().setGeolocation({ latitude: 21.0001, longitude: 105.8001, accuracy: 15 })
   await page.getByRole('button', { name: 'Dùng vị trí hiện tại' }).click()
   await page.getByText(/Đã tìm địa chỉ gần ghim/).waitFor()
   assert.match(await output.textContent(), /fixture-reverse-proof/)
+  assert.equal(await confirmPin.isChecked(), false)
+  await confirmPin.check()
   await page.getByLabel('Địa chỉ chi tiết').fill('Địa chỉ vừa thay đổi')
   assert.doesNotMatch(await output.textContent(), /fixture-reverse-proof/)
-  console.log('PASS location picker autocomplete, Place proof, reverse GPS, tile failure recovery UI, and responsive layout at 360/390/768/1024/1440/1920px')
+  assert.equal(await confirmPin.count(), 0)
+  console.log('PASS location picker autocomplete, Place proof, map-pin reverse geocoding, GPS, tile failure recovery UI, and responsive layout at 360/390/768/1024/1440/1920px')
 } finally {
   await browser.close()
 }

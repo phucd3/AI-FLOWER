@@ -74,6 +74,7 @@ export default function Checkout() {
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
   const [locationVerificationToken, setLocationVerificationToken] = useState('')
+  const [locationVerificationConfirmed, setLocationVerificationConfirmed] = useState(false)
   const [quoteSnapshot, setQuote] = useState(null)
   const [quoteError, setQuoteError] = useState('')
   const [quoteAttempt, setQuoteAttempt] = useState(0)
@@ -301,6 +302,7 @@ export default function Checkout() {
       setLatitude(selected.latitude ?? '')
       setLongitude(selected.longitude ?? '')
       setLocationVerificationToken('')
+      setLocationVerificationConfirmed(false)
     } else if (COMMERCIAL_LIVE) {
       setAddress('')
       setCity('')
@@ -308,6 +310,7 @@ export default function Checkout() {
       setLatitude('')
       setLongitude('')
       setLocationVerificationToken('')
+      setLocationVerificationConfirmed(false)
     }
   }
 
@@ -316,6 +319,7 @@ export default function Checkout() {
     setAddressSaveMessage('')
     setAddressSaveError('')
     setLocationVerificationToken('')
+    setLocationVerificationConfirmed(false)
     setLatitude(lat)
     setLongitude(lng)
   }
@@ -339,6 +343,7 @@ export default function Checkout() {
         address: resolved.address, city: resolved.city, district: resolved.district,
         latitude: resolved.latitude, longitude: resolved.longitude, note: savedLocation.note,
         is_default: savedLocation.is_default, location_verification_token: resolved.location_verification_token,
+        location_verification_confirmed: true,
       })
       const latest = await api.addresses()
       setAddresses(latest)
@@ -356,6 +361,10 @@ export default function Checkout() {
 
   const saveCommercialAddress = async () => {
     if (savingAddress || addressId || !hasLocationPin(latitude, longitude)) return
+    if (locationVerificationToken && !locationVerificationConfirmed) {
+      setAddressSaveError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
+      return
+    }
     if (name.trim().length < 2 || phone.trim().length < 8 || address.trim().length < 5 || !city) {
       setAddressSaveError('Điền người nhận, số điện thoại, địa chỉ và tỉnh/thành phố trước khi lưu.')
       return
@@ -367,10 +376,12 @@ export default function Checkout() {
         recipient_name: name.trim(), recipient_phone: phone.trim(), address: address.trim(), city, district, note,
         latitude: Number(latitude), longitude: Number(longitude), is_default: addresses.length === 0,
         ...(locationVerificationToken ? { location_verification_token: locationVerificationToken } : {}),
+        location_verification_confirmed: locationVerificationConfirmed,
       })
       setAddresses(current => [saved, ...current])
       setAddressId(String(saved.id))
       setLocationVerificationToken('')
+      setLocationVerificationConfirmed(false)
       setAddressSaveMessage(saved.routing_verified
         ? 'Địa chỉ đã được VIETMAP xác minh tự động; hệ thống đang tính tuyến giao.'
         : 'Địa chỉ đã lưu. Kết quả chưa đủ tin cậy nên được đưa vào hàng đợi Admin rà soát.')
@@ -564,10 +575,14 @@ export default function Checkout() {
                 <div className="checkoutWideField">
                   {COMMERCIAL_LIVE ? <CommercialLocationPicker address={address} city={city} district={district}
                     latitude={latitude} longitude={longitude} disabled={savingAddress}
+                    locationVerificationToken={locationVerificationToken}
+                    locationVerificationConfirmed={locationVerificationConfirmed}
+                    onConfirmLocation={setLocationVerificationConfirmed}
                     onChangeAddress={value => { setAddress(value); clearCommercialPin() }}
                     onPickPlace={place => {
                       setAddress(place.address); setCity(place.city); setDistrict(place.district); setCommercialPin(place)
                       setLocationVerificationToken(place.location_verification_token || '')
+                      setLocationVerificationConfirmed(false)
                     }}
                     onPin={setCommercialPin}/> : <AddressField
                     value={address}
@@ -603,7 +618,7 @@ export default function Checkout() {
 
                 {COMMERCIAL_LIVE && <div className="checkoutWideField">
                   {!addressId && <button type="button" className="secondary"
-                    disabled={savingAddress || !hasLocationPin(latitude, longitude)} onClick={saveCommercialAddress}>
+                    disabled={savingAddress || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)} onClick={saveCommercialAddress}>
                     {savingAddress ? 'Đang lưu địa chỉ…' : 'Lưu địa chỉ để xác minh'}
                   </button>}
                   {addressId && <div className="checkoutAddressStatus" role="status">

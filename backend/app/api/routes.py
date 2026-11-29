@@ -1520,12 +1520,13 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
     if payload.is_default:
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
-    data = payload.model_dump(exclude={"location_verification_token"})
+    data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"})
     proof = payload.location_verification_token
     address = CustomerAddress(customer_id=user.id, **data)
     db.add(address)
     db.flush()
-    store_provider_approval(db, user, "customer-address", address.id, address, proof)
+    store_provider_approval(db, user, "customer-address", address.id, address, proof,
+                            user_confirmed=payload.location_verification_confirmed)
     db.commit()
     db.refresh(address)
     return _address_view(db, address)
@@ -1541,14 +1542,15 @@ def update_customer_address(address_id: int, payload: CustomerAddressIn, user: U
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id, CustomerAddress.id != address_id).update({CustomerAddress.is_default: False})
     db.refresh(address, with_for_update=True)
     previous_location = location_fingerprint("customer-address", address)
-    data = payload.model_dump(exclude={"location_verification_token"})
+    data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"})
     for key, value in data.items():
         setattr(address, key, value)
     changed = location_fingerprint("customer-address", address) != previous_location
     if changed:
         revoke_location_approval(db, "customer-address", address.id)
     store_provider_approval(db, user, "customer-address", address.id, address,
-                            payload.location_verification_token)
+                            payload.location_verification_token,
+                            user_confirmed=payload.location_verification_confirmed)
     db.commit()
     db.refresh(address)
     return _address_view(db, address)
@@ -1986,7 +1988,7 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
     # Only overwrite the keys the client actually sent — partial updates
     # (e.g. saving just the storefront decoration) must never wipe other fields.
     previous_location = location_fingerprint("shop", shop)
-    data = payload.model_dump(exclude={"location_verification_token"}, exclude_unset=True)
+    data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"}, exclude_unset=True)
     proof = payload.location_verification_token
     for field, value in data.items():
         # JSON columns must receive plain data, not pydantic instances.
@@ -1997,7 +1999,8 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
     if location_fingerprint("shop", shop) != previous_location:
         revoke_location_approval(db, "shop", shop.id)
-    store_provider_approval(db, user, "shop", shop.id, shop, proof)
+    store_provider_approval(db, user, "shop", shop.id, shop, proof,
+                            user_confirmed=payload.location_verification_confirmed)
     if (settings.commercial_live and "delivery_radius_km" in payload.model_fields_set and shop.delivery_radius_km
             and not db.scalar(select(DeliveryZone.id).where(DeliveryZone.shop_id == shop.id).limit(1))):
         db.add(DeliveryZone(shop_id=shop.id, zone_name="Vùng giao của cửa hàng",

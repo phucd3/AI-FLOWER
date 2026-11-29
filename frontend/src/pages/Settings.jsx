@@ -84,6 +84,10 @@ export default function Settings() {
   const saveAddress = async event => {
     event.preventDefault()
     if (!address) return
+    if (address.location_verification_token && !address.location_verification_confirmed) {
+      setAddressError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
+      return
+    }
     const hasLatitude = COMMERCIAL_LIVE && address.latitude != null && address.latitude !== ''
     const hasLongitude = COMMERCIAL_LIVE && address.longitude != null && address.longitude !== ''
     if (hasLatitude !== hasLongitude) {
@@ -94,7 +98,8 @@ export default function Settings() {
     try {
       const { recipient_name, recipient_phone, city, district, note, is_default } = address
       const payload = { recipient_name, recipient_phone, city, district, note, is_default, address: address.address,
-        latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null }
+        latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null,
+        location_verification_confirmed: Boolean(address.location_verification_confirmed) }
       if (address.location_verification_token) payload.location_verification_token = address.location_verification_token
       const saved = address.id ? await api.updateAddress(address.id, payload) : await api.createAddress(payload)
       setAddress(null)
@@ -107,7 +112,8 @@ export default function Settings() {
   }
 
   const changeAddressLocation = (patch) => {
-    setAddress(current => ({ ...current, ...patch, latitude: '', longitude: '', location_verification_token: '' }))
+    setAddress(current => ({ ...current, ...patch, latitude: '', longitude: '', location_verification_token: '',
+      location_verification_confirmed: false }))
   }
 
   const deleteAddress = async item => {
@@ -176,9 +182,12 @@ export default function Settings() {
           {COMMERCIAL_LIVE ? <div className="settingsWide">
             <CommercialLocationPicker key={address.id || 'new'} address={address.address} city={address.city}
               district={address.district} latitude={address.latitude} longitude={address.longitude}
+              locationVerificationToken={address.location_verification_token || ''}
+              locationVerificationConfirmed={Boolean(address.location_verification_confirmed)}
+              onConfirmLocation={confirmed => setAddress(current => ({ ...current, location_verification_confirmed: confirmed }))}
               disabled={addressSaving} onChangeAddress={value => changeAddressLocation({ address: value })}
-              onPickPlace={place => setAddress(current => ({ ...current, ...place }))}
-              onPin={point => setAddress(current => ({ ...current, ...point, location_verification_token: '' }))}/>
+              onPickPlace={place => setAddress(current => ({ ...current, ...place, location_verification_confirmed: false }))}
+              onPin={point => setAddress(current => ({ ...current, ...point, location_verification_token: '', location_verification_confirmed: false }))}/>
           </div> : <label className="settingsWide">Địa chỉ chi tiết<input value={address.address} maxLength={255} required minLength={5} onChange={event => changeAddressLocation({ address: event.target.value })}/></label>}
           <label className="settingsWide">Ghi chú<textarea rows="2" maxLength={2000} value={address.note || ''} onChange={event => setAddress(current => ({ ...current, note: event.target.value }))}/></label>
           <label className="settingsCheck settingsWide"><input type="checkbox" checked={Boolean(address.is_default)} onChange={event => setAddress(current => ({ ...current, is_default: event.target.checked }))}/> Đặt làm địa chỉ mặc định</label>

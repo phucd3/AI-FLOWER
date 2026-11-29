@@ -146,6 +146,7 @@ class ShopUpsertIn(BaseModel):
     longitude: Decimal|None = Field(default=None, ge=-180, le=180)
     # Backend-signed evidence from Place/Reverse; never persisted on the row.
     location_verification_token: str|None = Field(default=None, max_length=4096)
+    location_verification_confirmed: bool = Field(default=False, exclude=True)
     service_area: str|None = Field(default=None, max_length=255)
     delivery_radius_km: Decimal|None = Field(default=None, ge=0, le=500)
     hourly_delivery_capacity: int = Field(default=5, ge=1, le=500)
@@ -447,6 +448,7 @@ class CustomerAddressIn(BaseModel):
     is_default: bool = False
     # Backend-signed evidence from Place/Reverse; never persisted on the row.
     location_verification_token: str|None = Field(default=None, max_length=4096)
+    location_verification_confirmed: bool = Field(default=False, exclude=True)
 
 class CustomerAddressOut(CustomerAddressIn):
     model_config = ConfigDict(from_attributes=True)

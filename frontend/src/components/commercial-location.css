@@ -6,6 +6,8 @@
 .commercialLocation button { display: inline-flex; gap: .35rem; align-items: center; justify-content: center; min-height: 42px; }
 .commercialLocation button svg { flex-shrink: 0; }
 .commercialLocationStatus, .commercialLocationActions small { color: var(--c-muted, #475c50); font-size: .82rem; }
+.commercialLocationConfirm { display: flex; align-items: flex-start; gap: .6rem; padding: .7rem .8rem; border: 1px solid var(--c-border, #cfd8d2); border-radius: .7rem; background: var(--c-primary-light, #f3f7f4); color: var(--c-text, #243b33); font-size: .84rem; line-height: 1.45; }
+.commercialLocationConfirm input { flex: 0 0 auto; width: 1.05rem; height: 1.05rem; margin: .08rem 0 0; accent-color: var(--c-primary, #27614b); }
 .commercialLocationResults { margin: 0; padding: .3rem; list-style: none; background: var(--c-canvas, white); border: 1px solid var(--c-border, #cfd8d2); border-radius: .75rem; }
 .commercialLocationResults button { width: 100%; justify-content: flex-start; padding: .45rem .6rem; border: 0; border-radius: .4rem; color: inherit; background: transparent; text-align: left; overflow-wrap: anywhere; }
 .commercialLocationResults button:hover, .commercialLocationResults button:focus-visible { background: var(--c-primary-light, #e1eee7); }

@@ -19,6 +19,108 @@ DB = "ai_flower_commercial"
 MEMBERS = ("CUSTOMER", "SELLER", "DRIVER", "ADMIN")
 
 
+def run_provider_location_migration_probe(docker, psql, migration_path, rollback_path):
+    """Exercise migration on disposable PG data, including weak-check recovery."""
+    database = f"ai_flower_location_probe_{uuid4().hex[:10]}"
+
+    def sql(statement, *, check=True):
+        return docker(*psql, "-d", database, data=statement.encode(), check=check)
+
+    try:
+        docker(*psql, "-d", "postgres", data=f"CREATE DATABASE {database};".encode())
+        sql("""
+            CREATE TABLE users (id integer PRIMARY KEY);
+            INSERT INTO users VALUES (1);
+            CREATE TABLE routing_location_approvals (
+                kind varchar(20) NOT NULL,
+                subject_id integer NOT NULL,
+                fingerprint varchar(64) NOT NULL,
+                revision varchar(32) NOT NULL,
+                approved_by integer NOT NULL REFERENCES users(id),
+                evidence_reference varchar(255) NOT NULL,
+                approved_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (kind, subject_id)
+            );
+            INSERT INTO routing_location_approvals
+                (kind, subject_id, fingerprint, revision, approved_by, evidence_reference)
+            VALUES ('customer-address', 1, repeat('a', 64), repeat('b', 32), 1, 'existing-admin-approval');
+        """)
+        migration = migration_path.read_bytes()
+        assert docker(*psql, "-d", database, data=migration).returncode == 0
+        assert sql("SELECT count(*) FROM routing_location_approvals WHERE verification_source='ADMIN' AND approved_by=1 AND provider_evidence_hash IS NULL;").stdout.strip() == b"1"
+        assert docker(*psql, "-d", database, data=migration).returncode == 0, "migration is not idempotent"
+
+        prefix = "INSERT INTO routing_location_approvals (kind,subject_id,fingerprint,revision,approved_by,evidence_reference,verification_source,provider_evidence_hash) VALUES"
+        invalid = (
+            prefix + " ('customer-address',2,repeat('a',64),repeat('b',32),NULL,'test','VIETMAP_PLACE_V4',NULL);",
+            prefix + " ('customer-address',3,repeat('a',64),repeat('b',32),NULL,'test','VIETMAP_PLACE_V4','bad');",
+            prefix + " ('customer-address',4,repeat('a',64),repeat('b',32),NULL,'test','NOT_A_PROVIDER',repeat('b',64));",
+            prefix + " ('customer-address',5,repeat('a',64),repeat('b',32),NULL,'test','ADMIN',NULL);",
+            prefix + " ('customer-address',6,repeat('a',64),repeat('b',32),1,'test','ADMIN',repeat('b',64));",
+        )
+        for statement in invalid:
+            assert sql(statement, check=False).returncode != 0, "invalid source/hash/Admin row passed the CHECK"
+
+        # The old Backend's Admin review updates approved_by but does not know the
+        # new audit columns; its write must stay valid during application rollback.
+        sql(prefix + " ('customer-address',7,repeat('a',64),repeat('b',32),NULL,'test','VIETMAP_PLACE_V4',repeat('b',64));")
+        sql("UPDATE routing_location_approvals SET approved_by=1 WHERE kind='customer-address' AND subject_id=7;")
+        sql("UPDATE routing_location_approvals SET verification_source='ADMIN', provider_evidence_hash=NULL, evidence_reference='manual-admin-review' WHERE kind='customer-address' AND subject_id=7;")
+        assert sql("SELECT verification_source || ':' || (approved_by IS NOT NULL)::text FROM routing_location_approvals WHERE subject_id=7;").stdout.strip() == b"ADMIN:true"
+
+        # Recreate the previous weak CHECK and corrupt legacy data. The tightened
+        # migration must fail transactionally instead of accepting NULL evidence.
+        sql("""
+            ALTER TABLE routing_location_approvals DROP CONSTRAINT ck_routing_location_verification_evidence;
+            ALTER TABLE routing_location_approvals ADD CONSTRAINT ck_routing_location_verification_evidence CHECK (
+                (verification_source='ADMIN' AND approved_by IS NOT NULL AND provider_evidence_hash IS NULL)
+                OR (verification_source IN ('VIETMAP_PLACE_V4','VIETMAP_REVERSE_V4')
+                    AND provider_evidence_hash ~ '^[0-9a-f]{64}$')
+            );
+            INSERT INTO routing_location_approvals
+                (kind, subject_id, fingerprint, revision, approved_by, evidence_reference,
+                 verification_source, provider_evidence_hash)
+            VALUES ('customer-address',8,repeat('a',64),repeat('b',32),NULL,'legacy-bad',
+                    'VIETMAP_REVERSE_V4',NULL);
+        """)
+        failed_upgrade = docker(*psql, "-d", database, data=migration, check=False)
+        assert failed_upgrade.returncode != 0, "migration accepted pre-existing NULL provider evidence"
+        assert sql("SELECT count(*) FROM routing_location_approvals WHERE subject_id=8 AND provider_evidence_hash IS NULL;").stdout.strip() == b"1"
+        definition = sql("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conname='ck_routing_location_verification_evidence'
+              AND conrelid='public.routing_location_approvals'::regclass;
+        """)
+        assert b"provider_evidence_hash IS NOT NULL" not in definition.stdout, "failed upgrade partially changed the schema"
+        assert sql("SELECT to_regclass('public.routing_location_proof_uses') IS NOT NULL;").stdout.strip() == b"t"
+        sql("DELETE FROM routing_location_approvals WHERE subject_id=8;")
+        sql("""
+            ALTER TABLE routing_location_approvals DROP CONSTRAINT ck_routing_location_verification_evidence;
+            ALTER TABLE routing_location_approvals ADD CONSTRAINT ck_routing_location_verification_evidence CHECK (
+                (verification_source='ADMIN' AND approved_by IS NOT NULL AND provider_evidence_hash IS NULL)
+                OR (verification_source IN ('VIETMAP_PLACE_V4','VIETMAP_REVERSE_V4')
+                    AND provider_evidence_hash IS NOT NULL AND provider_evidence_hash ~ '^[0-9a-f]{64}$')
+            ) NOT VALID;
+        """)
+        assert sql("SELECT NOT convalidated FROM pg_constraint WHERE conname='ck_routing_location_verification_evidence';").stdout.strip() == b"t"
+        assert docker(*psql, "-d", database, data=migration).returncode == 0
+        assert sql("SELECT convalidated FROM pg_constraint WHERE conname='ck_routing_location_verification_evidence';").stdout.strip() == b"t"
+        print("PASS PG16 migration validates an existing strict NOT VALID CHECK", flush=True)
+        sql(prefix + " ('customer-address',9,repeat('a',64),repeat('b',32),NULL,'provider-audit','VIETMAP_PLACE_V4',repeat('c',64));")
+        blocked_rollback = docker(*psql, "-d", database, data=rollback_path.read_bytes(), check=False)
+        assert blocked_rollback.returncode != 0, "rollback discarded provider-verification evidence"
+        assert sql("SELECT to_regclass('public.routing_location_proof_uses') IS NOT NULL;").stdout.strip() == b"t"
+        sql("DELETE FROM routing_location_approvals WHERE subject_id BETWEEN 2 AND 9;")
+        assert docker(*psql, "-d", database, data=rollback_path.read_bytes()).returncode == 0
+        assert sql("SELECT to_regclass('public.routing_location_proof_uses') IS NULL;").stdout.strip() == b"t"
+        assert sql("SELECT count(*) FROM pg_attribute WHERE attrelid='public.routing_location_approvals'::regclass AND attname IN ('verification_source','provider_evidence_hash') AND NOT attisdropped;").stdout.strip() == b"0"
+        assert sql("SELECT attnotnull FROM pg_attribute WHERE attrelid='public.routing_location_approvals'::regclass AND attname='approved_by' AND NOT attisdropped;").stdout.strip() == b"t"
+        print("PASS PG16 rollback refuses provider audit loss, then safely restores the pre-migration schema after test rows are removed", flush=True)
+        print("PASS PG16 migration: pre-existing Admin approval, strict hash/source/Admin cases, old-Backend review compatibility, idempotency and fail-closed weak-check upgrade", flush=True)
+    finally:
+        docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
+
+
 def main(reuse_staging=False):
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
@@ -98,6 +200,9 @@ def main(reuse_staging=False):
                            f"CREATE ROLE flower_commercial_api LOGIN PASSWORD '{runtime}';\n"
                            f"CREATE DATABASE {DB} OWNER flower_commercial_migrator;\n").encode())
         docker(*psql, "-d", DB, data=b"CREATE EXTENSION vector;")
+        run_provider_location_migration_probe(
+            docker, psql, ROOT / "backend/migrations/20261129_provider_location_verification.up.sql",
+            ROOT / "backend/migrations/20261129_provider_location_verification.down.sql")
         if reuse_staging:
             staging_password = secrets.token_hex(24)
             docker(*psql, data=f"""
@@ -141,6 +246,10 @@ def main(reuse_staging=False):
         assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
         repeated_admin = container(f"{api}-admin-repeat", api_image, *args, values=admin, check=False)
         assert repeated_admin.returncode and b"already provisioned" in repeated_admin.stderr
+        location_smoke = container(f"{api}-location-migration-smoke", api_image, "python",
+                                   "/fixtures/provider_location_migration_smoke.py",
+                                   values={**env, "AI_FLOWER_DISPOSABLE_PG_PROBE": "true"}, flags=fixture)
+        assert b"PASS PostgreSQL 16 evidence/hash/source checks" in location_smoke.stdout
         if reuse_staging:
             schema = ("python", "-m", "app.railway_commercial", "check-schema")
             check = container(f"{api}-schema", api_image, *schema, values=env)

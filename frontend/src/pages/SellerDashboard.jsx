@@ -211,7 +211,7 @@ function ShopForm({ shop, onSaved }) {
     setSaved(false)
     if (['address', 'city', 'district'].includes(key)) setMapCoords(null)
     setForm(current => ['address', 'city', 'district'].includes(key)
-      ? { ...current, [key]: value, latitude: '', longitude: '', location_verification_token: '' }
+      ? { ...current, [key]: value, latitude: '', longitude: '', location_verification_token: '', location_verification_confirmed: false }
       : { ...current, [key]: value })
   }
 
@@ -233,6 +233,10 @@ function ShopForm({ shop, onSaved }) {
 
   const save = async event => {
     event.preventDefault()
+    if (form.location_verification_token && !form.location_verification_confirmed) {
+      setError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ cửa hàng trước khi lưu.')
+      return
+    }
     setSaving(true); setError(''); setSaved(false)
     try {
       const payload = {
@@ -242,6 +246,7 @@ function ShopForm({ shop, onSaved }) {
         latitude: form.latitude === '' || form.latitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lat : null) : Number(form.latitude),
         longitude: form.longitude === '' || form.longitude == null ? (mapCoords?.precision === "address" && mapCoords.source !== "SIMULATED" ? mapCoords.lon : null) : Number(form.longitude),
         ...(form.location_verification_token ? { location_verification_token: form.location_verification_token } : {}),
+        location_verification_confirmed: Boolean(form.location_verification_confirmed),
         delivery_radius_km: form.delivery_radius_km === '' || form.delivery_radius_km == null ? null : Number(form.delivery_radius_km),
         hourly_delivery_capacity: Number(form.hourly_delivery_capacity || 5),
         express_enabled: form.express_enabled ?? true,
@@ -275,9 +280,12 @@ function ShopForm({ shop, onSaved }) {
       {COMMERCIAL_LIVE ? <div className="full">
         <CommercialLocationPicker address={form.address} city={form.city} district={form.district}
           latitude={form.latitude} longitude={form.longitude} disabled={saving}
+          locationVerificationToken={form.location_verification_token || ''}
+          locationVerificationConfirmed={Boolean(form.location_verification_confirmed)}
+          onConfirmLocation={confirmed => setForm(current => ({ ...current, location_verification_confirmed: confirmed }))}
           onChangeAddress={value => setField('address', value)}
-          onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place })) }}
-          onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point, location_verification_token: '' })) }}/>
+          onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place, location_verification_confirmed: false })) }}
+          onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point, location_verification_token: '', location_verification_confirmed: false })) }}/>
       </div> : <><AddressField
         value={form.address || ''}
         onChange={value => setField('address', value)}
@@ -319,7 +327,7 @@ function ShopForm({ shop, onSaved }) {
       ? 'Điền giờ mở, giờ đóng và công suất. Khi chưa có lịch riêng, hệ thống dùng các khung trong giờ hoạt động. Bán kính giao được lưu sẽ tạo vùng giao đầu tiên cho cửa hàng chưa có vùng.'
       : 'Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.'}</small></div><span className="settingsStatus">Tự động</span></div>
     <label className="fullField">Mô tả shop<textarea rows="3" value={form.description || ''} onChange={e => setField('description', e.target.value)} placeholder="Shop chuyên hoa tươi, hoa sinh nhật..." /></label>
-    <button className="primary saveBtn" disabled={saving}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
+    <button className="primary saveBtn" disabled={saving || Boolean(form.location_verification_token && !form.location_verification_confirmed)}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
   </form>
 }
 

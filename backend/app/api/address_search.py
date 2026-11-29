@@ -17,6 +17,7 @@ from app.services.location_proof_service import issue_location_proof, proof_loca
 router = APIRouter(prefix="/locations")
 MAX_RESPONSE_BYTES = 64 * 1024
 REF_ID_PATTERN = r"^(auto|geocode):[a-zA-Z0-9_+/=-]{1,460}$"
+REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM = 0.05
 
 
 class SearchIn(BaseModel):
@@ -120,6 +121,7 @@ def resolve_address(payload: PlaceIn, user: User = Depends(current_user), key: s
                 )
                 result["verification_source"] = "VIETMAP_PLACE_V4"
                 result["needs_admin_review"] = False
+                result["requires_user_confirmation"] = True
                 return result
     raise HTTPException(503, "Chưa xác định được vị trí. Bạn có thể ghim trên bản đồ.")
 
@@ -154,13 +156,17 @@ def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key:
 
     distance = row.get("distance")
     try:
-        close_enough = math.isfinite(float(distance)) and 0 <= float(distance) <= 0.25
+        # Reverse v4 distance is in km. A 250 m tolerance is too broad for a
+        # delivery entrance; keep automatic verification within 50 m and make
+        # the recipient explicitly confirm the displayed address/pin.
+        close_enough = math.isfinite(float(distance)) and 0 <= float(distance) <= REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM
     except (TypeError, ValueError):
         close_enough = False
     result = {"address": address, "city": city, "district": district,
               "latitude": latitude, "longitude": longitude,
               "verification_source": "VIETMAP_REVERSE_V4" if close_enough else None,
               "needs_admin_review": not close_enough,
+              "requires_user_confirmation": True,
               "location_verification_token": None}
     if close_enough:
         evidence = json.dumps({"ref_id": row.get("ref_id"), "display": row.get("display"),

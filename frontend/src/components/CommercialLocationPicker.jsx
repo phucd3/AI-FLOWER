@@ -16,6 +16,7 @@ export function hasLocationPin(latitude, longitude) {
 
 export default function CommercialLocationPicker({
   address, city, district, latitude, longitude, onChangeAddress, onPickPlace, onPin, disabled,
+  locationVerificationToken = '', locationVerificationConfirmed = false, onConfirmLocation = () => {},
 }) {
   const inputId = useId()
   const [matches, setMatches] = useState([])
@@ -72,7 +73,7 @@ export default function CommercialLocationPicker({
     if (signal.aborted) return
     onPickPlace(place)
     setMapOpen(true)
-    setMessage('Đã lấy địa chỉ và tọa độ từ VIETMAP. Hãy kiểm tra hoặc sửa thông tin rồi lưu.')
+    setMessage('Đã lấy địa chỉ và tọa độ từ VIETMAP. Hãy kiểm tra ghim và xác nhận địa chỉ bên dưới trước khi lưu.')
   })
 
   const reversePin = async (point, signal) => {
@@ -84,7 +85,7 @@ export default function CommercialLocationPicker({
       if (signal.aborted) return
       onPickPlace({ ...result, latitude: point.latitude, longitude: point.longitude })
       setMessage(result.location_verification_token
-        ? 'Đã tìm địa chỉ gần ghim và xác minh bằng VIETMAP. Hãy kiểm tra lại trước khi lưu.'
+        ? 'VIETMAP tìm thấy địa chỉ gần ghim. Hãy kiểm tra địa chỉ và xác nhận ghim bên dưới trước khi lưu.'
         : 'Đã tìm địa chỉ gần ghim nhưng kết quả chưa đủ tin cậy; Admin sẽ rà soát trước khi dùng để giao.')
     } catch (error) {
       if (signal.aborted) return
@@ -165,6 +166,11 @@ export default function CommercialLocationPicker({
         ? 'Đã ghim vị trí. Dùng VIETMAP để điền địa chỉ và xác minh tự động; trường hợp provider không đủ tin cậy sẽ được Admin rà soát.'
         : 'Tìm địa chỉ hoặc ghim chính xác điểm giao nhận.')}
     </div>
+    {locationVerificationToken && <label className="commercialLocationConfirm">
+      <input type="checkbox" checked={Boolean(locationVerificationConfirmed)} disabled={disabled}
+        onChange={event => onConfirmLocation(event.target.checked)}/>
+      <span>Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận/giao hàng.</span>
+    </label>}
     {mapOpen && <Suspense fallback={<small role="status">Đang tải bản đồ…</small>}>
       <PinMap key={city || ''} pin={pin} center={region} zoom={cityCenters[city] ? 13 : 5}
         disabled={disabled} onPin={selectPin}/>

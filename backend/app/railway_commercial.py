@@ -33,23 +33,58 @@ def migrate_order_provenance(connection):
     connection.exec_driver_sql(f"GRANT SELECT, INSERT ON public.commercial_order_origin TO {target.RUNTIME_ROLE}")
 
 
-def apply_provider_location_migration(connection):
+def provider_location_schema_ready(connection):
     columns = {row[0]: row[1] for row in connection.exec_driver_sql("""
         SELECT a.attname, a.attnotnull
         FROM pg_attribute a
         WHERE a.attrelid = to_regclass('public.routing_location_approvals')
           AND a.attnum > 0 AND NOT a.attisdropped
     """).all()}
-    constraint_definition = connection.exec_driver_sql("""
-        SELECT pg_get_constraintdef(oid) FROM pg_constraint
+    constraint = connection.exec_driver_sql("""
+        SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
         WHERE conname = 'ck_routing_location_verification_evidence'
           AND conrelid = to_regclass('public.routing_location_approvals')
-    """).scalar()
-    constraint_ready = bool(constraint_definition and all(fragment in constraint_definition for fragment in (
-        "verification_source", "provider_evidence_hash", "VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4", "ADMIN",
-    )))
-    if (columns.get("verification_source") is not None and columns.get("provider_evidence_hash") is not None
-            and columns.get("approved_by") is False and constraint_ready):
+    """).one_or_none()
+    definition = (constraint[0] or "").lower() if constraint else ""
+    fragments = (
+        "verification_source", "provider_evidence_hash is not null", "provider_evidence_hash is null",
+        "approved_by is not null", "vietmap_place_v4", "vietmap_reverse_v4",
+        "^[0-9a-f]{64}$",
+    )
+    constraint_ready = bool(constraint and constraint[1]
+                            and "approved_by is null" not in definition
+                            and all(fragment in definition for fragment in fragments))
+    nonce_ready = connection.execute(text(f"""
+        SELECT CASE WHEN to_regclass('public.routing_location_proof_uses') IS NULL THEN FALSE
+           ELSE EXISTS (
+                    SELECT 1 FROM pg_proc p
+                    WHERE p.oid = to_regprocedure('public.consume_routing_location_proof(text,timestamp with time zone)')
+                      AND p.prosecdef
+                      AND p.proowner <> (SELECT oid FROM pg_roles WHERE rolname = '{target.RUNTIME_ROLE}')
+                      AND EXISTS (
+                          SELECT 1 FROM pg_options_to_table(p.proconfig) option
+                          WHERE option.option_name = 'search_path'
+                            AND option.option_value = 'pg_catalog, public'
+                      )
+                )
+            AND has_function_privilege('{target.RUNTIME_ROLE}',
+                    'public.consume_routing_location_proof(text,timestamp with time zone)', 'EXECUTE')
+            AND NOT has_table_privilege('{target.RUNTIME_ROLE}', to_regclass('public.routing_location_proof_uses'), 'SELECT')
+            AND NOT has_table_privilege('{target.RUNTIME_ROLE}', to_regclass('public.routing_location_proof_uses'), 'INSERT')
+            AND NOT has_table_privilege('{target.RUNTIME_ROLE}', to_regclass('public.routing_location_proof_uses'), 'UPDATE')
+            AND NOT has_table_privilege('{target.RUNTIME_ROLE}', to_regclass('public.routing_location_proof_uses'), 'DELETE')
+           END
+    """)).scalar()
+    return bool(
+        columns.get("verification_source") is True
+        and columns.get("provider_evidence_hash") is False
+        and columns.get("approved_by") is False
+        and constraint_ready and nonce_ready
+    )
+
+
+def apply_provider_location_migration(connection):
+    if provider_location_schema_ready(connection):
         return False
     migration_path = MIGRATIONS / "20261129_provider_location_verification.up.sql"
     lines = migration_path.read_text(encoding="utf-8").rstrip().splitlines()
@@ -61,28 +96,14 @@ def apply_provider_location_migration(connection):
 
 def verify_provider_location_schema(engine=runtime_engine):
     with engine.connect() as connection:
-        columns = {row[0]: row[1] for row in connection.exec_driver_sql("""
-            SELECT a.attname, a.attnotnull
-            FROM pg_attribute a
-            WHERE a.attrelid = to_regclass('public.routing_location_approvals')
-              AND a.attnum > 0 AND NOT a.attisdropped
-        """).all()}
-        constraint_definition = connection.exec_driver_sql("""
-            SELECT pg_get_constraintdef(oid) FROM pg_constraint
-            WHERE conname = 'ck_routing_location_verification_evidence'
-              AND conrelid = to_regclass('public.routing_location_approvals')
-        """).scalar()
-        constraint_ready = bool(constraint_definition and all(fragment in constraint_definition for fragment in (
-            "verification_source", "provider_evidence_hash", "VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4", "ADMIN",
-        )))
+        location_schema_ready = provider_location_schema_ready(connection)
         acl_ready = connection.exec_driver_sql("""
             SELECT has_table_privilege(current_user, 'public.routing_location_approvals', 'SELECT')
                AND has_table_privilege(current_user, 'public.routing_location_approvals', 'INSERT')
                AND has_table_privilege(current_user, 'public.routing_location_approvals', 'UPDATE')
                AND has_table_privilege(current_user, 'public.routing_location_approvals', 'DELETE')
         """).scalar()
-    if (columns.get("verification_source") is None or columns.get("provider_evidence_hash") is None
-            or columns.get("approved_by") is not False or not constraint_ready or not acl_ready):
+    if not location_schema_ready or not acl_ready:
         raise RuntimeError("Commercial provider location verification migration or runtime ACL is not ready")
 
 

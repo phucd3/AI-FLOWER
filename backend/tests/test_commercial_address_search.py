@@ -44,6 +44,7 @@ def test_sanitize_provider_matches_and_coordinates(client, monkeypatch):
         "latitude": 21.0, "longitude": 105.8,
     }
     assert value["verification_source"] == "VIETMAP_PLACE_V4" and value["needs_admin_review"] is False
+    assert value["requires_user_confirmation"] is True
     proof_location = SimpleNamespace(**value)
     claims = _decode(value["location_verification_token"], user, "shop", proof_location)
     assert claims["source"] == "VIETMAP_PLACE_V4"
@@ -67,14 +68,21 @@ def test_reverse_lookup_auto_proofs_only_nearby_provider_matches(client, monkeyp
     assert value["city"] == "Hà Nội" and value["district"] == "Nam Từ Liêm"
     assert value["verification_source"] == "VIETMAP_REVERSE_V4"
     assert value["needs_admin_review"] is False and value["location_verification_token"]
+    assert value["requires_user_confirmation"] is True
     assert calls == [("reverse", {"lat": 21.0, "lng": 105.8, "display_type": 2})]
     claims = _decode(value["location_verification_token"], user, "customer-address", SimpleNamespace(**value))
     assert claims["source"] == "VIETMAP_REVERSE_V4"
 
-    rows[0]["distance"] = 0.6
-    far = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
-    assert far["needs_admin_review"] is True
-    assert far["location_verification_token"] is None
+    rows[0]["distance"] = 0.05
+    edge = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
+    assert edge["needs_admin_review"] is False and edge["location_verification_token"]
+
+    for distance in (0.050001, 0.25, 0.6, -0.001, None):
+        rows[0]["distance"] = distance
+        far = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
+        assert far["needs_admin_review"] is True
+        assert far["location_verification_token"] is None
+        assert far["requires_user_confirmation"] is True
 
 
 def test_role_configuration_and_provider_failure_are_fail_closed(client, monkeypatch):
