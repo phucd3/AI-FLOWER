@@ -9,25 +9,41 @@ import './ai-assistant-ui.css'
 const HISTORY_KEY = 'flowerai_ai_history_v1'
 const MAX_HISTORY = 8
 const WELCOME = 'Xin chào 🌸 Mình là AI FLOWER Assistant. Hãy nói loại hoa, màu sắc, dịp tặng hoặc ngân sách. Mình sẽ tìm sản phẩm trực tiếp từ marketplace cho bạn.'
-const loadHistory = () => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') } catch { return [] } }
+const QUICK_QUESTIONS = ['Hoa tặng mẹ dưới 500.000 ₫', 'Gợi ý hoa sinh nhật màu hồng', 'Viết lời chúc sinh nhật']
+const loadHistory = () => {
+  try { const items = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); return Array.isArray(items) ? items : [] }
+  catch { return [] }
+}
+const writeHistory = items => { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(items)) } catch { /* Browser storage may be disabled. */ } }
 const cleanMessages = messages => messages.map(({ image, ...m }) => m)
 
-export default function AIChat({ full = false }) {
+export default function AIChat({ full = false, hidden = false, standalone = false }) {
   const compact = !full
   const navigate = useNavigate()
   const { user, addToCart } = useStore()
   const [open, setOpen] = useState(full)
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(false)
+  const [requestError, setRequestError] = useState(null)
+  const [attachmentError, setAttachmentError] = useState('')
   const [preview, setPreview] = useState(null)
   const [conversation, setConversation] = useState([])
-  const [history, setHistory] = useState(loadHistory)
+  const [history, setHistory] = useState(() => loadHistory().filter(item => !standalone || item.accountId === user?.id))
   const [sessionId, setSessionId] = useState(() => `chat_${Date.now()}`)
   const fileRef = useRef(null)
+  const objectURLs = useRef(new Set())
   const messagesEndRef = useRef(null)
   const [messages, setMessages] = useState([{ role: 'ai', text: WELCOME }])
 
-  useEffect(() => { if (full) setOpen(true) }, [full])
+  useEffect(() => () => { for (const url of objectURLs.current) URL.revokeObjectURL(url) }, [])
+  const removePreview = () => {
+    if (preview) {
+      URL.revokeObjectURL(preview.url)
+      objectURLs.current.delete(preview.url)
+    }
+    setPreview(null)
+    setAttachmentError('')
+  }
   useEffect(() => {
     if (open) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -37,25 +53,29 @@ export default function AIChat({ full = false }) {
   const saveSession = (nextMessages, nextConversation) => {
     const firstUser = nextMessages.find(m => m.role === 'user' && m.text)
     if (!firstUser) return
-    const item = { id: sessionId, title: firstUser.text.slice(0, 58) + (firstUser.text.length > 58 ? '…' : ''), updatedAt: new Date().toISOString(), messages: cleanMessages(nextMessages).slice(-40), conversation: nextConversation.slice(-40) }
+    const item = { id: sessionId, ...(standalone ? { accountId: user?.id } : {}),
+      title: firstUser.text.slice(0, 58) + (firstUser.text.length > 58 ? '…' : ''), updatedAt: new Date().toISOString(),
+      messages: cleanMessages(nextMessages).slice(-40), conversation: nextConversation.slice(-40) }
     const next = [item, ...history.filter(h => h.id !== sessionId)].slice(0, MAX_HISTORY)
     setHistory(next)
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(next))
+    writeHistory(standalone ? [...next, ...loadHistory().filter(item => item.accountId !== user?.id)].slice(0, 32) : next)
   }
 
   const reset = (save = true) => {
     if (save) saveSession(messages, conversation)
     setSessionId(`chat_${Date.now()}`)
     setMessages([{ role: 'ai', text: 'Cuộc trò chuyện mới đã sẵn sàng 🌸 Bạn muốn tìm hoa cho dịp nào?' }])
-    setConversation([]); setPreview(null); setText('')
+    setConversation([]); removePreview(); setText(''); setRequestError(null)
   }
-  const loadChat = item => { setSessionId(item.id); setMessages(item.messages || [{ role: 'ai', text: WELCOME }]); setConversation(item.conversation || []); setPreview(null); setText('') }
-  const removeHistory = id => { const next = history.filter(h => h.id !== id); setHistory(next); localStorage.setItem(HISTORY_KEY, JSON.stringify(next)) }
+  const loadChat = item => { setSessionId(item.id); setMessages(item.messages || [{ role: 'ai', text: WELCOME }]); setConversation(item.conversation || []); removePreview(); setText(''); setRequestError(null) }
+  const removeHistory = id => { setHistory(history.filter(h => h.id !== id)); writeHistory(loadHistory().filter(item => item.id !== id)) }
 
   const send = async (value = text) => {
     const message = String(value || '').trim()
     if (!message || loading) return
-    const before = [...messages, { role: 'user', text: message }]
+    const previous = messages
+    const before = [...previous, { role: 'user', text: message }]
+    setRequestError(null)
     setMessages(before); setText(''); setLoading(true)
     const nextConversation = [...conversation, { role: 'user', content: message }]
     try {
@@ -64,27 +84,37 @@ export default function AIChat({ full = false }) {
       const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode, semanticEnabled: result.semanticEnabled }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation)
     } catch {
-      setMessages(m => [...m, { role: 'ai', text: 'Mình chưa tìm được hoa lúc này. Bạn có thể thử lại hoặc mở danh mục sản phẩm.' }])
+      setMessages(previous)
+      setRequestError({ text: message })
     }
     finally { setLoading(false) }
   }
 
   const onFile = e => {
     const file = e.target.files?.[0]; if (!file) return
-    if (!file.type.startsWith('image/')) { alert('Vui lòng chọn file ảnh.'); return }
-    setPreview({ file, url: URL.createObjectURL(file) }); e.target.value = ''
+    e.target.value = ''
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024 || !file.size) {
+      setAttachmentError('Chọn ảnh JPG, PNG hoặc WebP tối đa 8 MB.')
+      return
+    }
+    removePreview()
+    const url = URL.createObjectURL(file)
+    objectURLs.current.add(url)
+    setPreview({ file, url })
+    setRequestError(null)
   }
   const sendImage = async () => {
     if (!preview?.file || loading) return
     const before = [...messages, { role: 'user', image: preview.url, text: 'Tìm hoa tương tự ảnh này' }]
-    setMessages(before); setLoading(true)
+    setRequestError(null)
+    setLoading(true)
     try {
       const result = await sendAIImage(preview.file, conversation.slice(-40))
       const finalConversation = [...conversation, { role: 'user', content: 'Tìm hoa tương tự ảnh này' }, { role: 'assistant', content: result.text, product_ids: (result.products || []).map(p => p.id) }]
       const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation); setPreview(null)
     } catch {
-      setMessages(m => [...m, { role: 'ai', text: 'Mình chưa phân tích được ảnh. Bạn có thể chọn ảnh khác hoặc mô tả bó hoa muốn tìm.' }])
+      setRequestError({ image: true })
     }
     finally { setLoading(false) }
   }
@@ -115,15 +145,16 @@ export default function AIChat({ full = false }) {
     </div>
   )
 
-  return <>
+  if (hidden) return null
+  const assistant = <>
     {compact && !open && <button className="aiFab" onClick={() => user ? setOpen(true) : navigate('/login', { state: { from: window.location.pathname } })}><Sparkles size={19}/> AI</button>}
-    {open && <div className={`chatOverlay assistant-ui ${full ? 'fullChat' : ''}`}>
+    {(full || open) && <div className={`chatOverlay assistant-ui ${full ? 'fullChat' : ''}`}>
       <div className="chatPanel">
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>
           <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
-          <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
-          {compact && <button className="continueChat" title="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
+          <button className="iconButton" title="Cuộc trò chuyện mới" disabled={loading} onClick={() => reset(true)}><RotateCcw size={16}/></button>
+          {compact && <button className="continueChat" aria-label="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
           {compact && <button className="close" aria-label="Đóng trợ lý AI" onClick={() => setOpen(false)}><X size={18}/></button>}
         </div>
         {full ? <div className="fullChatLayout">
@@ -133,9 +164,22 @@ export default function AIChat({ full = false }) {
           </aside>
           <main className="chatMain">{renderChatBody()}</main>
         </div> : renderChatBody()}
-        {preview && <div className="imagePreview"><img src={preview.url} alt="Ảnh chuẩn bị gửi"/><div className="attachmentInfo"><b>Ảnh hoa mẫu</b><span>Ảnh đã sẵn sàng để tìm hoa tương tự.</span></div><button type="button" className="attachmentRemove" aria-label="Bỏ ảnh mẫu" onClick={() => setPreview(null)} disabled={loading}><X size={18}/></button><button type="button" className="imageSend" onClick={sendImage} disabled={loading}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Phân tích ảnh'}</button></div>}
+        {attachmentError && <p className="assistantFeedback" role="alert">{attachmentError}</p>}
+        {requestError && <div className="assistantFeedback" role="status">
+          {requestError.image ? 'Chưa phân tích được ảnh.' : 'Chưa nhận được phản hồi.'}
+          <button type="button" className="secondary smallBtn" disabled={loading} onClick={() => requestError.image ? sendImage() : send(requestError.text)}>Thử lại</button>
+        </div>}
+        {preview && <div className="imagePreview">
+          <img src={preview.url} alt="Ảnh chuẩn bị gửi"/>
+          <div className="attachmentInfo"><b>Ảnh hoa mẫu</b><button type="button" className="assistantChangeImage" onClick={() => fileRef.current?.click()} disabled={loading}>Đổi ảnh</button></div>
+          <button type="button" className="attachmentRemove" aria-label="Bỏ ảnh mẫu" onClick={() => { removePreview(); setRequestError(null) }} disabled={loading}><X size={18}/></button>
+          <button type="button" className="imageSend" onClick={sendImage} disabled={loading}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Phân tích ảnh'}</button>
+        </div>}
+        {!preview && messages.length === 1 && <div className="assistantQuickQuestions" aria-label="Câu hỏi gợi ý">
+          {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}
+        </div>}
         <div className="chatInput">
-          <label title="Tìm hoa bằng hình ảnh"><Image size={19}/><input ref={fileRef} type="file" accept="image/*" aria-label="Chọn ảnh hoa mẫu" onChange={onFile}/></label>
+          <label title="Tìm hoa bằng hình ảnh"><Image size={19}/><input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh hoa mẫu" disabled={loading} onChange={onFile}/></label>
           <input value={text} onChange={e => setText(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) preview ? sendImage() : send()
@@ -147,4 +191,8 @@ export default function AIChat({ full = false }) {
       </div>
     </div>}
   </>
+  return standalone && full ? <main className="aiPage">
+    <div><h1>Trợ lý chọn hoa</h1><p>Mô tả dịp tặng, ngân sách hoặc chọn ảnh mẫu để tìm hoa trong catalog.</p></div>
+    {assistant}
+  </main> : assistant
 }

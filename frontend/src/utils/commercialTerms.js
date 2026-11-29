@@ -1,6 +1,8 @@
+export const PUBLIC_REGISTRATION_TERMS_VERSION = 'public-registration-2026-11-v1'
+
 export function commercialTermsVersion(env) {
   return env.VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS === 'true'
-    ? 'public-registration-2026-11-v1' : 'owner-pilot-2026-11-v1'
+    ? PUBLIC_REGISTRATION_TERMS_VERSION : 'owner-pilot-2026-11-v1'
 }
 
 export function commercialTermsPublication(env) {
@@ -14,11 +16,17 @@ export function commercialTermsPublication(env) {
     payments: retentionMonths(env.VITE_COMMERCIAL_PAYMENTS_RETENTION_MONTHS),
   }
   const approved = env.VITE_COMMERCIAL_TERMS_APPROVED === 'true' &&
-    (commercialTermsVersion(env) !== 'public-registration-2026-11-v1' ||
+    (commercialTermsVersion(env) !== PUBLIC_REGISTRATION_TERMS_VERSION ||
       env.VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED === 'true') &&
     Boolean(operator && address && validSupport && Object.values(periods).every(Boolean))
 
   return { operator, address, support, validSupport, periods, approved }
+}
+
+export function canShowPublicEmailSignup(options, env) {
+  return options?.email_public === true && options.commercial_email_public === true &&
+    options.terms_version === PUBLIC_REGISTRATION_TERMS_VERSION &&
+    commercialTermsVersion(env) === options.terms_version && commercialTermsPublication(env).approved
 }
 
 function retentionMonths(value) {

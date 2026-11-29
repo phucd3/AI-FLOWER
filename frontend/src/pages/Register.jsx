@@ -10,6 +10,7 @@ import { ACADEMIC_DEMO, COMMERCIAL_LIVE, COOKIE_SESSION, api } from '../services
 import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
 import { authMessage } from '../utils/authMessages'
+import { canShowPublicEmailSignup, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
 
 const RESEND_SECONDS = 60
 const TABS = [{ to: '/login', label: 'Đăng nhập' }, { to: '/register', label: 'Đăng ký' }]
@@ -47,6 +48,10 @@ export default function Register() {
   })
   const [options, setOptions] = useState(null)
   const publicEmail = Boolean(options?.email_public)
+  const commercialPublicSignup = COMMERCIAL_LIVE && (options?.commercial_email_public ||
+    options?.terms_version === PUBLIC_REGISTRATION_TERMS_VERSION)
+  const emailRegistrationReady = !COMMERCIAL_LIVE ||
+    (publicEmail && (!commercialPublicSignup || canShowPublicEmailSignup(options, import.meta.env)))
   const needsTerms = publicEmail || Boolean(options?.google_public)
   const cooldown = options?.otp_resend_seconds || RESEND_SECONDS
   const minimumPassword = publicEmail ? 12 : 6
@@ -115,7 +120,7 @@ export default function Register() {
 
   const submit = async event => {
     event.preventDefault()
-    if (requestInProgress.current) return
+    if (requestInProgress.current || !emailRegistrationReady) return
     setError('')
     setInfo('')
     if (form.password !== form.confirm_password) {
@@ -129,7 +134,7 @@ export default function Register() {
     if (!beginRequest()) return
     setSaving(true)
     try {
-      await api.register({
+      const result = await api.register({
         full_name: form.full_name.trim(),
         email: form.email.trim(),
         password: form.password,
@@ -143,6 +148,7 @@ export default function Register() {
         } : {}),
       })
       showOtpStep()
+      if (commercialPublicSignup) setInfo(result.message)
     } catch (registrationError) {
       if (!publicEmail && registrationError.message === 'Email already exists') {
         try {
@@ -231,15 +237,18 @@ export default function Register() {
     title="Bắt đầu hành trình trao gửi yêu thương."
     text={COMMERCIAL_LIVE ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa.' : publicEmail ? 'Mua hoa, đăng ký gian hàng hoặc đăng ký giao hoa trong môi trường Academic Demo.' : ACADEMIC_DEMO ? "Tạo tài khoản để đặt hoa và theo dõi đơn hàng." : "Mua hoa hoặc mở gian hàng của riêng bạn."}
     points={ACADEMIC_DEMO ? [POINTS[0], POINTS[2]] : POINTS}
-    quote={ACADEMIC_DEMO ? undefined : { text: 'Gian hàng của tôi lên đơn đều nhờ khách tìm thấy hoa qua gợi ý AI.', author: 'Han River Flowers · Hải Châu, Đà Nẵng' }}
+    quote={ACADEMIC_DEMO || COMMERCIAL_LIVE ? undefined : { text: 'Gian hàng của tôi lên đơn đều nhờ khách tìm thấy hoa qua gợi ý AI.', author: 'Han River Flowers · Hải Châu, Đà Nẵng' }}
     tabs={TABS}
   >
     <div className={`authCard${shaking ? ' isShaking' : ''}`}>
       <div className="authHead">
         <span className="eyebrow">AI FLOWER ACCOUNT</span>
         <h1>{step === 'form' ? 'Tạo tài khoản' : 'Xác thực email'}</h1>
-        <p>{step === 'form' ? 'Nhập email của bạn để nhận mã xác thực 6 số.' : 'Nhập mã 6 số vừa được gửi tới email của bạn để kích hoạt tài khoản.'}</p>
+        <p>{step === 'form' ? 'Nhập email của bạn để nhận mã xác thực 6 số.' : 'Nhập mã 6 số trong email để xác thực tài khoản.'}</p>
       </div>
+      {COMMERCIAL_LIVE && !emailRegistrationReady && <p className="authNotice isInfo" role="status">
+        {options ? 'Đăng ký bằng email đang tạm đóng.' : 'Đang kiểm tra trạng thái đăng ký…'}
+      </p>}
       {step === 'form' && form.role === 'CUSTOMER' && <SocialLogin disabled={saving} registering options={options} acceptedTerms={form.accept_terms} />}
       <div className={`authSteps${step === 'otp' ? ' isSecond' : ''}`}>
         <span className={`authStep${step === 'form' ? ' isActive' : ' isDone'}`}><i>{step === 'form' ? '1' : <Check size={11} />}</i>Thông tin</span>
@@ -248,6 +257,7 @@ export default function Register() {
       </div>
       <div className={step === "otp" ? "authStepBody authOtpStep" : "authStepBody"} key={step}>
         {step === 'form' ? <form className="authForm" onSubmit={submit}>
+          <fieldset className="authRegistrationFields" disabled={!emailRegistrationReady && !options?.google_public}>
           <AuthField
             label="Họ và tên"
             icon={<UserRound size={16} />}
@@ -349,10 +359,11 @@ export default function Register() {
               onChange={event => set('accept_terms', event.target.checked)} /> Tôi đồng ý với điều khoản và chính sách bảo mật{form.role === 'SELLER' ? ' dành cho người bán' : form.role === 'DRIVER' ? ' dành cho tài xế' : ''}.</label>
           </section>}
           {error && <div className="authNotice" role="alert">{error}</div>}
-          <button className="authSubmit" disabled={saving || (COMMERCIAL_LIVE && !publicEmail)}>
+          <button className="authSubmit" disabled={saving || !emailRegistrationReady}>
             {saving ? <Loader2 size={16} className="authSpin" /> : <Sparkles size={16} />}
             <span>{saving ? 'Đang tạo tài khoản...' : 'Đăng ký & nhận mã OTP'}</span>
           </button>
+          </fieldset>
         </form> : <form className="authForm" onSubmit={event => { event.preventDefault(); verify() }}>
           <div className="authChip">
             <Mail size={13} />

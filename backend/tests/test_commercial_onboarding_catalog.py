@@ -13,7 +13,7 @@ from app.api import catalog_admin, onboarding, routes
 from app.auth import ACADEMIC_SESSION, hash_password
 from app.config import settings
 from app.database import Base, get_db
-from app.models import DriverProfile, InventoryBatch, Product, ProductVariant, Seller, Shop, User
+from app.models import DriverProfile, EmailOtp, InventoryBatch, Product, ProductVariant, Seller, Shop, User
 from app.onboarding_models import Onboarding, OnboardingDecision
 
 
@@ -197,13 +197,16 @@ def test_public_commercial_email_onboarding_outside_owner_list(commercial, monke
     assert client.post("/auth/register", json={**payload, "role": "ADMIN"}).status_code == 422
     assert client.post("/auth/register", json={**payload, "terms_version": "old"}).status_code == 422
     assert not sent
-    assert client.post("/auth/register", json=payload).status_code == 202
+    registered = client.post("/auth/register", json=payload)
+    assert registered.status_code == 202
     verification = dict(email=email, code=sent[email], password=password)
     verified = client.post("/auth/verify-email", json=verification)
     assert verified.status_code == 200, verified.text
     assert verified.json()["approval_required"] == (role != "CUSTOMER")
     assert client.post("/auth/verify-email", json=verification).status_code == 400
-    assert client.post("/auth/register", json=payload).status_code == 409
+    duplicate = client.post("/auth/register", json=payload)
+    assert duplicate.status_code == 202 and duplicate.json() == registered.json()
+    assert sent[email] == verification["code"]
     with sessions() as db:
         user = db.scalar(select(User).where(User.email == email))
         assert user.role == role
@@ -211,3 +214,53 @@ def test_public_commercial_email_onboarding_outside_owner_list(commercial, monke
         record = db.get(Onboarding, user.id)
         assert record.status == ("APPROVED" if role == "CUSTOMER" else "PENDING")
         assert record.terms_version == settings.commercial_terms_version
+
+
+def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, monkeypatch):
+    app, sessions, _ = commercial
+    monkeypatch.setattr(settings, "public_registration_enabled", True)
+    monkeypatch.setattr(settings, "commercial_public_email_signup_enabled", True)
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    if sessions.kw["bind"].dialect.name == "sqlite":
+        monkeypatch.setattr(onboarding, "lock_email", lambda *_args: None)
+    monkeypatch.setattr(onboarding, "limit_otp_delivery", lambda *_args: None)
+    deliveries = []
+    monkeypatch.setattr(onboarding, "send_otp_email", lambda _, code, __: deliveries.append(code))
+    initial = onboarding.now()
+    at = [initial]
+    monkeypatch.setattr(onboarding, "now", lambda: at[0])
+    http = TestClient(app, base_url="https://pilot.example.org")
+    email = "public-otp@example.org"
+    password = "fixture-long-password1"
+    assert http.post("/auth/register", json={
+        "email": email, "password": password, "confirm_password": password, "full_name": "OTP Fixture",
+        "role": "CUSTOMER", "accept_terms": True, "terms_version": settings.commercial_terms_version,
+    }).status_code == 202
+    resend = {"email": email, "password": password}
+    assert http.post("/auth/resend-verification", json=resend).status_code == 429
+    first = deliveries[-1]
+    wrong = "000000" if first != "000000" else "000001"
+    for _ in range(5):
+        assert http.post("/auth/verify-email", json={**resend, "code": wrong}).status_code == 400
+    assert http.post("/auth/verify-email", json={**resend, "code": first}).status_code == 429
+    at[0] += timedelta(seconds=settings.otp_resend_seconds + 1)
+    assert http.post("/auth/resend-verification", json={**resend, "password": "incorrect-password"}).status_code == 200
+    assert deliveries == [first]
+    assert http.post("/auth/resend-verification", json=resend).status_code == 200
+    second = deliveries[-1]
+    assert second != first
+    assert http.post("/auth/verify-email", json={**resend, "code": first}).status_code == 400
+    at[0] += timedelta(minutes=settings.otp_expire_minutes, seconds=1)
+    assert http.post("/auth/verify-email", json={**resend, "code": second}).status_code == 400
+    assert http.post("/auth/resend-verification", json=resend).status_code == 200
+    third = deliveries[-1]
+    monkeypatch.setattr(settings, "commercial_terms_version", "owner-pilot-2026-11-v1")
+    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 400
+    assert http.post("/auth/resend-verification", json=resend).status_code == 200
+    assert len(deliveries) == 3
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 200
+    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 400
+    with sessions() as db:
+        assert len(db.scalars(select(EmailOtp).where(EmailOtp.email == email)).all()) == 3
+        assert len(db.scalars(select(User).where(User.email == email)).all()) == 1

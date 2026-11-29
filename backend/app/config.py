@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     commercial_pilot_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_pilot_only: bool = True
     commercial_public_email_signup_enabled: bool = False
+    commercial_public_signup_otp_daily_limit: int = Field(default=30, ge=1, le=999)
     commercial_owner_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_signup_roles: dict[str, Literal["CUSTOMER", "SELLER", "DRIVER"]] = Field(default_factory=dict, max_length=50)
     commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
@@ -327,6 +328,9 @@ class Settings(BaseSettings):
             if (self.public_registration_enabled and self.commercial_public_email_signup_enabled
                     and self.commercial_terms_version != "public-registration-2026-11-v1"):
                 raise ValueError("Public commercial email signup requires the public registration terms version")
+            if (self.public_registration_enabled and self.commercial_public_email_signup_enabled
+                    and self.commercial_public_signup_otp_daily_limit >= self.public_registration_otp_daily_limit):
+                raise ValueError("Public commercial email signup requires daily OTP capacity reserved for recovery")
             if (self.commercial_data_mode == "LIVE" and self.commercial_owner_pilot_only
                     and ((self.public_registration_enabled and not self.commercial_public_email_signup_enabled)
                          or self.social_google_public_signup_enabled)):

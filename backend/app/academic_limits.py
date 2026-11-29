@@ -80,11 +80,15 @@ def limit_identity(scope: str, email: str, limit: int, seconds: int) -> None:
         _consume(f"auth-account:{scope}", email.strip().casefold(), limit, seconds)
 
 
-def limit_otp_delivery(email: str) -> None:
-    if settings.public_registration_enabled:
-        _consume("otp-delivery:email", email.casefold(), 5, 1800)
-        _consume("otp-delivery:global", "commercial" if settings.commercial_live else "academic",
-                 settings.public_registration_otp_daily_limit, 86400)
+def limit_otp_delivery(email: str, signup: bool = False) -> None:
+    if not (settings.public_registration_enabled or settings.commercial_live):
+        return
+    _consume("otp-delivery:email", email.casefold(), 5, 1800)
+    if signup and settings.commercial_live:
+        # Count Owner-only sends too, so switching to public mid-day keeps the reserve.
+        _consume("otp-delivery:commercial-signup", "commercial", settings.commercial_public_signup_otp_daily_limit, 86400)
+    _consume("otp-delivery:global", "commercial" if settings.commercial_live else "academic",
+             settings.public_registration_otp_daily_limit, 86400)
 
 def limit_address_lookup() -> None:
     _consume("address-lookup:global", "commercial", settings.vietmap_address_daily_limit, 86400)
@@ -107,6 +111,10 @@ def limit_request(request: Request, ip: str) -> None:
         "/api/v1/locations/address-search", "/api/v1/locations/address-place",
     ):
         scope, limit = "address-lookup", 8
+    elif settings.commercial_live and path in (
+        "/api/v1/delivery-estimate", "/api/v1/delivery-quote", "/api/v1/delivery-slots", "/api/v1/vouchers/validate",
+    ):
+        scope, limit = "delivery-preview", 18
     elif path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
         scope, limit = "restricted", 60
     elif request.method not in READ_METHODS and (

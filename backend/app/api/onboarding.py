@@ -25,6 +25,10 @@ from app.services.email_service import EmailDeliveryError, send_otp_email
 router = APIRouter()
 PURPOSE = "PUBLIC_VERIFY_EMAIL"
 TERMS_VERSION = "academic-2026-11"
+PUBLIC_SIGNUP_RESPONSE = {
+    "message": "Nếu email có thể đăng ký, mã OTP sẽ được gửi. Nếu đã có tài khoản, hãy đăng nhập hoặc khôi phục mật khẩu.",
+    "email_verification_required": True,
+}
 
 
 def current_terms_version():
@@ -46,16 +50,19 @@ def owner_signup_permitted(email, role):
     return True
 
 
+def commercial_public_signup():
+    return (settings.commercial_live and settings.public_registration_enabled
+            and settings.commercial_public_email_signup_enabled)
+
+
 def email_signup_permitted(email, role):
-    # This switch opens only email onboarding; OAuth and transaction pilot policy stay independent.
-    if (settings.commercial_live and settings.public_registration_enabled
-            and settings.commercial_public_email_signup_enabled):
+    if commercial_public_signup():
         return role in {"CUSTOMER", "SELLER", "DRIVER"}
     return owner_signup_permitted(email, role)
 
 
 def pending_terms_current(pending):
-    if settings.commercial_live and settings.commercial_public_email_signup_enabled:
+    if settings.commercial_live:
         return pending.details.get("terms_version") == current_terms_version()
     return True
 
@@ -114,7 +121,7 @@ def issue_otp(db, pending, current):
     last = latest_otp(db, pending.email)
     if last and (current - last.created_at).total_seconds() < settings.otp_resend_seconds:
         raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.")
-    limit_otp_delivery(pending.email)
+    limit_otp_delivery(pending.email, True)
     code = f"{secrets.randbelow(1_000_000):06d}"
     while last and hmac.compare_digest(last.code_hash, digest(pending.email, code)):
         code = f"{secrets.randbelow(1_000_000):06d}"
@@ -136,6 +143,8 @@ def begin_registration(db, payload):
     details = checked_details(payload)
     lock_email(db, email)
     if duplicate_email(db, email):
+        if commercial_public_signup():
+            return PUBLIC_SIGNUP_RESPONSE
         raise HTTPException(409, "Email đã có tài khoản. Hãy đăng nhập hoặc khôi phục mật khẩu.")
     current = now()
     pending = db.get(PendingRegistration, email)
@@ -146,6 +155,8 @@ def begin_registration(db, payload):
     pending.details = details
     pending.expires_at = current + TTL
     issue_otp(db, pending, current)
+    if commercial_public_signup():
+        return PUBLIC_SIGNUP_RESPONSE
     return {"message": "Mã OTP đã được gửi tới email.", "email_verification_required": True}
 
 

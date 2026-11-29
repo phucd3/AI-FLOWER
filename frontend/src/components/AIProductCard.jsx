@@ -12,6 +12,7 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
   const [imgFailed, setImgFailed] = useState(false)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState('')
+  const [added, setAdded] = useState(false)
   const selection = {
     variantId: p.selected_variant_id ?? '',
     quantity: p.requested_quantity ?? '',
@@ -26,8 +27,10 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
     if (!canAdd || !onAdd || adding) return
     setAdding(true)
     setAddError('')
+    setAdded(false)
     try {
       await onAdd(p, selectedVariant, [], Number(orderQuantity))
+      setAdded(true)
     } catch (error) {
       setAddError(error?.message || 'Không thể thêm sản phẩm vào giỏ.')
     } finally {
@@ -53,7 +56,7 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
       </Link>
     </div>
     <div className="chatMetaGrid">
-      <div><strong>{priceLabel}</strong><small>{p.displayVariant ? 'Giá theo ngân sách' : 'Khoảng giá'}</small></div>
+      <div><strong>{priceLabel}</strong><small>{p.selected_variant_name || p.displayVariant?.name || 'Khoảng giá'}</small></div>
       <div>{p.reviews > 0 && p.rating != null ? <><strong><Star size={12} fill="currentColor"/> {p.rating}</strong><small>{p.reviews} đánh giá</small></> : <small>Chưa có đánh giá</small>}</div>
       <div><strong><Truck size={12}/> {p.deliveryLabel}</strong><small>Ngày giao</small></div>
       {!compact && <div><strong><Package size={12}/> {p.stock > 0 ? `${p.stock} sản phẩm` : 'Theo lịch đặt'}</strong><small>Tồn tổng tham khảo</small></div>}
@@ -63,7 +66,7 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
       <div className="aiEligibility confirmed" role="status" aria-live="polite">
         <b>{eligibility.label}</b>
         <small>{eligibility.message}</small>
-        {p.selected_variant_name && <small>{`${p.selected_variant_name} · ${orderQuantity ?? '—'} variant cần đặt · ${unitLabel(p.requested_unit)}`}</small>}
+        {p.selected_variant_name && <small>{`${p.selected_variant_name} · Số lượng đặt ${orderQuantity ?? '—'} · ${unitLabel(p.requested_unit)}`}</small>}
       </div>
     ) : compact ? (
       <div className="aiEligibility compactEligibility" role="status" aria-live="polite">
@@ -76,10 +79,13 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
         {p.selected_variant_name && <small>{`${p.selected_variant_name} · ${orderQuantity ?? '—'} variant cần đặt · ${unitLabel(p.requested_unit)}`}</small>}
       </div>
     )}
-    {canAdd && onAdd && <button className="primary" type="button" onClick={addSelectedVariant} disabled={adding}>
-      {adding ? 'Đang thêm vào giỏ…' : 'Thêm vào giỏ'}
-    </button>}
+    <div className="chatProductActions">
+      <Link className="chatDetail" to={`/product/${p.id}`}>Xem chi tiết <ChevronRight size={13}/></Link>
+      {canAdd && onAdd && <button className="primary" type="button" onClick={addSelectedVariant} disabled={adding}>
+        {adding ? 'Đang thêm vào giỏ…' : 'Thêm vào giỏ'}
+      </button>}
+    </div>
     {addError && <div className="formError" role="alert">{addError}</div>}
-    <Link className="chatDetail" to={`/product/${p.id}`}>Xem chi tiết để chọn <ChevronRight size={13}/></Link>
+    {added && <small role="status">Đã thêm vào giỏ.</small>}
   </div>
 }

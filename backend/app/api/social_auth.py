@@ -103,6 +103,8 @@ def providers(request: Request, response: Response):
 def registration_options(request: Request, response: Response):
     response.headers.update(SECURITY_HEADERS)
     return {'email_public': settings.public_registration_enabled,
+            **({'commercial_email_public': settings.public_registration_enabled and settings.commercial_public_email_signup_enabled}
+               if settings.commercial_live else {}),
             'otp_resend_seconds': settings.otp_resend_seconds,
             'google_public': settings.social_google_public_signup_enabled and 'google' in providers_for_host(request),
             'google_test': settings.social_google_signup_enabled and 'google' in providers_for_host(request),
