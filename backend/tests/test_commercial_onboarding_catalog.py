@@ -287,7 +287,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
     with sessions() as db:
         with pytest.raises(social_auth.Rejected) as missing_terms:
             social_auth.create_google_customer(db, profile, None)
-        assert missing_terms.value.reason == "signup_unavailable"
+        assert missing_terms.value.reason == "register_required"
 
         created = social_auth.create_google_customer(db, profile, "public-registration-2026-11-v1")
         db.commit()
@@ -296,13 +296,116 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
         assert db.scalar(select(Cart.id).where(Cart.user_id == created.id)) is not None
         assert db.get(Onboarding, created.id).status == "APPROVED"
 
-        duplicate_profile = SimpleNamespace(
-            subject="google-public-sub-2",
-            email="PublicBuyer@gmail.com",
-            email_verified=True,
-            hosted_domain="",
-            name="Duplicate Attempt",
+        for terms in (None, "public-registration-2026-11-v1"):
+            duplicate_profile = SimpleNamespace(
+                subject="google-public-sub-2",
+                email="PublicBuyer@gmail.com",
+                email_verified=True,
+                hosted_domain="",
+                name="Duplicate Attempt",
+            )
+            with pytest.raises(social_auth.Rejected) as dup:
+                social_auth.create_google_customer(db, duplicate_profile, terms)
+            assert dup.value.reason == "link_required"
+
+        seller_user = User(
+            email="existing-seller@gmail.com",
+            full_name="Existing Seller",
+            role="SELLER",
+            status="ACTIVE",
+            password_hash="x",
+            session_version="s1",
         )
-        with pytest.raises(social_auth.Rejected) as dup:
-            social_auth.create_google_customer(db, duplicate_profile, "public-registration-2026-11-v1")
-        assert dup.value.reason == "link_required"
+        driver_user = User(
+            email="existing-driver@gmail.com",
+            full_name="Existing Driver",
+            role="DRIVER",
+            status="ACTIVE",
+            password_hash="x",
+            session_version="d1",
+        )
+        db.add_all([seller_user, driver_user])
+        db.commit()
+
+        with pytest.raises(social_auth.Rejected) as seller_link:
+            social_auth.create_google_customer(db, SimpleNamespace(
+                subject="google-seller-sub", email="Existing-Seller@gmail.com",
+                email_verified=True, hosted_domain="", name="Existing Seller",
+            ), None)
+        assert seller_link.value.reason == "link_required"
+
+        with pytest.raises(social_auth.Rejected) as driver_denied:
+            social_auth.create_google_customer(db, SimpleNamespace(
+                subject="google-driver-sub", email="Existing-Driver@gmail.com",
+                email_verified=True, hosted_domain="", name="Existing Driver",
+            ), None)
+        assert driver_denied.value.reason == "social_role_unsupported"
+
+
+def test_google_login_signup_and_link_ux_routes(commercial, monkeypatch):
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlsplit
+    from app.services import social_oauth
+
+    app, sessions, ids = commercial
+    app.include_router(social_auth.router)
+    monkeypatch.setattr(settings, "commercial_data_mode", "LIVE")
+    monkeypatch.setattr(settings, "commercial_owner_pilot_only", True)
+    monkeypatch.setattr(settings, "commercial_owner_signup_roles", {})
+    monkeypatch.setattr(settings, "cors_frontend_origins", "https://aiflower.id.vn")
+    monkeypatch.setattr(settings, "social_google_redirect_origin", "https://aiflower.id.vn")
+    monkeypatch.setattr(settings, "social_google_enabled", True)
+    monkeypatch.setattr(settings, "social_google_public_signup_enabled", True)
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    monkeypatch.setattr(social_oauth, "credential", lambda provider: social_oauth.Credential("commercial-client.apps.googleusercontent.com", "secret") if provider == "google" else None)
+    monkeypatch.setattr(social_auth, "limit_identity", lambda *_args: None)
+    if sessions.kw["bind"].dialect.name == "sqlite":
+        monkeypatch.setattr(social_auth, "lock_email", lambda *_args: None)
+
+    exchange_profile = {}
+    monkeypatch.setattr(social_oauth, "exchange", lambda *_args: exchange_profile["current"])
+    with sessions.begin() as db:
+        user = db.get(User, ids["CUSTOMER"])
+        user.email = "existing-buyer@gmail.com"
+        user.email_verified_at = social_auth.now()
+
+    client = TestClient(app, base_url="https://aiflower.id.vn", follow_redirects=False)
+
+    def oauth_roundtrip(payload, profile):
+        exchange_profile["current"] = SimpleNamespace(**profile)
+        start = client.post("/auth/social/google/start", json=payload)
+        assert start.status_code == 200
+        state = parse_qs(urlsplit(start.json()["authorization_url"]).query)["state"][0]
+        return client.get(f"/auth/social/google/callback?code=authcode&state={state}")
+
+    # 1. New Google user clicking Login at /login -> register_required (not signup_unavailable)
+    r1 = oauth_roundtrip({"action": "login"}, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
+    assert r1.status_code == 303 and r1.headers["location"] == "/login?social=register_required"
+
+    # 2. Same new user clicking Signup at /register with accepted terms -> created CUSTOMER ACTIVE + logged in
+    r2 = oauth_roundtrip({"action": "register", "terms_version": "public-registration-2026-11-v1"}, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
+    assert r2.status_code == 303 and r2.headers["location"] == "/"
+    assert ACADEMIC_SESSION in client.cookies
+    client.cookies.pop(ACADEMIC_SESSION, None)
+
+    # 3. Linked user logging in at /login -> direct login to /
+    r3 = oauth_roundtrip({"action": "login"}, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
+    assert r3.status_code == 303 and r3.headers["location"] == "/"
+    assert ACADEMIC_SESSION in client.cookies
+    client.cookies.pop(ACADEMIC_SESSION, None)
+
+    # 4. Existing unlinked password user clicking Google Login -> link_required (no duplicate or auto-link)
+    r4 = oauth_roundtrip({"action": "login"}, {"subject": "sub-existing", "email": "existing-buyer@gmail.com", "email_verified": True, "hosted_domain": "", "name": "Existing Buyer"})
+    assert r4.status_code == 303 and r4.headers["location"] == "/login?social=link_required"
+
+    # 5. Existing user logs in with password, links Google in Settings, then logs in directly with Google
+    login_res = client.post("/auth/login", json={"username": "existing-buyer@gmail.com", "password": PASSWORD})
+    assert login_res.status_code == 204
+    bad_link = client.post("/auth/social/google/start", json={"action": "link", "password": "wrong-password"})
+    assert bad_link.status_code == 401
+    r5 = oauth_roundtrip({"action": "link", "password": PASSWORD}, {"subject": "sub-existing", "email": "existing-buyer@gmail.com", "email_verified": True, "hosted_domain": "", "name": "Existing Buyer"})
+    assert r5.status_code == 303 and r5.headers["location"] == "/settings?social=linked"
+    client.cookies.pop(ACADEMIC_SESSION, None)
+    r6 = oauth_roundtrip({"action": "login"}, {"subject": "sub-existing", "email": "existing-buyer@gmail.com", "email_verified": True, "hosted_domain": "", "name": "Existing Buyer"})
+    assert r6.status_code == 303 and r6.headers["location"] == "/"
+    assert client.get("/auth/me").json()["id"] == ids["CUSTOMER"]

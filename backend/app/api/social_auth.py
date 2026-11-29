@@ -187,15 +187,17 @@ def create_google_customer(db, profile, registration_terms=None):
     if not email:
         raise Rejected('verify_email_first' if registration_terms else 'signup_unavailable')
     normalized = canonical(email)
-    public = settings.social_google_public_signup_enabled and registration_terms == current_terms_version()
-    allowed_test = settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
-    if not public and not owner_signup_permitted(normalized, "CUSTOMER"):
-        raise Rejected("signup_unavailable")
     lock_email(db, normalized)
-    if db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is not None:
+    existing_role = db.scalar(select(User.role).where(func.lower(User.email) == normalized))
+    if existing_role is not None:
+        if existing_role not in SOCIAL_ROLES:
+            raise Rejected('social_role_unsupported')
         raise Rejected('link_required')
+    public = settings.social_google_public_signup_enabled and registration_terms == current_terms_version()
+    allowed_test = (settings.social_google_signup_enabled and normalized in settings.social_google_signup_allowlist
+                    and owner_signup_permitted(normalized, 'CUSTOMER'))
     if not (public or allowed_test):
-        raise Rejected('signup_unavailable')
+        raise Rejected('register_required' if settings.social_google_public_signup_enabled else 'signup_unavailable')
     name = ' '.join(profile.name.split())[:120]
     user = User(email=normalized, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWER',
                 password_hash=hash_password(token_urlsafe(48)), session_version=uuid4().hex,
@@ -265,7 +267,10 @@ def callback(provider: Provider, request: Request, db: Session = Depends(get_db)
     attempt = consume_attempt(db, provider, config.client_id, request)
     if attempt is None:
         return redirect('/login?social=invalid', clear_cookie=False)
-    landing = settings_path(attempt['user_id'], db) if attempt['user_id'] is not None else '/login?social='
+    if attempt['user_id'] is not None:
+        landing = settings_path(attempt['user_id'], db)
+    else:
+        landing = '/register?social=' if attempt['registration_terms'] else '/login?social='
     # Do not hold a database transaction across the two provider HTTP requests.
     db.rollback()
     try:

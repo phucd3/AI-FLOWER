@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { COOKIE_SESSION, api } from '../services/api'
 import './socialAuth.css'
 
 const labels = { google: 'Google', facebook: 'Facebook' }
 const resultText = {
   linked: 'Đã liên kết tài khoản đăng nhập.',
-  link_required: 'Hãy xác minh tài khoản AI FLOWER hiện có bằng email và mật khẩu. Sau đó, vào Cài đặt → Đăng nhập liên kết để thêm phương thức đăng nhập vừa chọn.',
+  link_required: 'Hãy đăng nhập tài khoản AI FLOWER bằng email và mật khẩu, sau đó vào Cài đặt → Đăng nhập liên kết để thêm phương thức vừa chọn.',
+  register_required: 'Email Google này chưa có tài khoản AI FLOWER. Hãy chuyển sang trang Đăng ký, đồng ý điều khoản và chọn Tiếp tục với Google để tạo tài khoản Khách hàng.',
+  social_role_unsupported: 'Tài khoản thuộc vai trò Quản trị viên hoặc Tài xế không hỗ trợ đăng nhập hay liên kết Google. Vui lòng đăng nhập bằng email và mật khẩu.',
   verify_email_first: 'Hãy đăng ký hoặc xác thực email bằng OTP, sau đó đăng nhập và liên kết Google trong Cài đặt.',
   signup_unavailable: 'Tài khoản Google này chưa đủ điều kiện tạo tài khoản AI FLOWER. Nếu đã có tài khoản, hãy đăng nhập bằng email và liên kết Google trong phần cài đặt.',
   link_email_conflict: 'Email Google này thuộc một tài khoản AI FLOWER khác. Hãy đăng nhập và xác minh tài khoản AI FLOWER có email đó trước khi liên kết.',
@@ -29,9 +31,14 @@ async function begin(provider, action, password, termsVersion) {
 }
 
 function SocialResult() {
-  const { search } = useLocation()
+  const { pathname, search } = useLocation()
   const result = new URLSearchParams(search).get('social')
-  return Object.hasOwn(resultText, result) && <p className="socialResult" role={result === 'linked' ? 'status' : 'alert'}>{resultText[result]}</p>
+  if (!Object.hasOwn(resultText, result)) return null
+  return <p className="socialResult" role={result === 'linked' ? 'status' : 'alert'}>
+    {resultText[result]}
+    {result === 'register_required' && pathname !== '/register' && <> <Link to="/register">Đi tới trang Đăng ký</Link></>}
+    {result === 'link_required' && pathname !== '/login' && <> <Link to="/login">Đi tới trang Đăng nhập</Link></>}
+  </p>
 }
 
 export function SocialLogin({ disabled, registering = false, options, acceptedTerms }) {
