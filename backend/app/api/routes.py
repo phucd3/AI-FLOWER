@@ -2837,6 +2837,8 @@ def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
     kind = _norm_text(requested_type)
     if re.search(r"(?<!\w)" + re.escape(kind) + r"(?!\w)", hay):
         return True
+    if settings.commercial_live and academic_gemini.commercial_flower_matches(hay, requested_type):
+        return True
     return (kind == "hoa hong" and not product.flower_type
             and bool(re.search(r"(?<!\w)(?:bo|gio|lang)\s+hong(?!\w)", _norm_text(product.name))))
 
@@ -2979,13 +2981,20 @@ def _eligible_ai_variants(variants, ctx, quantity_decision, db):
 
     quantity = quantity_decision["order_quantity"] or 1
     available = []
+    dates_open = not (ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"])
     for variant in variants:
         if not _passes_hard_budget_filter(
             [variant.price], ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
         ):
             continue
         day = ctx["requested_date"] or _business_today()
-        if not (ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"]):
+        if (settings.commercial_live and dates_open and ctx["quantity_requirement"].status == "NOT_SPECIFIED"
+                and variant.availability_type == "MADE_TO_ORDER"):
+            # Catalog advice can show a made-to-order option before the customer
+            # specifies a date and quantity, with eligibility still unverified.
+            available.append(variant)
+            continue
+        if dates_open:
             day += timedelta(days=max(variant.minimum_preorder_days or 0, variant.preparation_time_days or 0))
         if availability_for_variant(variant, day, db, quantity=quantity, strict=True)[0]:
             available.append(variant)

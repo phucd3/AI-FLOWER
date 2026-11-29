@@ -45,6 +45,10 @@ def _commercial_attributes(flower, color, occasion):
             _commercial_labels(occasion, OCCASIONS, COMMERCIAL_OCCASION_ALIASES))
 
 
+def commercial_flower_matches(value, label):
+    return any(whole_name(value, normalized(alias)) for alias in COMMERCIAL_FLOWER_ALIASES.get(label, ()))
+
+
 def controlled_query(context):
     attributes = tuple(value for key, allowed in (
         ("flower_type", FLOWERS), ("color", COLORS), ("occasion", OCCASIONS),
@@ -188,17 +192,24 @@ def academic_card(occasion, recipient):
         return None
 
 
+def _order_option_mode(card):
+    needs_quantity = card.eligible_to_order is None and card.eligibility_reason == "QUANTITY_NOT_SPECIFIED"
+    if card.min_price is None or (not needs_quantity and card.eligible_to_order is not True):
+        return None
+    if (card.stock_quantity or 0) > 0:
+        return "IN_STOCK"
+    if needs_quantity and any(row.get("availability_type") == "MADE_TO_ORDER" for row in card.variants):
+        return "MADE_TO_ORDER"
+    return None
+
+
 def commercial_advice(result, context):
     if (not settings.commercial_live or not settings.ai_gemini_llm_enabled or settings.recovery_mode
             or result.intent not in {"PRODUCT_SEARCH", "RECOMMENDATION", "SHOPPING_ASSIST"}
             or context.get("sort_preference") or context.get("followup_index") or context.get("asks_reviews")):
         return result
-    eligible = [card for card in result.products
-                if (card.stock_quantity or 0) > 0 and card.min_price is not None
-                and (card.eligible_to_order is True or (
-                    card.eligible_to_order is None and card.eligibility_reason == "QUANTITY_NOT_SPECIFIED"
-                ))][:8]
-    if len(eligible) < 2:
+    options = [(card, mode) for card in result.products if (mode := _order_option_mode(card))][:8]
+    if len(options) < 2:
         return result
     audience = next((key for phrase, key in (("me", "mother"), ("nguoi yeu", "partner"),
                     ("dong nghiep", "colleague"), ("cho ban", "friend"))
@@ -213,22 +224,25 @@ def commercial_advice(result, context):
         "budget_max_vnd": int(context["budget_max"]) if context.get("budget_max") is not None else None,
         "budget_target_vnd": int(target_budget) if target_budget is not None else None,
         "options": [{"option": index, "attributes": controlled_commercial_document(card) or "",
-                     "min_price_vnd": str(card.min_price), "available_units": int(card.stock_quantity),
+                     "min_price_vnd": str(card.min_price), "availability": mode,
+                     "available_units": int(card.stock_quantity) if mode == "IN_STOCK" else None,
                      "requested_units": card.selected_variant_order_quantity or card.requested_quantity}
-                    for index, card in enumerate(eligible, 1)],
+                    for index, (card, mode) in enumerate(options, 1)],
     }
     try:
         selected = _generate("catalog_advice", json.dumps(request, ensure_ascii=False, separators=(",", ":")))
-        if type(selected) is not int or not 1 <= selected <= len(eligible):
+        if type(selected) is not int or not 1 <= selected <= len(options):
             return result
     except (IntentModelError, ValueError):
         return result
-    chosen = eligible[selected - 1]
+    chosen, mode = options[selected - 1]
     variant = f" Bạn có thể chọn biến thể {chosen.selected_variant_name}." if chosen.selected_variant_name else ""
     quantity_prompt = (" Bạn cần bao nhiêu bông, bó hoặc sản phẩm để mình kiểm tra biến thể và khả năng đặt hàng?"
                        if chosen.eligibility_reason == "QUANTITY_NOT_SPECIFIED" else "")
+    if mode == "MADE_TO_ORDER":
+        quantity_prompt = " Mẫu này làm theo đơn. Bạn cho mình số lượng và ngày nhận để kiểm tra lịch chuẩn bị và giao nhé."
     return result.model_copy(update={
-        "reply": f"Trong các mẫu còn hàng đáp ứng yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}{quantity_prompt}",
+        "reply": f"Trong các mẫu phù hợp với yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}{quantity_prompt}",
         "products": [chosen, *(card for card in result.products if card.id != chosen.id)],
         "retrieval_mode": "gemini_catalog_advice",
     })

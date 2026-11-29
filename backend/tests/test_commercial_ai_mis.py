@@ -213,6 +213,38 @@ def test_commercial_advice_prompts_for_quantity_without_confirming_order(demo_db
     assert len(calls) == 1
 
 
+def test_commercial_assistant_shows_made_to_order_without_verifying_availability(demo_db, monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_gemini_llm_enabled", True)
+    db = demo_db["db"]
+    product, variant = demo_rose(db)
+    product.flower_type = "Lily kép hồng"
+    product.color = "Hồng"
+    variant.availability_type = "MADE_TO_ORDER"
+    other = Product(shop_id=product.shop_id, name="Bó ly hồng", flower_type="Ly", color="Hồng", base_price=190000,
+                    variants=[ProductVariant(name="Bó 10 bông", price=190000, availability_type="MADE_TO_ORDER",
+                                             stock_quantity=0)])
+    db.add(other)
+    db.commit()
+    requests = []
+    monkeypatch.setattr(academic_gemini, "_generate", lambda mode, data: requests.append(json.loads(data)) or 1)
+    customer = demo_db["users"]["customer"]
+
+    advice = routes.ai_search(AISearchIn(message="Gợi ý hoa ly hồng"), customer, db)
+    assert advice.retrieval_mode == "gemini_catalog_advice"
+    assert {card.id for card in advice.products} == {product.id, other.id}
+    assert {card.min_price for card in advice.products} == {180000, 190000}
+    assert all(card.stock_quantity == 0 and card.eligible_to_order is None for card in advice.products)
+    assert all(option["availability"] == "MADE_TO_ORDER" and option["available_units"] is None
+               for option in requests[0]["options"])
+    assert "Mẫu này làm theo đơn" in advice.reply and "còn hàng" not in advice.reply
+
+    for message in ("Gợi ý 10 bông hoa ly hồng", "Gợi ý hoa ly hồng giao hôm nay"):
+        constrained = routes.ai_search(AISearchIn(message=message), customer, db)
+        assert not constrained.products
+    assert len(requests) == 1
+
+
 def test_commercial_vision_allowlist_and_seller_hints_are_controlled(monkeypatch):
     image = b"owner-fixture"
     digest = sha256(image).hexdigest()
