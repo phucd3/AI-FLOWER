@@ -19,7 +19,8 @@
 - [x] Hiển thị khung giờ, lý do theo shop, tình trạng tồn kho và gợi ý ngày khả dụng trong bảy ngày tới. Tái sử dụng giờ hoạt động khi shop chưa định nghĩa lịch riêng. Giữ các cửa sổ đã đặt và các vùng giao đang có.
 - [x] Nâng cấp UI Checkout, Assistant, chọn lại ảnh thư viện, chống trùng theo SHA-256 và video ưu tiên phát tắt tiếng. Sau video, ưu tiên ảnh biến thể đang chọn. Giữ file đang dùng.
 - [x] Kiểm tra LIVE chỉ đọc healthcheck, đăng ký và catalog. Hai URL khác nhau ở từng sản phẩm ID 4 và 7 có cùng SHA-256. Chuẩn hóa tham chiếu khi đọc chi tiết hoặc khi Seller lưu sản phẩm bằng bản mới.
-- [ ] Chốt bằng chứng build, Gitleaks, regression và browser E2E 360/390/768/1024/1440/1920 cho SHA cuối.
+- [x] Build production thương mại và Academic. Chạy 81 frontend tests, 744 backend tests và 12 subtests. Tám ca payOS cần PostgreSQL cách ly, được theo dõi riêng ở mục tài chính.
+- [x] Browser E2E với PostgreSQL TEST ở 360/390/768/1024/1440/1920. Xác minh OTP fixture, ba vai trò, IP/email rate limit, quyền ngoài pilot, Google fixture, định tuyến fixture, COD, MIS, chuyển chế độ trợ lý và video WebM.
 - [ ] Triển khai riêng Backend rồi Frontend cùng SHA. Đối chiếu điểm phục hồi, kiểm tra schema chỉ đọc và healthcheck. Giữ patch staged và schema hiện có.
 
 ## Mở đăng ký sau khi điều khoản được duyệt

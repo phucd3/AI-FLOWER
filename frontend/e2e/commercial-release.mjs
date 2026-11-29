@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
@@ -86,31 +87,19 @@ async function checkWidths(page, label, interact) {
 
 async function checkAssistantAndVideo(page, product) {
   await page.goto(origin)
-  const media = await page.evaluate(async () => {
+  const png = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 80
     canvas.height = 120
     const ctx = canvas.getContext('2d')
     ctx.fillStyle = '#955368'
     ctx.fillRect(0, 0, 80, 120)
-    const video = await new Promise(resolve => {
-      const stream = canvas.captureStream(15)
-      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
-      const chunks = []
-      recorder.ondataavailable = event => chunks.push(event.data)
-      recorder.onstop = async () => {
-        stream.getTracks().forEach(track => track.stop())
-        resolve(Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer())))
-      }
-      recorder.start()
-      const change = setInterval(() => ctx.fillRect(0, 0, 80, 120), 60)
-      setTimeout(() => { clearInterval(change); recorder.stop() }, 1500)
-    })
-    return { video, png: canvas.toDataURL().split(',')[1] }
+    return canvas.toDataURL().split(',')[1]
   })
-  const cover = Buffer.from(media.png, 'base64')
+  const cover = Buffer.from(png, 'base64')
+  const videoBytes = await readFile(new URL('./fixture-commercial-product.webm', import.meta.url))
   await page.route('**/media/fixture-cover.png', route => route.fulfill({ contentType: 'image/png', body: cover }))
-  await page.route('**/media/fixture-product.webm', route => route.fulfill({ contentType: 'video/webm', body: Buffer.from(media.video) }))
+  await page.route('**/media/fixture-product.webm', route => route.fulfill({ contentType: 'video/webm', body: videoBytes }))
   const reply = { reply: 'Kết quả hoa kiểm thử', products: [product] }
   await page.route('**/api/v1/ai/chat', route => route.fulfill({ json: reply }))
   await page.route('**/api/v1/ai/search', route => route.fulfill({ json: reply }))
