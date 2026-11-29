@@ -9,6 +9,7 @@ from time import monotonic
 
 from app.config import settings
 from app.services.intent_model import GeminiIntentProvider, IntentModelError, IntentQuotaError, SellerProductFacts
+from app.services.vision_retrieval import normalized, whole_name
 
 
 DEMO_SHOP = "ACADEMIC-FLOWERS"
@@ -24,6 +25,24 @@ REVIEWED_IMAGES = frozenset({
     "0edda124f1552d11797598164ea839d65bd476ae3fb33807dc7e52bf96f81ff4",
 })
 MODEL = "gemini-3.1-flash-lite"
+COMMERCIAL_FLOWER_ALIASES = {
+    "Ly": ("lily",), "Cành thông": (), "Đồng tiền": (), "Cát tường": (),
+    "Hoa sao xanh": (), "Scabiosa": (),
+}
+COMMERCIAL_OCCASION_ALIASES = {"Giáng sinh": ("noel", "christmas"), "Kỷ niệm": (), "Tình yêu": ("valentine", "tỏ tình")}
+
+
+def _commercial_labels(raw, approved, aliases=None):
+    haystack = normalized(raw)
+    aliases = aliases or {}
+    return [label for label in sorted(approved | aliases.keys())
+            if any(whole_name(haystack, normalized(value)) for value in (label, *aliases.get(label, ())))]
+
+
+def _commercial_attributes(flower, color, occasion):
+    return (_commercial_labels(flower, FLOWERS, COMMERCIAL_FLOWER_ALIASES),
+            _commercial_labels(color, COLORS),
+            _commercial_labels(occasion, OCCASIONS, COMMERCIAL_OCCASION_ALIASES))
 
 
 def controlled_query(context):
@@ -41,12 +60,10 @@ def controlled_document(product):
 
 
 def controlled_commercial_document(product):
-    if product.flower_type not in FLOWERS or product.color not in COLORS:
+    flowers, colors, occasions = _commercial_attributes(product.flower_type, product.color, product.occasion)
+    if not flowers or not colors:
         return None
-    attributes = [product.flower_type, product.color]
-    if product.occasion in OCCASIONS:
-        attributes.append(product.occasion)
-    return "Bó hoa " + " ".join(attributes)
+    return "Bó hoa " + " ".join(flowers + colors + occasions)
 
 
 class GenerationBudget:
@@ -195,7 +212,7 @@ def commercial_advice(result, context):
         "budget_min_vnd": int(context["budget_min"]) if context.get("budget_min") is not None else None,
         "budget_max_vnd": int(context["budget_max"]) if context.get("budget_max") is not None else None,
         "budget_target_vnd": int(target_budget) if target_budget is not None else None,
-        "options": [{"option": index, "attributes": controlled_query(card.model_dump()),
+        "options": [{"option": index, "attributes": controlled_commercial_document(card) or "",
                      "min_price_vnd": str(card.min_price), "available_units": int(card.stock_quantity),
                      "requested_units": card.selected_variant_order_quantity or card.requested_quantity}
                     for index, card in enumerate(eligible, 1)],

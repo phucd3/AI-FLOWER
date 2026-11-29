@@ -33,6 +33,20 @@ def test_commercial_semantic_uses_distinct_namespace_and_calibrated_cutoff():
     assert commercial_settings(ai_embedding_min_cosine=.8, ai_hybrid_retrieval=True, **profile).ai_hybrid_retrieval
 
 
+def test_commercial_embedding_accepts_catalog_combinations_without_forwarding_raw_text():
+    bouquet = SimpleNamespace(
+        flower_type="Lily kép hồng, hoa hồng kem, cẩm chướng, buyer@example.org",
+        color="Hồng pastel, kem, trắng, private detail",
+        occasion="Sinh nhật, kỷ niệm, Valentine, phone 0900000000",
+    )
+    document = academic_gemini.controlled_commercial_document(bouquet)
+    assert document == "Bó hoa Cẩm chướng Hoa hồng Ly Hồng Pastel Trắng Kỷ niệm Sinh nhật Tình yêu"
+    arrangement = SimpleNamespace(flower_type="Cành thông, cam sấy", color="Đỏ, Xanh Lá, Vàng", occasion="Noel")
+    assert academic_gemini.controlled_commercial_document(arrangement) == "Bó hoa Cành thông Vàng Xanh Đỏ Giáng sinh"
+    assert academic_gemini.controlled_commercial_document(SimpleNamespace(
+        flower_type="Unknown details", color="Đỏ", occasion="Sinh nhật")) is None
+
+
 def test_admin_logistics_only_ranks_fixed_aggregate_alerts_and_falls_back(monkeypatch):
     with pytest.raises(ValidationError, match="configured Gemini key"):
         commercial_settings(ai_gemini_admin_logistics_copilot_enabled=True)
