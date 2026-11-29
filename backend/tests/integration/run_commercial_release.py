@@ -128,6 +128,7 @@ def main(reuse_staging=False):
     passwords = {role: secrets.token_hex(16) for role in MEMBERS}
     passwords["ADMIN"] = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(48))
     api_image = os.getenv("COMMERCIAL_TEST_API_IMAGE", "ai-flower-commercial-api:blockers")
+    rollback_image = os.getenv("COMMERCIAL_TEST_ROLLBACK_API_IMAGE")
     web_image = os.getenv("COMMERCIAL_TEST_WEB_IMAGE", "ai-flower-commercial-web:blockers")
 
     def docker(*args, values=None, data=None, check=True):
@@ -230,6 +231,11 @@ def main(reuse_staging=False):
         preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
         assert b"Commercial migration preflight verified" in preflight.stdout
         assert docker(*psql, "-d", DB, data=b"SELECT count(*) FROM pg_tables WHERE schemaname='public';").stdout.strip() == b"0"
+        if rollback_image:
+            old_bootstrap = container(f"{pg}-rollback-baseline", rollback_image, "python", "-m",
+                                      "app.railway_commercial", "bootstrap", values=jobs)
+            assert b"Commercial bootstrap verified" in old_bootstrap.stdout
+            assert docker(*psql, "-d", DB, data=b"SELECT to_regclass('public.routing_location_proof_uses') IS NULL;").stdout.strip() == b"t"
         for i in range(2):
             job = container(f"{pg}-job-{i}", api_image, "python", "-m", "app.railway_commercial", values=jobs)
             assert b"Commercial bootstrap verified" in job.stdout
@@ -254,6 +260,10 @@ def main(reuse_staging=False):
             schema = ("python", "-m", "app.railway_commercial", "check-schema")
             check = container(f"{api}-schema", api_image, *schema, values=env)
             assert b"Commercial runtime schema verified" in check.stdout
+            if rollback_image:
+                old_schema = container(f"{api}-rollback-schema", rollback_image, *schema, values=env)
+                assert b"Commercial runtime schema verified" in old_schema.stdout
+                print("PASS previous Backend check-schema against the upgraded PostgreSQL schema", flush=True)
             denied = container(f"{api}-schema-credentials", api_image, *schema,
                                values={**env, "COMMERCIAL_MIGRATION_DATABASE_URL": "not-a-dsn"}, check=False)
             assert denied.returncode and b"must not receive" in denied.stderr

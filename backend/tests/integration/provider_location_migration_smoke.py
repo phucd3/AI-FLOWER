@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from app import commercial_runtime as target
 from app.config import settings
-from app.database import SessionLocal
-from app.models import CustomerAddress
+from app.database import SessionLocal, engine
+from app.models import CustomerAddress, User
 from app.services.location_proof_service import _decode, issue_location_proof, store_provider_approval
 from app.services.routing_location_service import location_fingerprint, review_location
 
@@ -32,10 +32,12 @@ def _attempt(sql, params):
 def run():
     url = make_url(settings.database_url)
     if (os.environ.get("AI_FLOWER_DISPOSABLE_PG_PROBE") != "true"
+            or settings.commercial_data_mode != "TEST"
             or url.database != target.DATABASE
             or url.username != target.RUNTIME_ROLE
             or url.host not in {"db.railway.internal", "pgvector.railway.internal"}):
         raise SystemExit("Refusing provider-location integration writes outside the disposable PostgreSQL runner")
+    target.verify_provenance(engine, "TEST")
     with SessionLocal() as db:
         identity = db.execute(text("SELECT current_database(), current_user, session_user")).one()
         if identity != (target.DATABASE, target.RUNTIME_ROLE, target.RUNTIME_ROLE):
@@ -62,8 +64,8 @@ def run():
         assert not db.execute(text("""
             SELECT public.consume_routing_location_proof('malformed', CURRENT_TIMESTAMP + INTERVAL '1 minute')
         """)).scalar_one()
-        admin_id = db.execute(text("SELECT id FROM public.users ORDER BY id LIMIT 1")).scalar_one()
-        assert admin_id
+        admin_id = db.execute(text("SELECT id FROM public.users WHERE role = 'ADMIN'")).scalar_one()
+        customer_id = db.execute(text("SELECT id FROM public.users WHERE role = 'CUSTOMER'")).scalar_one()
 
     base = 1_800_000_000 + int(uuid4().hex[:6], 16)
     common = """
@@ -106,7 +108,7 @@ def run():
     # the stricter CHECK and a rollback to the previous application remain safe.
     with SessionLocal.begin() as db:
         address = CustomerAddress(
-            customer_id=admin_id, recipient_name=f"Disposable {base}", recipient_phone=f"{base:010d}",
+            customer_id=customer_id, recipient_name=f"Disposable {base}", recipient_phone=f"{base:010d}",
             address=f"Disposable probe {base}", city="Ha Noi", district="Nam Tu Liem",
             latitude=21.0000000, longitude=105.8000000,
         )
@@ -121,7 +123,7 @@ def run():
         })
     with SessionLocal() as db:
         result = review_location(
-            db, SimpleNamespace(id=admin_id, role="ADMIN"), "customer-address", admin_subject,
+            db, db.get(User, admin_id), "customer-address", admin_subject,
             confirmation=(admin_fingerprint, "Admin checked the disposable address"),
         )
         assert result["verified"] is True
@@ -133,12 +135,16 @@ def run():
                    {"id": admin_subject})
         db.execute(text("DELETE FROM public.customer_addresses WHERE id=:id"), {"id": admin_subject})
 
-    user = SimpleNamespace(id=admin_id, role="CUSTOMER")
+    user = SimpleNamespace(id=customer_id, role="CUSTOMER")
     point = SimpleNamespace(id=base + 7, address="48 Ngoc Truc", city="Ha Noi", district="Nam Tu Liem",
                             latitude=21.0, longitude=105.8)
     token = issue_location_proof(user, "customer-address", point, "VIETMAP_REVERSE_V4", "disposable-test")
     proof_jti = _decode(token, user, "customer-address", point)["jti"]
     subject_ids = (base + 7, base + 8)
+
+    with SessionLocal() as db:
+        assert store_provider_approval(db, user, "customer-address", base + 7, point, token, user_confirmed=True)
+        db.rollback()
 
     def consume(subject_id):
         with SessionLocal() as db:

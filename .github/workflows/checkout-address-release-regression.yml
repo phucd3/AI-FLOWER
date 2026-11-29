@@ -83,6 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python
@@ -130,6 +131,10 @@ jobs:
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
           docker build --tag ai-flower-commercial-api:blockers --file backend/Dockerfile backend
           docker build --tag ai-flower-commercial-web:blockers --build-arg VITE_COMMERCIAL_LIVE=true --file frontend/Dockerfile frontend
+          git archive 61c96d1698435e4eebf9abda924da9837139f02f:backend |
+            docker build --tag ai-flower-commercial-api:rollback -
 
       - name: PostgreSQL 16 and browser commercial integration
+        env:
+          COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
         run: python backend/tests/integration/run_commercial_release.py --reuse-staging
