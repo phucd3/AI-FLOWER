@@ -247,7 +247,7 @@ export default function Layout({ children }) {
       <div className="siteFooterInner">
         <div className="siteFooterBrand">
           <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
-          <p>Marketplace hoa tươi ứng dụng AI: tìm đúng bó hoa, đúng dịp, giao đúng khung giờ.</p>
+          <p>Sàn hoa tươi AI FLOWER giúp bạn tìm hoa theo dịp và chọn khung giờ giao.</p>
         </div>
         <div className="siteFooterCol">
           <b>Khám phá</b>

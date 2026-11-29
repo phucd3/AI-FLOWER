@@ -249,6 +249,8 @@ export default function Register() {
       {COMMERCIAL_LIVE && !emailRegistrationReady && <p className="authNotice isInfo" role="status">
         {options ? 'Đăng ký bằng email đang tạm đóng.' : 'Đang kiểm tra trạng thái đăng ký…'}
       </p>}
+      {COMMERCIAL_LIVE && emailRegistrationReady && !options?.commercial_email_public && step === 'form' &&
+        <p className="authNotice isInfo" role="status">Đăng ký hiện dành cho email đã được mời.</p>}
       {step === 'form' && form.role === 'CUSTOMER' && <SocialLogin disabled={saving} registering options={options} acceptedTerms={form.accept_terms} />}
       <div className={`authSteps${step === 'otp' ? ' isSecond' : ''}`}>
         <span className={`authStep${step === 'form' ? ' isActive' : ' isDone'}`}><i>{step === 'form' ? '1' : <Check size={11} />}</i>Thông tin</span>

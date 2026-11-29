@@ -36,7 +36,7 @@ export default function Home() {
     {
       icon: <span style={{ fontSize: 22 }}>🏪</span>,
       title: 'Sàn hoa nhiều cửa hàng',
-      text: 'So sánh sản phẩm, giá, đánh giá và dịch vụ từ hàng trăm cửa hàng uy tín.',
+      text: 'Xem sản phẩm, giá, đánh giá và dịch vụ của các cửa hàng đang hoạt động.',
     },
   ]
 
@@ -119,7 +119,7 @@ export default function Home() {
           {/* Trust row */}
           <div className="heroTrust" style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginTop: 24 }}>
             <span>✓ Cửa hàng đã xác thực</span>
-            <span>✓ Giao hoa đúng hẹn</span>
+            <span>✓ Chọn khung giờ giao hoa</span>
             <span>✓ Tư vấn bằng AI</span>
           </div>
         </div>
@@ -189,7 +189,7 @@ export default function Home() {
       <section className="sellerStrip">
         <div>
           <span className="eyebrow">MULTI-VENDOR</span>
-          <h2>Hàng trăm người bán,<br />một nơi để tìm hoa.</h2>
+          <h2>Khám phá các cửa hàng hoa</h2>
           <p>Mỗi cửa hàng có phong cách, mức giá, biến thể và dịch vụ riêng.</p>
         </div>
         <Link to="/sellers">
