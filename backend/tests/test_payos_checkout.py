@@ -32,7 +32,8 @@ from app.schemas import CheckoutIn
 from app.services.driver_service import dispatch_pickup_verified, prepare_live_dispatch
 from app.services.payment_attempts import payos_attempt, payos_routing_quote
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
-from app.services.payos import PayOSAmountMismatch, PayOSCheckout, PayOSUnavailable, decode_payload, sign_data
+from app.services.payos import (PayOSAmountMismatch, PayOSCheckout, PayOSPayout, PayOSUnavailable,
+                                _account_name, decode_payload, payout_sign_data, sign_data)
 from app.services.road_distance_service import MotorcycleRoute, RoadDistanceError
 from app.services.routing_location_service import created_routing_proof, location_fingerprint, review_location
 from app.services import payos_orders
@@ -661,3 +662,59 @@ def test_pg_paid_order_waits_for_routing_review_when_checkout_proof_is_stale(pil
         with pytest.raises(psycopg.errors.RaiseException, match='retain signed routing proof'):
             pg[1].execute(routing_down.read_text())
         pg[1].execute('ROLLBACK')
+def test_payout_signatures_use_url_encoded_values_and_sorted_keys():
+    import hashlib
+    import hmac
+
+    key = 'payout-checksum'
+    body = {'toAccountNumber': '0123456789', 'description': 'AI FLOWER rút tiền',
+            'amount': 50_000, 'referenceId': 'AIFDRV123456', 'toBin': '970422'}
+    expected_message = ('amount=50000&description=AI%20FLOWER%20r%C3%BAt%20ti%E1%BB%81n'
+                        '&referenceId=AIFDRV123456&toAccountNumber=0123456789&toBin=970422')
+    expected = hmac.new(key.encode(), expected_message.encode(), hashlib.sha256).hexdigest()
+    assert payout_sign_data(key, body) == expected
+
+
+def test_payout_create_and_query_bind_every_transfer_field():
+    expected = {'referenceId': 'AIFDRV123456', 'amount': 50_000, 'toBin': '970422',
+                'toAccountNumber': '0123456789', 'toAccountName': 'NGUYEN VAN A'}
+    response = {'code': '00', 'data': {'id': 'payout_123456789', 'referenceId': expected['referenceId'],
+        'transactions': [{'referenceId': expected['referenceId'], 'amount': expected['amount'],
+            'toBin': expected['toBin'], 'toAccountNumber': expected['toAccountNumber'],
+            'toAccountName': expected['toAccountName'], 'state': 'PROCESSING'}]}}
+    calls = []
+
+    def transport(method, path, payload, headers):
+        calls.append((method, path, payload, headers))
+        return response
+
+    client = PayOSPayout('client', 'api', 'checksum', transport=transport)
+    created = client.create(reference_id=expected['referenceId'], amount=expected['amount'],
+        description='AI FLOWER driver withdrawal', to_bin=expected['toBin'],
+        account_number=expected['toAccountNumber'], account_name=expected['toAccountName'],
+        idempotency_key='aiflower-driver-123456')
+    queried = client.query(created['id'], expected=expected)
+    assert created['state'] == queried['state'] == 'PROCESSING'
+    assert calls[0][0:2] == ('POST', '/v1/payouts')
+    assert calls[0][3]['x-idempotency-key'] == 'aiflower-driver-123456'
+    assert calls[0][3]['x-signature'] == payout_sign_data('checksum', calls[0][2])
+    assert calls[1][0:2] == ('GET', '/v1/payouts/payout_123456789')
+
+
+def test_payout_rejects_mismatched_destination_and_account_name():
+    import pytest
+    from app.services.payment_providers import PaymentProtocolError
+
+    expected = {'referenceId': 'AIFDRV123456', 'amount': 50_000, 'toBin': '970422',
+                'toAccountNumber': '0123456789', 'toAccountName': 'NGUYEN VAN A'}
+    response = {'code': '00', 'data': {'id': 'payout_123456789', 'referenceId': expected['referenceId'],
+        'transactions': [{'referenceId': expected['referenceId'], 'amount': expected['amount'],
+            'toBin': expected['toBin'], 'toAccountNumber': '9999999999',
+            'toAccountName': 'NGUYEN VAN A', 'state': 'SUCCEEDED'}]}}
+    client = PayOSPayout('client', 'api', 'checksum', transport=lambda *_: response)
+    with pytest.raises(PaymentProtocolError):
+        client.query('payout_123456789', expected=expected)
+
+
+def test_payout_account_name_match_accepts_vietnamese_diacritic_variants():
+    assert _account_name('Đặng Thị Huyền Trang') == _account_name('DANG THI HUYEN TRANG')

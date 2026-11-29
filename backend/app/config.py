@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     payos_client_id: SecretStr = SecretStr("")
     payos_api_key: SecretStr = SecretStr("")
     payos_checksum_key: SecretStr = SecretStr("")
+    # Bank payouts are a separate payOS product and credential set from collections.
+    payos_payout_enabled: bool = False
+    payos_payout_client_id: SecretStr = SecretStr("")
+    payos_payout_api_key: SecretStr = SecretStr("")
+    payos_payout_checksum_key: SecretStr = SecretStr("")
     payos_frontend_origin: str = ""
     driver_earning_rate: Decimal = Field(default=Decimal("0.8"), ge=0, le=1)
     media_root: Path = Path(__file__).resolve().parents[1] / "media"
@@ -244,6 +249,13 @@ class Settings(BaseSettings):
     @property
     def seller_payout_minimum_vnd(self) -> int:
         return max(50_000, self.seller_withdrawal_min_vnd) if self.commercial_live else self.seller_withdrawal_min_vnd
+
+    @property
+    def payos_driver_payout_available(self) -> bool:
+        return bool(self.payos_payout_enabled and self.commercial_live and self.seller_finance_enabled
+                    and self.financial_reconciliation_enabled and len(self.financial_admin_user_ids) >= 2
+                    and all(secret.get_secret_value() for secret in (
+                        self.payos_payout_client_id, self.payos_payout_api_key, self.payos_payout_checksum_key)))
 
     @property
     def onboarding_available(self) -> bool:
@@ -490,11 +502,13 @@ class Settings(BaseSettings):
             if not self.ai_gemini_api_key.get_secret_value():
                 raise ValueError("Academic generation requires a Gemini key")
         if (self.payos_enabled or self.payos_reconciliation_enabled or self.payos_pilot_customer_ids
+                or self.payos_payout_enabled
                 or self.seller_finance_enabled or self.financial_reconciliation_enabled
                 or self.financial_admin_user_ids
                 or self.road_distance_provider.strip().casefold() not in {"disabled", "simulated_demo"}
                 or self.ai_embedding_url or any(secret.get_secret_value() for secret in (
                     self.payos_client_id, self.payos_api_key, self.payos_checksum_key,
+                    self.payos_payout_client_id, self.payos_payout_api_key, self.payos_payout_checksum_key,
                     self.seller_bank_encryption_key, self.grab_webhook_secret,
                     self.vietmap_api_key, self.vietmap_address_api_key,
                 ))):

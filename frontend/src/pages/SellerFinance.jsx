@@ -11,6 +11,7 @@ const labels = {
   SELLER_SETTLEMENT: 'Ghi có quyết toán', SELLER_WITHDRAWAL_HOLD: 'Giữ tiền rút',
   SELLER_PAYOS_TOPUP: 'Nạp tiền qua payOS',
   BENEFICIARY_VIEWED: 'Đã xem thông tin chuyển khoản',
+  PAYOS_SENT: 'Đã gửi lệnh chi payOS',
   SELLER_WITHDRAWAL_RELEASE: 'Trả khoản đã giữ', SELLER_WITHDRAWAL_PAID: 'Xác nhận đã chi',
 }
 const transitions = {
@@ -76,7 +77,22 @@ function useFinance(load) {
       setBusy(false)
     }
   }
-  return { data, error, notice, busy, reload, submit }
+  const action = async (operation, successMessage) => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await operation()
+      setNotice(typeof successMessage === 'function' ? successMessage(result) : successMessage)
+      await reload()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+  return { data, error, notice, busy, reload, submit, action }
 }
 
 function Feedback({ state }) {
@@ -326,7 +342,8 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
   const [beneficiaryError, setBeneficiaryError] = useState('')
   const [loadingBeneficiary, setLoadingBeneficiary] = useState(false)
   const beneficiaryId = useId()
-  const options = row.can_view_beneficiary ? undefined : transitions[row.status]
+  const options = row.can_view_beneficiary || (row.driver_id && row.payos_payout_id)
+    ? undefined : transitions[row.status]
   const toggleBeneficiary = async () => {
     setBeneficiaryError('')
     if (beneficiary) {
@@ -360,6 +377,28 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
       </div>
       {beneficiaryError && <p role="alert">{beneficiaryError}</p>}
       <p className="financeHint">Dùng thông tin này để chuyển khoản thủ công. Admin khác đối chiếu chứng từ và xác nhận kết quả.</p>
+    </section>}
+    {row.driver_id && row.can_payos_payout && <section aria-label="Chi tiền tài xế qua payOS">
+      <p className="financeHint">Lệnh chi payOS sẽ chuyển tiền thật vào tài khoản đã xác minh. Tiền chỉ được trừ khỏi ví khi payOS xác nhận thành công.</p>
+      {row.payos_payout_id ? <button type="button" className="secondary smallBtn" disabled={state.busy}
+        onClick={() => state.action(() => api.adminReconcileDriverPayOSPayout(row.id), result =>
+          result.payos_state === 'SUCCEEDED' ? 'payOS xác nhận thành công; ví tài xế đã được đối soát.' :
+            result.status === 'FAILED' ? 'payOS xác nhận ngân hàng từ chối; khoản giữ đã được giải phóng.' :
+            result.payos_state === 'FAILED' ? 'payOS báo thất bại; kiểm tra lại trạng thái trước khi giải phóng khoản giữ.' :
+            `payOS hiện ở trạng thái ${result.payos_state}; khoản tiền vẫn đang được giữ.`)}>
+        {state.busy ? 'Đang kiểm tra…' : 'Kiểm tra trạng thái payOS'}
+      </button> : <button type="button" className="secondary smallBtn" disabled={state.busy}
+        onClick={() => {
+          const confirmed = window.confirm(`Tạo lệnh chuyển ${money(row.amount)} qua payOS đến ${row.bank.bank_code} ${row.bank.masked_number}? Đây là thao tác chuyển tiền thật.`)
+          if (confirmed) state.action(() => api.adminCreateDriverPayOSPayout(row.id), result =>
+            result.payos_state === 'SUCCEEDED' ? 'payOS xác nhận thành công; ví tài xế đã được đối soát.' :
+              result.status === 'FAILED' ? 'payOS xác nhận ngân hàng từ chối; khoản giữ đã được giải phóng.' :
+              result.payos_state === 'FAILED' ? 'payOS báo thất bại; kiểm tra lại trạng thái trước khi giải phóng khoản giữ.' :
+              `Đã gửi lệnh payOS (${result.payos_state}); số tiền tiếp tục được giữ đến khi đối soát.`)
+        }}>
+        {state.busy ? 'Đang gửi lệnh…' : 'Tạo lệnh chi payOS'}
+      </button>}
+      {row.payos_payout_id && <p className="financeHint">Mã lệnh payOS: {row.payos_payout_id}</p>}
     </section>}
     <details><summary>Lịch sử xử lý</summary><History rows={row.history} /></details>
     {options && <form className="financeForm" onSubmit={event => state.submit(event, fields => review(row.id, {
@@ -448,7 +487,7 @@ export function AdminSellerFinance() {
   const data = state.data
   return <section className="financePanel">
     <h2>Đối soát doanh thu và rút tiền</h2>
-    <p>Xác minh chứng từ qua hệ thống tài chính nội bộ. Màn hình lưu kết quả kiểm tra và trạng thái, không khởi tạo chuyển khoản.</p>
+    <p>Seller nhận tiền rút qua chuyển khoản thủ công, sau khi Admin khác đối soát chứng từ. Lệnh chi payOS chỉ áp dụng cho Driver và cần Admin thứ hai xác nhận.</p>
     <Feedback state={state} />
     {data && <>
       <section className="financeBox">

@@ -1,13 +1,14 @@
-"""payOS collection endpoints only. No payouts, webhook registration or automatic retries."""
+"""payOS collection and explicitly invoked payout adapters; no automatic payout retries."""
 
 import hashlib
 import hmac
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.client import HTTPException
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from app.services.payment_providers import HostedPayment, PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
@@ -17,6 +18,7 @@ MAX_BODY = 64 * 1024
 USER_AGENT = 'AI-FLOWER/3.5 (+https://aiflower.id.vn)'
 LINK_ID = re.compile(r'[0-9a-fA-F]{32}')
 BANK_REFERENCE = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
+PAYOUT_ID = re.compile(r'[A-Za-z0-9_.:-]{6,128}')
 
 
 class PayOSUnavailable(RuntimeError):
@@ -86,6 +88,97 @@ def sign_data(key: str, data: dict) -> str:
     # Payment-requests signing follows the SDK's object format, with array order preserved.
     message = '&'.join(f'{name}={_wire_value(data[name])}' for name in sorted(data))
     return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def payout_sign_data(key: str, data: dict) -> str:
+    """Payout signatures use URL-encoded values; payment-request signing is different."""
+    def value(item):
+        if item is None or item in ('null', 'undefined'):
+            return ''
+        if isinstance(item, bool):
+            return str(item).lower()
+        if isinstance(item, (dict, list)):
+            return json.dumps(item, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        if isinstance(item, (str, int)):
+            return str(item)
+        raise PaymentProtocolError('Unsupported payOS payout signature field')
+
+    safe = "-_.!~*'()"
+    message = '&'.join(quote(name, safe=safe) + '=' + quote(value(data[name]), safe=safe)
+                       for name in sorted(data))
+    return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def _account_name(value: str) -> str:
+    decomposed = unicodedata.normalize('NFD', value.upper().replace('Đ', 'D'))
+    plain = ''.join(char for char in decomposed if unicodedata.category(char) != 'Mn')
+    return ' '.join(plain.split())
+
+
+@dataclass(frozen=True)
+class PayOSPayout:
+    client_id: str = field(repr=False)
+    api_key: str = field(repr=False)
+    checksum_key: str = field(repr=False)
+    transport: Callable = field(default=_transport, repr=False)
+
+    def _request(self, method: str, suffix: str, payload: dict | None = None,
+                 idempotency_key: str | None = None) -> dict:
+        headers = {'x-client-id': self.client_id, 'x-api-key': self.api_key,
+                   'Content-Type': 'application/json', 'Accept': 'application/json',
+                   'User-Agent': USER_AGENT}
+        if payload is not None:
+            headers['x-signature'] = payout_sign_data(self.checksum_key, payload)
+        if idempotency_key:
+            headers['x-idempotency-key'] = idempotency_key
+        return self.transport(method, '/v1/payouts' + suffix, payload, headers)
+
+    @staticmethod
+    def _response(body: dict, expected: dict) -> dict:
+        data = body.get('data')
+        if body.get('code') != '00' or not isinstance(data, dict):
+            raise PaymentProtocolError('Invalid payOS payout response')
+        if data.get('referenceId') != expected['referenceId']:
+            raise PaymentProtocolError('payOS payout reference mismatch')
+        payout_id = data.get('id')
+        if not isinstance(payout_id, str) or not PAYOUT_ID.fullmatch(payout_id):
+            raise PaymentProtocolError('Invalid payOS payout identifier')
+        transactions = data.get('transactions')
+        if isinstance(transactions, dict):
+            transactions = list(transactions.values())
+        if not isinstance(transactions, list) or len(transactions) != 1 or not isinstance(transactions[0], dict):
+            raise PaymentProtocolError('payOS payout requires manual reconciliation')
+        tx = transactions[0]
+        if (tx.get('referenceId') != expected['referenceId']
+                or type(tx.get('amount')) is not int or tx['amount'] != expected['amount']
+                or tx.get('toBin') != expected['toBin']
+                or tx.get('toAccountNumber') != expected['toAccountNumber']):
+            raise PaymentProtocolError('payOS payout destination or amount mismatch')
+        returned_name = tx.get('toAccountName')
+        if returned_name is not None and (not isinstance(returned_name, str)
+                or _account_name(returned_name) != _account_name(expected['toAccountName'])):
+            raise PaymentProtocolError('payOS payout beneficiary name mismatch')
+        state = tx.get('state')
+        if state not in {'PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED'}:
+            raise PaymentProtocolError('Unknown payOS payout state')
+        result = {'id': payout_id, 'reference_id': expected['referenceId'], 'state': state,
+                  'amount': tx['amount'], 'to_bin': tx['toBin'], 'to_account_number': tx['toAccountNumber']}
+        reference = tx.get('reference')
+        if isinstance(reference, str) and BANK_REFERENCE.fullmatch(reference):
+            result['transaction_reference'] = reference
+        return result
+
+    def create(self, *, reference_id: str, amount: int, description: str, to_bin: str,
+               account_number: str, account_name: str, idempotency_key: str) -> dict:
+        payload = {'referenceId': reference_id, 'amount': amount, 'description': description,
+                   'toBin': to_bin, 'toAccountNumber': account_number}
+        expected = {**payload, 'toAccountName': account_name}
+        return self._response(self._request('POST', '', payload, idempotency_key), expected)
+
+    def query(self, payout_id: str, *, expected: dict) -> dict:
+        if not isinstance(payout_id, str) or not PAYOUT_ID.fullmatch(payout_id):
+            raise PaymentProtocolError('Invalid payOS payout identifier')
+        return self._response(self._request('GET', '/' + quote(payout_id, safe='')), expected)
 
 
 def order_code(reference: str) -> int:

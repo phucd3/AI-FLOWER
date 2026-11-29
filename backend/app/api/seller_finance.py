@@ -24,6 +24,7 @@ from app.models import (
 from app.services import financial_reconciliation as reconciliation
 from app.services import driver_wallet
 from app.services import seller_finance_service as finance
+from app.services.payos import PayOSUnavailable, PayOSPayout, PaymentProtocolError
 
 router = APIRouter()
 Reference = Annotated[str, StringConstraints(to_lower=True, pattern=r"^[A-Za-z][A-Za-z0-9._:-]{5,99}$")]
@@ -439,14 +440,80 @@ def _require_driver_finance_admin(db, user):
     _require_driver_finance(db)
 
 
+def _driver_payout_client():
+    if not settings.payos_driver_payout_available:
+        raise HTTPException(503, "Kênh chi payOS của tài xế chưa được bật và cấu hình đầy đủ")
+    return PayOSPayout(settings.payos_payout_client_id.get_secret_value(),
+                       settings.payos_payout_api_key.get_secret_value(),
+                       settings.payos_payout_checksum_key.get_secret_value())
+
+
+_PAYOS_BANK_BINS = {
+    "VCB": "970436", "VIETCOMBANK": "970436", "MB": "970422", "MBBANK": "970422",
+    "BIDV": "970418", "ACB": "970416", "TCB": "970407", "TECHCOMBANK": "970407",
+    "VPB": "970432", "VPBANK": "970432", "VIB": "970441", "TPB": "970423",
+    "VTB": "970415", "ICB": "970415", "AGRIBANK": "970405", "VBA": "970405",
+}
+
+
+def _driver_payout_expected(db, row):
+    beneficiary = driver_wallet.bank(db, row.bank_account_id)
+    if beneficiary is None or not beneficiary.verified_at:
+        raise HTTPException(409, "Tài khoản nhận tiền của tài xế chưa xác minh")
+    try:
+        bank_code, account_number, account_holder = json.loads(
+            bank_cipher().decrypt(bytes(beneficiary.encrypted_details)))
+    except (InvalidToken, ValueError, TypeError):
+        raise HTTPException(409, "Không thể đọc tài khoản đã xác minh") from None
+    to_bin = _PAYOS_BANK_BINS.get(bank_code.upper())
+    if (bank_code != beneficiary.bank_code or not to_bin
+            or not isinstance(account_number, str) or not re.fullmatch(r"[0-9]{6,26}", account_number)
+            or account_number[-4:] != beneficiary.last_four
+            or not isinstance(account_holder, str) or not 2 <= len(account_holder) <= 120):
+        raise HTTPException(409, "Ngân hàng chưa được hỗ trợ hoặc thông tin thụ hưởng không hợp lệ")
+    amount = Decimal(row.amount)
+    if amount != amount.to_integral_value():
+        raise HTTPException(409, "Số tiền rút không phải đơn vị VND nguyên")
+    return {"referenceId": f"AIFDRV{row.id}", "amount": int(amount),
+            "toBin": to_bin, "toAccountNumber": account_number, "toAccountName": account_holder,
+            "bank": beneficiary}
+
+
+def _driver_payout_event(db, row):
+    return db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == "DRV_PAYOUT", SellerFinanceEvent.subject_id == row.id,
+        SellerFinanceEvent.action == "PAYOS_SENT"))
+
+
+def _driver_payout_status(db, client, row, expected, payout_id, actor_id):
+    try:
+        status = client.query(payout_id, expected=expected)
+    except PayOSUnavailable:
+        raise HTTPException(503, "Chưa lấy được trạng thái payOS; khoản tiền vẫn đang được giữ") from None
+    except PaymentProtocolError:
+        raise HTTPException(502, "Phản hồi payOS chưa khớp; cần đối soát thủ công, khoản tiền vẫn được giữ") from None
+    if status["state"] in {"SUCCEEDED", "FAILED"}:
+        payload = WithdrawalReviewIn(status="PAID" if status["state"] == "SUCCEEDED" else "FAILED",
+                                     evidence_ref=status["id"], amount=status["amount"],
+                                     beneficiary_last_four=expected["toAccountNumber"][-4:],
+                                     reason="BANK_REJECTED" if status["state"] == "FAILED" else None)
+        row = driver_wallet.review(db, row.id, actor_id, payload)
+    return status, row
+
+
 @router.get("/admin/finance/drivers")
 def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
+    driver_withdrawals = driver_wallet.withdrawals(db)
     return {
         "banks": [{**bank_view(row), "driver_id": row.driver_id} for row in driver_wallet.banks(db, pending=True)],
         "withdrawals": [{**_driver_withdrawal_view(db, row, admin=True),
-                         "can_view_beneficiary": _can_view_payout_beneficiary(user, row)}
-                        for row in driver_wallet.withdrawals(db)],
+                         "can_view_beneficiary": _can_view_payout_beneficiary(user, row),
+                         "can_payos_payout": bool(settings.payos_driver_payout_available
+                             and row.status == "PROCESSING" and row.processing_by != user.id),
+                         "payos_payout_id": (_driver_payout_event(db, row).evidence_ref
+                             if _driver_payout_event(db, row) else None)}
+                        for row in driver_withdrawals],
     }
 
 
@@ -479,8 +546,76 @@ def driver_bank_beneficiary(bank_id: int, response: Response,
 def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
+    if payload.status in {"PAID", "FAILED"}:
+        row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                         {"id": withdrawal_id}).one_or_none()
+        if row and _driver_payout_event(db, row):
+            db.rollback()
+            raise HTTPException(409, "Đã gửi lệnh payOS; hãy đối soát trạng thái từ payOS để tránh chuyển trùng")
     row = commit_conflict_safe(db, lambda: driver_wallet.review(db, withdrawal_id, user.id, payload))
     return _driver_withdrawal_view(db, row, admin=True)
+
+
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos")
+def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_user),
+                               db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    client = _driver_payout_client()
+    row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                     {"id": withdrawal_id}).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+    if row.status != "PROCESSING" or row.processing_by == user.id:
+        raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được chi yêu cầu đang xử lý")
+    expected = _driver_payout_expected(db, row)
+    prior = _driver_payout_event(db, row)
+    try:
+        if prior:
+            payout = client.query(prior.evidence_ref, expected=expected)
+        else:
+            payout = client.create(reference_id=expected["referenceId"], amount=expected["amount"],
+                                   description=f"AI FLOWER driver withdrawal {row.id[:12]}",
+                                   to_bin=expected["toBin"], account_number=expected["toAccountNumber"],
+                                   account_name=expected["toAccountName"],
+                                   idempotency_key="aiflower-driver-" + row.id)
+            finance.event(db, user.id, "DRV_PAYOUT", row.id, "PAYOS_SENT", evidence=payout["id"])
+    except PayOSUnavailable:
+        db.rollback()
+        raise HTTPException(503, "payOS chưa trả kết quả; khoản tiền vẫn được giữ. Có thể kiểm tra lại an toàn") from None
+    except PaymentProtocolError:
+        db.rollback()
+        raise HTTPException(502, "Phản hồi payOS chưa khớp người nhận hoặc số tiền; cần đối soát thủ công") from None
+    if payout["state"] in {"SUCCEEDED", "FAILED"}:
+        payload = WithdrawalReviewIn(status="PAID" if payout["state"] == "SUCCEEDED" else "FAILED",
+                                     evidence_ref=payout["id"], amount=payout["amount"],
+                                     beneficiary_last_four=expected["toAccountNumber"][-4:],
+                                     reason="BANK_REJECTED" if payout["state"] == "FAILED" else None)
+        row = driver_wallet.review(db, row.id, user.id, payload)
+    db.commit()
+    return {**_driver_withdrawal_view(db, row, admin=True), "payos_state": payout["state"],
+            "payos_payout_id": payout["id"]}
+
+
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos/reconcile")
+def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_user),
+                                  db: Session = Depends(get_db)):
+    _require_driver_finance_admin(db, user)
+    client = _driver_payout_client()
+    row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                     {"id": withdrawal_id}).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy yêu cầu rút")
+    if row.status != "PROCESSING" or row.processing_by == user.id:
+        raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được xác nhận trạng thái chi")
+    prior = _driver_payout_event(db, row)
+    if not prior:
+        raise HTTPException(409, "Chưa có lệnh chi payOS cho yêu cầu này")
+    expected = _driver_payout_expected(db, row)
+    payout, row = _driver_payout_status(db, client, row, expected, prior.evidence_ref, user.id)
+    if payout["state"] in {"SUCCEEDED", "FAILED"}:
+        db.commit()
+    return {**_driver_withdrawal_view(db, row, admin=True), "payos_state": payout["state"],
+            "payos_payout_id": payout["id"]}
 
 
 @router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/beneficiary")

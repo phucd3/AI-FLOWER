@@ -1548,6 +1548,28 @@ def _address_view(db, address):
         value.routing_verified = bool(approval_revision(db, "customer-address", address))
     return value
 
+
+def _same_saved_address(address, data):
+    return all(getattr(address, key) == value for key, value in data.items() if key != "is_default")
+
+
+def _existing_customer_address(db, user, payload, data):
+    address = db.scalar(select(CustomerAddress).where(
+        CustomerAddress.customer_id == user.id,
+        CustomerAddress.recipient_phone == payload.recipient_phone,
+        CustomerAddress.address == payload.address,
+    ))
+    if not address:
+        return None
+    if not _same_saved_address(address, data):
+        raise HTTPException(409, "Địa chỉ và số điện thoại này đã được lưu. Hãy chọn hoặc sửa địa chỉ hiện có.")
+    if payload.is_default and not address.is_default:
+        db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update(
+            {CustomerAddress.is_default: False})
+        address.is_default = True
+        db.commit()
+    return _address_view(db, address)
+
 @router.post("/customer/addresses", response_model=CustomerAddressOut, status_code=201)
 def create_customer_address(payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
@@ -1555,15 +1577,25 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
     if payload.is_default:
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
     data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"})
+    existing = _existing_customer_address(db, user, payload, data)
+    if existing:
+        return existing
     proof = payload.location_verification_token
     address = CustomerAddress(customer_id=user.id, **data)
-    db.add(address)
-    db.flush()
-    store_provider_approval(db, user, "customer-address", address.id, address, proof,
-                            user_confirmed=payload.location_verification_confirmed)
-    db.commit()
-    db.refresh(address)
-    return _address_view(db, address)
+    try:
+        db.add(address)
+        db.flush()
+        store_provider_approval(db, user, "customer-address", address.id, address, proof,
+                                user_confirmed=payload.location_verification_confirmed)
+        db.commit()
+        db.refresh(address)
+        return _address_view(db, address)
+    except IntegrityError:
+        db.rollback()
+        existing = _existing_customer_address(db, user, payload, data)
+        if existing:
+            return existing
+        raise HTTPException(409, "Địa chỉ đã thay đổi trong lúc lưu. Hãy tải lại danh sách địa chỉ.") from None
 
 @router.put("/customer/addresses/{address_id}", response_model=CustomerAddressOut)
 def update_customer_address(address_id: int, payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):

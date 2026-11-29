@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api import routes
-from app.models import Cart, EmailOtp, User
+from app.models import Cart, CustomerAddress, EmailOtp, User
 from app.schemas import ChangePasswordIn, CustomerAddressIn, LoginIn, ProfileUpdateIn, RegisterIn
 
 
@@ -206,6 +206,29 @@ def test_customer_cannot_update_address_that_does_not_belong_to_them():
 
     assert error.value.status_code == 404
     assert db.commits == 0
+
+
+def test_customer_address_create_replays_identical_saved_address_without_duplicate_insert():
+    from decimal import Decimal
+    from datetime import datetime, timezone
+
+    saved = CustomerAddress(
+        id=81, customer_id=7, recipient_name="Synthetic Customer", recipient_phone="0900000024",
+        city="Hà Nội", district="Quận Hà Đông", address="24 Demo Street",
+        latitude=Decimal("20.98"), longitude=Decimal("105.76"), note="Gọi trước",
+        is_default=False, created_at=datetime.now(timezone.utc),
+    )
+    db = FakeSession(existing=saved)
+    payload = CustomerAddressIn(
+        recipient_name="Synthetic Customer", recipient_phone="0900000024", city="Hà Nội",
+        district="Quận Hà Đông", address="24 Demo Street", latitude=Decimal("20.98"),
+        longitude=Decimal("105.76"), note="Gọi trước",
+    )
+
+    result = routes.create_customer_address(payload, _user(), db)
+
+    assert result.id == saved.id
+    assert db.added == [] and db.commits == 0 and db.rollbacks == 0
 
 
 def test_customer_order_lookup_is_scoped_to_authenticated_customer():

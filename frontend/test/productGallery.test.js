@@ -50,6 +50,12 @@ test('slot time uses the Vietnam business date and differentiates capacity from 
   assert.match(checkoutErrorMessage({ message: 'customer coordinates missing' }), /chưa có tọa độ/)
 })
 
+test('checkout explains a cumulative pilot exposure limit in customer language', () => {
+  const message = checkoutErrorMessage({ message: 'COMMERCIAL_PILOT_EXPOSURE_LIMIT', status: 409 })
+  assert.match(message, /hạn mức an toàn cộng dồn/)
+  assert.doesNotMatch(message, /kiểm tra địa chỉ, lịch giao/)
+})
+
 
 test('videos lead and ended video can select the variant or first shared image', () => {
   const { entries, byVariant } = gallery({ image_url: '/media/main.jpg', video_urls: ['/media/clip.mp4'], variants: [{ id: 1 }, { id: 2, image_urls: ['/media/other.jpg'] }] })

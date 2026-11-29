@@ -50,6 +50,13 @@ const DELIVERY_REASONS = {
   stock: 'Tồn kho hoặc số lô còn hạn không đủ cho ngày này.',
   stock_unknown: 'Chưa xác nhận được tồn kho.',
   products_unavailable_on_date: 'Sản phẩm không khả dụng vào ngày giao.',
+  COMMERCIAL_PILOT_EXPOSURE_LIMIT: 'Đợt pilot đã chạm hạn mức an toàn cộng dồn; hiện chưa thể nhận thêm đơn.',
+  PAYOS_PILOT_AMOUNT_LIMIT: 'Tổng thanh toán payOS của đơn vượt hạn mức hiện tại. Hãy chọn Ví AI FLOWER hoặc COD.',
+  PAYOS_SINGLE_SHOP_PILOT: 'Trong đợt pilot, payOS chỉ hỗ trợ đơn từ một cửa hàng. Hãy chọn Ví AI FLOWER hoặc COD.',
+  PAYOS_WHOLE_VND_REQUIRED: 'Số tiền cần thanh toán phải là số nguyên đồng Việt Nam.',
+  PAYOS_DELIVERY_WINDOW_TOO_SOON: 'Khung giao đã quá gần để tạo thanh toán payOS. Hãy chọn khung muộn hơn.',
+  PAYOS_PENDING_ORDER_EXISTS: 'Bạn đang có đơn payOS chờ xử lý. Hãy kiểm tra đơn đó trước khi đặt tiếp.',
+  CHECKOUT_TOTAL_CHANGED: 'Tổng tiền vừa thay đổi. Hãy kiểm tra lại báo giá trước khi đặt hàng.',
 }
 
 export function deliveryReason(reason, fallback = 'Chưa thể báo phí cho tuyến này.') {
