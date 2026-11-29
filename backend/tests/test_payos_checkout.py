@@ -69,6 +69,7 @@ def test_payos_link_and_reconciliation_wire_contract():
 
     def transport(method, path, data, headers):
         assert headers['x-client-id'] == client and headers['x-api-key'] == api_key
+        assert headers['User-Agent'].startswith('AI-FLOWER/') and 'https://aiflower.id.vn' in headers['User-Agent']
         if method == 'POST':
             assert path == '/v2/payment-requests'
             assert data['expiredAt'] == intent.expires_at

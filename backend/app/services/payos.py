@@ -14,6 +14,7 @@ from app.services.payment_providers import HostedPayment, PaymentIntent, Payment
 
 
 MAX_BODY = 64 * 1024
+USER_AGENT = 'AI-FLOWER/3.5 (+https://aiflower.id.vn)'
 LINK_ID = re.compile(r'[0-9a-fA-F]{32}')
 BANK_REFERENCE = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
 
@@ -110,7 +111,8 @@ class PayOSCheckout:
     def _request(self, method: str, suffix: str = '', payload: dict | None = None) -> dict:
         return self.transport(method, '/v2/payment-requests' + suffix, payload,
                               {'x-client-id': self.client_id, 'x-api-key': self.api_key,
-                               'Content-Type': 'application/json', 'Accept': 'application/json'})
+                               'Content-Type': 'application/json', 'Accept': 'application/json',
+                               'User-Agent': USER_AGENT})
 
     def signed_data(self, body: dict) -> dict:
         data, signature = body.get('data'), body.get('signature')
