@@ -292,6 +292,9 @@ def main(reuse_staging=False):
         with tempfile.TemporaryDirectory(prefix="flower-commercial-caddy-") as tmp:
             caddy = Path(tmp) / "Caddyfile"
             cfg = (ROOT / "frontend/Caddyfile").read_text().replace("auto_https off", "auto_https disable_redirects", 1)
+            # The disposable HTTPS listener maps only TCP. Do not advertise HTTP/3
+            # on this synthetic host, which Chromium resolves to an ephemeral port.
+            cfg = cfg.replace("servers {", "servers {\n\t\tprotocols h1 h2", 1)
             caddy.write_text(cfg.replace("http://:{$PORT:8080} {", f"{ORIGIN}:443 {{\n\ttls internal", 1), encoding="utf-8")
             container(web, web_image, values={"BACKEND_UPSTREAM": "http://api:8000", "COMMERCIAL_PROXY_SECRET": env["COMMERCIAL_PROXY_SECRET"]},
                       flags=("-d", "-p", "127.0.0.1::443", "--mount", f"type=bind,source={caddy},target=/etc/caddy/Caddyfile,readonly"),

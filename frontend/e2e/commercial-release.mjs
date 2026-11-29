@@ -180,6 +180,12 @@ async function checkResponsiveScreens(customer, accounts, productId) {
 
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true })
+  page.on('requestfailed', request => {
+    const target = new URL(request.url())
+    if (target.origin === origin && target.pathname === '/api/v1/auth/register') {
+      console.error(`Disposable registration transport error: ${request.failure()?.errorText || 'unknown'}`)
+    }
+  })
   await page.goto(origin + '/terms')
   await page.getByRole('heading', { name: 'Điều khoản thương mại và quyền riêng tư' }).waitFor()
   await page.locator('article[data-terms-version="public-registration-2026-11-v1"][data-terms-approved="true"]').waitFor()
