@@ -2764,7 +2764,10 @@ def _parse_ai_context(message: str, conversation: list[dict]):
     referenced_product_ids = list(dict.fromkeys(referenced_product_ids))
     normalized = _norm_text(context)
     current_norm = _norm_text(message)
-    quantity_requirement = parse_quantity_requirement(context)
+    # A count of previously displayed bouquets is a reference, not a cart quantity.
+    reference_phrase = r"\b(?:\d+\s+)?(?:bo|mau|san pham)\s+(?:ban|tro ly)\s+(?:vua\s+)?(?:gui|goi y)\b"
+    quantity_context = re.sub(reference_phrase, " ", normalized) if settings.commercial_live else context
+    quantity_requirement = parse_quantity_requirement(quantity_context)
 
     turns = [*previous, message]
     budget_reset = r"\b(?:bo|xoa) (?:gioi han gia|ngan sach)|\bkhong gioi han (?:gia|ngan sach)|\bgia nao cung duoc\b"
@@ -2892,6 +2895,8 @@ def _parse_ai_context(message: str, conversation: list[dict]):
         elif "giao nhanh" in delivery_text:
             delivery_type = "FAST"
     time_pattern = r"(?<![\w:/])(?:luc\s*)?(\d{1,2})(?::([0-5]\d)|\s*(?:h|gio)([0-5]\d)?)(?!\w)"
+    if settings.commercial_live:
+        time_pattern += r"(?:\s+(sang|trua|chieu|toi))?"
     requested_time_slot = None
     unsupported_time = False
     delivery_deadline = False
@@ -2903,14 +2908,16 @@ def _parse_ai_context(message: str, conversation: list[dict]):
         if not times:
             continue
         delivery_deadline = _has_delivery_deadline(time_text)
-        hour, minute, hour_minutes = times[-1].groups()
-        hour = int(hour)
+        hour_text, minute, hour_minutes, *period = times[-1].groups()
+        hour = int(hour_text)
+        if period and period[0] in {"trua", "chieu", "toi"} and 1 <= hour < 12:
+            hour += 12
         requested_time_slot = None
         unsupported_time = False
         if delivery_deadline:
             continue
         if hour < 24 and int(minute or hour_minutes or 0) == 0:
-            requested_time_slot = f"{hour:02d}:00-{(hour + 1) % 24:02d}:00"
+            requested_time_slot = f"{hour:02d}:00-{hour + 1:02d}:00"
         else:
             unsupported_time = True
     asks_reviews = any(k in current_norm for k in ["danh gia", "review", "uy tin", "nhieu nguoi danh gia"])
@@ -2936,6 +2943,7 @@ def _parse_ai_context(message: str, conversation: list[dict]):
             "delivery_deadline": delivery_deadline, "unsupported_time": unsupported_time,
              "quantity_requirement": quantity_requirement,
             "comparison": comparison, "asks_delivery": asks_delivery, "asks_reviews": asks_reviews,
+            "references_group": bool(settings.commercial_live and re.search(reference_phrase, current_norm)),
             "referenced_product_ids": referenced_product_ids, "followup_index": followup_index,
             "comparison_positions": positions if comparison else [],
             "sort_preference": sort_preference}
@@ -2954,7 +2962,7 @@ def _ai_reference_filter(ctx):
         if any(not 1 <= position <= len(references) for position in positions):
             return set()
         return {references[position - 1] for position in positions}
-    if references and (ctx["comparison"] or ctx["sort_preference"] or any(
+    if references and (ctx.get("references_group") or ctx["comparison"] or ctx["sort_preference"] or any(
         word in ctx["current_norm"] for word in ("mau nay", "mau do", "cai nay", "sang hon", "express")
     )):
         return set(references)
@@ -3170,6 +3178,8 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
             "hom", "khi", "khai", "khoang", "loai", "mau", "nao", "nay", "ngay", "nhan", "o",
             "phu", "re", "sang", "sinh", "tai", "tam", "tang", "thanh", "the", "tu", "tuoi", "vang", "trang", "xanh", "tim", "pastel",
         }
+        if settings.commercial_live:
+            generic_terms.update({"ma", "minh", "ban", "duoc", "voi", "tam", "bat", "xin", "nay", "ay", "gio"})
         modifier = re.search(r"\bhoa\s+([a-z]+)", current)
         if not ctx["flower_type"] and modifier and modifier.group(1) not in generic_terms:
             return AIChatOut(intent="FLOWER_CLARIFICATION", reply="Mình chưa xác nhận được loại hoa bạn yêu cầu trong danh mục.")
@@ -3261,11 +3271,13 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
                     ).order_by(DeliverySlot.time_slot)).all()
                     requested_slots = (
                         [ctx["requested_time_slot"]]
-                        if ctx["requested_time_slot"] else [slot.time_slot for slot in configured_slots]
+                        if ctx["requested_time_slot"] else ([slot.time_slot for slot in configured_slots]
+                            or (DEFAULT_DELIVERY_SLOTS if settings.commercial_live else []))
                     )
                     slot_states = [
                         _shop_slot_state(
-                            product.shop, delivery_date, slot, db, ctx["delivery_type"] or "STANDARD"
+                            product.shop, delivery_date, slot, db, ctx["delivery_type"] or "STANDARD",
+                            allow_bootstrap_defaults=settings.commercial_live,
                         )
                         for slot in requested_slots
                     ]
@@ -3367,6 +3379,9 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]):
         cards = []
 
+    if settings.commercial_live and strict_recommendations and ctx["requested_time_slot"]:
+        return _commercial_time_reply(payload, db, ctx, cards, delivery_date)
+
     if cards or (intent == "SHOP_SEARCH" and shop_cards and (ctx["city"] or ctx["district"])):
         if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]):
             area_label = " / ".join(x for x in (ctx["city"], ctx["district"]) if x)
@@ -3419,6 +3434,40 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     comparison = {"product_ids": [p.id for p in cards[:4]], "criteria": ["Giá", "Đánh giá", "Lượt đánh giá", "Biến thể", "Khả năng giao hàng"]} if ctx["comparison"] else None
     return AIChatOut(reply=reply, intent=intent if cards or intent == "SHOP_SEARCH" else "NO_MATCH", products=cards, shops=shop_cards if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]) else [], suggestions=suggestions, comparison=comparison)
 
+
+
+def _commercial_time_reply(payload, db, ctx, cards, delivery_date):
+    requested = ctx["requested_time_slot"]
+    label = ctx["date_label"] or "hôm nay"
+    if cards:
+        return AIChatOut(
+            intent="PRODUCT_SEARCH", products=cards,
+            reply=f"Có {len(cards)} mẫu còn khung {requested} {label} theo lịch và tồn kho của shop. "
+                  "Chọn địa chỉ ở bước thanh toán để kiểm tra tuyến và phí giao.",
+        )
+
+    # Keep the current budget, variants and referenced products when looking
+    # for an earlier/later slot. This is a catalog and calendar check, not a booking.
+    alternatives = _deterministic_chat(
+        payload, db, strict_recommendations=True, context={**ctx, "requested_time_slot": None,
+                                                           "requested_date": delivery_date, "date_label": label},
+    )
+    alternative_shops = {card.shop_id for card in alternatives.products}
+    next_slot = None
+    if alternative_shops:
+        shops = db.scalars(select(Shop).where(Shop.id.in_(alternative_shops))).all()
+        next_slot = next((slot for slot in DEFAULT_DELIVERY_SLOTS if slot > requested and any(
+            _shop_slot_state(shop, delivery_date, slot, db, ctx["delivery_type"] or "STANDARD",
+                             allow_bootstrap_defaults=True)[0] for shop in shops
+        )), None)
+    reply = f"Mình chưa tìm được mẫu đáp ứng các điều kiện và còn khung {requested} {label}."
+    if next_slot:
+        reply += f" Khung tiếp theo mình kiểm tra được là {next_slot}. Phí và tuyến giao cần xác nhận tại checkout."
+        suggestions = [f"Kiểm tra giao lúc {int(next_slot[:2])}h {label}"]
+    else:
+        reply += " Bạn có thể đổi giờ hoặc ngày nhận để mình kiểm tra lại."
+        suggestions = ["Bỏ khung giờ", "Mẫu nào giao ngày mai?"]
+    return AIChatOut(intent="DELIVERY_CLARIFICATION", reply=reply, suggestions=suggestions)
 
 def _commercial_budget_reply(ctx, cards):
     if (ctx["budget"] is None or ctx["sort_preference"] or ctx["comparison"] or ctx["followup_index"]
@@ -3523,7 +3572,8 @@ def _search_catalog(payload, user, db, ctx):
         if not address:
             raise HTTPException(404, "Customer address not found")
     fallback = _deterministic_chat(chat_payload, db, strict_recommendations=True, context=ctx)
-    if fallback.intent in {"QUANTITY_CLARIFICATION", "FLOWER_CLARIFICATION"}:
+    if (fallback.intent in {"QUANTITY_CLARIFICATION", "FLOWER_CLARIFICATION"}
+            or (settings.commercial_live and ctx["requested_time_slot"] and ctx["delivery_type"] not in {"FAST", "EXPRESS"})):
         return fallback
     if ctx["delivery_type"] == "EXPRESS" and (not address or address.latitude is None or address.longitude is None):
         return AIChatOut(intent="DELIVERY_CLARIFICATION",

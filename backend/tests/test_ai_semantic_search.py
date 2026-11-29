@@ -217,3 +217,32 @@ def test_rose_name_is_not_a_color_and_existing_academic_catalog_can_match():
                                    "bo hong academic", "Hoa hồng")
     assert not _matches_ai_flower_type(SimpleNamespace(flower_type="Tulip", name="Tulip hồng"),
                                        "tulip hong", "Hoa hồng")
+
+def test_commercial_delivery_chat_distinguishes_bouquet_reference_from_order_quantity(monkeypatch):
+    from app.api import routes
+    from app.config import settings
+    from app.schemas import AIChatMessageIn
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    first = "Bó hoa mà tầm dưới 400k giao được ngay lúc 7h sáng được không"
+    followup = "3 bó bạn gửi có bó nào có thể giao vào lúc 7h sáng hôm nay không"
+    history = [{"role": "user", "content": first}, {"role": "assistant", "product_ids": [3, 8, 9]}]
+    ctx = routes._parse_ai_context(followup, history)
+    assert ctx["quantity_requirement"].status == "NOT_SPECIFIED"
+    assert ctx["requested_time_slot"] == "07:00-08:00"
+    assert ctx["requested_date"] == routes._business_today()
+    assert ctx["budget_max"] == 400000
+    assert routes._ai_reference_filter(ctx) == {3, 8, 9}
+    assert routes._parse_ai_context("Tôi muốn đặt 3 bó", history)["quantity_requirement"].quantity == 3
+    assert routes._parse_ai_context("Giao hoa lúc 7h tối", [])["requested_time_slot"] == "19:00-20:00"
+
+    class EmptyDB:
+        def scalars(self, _query):
+            return self
+        def all(self):
+            return []
+
+    answer = routes.ai_chat(AIChatMessageIn(message=first), EmptyDB())
+    assert answer.intent == "DELIVERY_CLARIFICATION"
+    assert "07:00-08:00 hôm nay" in answer.reply
+    assert answer.products == []
