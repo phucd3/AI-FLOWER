@@ -237,7 +237,8 @@ class TestFullDemoAcceptance:
                           key=lambda row: (row["batch_id"], row["quantity"])) == [
                 {"batch_id": 1, "quantity": 1}, {"batch_id": 2, "quantity": 1}, {"batch_id": 2, "quantity": 2}]
             first = db.get(InventoryBatch, 1)
-            first.expires_at = day - timedelta(days=1)
+            # Exercise an expired lot under either host or Vietnam date.
+            first.expires_at = min(date.today(), day) - timedelta(days=1)
             db.commit()
         elif source == "VARIANT":
             assert variant.stock_quantity == 1
