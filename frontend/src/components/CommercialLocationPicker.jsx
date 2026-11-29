@@ -15,7 +15,7 @@ export function hasLocationPin(latitude, longitude) {
 }
 
 export default function CommercialLocationPicker({
-  address, city, district, latitude, longitude, onChangeAddress, onPickPlace, onPin, disabled,
+  address, city, district, latitude, longitude, onChangeAddress, onPickPlace, onPin, disabled, children,
   locationVerificationToken = '', locationVerificationConfirmed = false, onConfirmLocation = () => {},
 }) {
   const inputId = useId()
@@ -171,6 +171,7 @@ export default function CommercialLocationPicker({
         onChange={event => onConfirmLocation(event.target.checked)}/>
       <span>Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận/giao hàng.</span>
     </label>}
+    {children}
     {mapOpen && <Suspense fallback={<small role="status">Đang tải bản đồ…</small>}>
       <PinMap key={city || ''} pin={pin} center={region} zoom={cityCenters[city] ? 13 : 5}
         disabled={disabled} onPin={selectPin}/>

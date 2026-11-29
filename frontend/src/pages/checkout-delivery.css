@@ -4,6 +4,11 @@
 .checkoutPage .checkoutEstimate { display: grid; gap: .5rem; margin-top: .75rem; }
 .checkoutPage .checkoutEstimate .checkout-parcels { margin: 0; }
 .checkoutPage .checkoutAddressStatus { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; color: var(--c-muted); font-size: .83rem; }
+.checkoutPage #checkout-shipping-address { scroll-margin-top: 96px; }
+.checkoutPage .checkoutAddressSave { display: grid; gap: .45rem; justify-items: start; }
+.checkoutPage .checkoutAddressSave small { color: var(--c-muted); font-size: .82rem; }
+.checkoutPage .checkoutAddressSave .formError { margin: 0; width: 100%; }
+.checkoutPage .settingsNotice a { text-decoration: underline; text-underline-offset: 3px; font-weight: 700; }
 .checkoutPage .checkoutSlots { margin: 0; border: 0; padding: 0; min-inline-size: 0; }
 .checkoutPage .checkoutSlots legend, .checkoutPage .checkoutVoucher { font-size: .86rem; font-weight: 650; color: var(--c-text); }
 .checkoutPage .checkoutSlotGrid { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); margin-top: .65rem; }

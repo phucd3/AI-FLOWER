@@ -219,6 +219,7 @@ export default function Checkout() {
   const quote = voucher?.delivery_quote ?? baseQuote
   const quoteDeadline = Date.parse(quote?.quote_expires_at)
   const quoteExpired = Number.isFinite(quoteDeadline) && quoteDeadline <= now
+  const quoteMinutesLeft = Math.min(5, Math.max(1, Math.ceil((quoteDeadline - now) / 60000)))
   useEffect(() => {
     if (quoteExpired) setQuoteAttempt(value => value + 1)
   }, [quoteExpired])
@@ -397,6 +398,8 @@ export default function Checkout() {
   const checkoutAllowed = !COMMERCIAL_LIVE || slotSnapshot?.checkout_allowed === true
   const selectedSlots = slotSnapshot?.key === slotKey ? slotSnapshot : null
   const isWalletInsufficient = method === 'WALLET' && wallet && Number(wallet.balance) < finalTotal
+  const orderActionDisabled = busy || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable)
+    || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient
 
   const placeOrder = async () => {
     if (submitting.current || !checkoutAllowed) return
@@ -421,7 +424,9 @@ export default function Checkout() {
       return
     }
     if (isWalletInsufficient) {
-      setMessage('Số dư Ví AI FLOWER không đủ để thanh toán. Vui lòng nạp thêm tiền vào ví.')
+      setMessage(COMMERCIAL_LIVE
+        ? 'Số dư Ví AI FLOWER không đủ. Vui lòng chọn phương thức thanh toán khác.'
+        : 'Số dư Ví AI FLOWER không đủ để thanh toán. Vui lòng nạp thêm tiền vào ví.')
       return
     }
 
@@ -534,7 +539,7 @@ export default function Checkout() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
 
             {/* Recipient card */}
-            <section style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+            <section id="checkout-shipping-address" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                 <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <MapPin size={18} />
@@ -584,7 +589,18 @@ export default function Checkout() {
                       setLocationVerificationToken(place.location_verification_token || '')
                       setLocationVerificationConfirmed(false)
                     }}
-                    onPin={setCommercialPin}/> : <AddressField
+                    onPin={setCommercialPin}>
+                    {!addressId && <div className="checkoutAddressSave">
+                      <button type="button" className="primary"
+                        disabled={savingAddress || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)}
+                        onClick={saveCommercialAddress}>
+                        {savingAddress ? 'Đang lưu địa chỉ…' : 'Lưu địa chỉ để tính phí'}
+                      </button>
+                      {addressSaveError
+                        ? <p className="formError" role="alert">{addressSaveError}</p>
+                        : <small>Điểm giao đã lưu và xác minh sẽ được dùng để tính phí theo khung giờ.</small>}
+                    </div>}
+                  </CommercialLocationPicker> : <AddressField
                     value={address}
                     onChange={val => { setAddress(val); setAddressId(''); setLatitude(''); setLongitude('') }}
                     district={district}
@@ -617,10 +633,6 @@ export default function Checkout() {
                 </div>
 
                 {COMMERCIAL_LIVE && <div className="checkoutWideField">
-                  {!addressId && <button type="button" className="secondary"
-                    disabled={savingAddress || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)} onClick={saveCommercialAddress}>
-                    {savingAddress ? 'Đang lưu địa chỉ…' : 'Lưu địa chỉ để xác minh'}
-                  </button>}
                   {addressId && <div className="checkoutAddressStatus" role="status">
                     <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
                       : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
@@ -631,7 +643,6 @@ export default function Checkout() {
                     </button>}
                   </div>}
                   {addressSaveMessage && <p role="status">{addressSaveMessage}</p>}
-                  {addressSaveError && <p className="formError" role="alert">{addressSaveError}</p>}
                 </div>}
                 {!COMMERCIAL_LIVE && city && (
                   <div className="checkoutWideField" style={{ background: 'var(--c-canvas)', borderRadius: 12, padding: 14, border: '1px solid var(--c-border)' }}>
@@ -884,7 +895,7 @@ export default function Checkout() {
                 </div>
                 {quote?.eligible && !quoteExpired && Number.isFinite(quoteDeadline) && (
                   <small style={{ fontSize: '0.75rem', color: 'var(--c-muted)' }} role="status">
-                    Báo giá hiệu lực 5 phút (tới {new Date(quoteDeadline).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}, còn khoảng {Math.max(1, Math.ceil((quoteDeadline - now) / 60000))} phút).
+                    Báo giá hiệu lực 5 phút (tới {new Date(quoteDeadline).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' })}, còn khoảng {quoteMinutesLeft} phút).
                   </small>
                 )}
                 {COMMERCIAL_LIVE && quote?.eligible && deliveryFee != null && Boolean(quote.shops?.length) &&
@@ -931,17 +942,21 @@ export default function Checkout() {
                 <button type="button" className="secondary smallBtn" onClick={() => setQuoteAttempt(x => x + 1)}>Tính lại phí giao</button>
               </div>}
               {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
-              {slotAvailable && !quote?.eligible && !quoteError && <p role="status">Cần báo giá giao hàng hợp lệ trước khi đặt đơn.</p>}
+              {COMMERCIAL_LIVE && !quoteAddressReady && <div className="settingsNotice" role="status">
+                <span>{addressId ? 'Điểm giao cần xác minh trước khi tính phí.' : 'Lưu điểm giao để tính phí.'}</span>
+                <a href="#checkout-shipping-address">Xem thông tin nhận hàng</a>
+              </div>}
+              {slotAvailable && quoteAddressReady && !quote && !quoteError && <p role="status">Đang tính phí giao hàng…</p>}
               {COMMERCIAL_LIVE && selectedSlots?.checkout_allowed === false && <p role="status">Tài khoản này chưa được phép đặt hàng trong đợt thử nghiệm.</p>}
               <button
-                disabled={busy || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient}
+                disabled={orderActionDisabled}
                 onClick={placeOrder}
                 style={{
                   width: '100%', padding: '16px', borderRadius: 12, border: 'none',
-                  background: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'var(--c-border)' : 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)',
-                  color: '#fff', fontWeight: 800, fontSize: '1rem',
-                  cursor: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'not-allowed' : 'pointer',
-                  boxShadow: (busy || !quote?.eligible || deliveryFee == null || isWalletInsufficient) ? 'none' : '0 8px 24px var(--c-primary-glow)',
+                  background: orderActionDisabled ? 'var(--c-border)' : 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)',
+                  color: orderActionDisabled ? 'var(--c-muted)' : '#fff', fontWeight: 800, fontSize: '1rem',
+                  cursor: orderActionDisabled ? 'not-allowed' : 'pointer',
+                  boxShadow: orderActionDisabled ? 'none' : '0 8px 24px var(--c-primary-glow)',
                   transition: 'all 0.2s', marginTop: 6
                 }}>
                 {busy ? 'Đang khởi tạo đơn...' : `Xác nhận đặt hàng (${checkoutCart.length} món)`}
