@@ -1,0 +1,18 @@
+.commercialLocation { display: grid; gap: .65rem; min-width: 0; }
+.commercialLocation > label { font-size: .85rem; font-weight: 650; color: var(--c-text, #243b33); }
+.commercialLocationSearch { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.commercialLocationSearch input { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem .8rem; border: 1px solid var(--c-border, #cfd8d2); border-radius: .65rem; color: inherit; background: var(--c-canvas, white); font: inherit; }
+.commercialLocationActions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.commercialLocation button { display: inline-flex; gap: .35rem; align-items: center; justify-content: center; min-height: 42px; }
+.commercialLocation button svg { flex-shrink: 0; }
+.commercialLocationStatus, .commercialLocationActions small { color: var(--c-muted, #475c50); font-size: .82rem; }
+.commercialLocationResults { margin: 0; padding: .3rem; list-style: none; background: var(--c-canvas, white); border: 1px solid var(--c-border, #cfd8d2); border-radius: .75rem; }
+.commercialLocationResults button { width: 100%; justify-content: flex-start; padding: .45rem .6rem; border: 0; border-radius: .4rem; color: inherit; background: transparent; text-align: left; overflow-wrap: anywhere; }
+.commercialLocationResults button:hover, .commercialLocationResults button:focus-visible { background: var(--c-primary-light, #e1eee7); }
+.commercialLocationMapWrap { display: grid; gap: .5rem; }
+.commercialLocationMap { height: clamp(230px, 38vw, 340px); width: 100%; isolation: isolate; border-radius: .75rem; border: 1px solid var(--c-border, #cfd8d2); }
+.commercialLocationMarker { background: #27614b; border: 2px solid white; border-radius: 50% 50% 50% 0; rotate: -45deg; transform-origin: 50% 100%; box-shadow: 0 2px 6px #13272055; }
+@media (max-width: 480px) {
+  .commercialLocationSearch { grid-template-columns: minmax(0, 1fr); }
+  .commercialLocationSearch button { justify-self: start; }
+}

@@ -60,6 +60,8 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
 }
 
 export const api = {
+  searchAddresses: (text, signal) => request('/locations/address-search', { method: 'POST', body: JSON.stringify({ text }), signal }),
+  resolveAddress: (ref_id, signal) => request('/locations/address-place', { method: 'POST', body: JSON.stringify({ ref_id }), signal }),
   commercialMIS: (start, end) => request(`/admin/mis/overview?${new URLSearchParams({ start, end })}`),
   commercialMISCSV: async (start, end) => {
     const query = new URLSearchParams({ start, end, format: 'csv' })

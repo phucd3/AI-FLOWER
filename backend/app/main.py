@@ -25,6 +25,7 @@ if settings.commercial_railway_reuse_staging:
 
 from app.api.onboarding import purge_registrations, router as onboarding_router
 from app.api.catalog_admin import router as catalog_admin_router
+from app.api.address_search import router as address_search_router
 from app.api.commercial_mis import router as commercial_mis_router
 from app.api.routes import router
 from app.api.review_images import router as review_images_router
@@ -231,6 +232,7 @@ api_app.include_router(onboarding_router, prefix="/api/v1")
 if settings.commercial_live:
     api_app.include_router(commercial_mis_router, prefix="/api/v1")
     api_app.include_router(catalog_admin_router, prefix="/api/v1")
+    api_app.include_router(address_search_router, prefix="/api/v1")
 @api_app.get("/")
 def root():
     result = {"name": "AI FLOWER Marketplace API", "version": "3.5.0"}

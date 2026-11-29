@@ -10,6 +10,7 @@ import { SellerDeliveryClosures, SellerFinance, SellerPackingProfiles } from './
 import { useStore } from '../context/StoreContext'
 import '../premium-seller.css'
 import AddressField from '../components/AddressField'
+import CommercialLocationPicker from '../components/CommercialLocationPicker'
 import { SocialConnections } from '../components/SocialAuth'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
@@ -188,6 +189,7 @@ function ShopForm({ shop, onSaved }) {
 
   /* Live map pin: geocode whenever the address pieces change (debounced + abortable). */
   useEffect(() => {
+    if (COMMERCIAL_LIVE) return undefined
     if (!form.city) { setMapCoords(null); return undefined }
     const controller = new AbortController()
     setLocating(true)
@@ -262,9 +264,16 @@ function ShopForm({ shop, onSaved }) {
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop.</div>}
     <div className="formGrid">
       <label>Tên shop<input value={form.name || ''} onChange={e => setField('name', e.target.value)} required /></label>
-      <label>Tỉnh / thành phố<select value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{cities.map(city => <option key={city}>{city}</option>)}</select></label>
-      <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>
-      <AddressField
+      <label>Tỉnh / thành phố<select value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{(COMMERCIAL_LIVE && form.city && !cities.includes(form.city) ? [...cities, form.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
+      {COMMERCIAL_LIVE ? <label>Quận / huyện<input value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
+        : <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>}
+      {COMMERCIAL_LIVE ? <div className="full">
+        <CommercialLocationPicker address={form.address} city={form.city} district={form.district}
+          latitude={form.latitude} longitude={form.longitude} disabled={saving}
+          onChangeAddress={value => setField('address', value)}
+          onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place })) }}
+          onPin={point => { setSaved(false); setForm(current => ({ ...current, ...point })) }}/>
+      </div> : <><AddressField
         value={form.address || ''}
         onChange={value => setField('address', value)}
         district={form.district}
@@ -277,8 +286,9 @@ function ShopForm({ shop, onSaved }) {
       <label>Vĩ độ Shop<input type="number" min="-90" max="90" step="0.0000001" value={form.latitude ?? ''} onChange={e => setField('latitude', e.target.value)} placeholder="Chưa có thì để trống" /></label>
       <label>Kinh độ Shop<input type="number" min="-180" max="180" step="0.0000001" value={form.longitude ?? ''} onChange={e => setField('longitude', e.target.value)} placeholder="Chưa có thì để trống" /></label>
       <small className="full locationHint"><MapPin size={13} /> Chọn một gợi ý địa chỉ để tự điền tọa độ. Bạn vẫn có thể tinh chỉnh thủ công nếu cần.</small>
+      </>}
     </div>
-      {form.city && <div className="locationPreview full">
+      {!COMMERCIAL_LIVE && form.city && <div className="locationPreview full">
         <div className="locationPreviewFields">
           <div className="locationPreviewTitle"><MapPin size={14} /><b>Địa chỉ & vị trí shop</b><span>{locating ? 'Đang tìm vị trí...' : mapCoords ? 'Đã tìm thấy vị trí' : 'Chưa có ghim chính xác'}</span></div>
           <div className="locationPreviewAddress"><b>{form.address || 'Chưa nhập số nhà, tên đường'}</b><small>{[form.district, form.city].filter(Boolean).join(', ')}</small></div>

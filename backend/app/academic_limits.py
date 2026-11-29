@@ -86,6 +86,9 @@ def limit_otp_delivery(email: str) -> None:
         _consume("otp-delivery:global", "commercial" if settings.commercial_live else "academic",
                  settings.public_registration_otp_daily_limit, 86400)
 
+def limit_address_lookup() -> None:
+    _consume("address-lookup:global", "commercial", settings.vietmap_address_daily_limit, 86400)
+
 
 def limit_request(request: Request, ip: str) -> None:
     path = request.url.path.rstrip("/")
@@ -100,7 +103,11 @@ def limit_request(request: Request, ip: str) -> None:
     if request.method == "POST" and path in WEBHOOKS:
         _consume(f"webhook:{path}", ip, 120, 60)
         return
-    if path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
+    if request.method == "POST" and path in (
+        "/api/v1/locations/address-search", "/api/v1/locations/address-place",
+    ):
+        scope, limit = "address-lookup", 8
+    elif path.startswith(("/api/v1/admin/", "/api/v1/seller/finance", "/api/v1/wallet")):
         scope, limit = "restricted", 60
     elif request.method not in READ_METHODS and (
         path == "/api/v1/orders/checkout"

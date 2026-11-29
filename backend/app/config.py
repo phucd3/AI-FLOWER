@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     road_distance_provider: str = "disabled"
     vietmap_api_base_url: str = "https://maps.vietmap.vn"
     vietmap_api_key: SecretStr = SecretStr("")
+    vietmap_address_api_key: SecretStr = SecretStr("")
+    vietmap_address_daily_limit: int = Field(default=150, ge=1, le=10000)
     vietmap_connect_timeout_seconds: float = 3.0
     vietmap_read_timeout_seconds: float = 5.0
     vietmap_max_retries: int = 2
@@ -451,7 +453,7 @@ class Settings(BaseSettings):
                 or self.ai_embedding_url or any(secret.get_secret_value() for secret in (
                     self.payos_client_id, self.payos_api_key, self.payos_checksum_key,
                     self.seller_bank_encryption_key, self.grab_webhook_secret,
-                    self.vietmap_api_key,
+                    self.vietmap_api_key, self.vietmap_address_api_key,
                 ))):
             raise ValueError("Academic Demo requires disabled finance and external payment, routing and AI providers")
         return self
