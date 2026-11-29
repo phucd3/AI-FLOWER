@@ -223,7 +223,11 @@ try {
   await addressForm.getByLabel('Quận / huyện').fill('Quận 1')
   await addressForm.getByLabel('Địa chỉ chi tiết').fill('Fixture delivery address')
   assert.equal(await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).count(), 0)
-  await addressForm.getByRole('button', { name: 'Fixture delivery location' }).click()
+  const [placeResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/locations/address-place'),
+    addressForm.getByRole('button', { name: 'Fixture delivery location' }).click(),
+  ])
+  assert.equal(placeResponse.status(), 200, 'the TEST Backend must resolve the selected Place via the VIETMAP fixture')
   await addressForm.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
   const mapError = page.getByRole('alert').filter({ hasText: 'Không tải được lớp bản đồ' })
   await mapError.waitFor()

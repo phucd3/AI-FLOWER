@@ -178,7 +178,8 @@ def main(reuse_staging=False):
         jobs["RAILWAY_SERVICE_ID"] = jobs["FLOWER_COMMERCIAL_MIGRATION_SERVICE_ID"] = str(uuid4())
     env.update(COMMERCIAL_CHECKOUT_ENABLED="true", COMMERCIAL_PILOT_CUSTOMER_IDS="[5]",
                COMMERCIAL_PILOT_TOTAL_VND="1000000", COMMERCIAL_PILOT_CUSTOMER_DAILY_VND="500000",
-               DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only")
+               DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only",
+               VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
     media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
