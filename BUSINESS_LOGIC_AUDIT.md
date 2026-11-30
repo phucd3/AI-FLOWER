@@ -34,6 +34,19 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Schema lưu nguyên thông tin duyệt và thêm thời điểm dừng. Rollback từ chối khi schema cũ không lưu được lịch sử. Báo cáo voucher dùng khoảng thời gian duyệt đến tạm dừng và giới hạn theo shop khi có.
 - Smoke PostgreSQL phát hiện đúng constraint trước bản sửa. Sau bản sửa, up/down/up, pause với lịch sử, chặn rollback khi có lịch sử và kiểm quyền xem trước đã đạt. Browser E2E kiểm tra màn hình Admin tạo, xem trước, duyệt, dừng và xem báo cáo.
 
+### BL-006 · P0 · Voucher sai thông số hoặc cửa hàng vẫn được nhận
+
+- Các ca giảm trên 100%, ba chữ số thập phân, ngày kết thúc trước ngày bắt đầu, shop sai phạm vi, quota ngược, mã trắng và shop không tồn tại đã thất bại trước bản sửa.
+- Chuẩn hóa mã và giờ UTC trước khi lưu. Kiểm tra cấu hình theo độ chính xác của cơ sở dữ liệu, trả lỗi khi shop không tồn tại và xử lý xung đột mã ở lớp ghi.
+- Kiểm tra biên còn tái hiện voucher có số tiền giảm làm tròn về 0. Sau bản sửa, voucher này bị từ chối trước khi giữ quota. Kiểm tra theo thuộc tính xác nhận số tiền giảm dương không vượt tiền hàng hoặc giới hạn của voucher.
+- PostgreSQL 16: hai khách có báo giá hợp lệ tranh cùng một lượt voucher. Chỉ một đơn và một redemption được tạo. Số tiền thanh toán khớp snapshot kiện và phí giao.
+
+### BL-007 · P0 · Checkout tạo đơn không có khoản phải trả
+
+- Cho voucher giảm hết tiền hàng khi cấu hình phí giao trả 0. Trước bản sửa, checkout COD tạo đơn, giữ hàng và giữ quota dù không có số tiền để ghi nhận thu COD.
+- Báo giá và checkout dùng chung kiểm tra giới hạn tổng tiền. Đơn phải có tổng dương và giá trị phù hợp với snapshot; giảm giá không được trừ vào phí giao.
+- TEST test_zero_payable_order_does_not_hold_stock_or_voucher thất bại trước bản sửa và đạt sau bản sửa, đồng thời kiểm tra Order, VoucherRedemption và tồn kho.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

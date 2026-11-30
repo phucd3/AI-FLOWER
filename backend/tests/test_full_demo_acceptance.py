@@ -70,6 +70,7 @@ from app.schemas import (
     CheckoutIn,
     DeliveryZoneIn,
     DriverStatusIn,
+    VoucherCreateIn,
     WalletTopupIn,
 )
 
@@ -210,6 +211,92 @@ def test_checkout_rejects_stale_line_prices_even_when_cart_total_matches(demo_db
         routes.checkout(payload, Response(), customer, db, "stale-line-prices")
     assert error.value.detail == "DELIVERY_QUOTE_CHANGED"
     assert db.query(Order).count() == 0
+
+
+@pytest.mark.parametrize("fields", [
+    {"discount_type": "PERCENTAGE", "discount_value": "100.01"},
+    {"discount_value": "12.345"},
+    {"start_unused": True},
+    {"starts_at": "2027-01-02T00:00:00+07:00", "ends_at": "2027-01-01T00:00:00+07:00"},
+    {"scope": "PLATFORM", "shop_id": 1},
+    {"usage_limit": 2, "per_customer_limit": 3},
+    {"code": "   "},
+])
+def test_voucher_rejects_invalid_terms_before_persistence(fields):
+    from pydantic import ValidationError
+
+    defaults = {"code": "AUDIT-TERMS", "name": "Điều khoản TEST", "discount_type": "FIXED", "discount_value": "10"}
+    with pytest.raises(ValidationError):
+        VoucherCreateIn(**(defaults | fields))
+
+
+def test_admin_voucher_cannot_reference_missing_shop(demo_db):
+    db, admin = demo_db["db"], demo_db["users"]["admin"]
+    with pytest.raises(HTTPException) as error:
+        routes.create_voucher(VoucherCreateIn(code="AUDIT-SHOP", name="Điều khoản TEST",
+            discount_type="FIXED", discount_value="10", scope="SHOP", shop_id=123456), user=admin, db=db)
+    assert error.value.status_code == 404
+    assert db.query(Voucher).count() == 0
+
+
+def test_voucher_cannot_reserve_quota_for_a_discount_rounded_to_zero(demo_db):
+    db = demo_db["db"]
+    voucher = Voucher(code="NO-BENEFIT", name="Điều khoản TEST", discount_type="PERCENTAGE",
+                      discount_value=Decimal("0.01"))
+    db.add(voucher)
+    db.commit()
+    with pytest.raises(HTTPException) as error:
+        routes._checkout_voucher(db, 1, voucher.code, {1: Decimal("0.01")})
+    assert error.value.status_code == 400 and voucher.used_count == 0
+
+
+def test_voucher_discount_properties_across_decimal_boundaries(demo_db):
+    db = demo_db["db"]
+    voucher = Voucher(code="PROPERTY-TERMS", name="Điều khoản TEST", discount_type="FIXED",
+                      discount_value=Decimal("0.01"))
+    db.add(voucher)
+    db.commit()
+    cent = Decimal("0.01")
+    for discount_type, values in (("FIXED", ("0.01", "0.50", "100000")),
+                                  ("PERCENTAGE", ("0.01", "12.50", "99.99", "100"))):
+        voucher.discount_type = discount_type
+        for value in values:
+            voucher.discount_value = Decimal(value)
+            for subtotal_cents in (1, 2, 3, 25, 49, 50, 51, 99, 100, 101, 1000001):
+                subtotal = cent * subtotal_cents
+                for cap in (None, Decimal("0.03"), Decimal("1.01")):
+                    voucher.max_discount = cap
+                    raw = voucher.discount_value
+                    if discount_type == "PERCENTAGE":
+                        raw *= subtotal / 100
+                    if raw < cent / 2:
+                        with pytest.raises(HTTPException):
+                            routes._voucher_discount(voucher, 1, subtotal, {1}, db)
+                    else:
+                        discount = routes._voucher_discount(voucher, 1, subtotal, {1}, db)
+                        assert cent <= discount <= subtotal and discount % cent == 0
+                        assert cap is None or discount <= cap
+
+
+def test_zero_payable_order_does_not_hold_stock_or_voucher(demo_db, monkeypatch):
+    db, customer = demo_db["db"], demo_db["users"]["customer"]
+    db.add(CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1))
+    voucher = Voucher(code="ZERO-PAYABLE", name="Điều khoản TEST", discount_type="FIXED",
+                      discount_value=Decimal("200000"))
+    db.add(voucher)
+    db.commit()
+    monkeypatch.setattr(routes, "quote_parcel_fees", lambda _type, distances: {shop_id: 0 for shop_id in distances})
+    payload = CheckoutIn(
+        recipient_name="Alice Customer", recipient_phone="0911223344",
+        shipping_address="123 Test Street", latitude="10.78", longitude="106.70",
+        requested_delivery_date=routes._business_today(), requested_time_slot="10:00-11:00",
+        payment_method="COD", voucher_code=voucher.code,
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.checkout(payload, Response(), customer, db, "zero-payable")
+    assert error.value.detail == "CHECKOUT_TOTAL_INVALID"
+    assert db.query(Order).count() == 0 and db.query(VoucherRedemption).count() == 0
+    assert db.get(ProductVariant, 1).stock_quantity == 100 and voucher.used_count == 0
 
 
 class TestFullDemoAcceptance:

@@ -425,18 +425,19 @@ class CheckoutIn(BaseModel):
             raise ValueError(str(exc)) from exc
 
 class VoucherCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     code: str = Field(min_length=3, max_length=40)
     name: str = Field(min_length=1, max_length=160)
     discount_type: str
-    discount_value: Decimal = Field(gt=0)
-    max_discount: Decimal|None = Field(default=None, gt=0)
-    min_subtotal: Decimal = Field(default=Decimal("0"), ge=0)
+    discount_value: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    max_discount: Decimal|None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    min_subtotal: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
     starts_at: datetime|None = None
     ends_at: datetime|None = None
-    usage_limit: int|None = Field(default=None, gt=0)
-    per_customer_limit: int = Field(default=1, ge=1)
+    usage_limit: int|None = Field(default=None, gt=0, le=2_147_483_647)
+    per_customer_limit: int = Field(default=1, ge=1, le=2_147_483_647)
     scope: str = "PLATFORM"
-    shop_id: int|None = None
+    shop_id: int|None = Field(default=None, gt=0)
     is_active: bool = True
 
     @field_validator("discount_type")
@@ -452,6 +453,30 @@ class VoucherCreateIn(BaseModel):
         v = v.upper()
         if v not in {"PLATFORM", "SHOP"}: raise ValueError("Unsupported voucher scope")
         return v
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_code(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def voucher_utc(cls, value):
+        if value is None or value.tzinfo is None:
+            return value
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+    @model_validator(mode="after")
+    def consistent_terms(self):
+        if (self.scope == "SHOP") != (self.shop_id is not None):
+            raise ValueError("Phạm vi cửa hàng của voucher không hợp lệ")
+        if self.discount_type == "PERCENTAGE" and self.discount_value > 100:
+            raise ValueError("Mức giảm phần trăm phải từ trên 0 đến 100")
+        if self.starts_at is not None and self.ends_at is not None and self.starts_at >= self.ends_at:
+            raise ValueError("Hạn voucher phải sau thời điểm bắt đầu")
+        if self.usage_limit is not None and self.per_customer_limit > self.usage_limit:
+            raise ValueError("Lượt dùng cho mỗi khách không được vượt tổng số lượt")
+        return self
 
 class VoucherOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)

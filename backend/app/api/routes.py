@@ -2570,7 +2570,10 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
     amount = subtotal * voucher.discount_value / Decimal("100") if voucher.discount_type == "PERCENTAGE" else voucher.discount_value
     if voucher.max_discount is not None:
         amount = min(amount, voucher.max_discount)
-    return max(Decimal("0"), min(amount, subtotal)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    discount = max(Decimal("0"), min(amount, subtotal)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if discount <= 0:
+        raise HTTPException(400, "Voucher không tạo khoản giảm giá cho giỏ hàng này")
+    return discount
 
 @router.get("/customer/addresses", response_model=list[CustomerAddressOut])
 def list_customer_addresses(user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -5384,7 +5387,7 @@ def list_vouchers(user: User = Depends(current_user), db: Session = Depends(get_
 def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role not in {"ADMIN", "SELLER"}:
         raise HTTPException(403, "Chỉ quản trị viên hoặc seller mới có thể tạo voucher")
-    code = payload.code.strip().upper()
+    code = payload.code
     if db.scalar(select(Voucher).where(Voucher.code == code)):
         raise HTTPException(409, "Mã voucher đã tồn tại")
     seller_id = None
@@ -5394,10 +5397,19 @@ def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user),
             raise HTTPException(403, "Seller chỉ được tạo voucher theo shop")
         shop = db.scalar(select(Shop).where(Shop.id == payload.shop_id, Shop.seller_id == seller.id))
         if not shop: raise HTTPException(403, "Shop không thuộc seller")
-    elif payload.scope == "SHOP" and payload.shop_id is None:
-        raise HTTPException(400, "Voucher theo shop cần shop_id")
+    elif payload.shop_id is not None and not db.get(Shop, payload.shop_id):
+        raise HTTPException(404, "Không tìm thấy cửa hàng của voucher")
     voucher = Voucher(code=code, seller_id=seller_id, **payload.model_dump(exclude={"code"}))
-    db.add(voucher); db.commit(); db.refresh(voucher); return voucher
+    db.add(voucher)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if db.scalar(select(Voucher.id).where(Voucher.code == code)) is not None:
+            raise HTTPException(409, "Mã voucher đã tồn tại") from None
+        raise
+    db.refresh(voucher)
+    return voucher
 
 def _parse_cart_item_ids(raw: str | None) -> set[int] | None:
     """Parse an optional comma-separated cart-line filter for quote/voucher.
@@ -5462,6 +5474,15 @@ def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lock=False):
                              if not voucher or voucher.scope == "PLATFORM" or shop_id == voucher.shop_id), Decimal("0"))
     discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db)
     return voucher, discount, eligible_subtotal
+
+
+def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> Decimal:
+    if any(not Decimal(value).is_finite() for value in (subtotal, freight, discount)):
+        raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
+    total = subtotal + freight - discount
+    if freight < 0 or not 0 <= discount <= subtotal or not 0 < total <= Decimal("9999999999.99"):
+        raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
+    return total
 
 
 def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=False):
@@ -6118,7 +6139,7 @@ def delivery_quote(
             shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
         voucher, discount, _ = _checkout_voucher(db, customer_id, voucher_code, shop_subtotals)
-        total = subtotal + total_fee - discount
+        total = _checkout_total(subtotal, total_fee, discount)
     quote_token = quote_id = quote_expires_at = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing):
         digest = delivery_quote_digest(
@@ -6424,7 +6445,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     voucher, discount, eligible_subtotal = _checkout_voucher(
         db, customer_id, payload.voucher_code, shop_subtotals, lock=True
     )
-    total = subtotal + total_delivery_fee - discount
+    total = _checkout_total(subtotal, total_delivery_fee, discount)
     quote_id = None
     if live_routing or settings.delivery_calendar_enabled or pricing:
         digest = delivery_quote_digest(

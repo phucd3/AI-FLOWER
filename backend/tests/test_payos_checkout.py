@@ -26,7 +26,7 @@ from app.database import Base, get_db
 from app.main import app
 from app.models import (
     Cart, CartItem, CustomerAddress, DeliveryJob, DeliverySlot, DeliveryZone, DriverProfile, Order, Product,
-    ProductVariant, Seller, Shop, User, WalletTransaction,
+    ProductVariant, Seller, Shop, User, Voucher, VoucherRedemption, WalletTransaction,
 )
 from app.schemas import CheckoutIn
 from app.services.driver_service import dispatch_pickup_verified, prepare_live_dispatch
@@ -574,6 +574,66 @@ def test_pg_verified_unpaid_cancellation_releases_inventory_once(pilot, monkeypa
         assert payos_attempt(db, order_id)["status"] == "CANCELLED"
         assert db.scalar(select(func.count(WalletTransaction.id)).where(
             WalletTransaction.reference_id == str(order_id))) == 0
+
+
+def test_pg_voucher_quota_cannot_be_used_twice_at_checkout(pilot):
+    sessions, _, (existing_id, buyer_id, second_id, admin_id) = pilot
+    code = "QUOTA-" + uuid4().hex[:10].upper()
+    requests = {}
+    with sessions.begin() as db:
+        existing = db.get(Order, existing_id)
+        variant = db.get(ProductVariant, existing.items[0].variant_id)
+        variant.stock_quantity = 8
+        slot = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == existing.items[0].shop_id))
+        slot.capacity = 5
+        db.add(Voucher(code=code, name="Fixture quota", discount_type="FIXED", discount_value=1000, usage_limit=1))
+        original = db.scalar(select(CustomerAddress).where(CustomerAddress.customer_id == buyer_id))
+        address = CustomerAddress(customer_id=second_id, recipient_name=original.recipient_name,
+            recipient_phone=original.recipient_phone, city=original.city, address=original.address,
+            latitude=original.latitude, longitude=original.longitude)
+        cart = Cart(user_id=second_id)
+        db.add_all((address, cart))
+        db.flush()
+        carts = {buyer_id: db.scalar(select(Cart.id).where(Cart.user_id == buyer_id)), second_id: cart.id}
+        for cart_id in carts.values():
+            db.add(CartItem(cart_id=cart_id, product_id=variant.product_id, variant_id=variant.id, quantity=1))
+        address_ids = {buyer_id: original.id, second_id: address.id}
+        day = existing.requested_delivery_date
+    with sessions() as db:
+        review_location(db, db.get(User, admin_id), "customer-address", address_ids[second_id], confirmation=(
+            location_fingerprint("customer-address", db.get(CustomerAddress, address_ids[second_id])),
+            "Synthetic voucher concurrency"))
+        for customer_id, address_id in address_ids.items():
+            quote = routes.delivery_quote(delivery_type="EXPRESS", address_id=address_id, delivery_date=day,
+                voucher_code=code, user=db.get(User, customer_id), db=db)
+            assert quote["total_amount"] == 124000
+            requests[customer_id] = CheckoutIn(address_id=address_id, recipient_name="Fixture",
+                recipient_phone="0900000000", shipping_address="Fixture address", requested_delivery_date=day,
+                delivery_type="EXPRESS", payment_method="COD", voucher_code=code,
+                expected_total=quote["total_amount"], delivery_quote_token=quote["delivery_quote_token"])
+    barrier = Barrier(2, timeout=10)
+
+    def checkout(customer_id):
+        with sessions() as db:
+            buyer = db.get(User, customer_id)
+            barrier.wait()
+            try:
+                order = routes.checkout(requests[customer_id], Response(), buyer, db, "one-quota")
+            except HTTPException as failure:
+                assert failure.status_code == 400 and failure.detail == "Voucher đã hết lượt sử dụng"
+                return None
+            return order.id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(checkout, (buyer_id, second_id)))
+    accepted, = [order_id for order_id in results if order_id]
+    with sessions() as db:
+        voucher = db.scalar(select(Voucher).where(Voucher.code == code))
+        assert voucher.used_count == 1
+        redemption, = db.scalars(select(VoucherRedemption).where(VoucherRedemption.voucher_id == voucher.id)).all()
+        assert redemption.order_id == accepted and redemption.discount_amount == 1000
+        order = db.get(Order, accepted)
+        assert order.total_amount == order.payment.amount == order.seller_orders[0].subtotal + order.delivery_fee == 124000
 
 
 def test_pg_expired_webhook_and_admin_replay_only_record_one_review_receipt(pilot, monkeypatch):

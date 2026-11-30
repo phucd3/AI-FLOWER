@@ -60,6 +60,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Follow-up verification: 42 backend MIS/runtime tests; PostgreSQL 16 migration/rollback and P2 integration gate; Admin/Seller/Customer browser E2E at 360/390/768/1024/1366/1440/1920; production Vite build.
 - [ ] Loyalty earning, redemption, expiry and full/partial refund reversals are not connected to commercial transactions. Backend rejects policy activation; keep Loyalty as DRAFT.
 - [x] Admin campaign draft, shop-scoped audience preview with current consent counts, approval, pause with retained audit fields, and linked voucher reporting for eligible paid/delivered uses. PostgreSQL 16 migration and rollback guard, Admin browser flow, and no campaign sender.
+- [x] Voucher term validation and rounding property checks, and a positive payable total guard before creating any order/payment, stock reservation or voucher redemption.
 - [ ] Voucher product/RFM targeting, budget enforcement and funding allocation, redemption concurrency with budgets, refund accounting and conversion MIS remain incomplete. Campaign budgets are estimates until tied to voucher accounting.
 - [ ] Owner approval remains required before activating RFM/Support policies and for consent purpose/retention. Do not apply policy drafts to LIVE.
 - [ ] Expand CRM MIS to repeat/retention cohorts, campaign conversion/cost, satisfaction score and data-qualified CLV; add Gemini-backed CRM product/voucher suggestions with evidence-backed data sources.
