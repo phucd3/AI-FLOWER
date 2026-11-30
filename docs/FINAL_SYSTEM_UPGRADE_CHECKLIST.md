@@ -6,11 +6,11 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 
 - [x] Supplier, per-lot cost, inventory receipt, evidence-linked adjustment, stock history and expiry policy implemented on `codex/mis-p2-test`.
 - [x] Existing variant SKU is unique in the model; receipt flow requires an SKU and blocks conversion of uncounted legacy stock.
-- [x] FEFO allocation is used for expiring stock; long-life stock has a separate policy.
+- [x] Fresh-flower lots allocate by FEFO; long-life lots allocate by FIFO; legacy lots without policy metadata retain FEFO.
 - [x] Actual issue cost is recorded at confirmed pickup; reservations alone do not create actual COGS.
 - [x] Returns use actual OrderItem/SKU quantity and link to an approved refund or verified failed-delivery inspection; damage/expiry is recorded as waste.
 - [x] Reports distinguish measured, forecast and unknown costing/profit; period adjustments do not rewrite earlier period reports.
-- [x] PostgreSQL 16 TEST integration covers migration upgrade/rollback, single Admin concurrency, COD evidence and partial debt recovery, pickup issue/idempotency, failed and partial returns, period reporting, CSV and role scope.
+- [x] PostgreSQL 16 TEST integration covers FEFO/FIFO allocation, migration upgrade/rollback, single Admin concurrency, COD evidence and partial debt recovery, pickup issue/idempotency, failed and partial returns, period reporting, CSV and role scope.
 - [x] CI for `103c64f783dda8fc66520b82eedd85fd7058f8ea` passed backend unit, secret scan and regression (`46391079652`).
 - [ ] Verify maintenance on the actual Commercial API before source capture.
 - [ ] Capture encrypted Commercial database and media; verify local SHA-256 manifests.

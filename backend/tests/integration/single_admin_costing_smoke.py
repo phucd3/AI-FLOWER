@@ -14,7 +14,7 @@ from app.config import settings
 from app.database import engine, SessionLocal
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, InventoryBatch, Order, OrderItem,
                         Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, WalletTransaction)
-from app.services import cod_service as cod, inventory_costing_service as costing
+from app.services import cod_service as cod, inventory_costing_service as costing, inventory_service
 
 
 def reject(status, operation):
@@ -49,6 +49,44 @@ def run():
             evidence="invoice-probe"), "receipt-probe", seller_user, db)
         batch = db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant.id,
                                                      InventoryBatch.batch_code == "VERIFIED-TEST-SALE"))
+
+        long_life = ProductVariant(product_id=variant.product_id, name="Long-life fixture", price=50,
+                                   stock_quantity=0, sku="TEST-LONG-LIFE")
+        db.add(long_life)
+        db.flush()
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=long_life.id, supplier_id=vendor["id"], code="LONG-LIFE-OLDER", quantity=3,
+            unit_cost=10, received_on=today-timedelta(days=10), expires_on=today+timedelta(days=30),
+            policy="LONG_LIFE", evidence="invoice-old"), "receipt-old", seller_user, db)
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=long_life.id, supplier_id=vendor["id"], code="LONG-LIFE-NEWER", quantity=3,
+            unit_cost=11, received_on=today-timedelta(days=2), expires_on=today+timedelta(days=5),
+            policy="LONG_LIFE", evidence="invoice-new"), "receipt-new", seller_user, db)
+        older_batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "LONG-LIFE-OLDER"))
+        newer_batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "LONG-LIFE-NEWER"))
+        allocation = []
+        inventory_service.reserve_variant_batches(db, long_life, 1, required_date=today, lots=allocation)
+        assert allocation == [{"batch_id": older_batch.id, "quantity": 1}]
+        assert db.get(InventoryBatch, newer_batch.id).available_quantity == 3
+        db.commit()
+
+        fresh = ProductVariant(product_id=variant.product_id, name="Fresh flower fixture", price=50,
+                               stock_quantity=0, sku="TEST-FEFO-SORT")
+        db.add(fresh)
+        db.flush()
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=fresh.id, supplier_id=vendor["id"], code="FRESH-OLDER", quantity=2,
+            unit_cost=10, received_on=today-timedelta(days=10), expires_on=today+timedelta(days=30),
+            policy="FEFO", evidence="fresh-old"), "fresh-old-key", seller_user, db)
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=fresh.id, supplier_id=vendor["id"], code="FRESH-SOONER", quantity=2,
+            unit_cost=11, received_on=today-timedelta(days=2), expires_on=today+timedelta(days=5),
+            policy="FEFO", evidence="fresh-sooner"), "fresh-sooner-key", seller_user, db)
+        sooner_batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "FRESH-SOONER"))
+        fresh_allocation = []
+        inventory_service.reserve_variant_batches(db, fresh, 1, required_date=today, lots=fresh_allocation)
+        assert fresh_allocation == [{"batch_id": sooner_batch.id, "quantity": 1}]
+        db.commit()
 
         def parcel_fixture():
             order = Order(customer_id=buyer.id, total_amount=110, subtotal=100, delivery_fee=10, status="CONFIRMED",

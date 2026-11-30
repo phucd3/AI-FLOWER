@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, case, cast, func, literal_column, select, text
 
 from app.models import AvailabilityCalendar, Delivery, DeliverySlot, InventoryBatch, ProductVariant, Shop
 
@@ -74,6 +74,28 @@ def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required
     if quantity <= 0:
         raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
     earliest_usable_date = required_date or date.today()
+    order = (InventoryBatch.expires_at.asc(), InventoryBatch.received_at.asc(), InventoryBatch.id.asc())
+    try:
+        dialect = db.get_bind().dialect.name
+    except (AttributeError, TypeError):
+        dialect = None
+    if dialect == "postgresql" and db.scalar(text(
+            "SELECT to_regclass('public.inventory_lot_details') IS NOT NULL")):
+        # Fresh flowers use FEFO. Preserved/silk lots use FIFO; legacy lots with
+        # no costing metadata retain the prior FEFO behavior.
+        policy = literal_column(
+            "(SELECT shelf_policy FROM public.inventory_lot_details "
+            "WHERE batch_id = inventory_batches.id)"
+        )
+        long_life = policy == "LONG_LIFE"
+        policy_day = case((long_life, cast(InventoryBatch.received_at, Date)),
+                          else_=InventoryBatch.expires_at)
+        order = (
+            case((long_life, 1), else_=0).asc(),
+            policy_day.asc(),
+            InventoryBatch.received_at.asc(),
+            InventoryBatch.id.asc(),
+        )
     batches = db.scalars(
         select(InventoryBatch)
         .where(
@@ -82,7 +104,7 @@ def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required
             InventoryBatch.expires_at >= earliest_usable_date,
             InventoryBatch.available_quantity > 0,
         )
-        .order_by(InventoryBatch.expires_at.asc(), InventoryBatch.received_at.asc(), InventoryBatch.id.asc())
+        .order_by(*order)
         .with_for_update()
     ).all()
     remaining = quantity
