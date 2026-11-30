@@ -42,7 +42,7 @@ export default function CRMWorkspace({ role = 'ADMIN' }) {
   const showProfile = async id => { try { setProfile(isSeller ? await api.sellerCRMCustomer(id) : await api.adminCRMCustomer(id)) } catch { setError('Không tải được hồ sơ trong phạm vi quyền hiện tại.') } }
   const handleTicket = async ticket => {
     const draft=ticketDrafts[ticket.id] || {}; if (!draft.message?.trim()) return setError('Nhập ghi chú xử lý yêu cầu hỗ trợ.')
-    try { await api.adminCRMTicketAction(ticket.id,{status:draft.status||'IN_PROGRESS',message:draft.message.trim()}); setTicketDrafts(old=>({...old,[ticket.id]:{...old[ticket.id],message:''}})); await load() }
+    try { await api.adminCRMTicketAction(ticket.id,{status:draft.status||'IN_PROGRESS',message:draft.message.trim(),priority:draft.priority}); setTicketDrafts(old=>({...old,[ticket.id]:{...old[ticket.id],message:''}})); await load() }
     catch { setError('Không cập nhật được yêu cầu hỗ trợ.') }
   }
   return <section className="crmWorkspace" aria-label={isSeller ? 'CRM cửa hàng' : 'CRM khách hàng'}>

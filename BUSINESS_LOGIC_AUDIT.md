@@ -53,6 +53,12 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Schema giữ lịch sử duyệt. Khóa transaction tuần tự hóa việc tạo và duyệt phiên bản; unique index bảo đảm chỉ một bản APPROVED cho mỗi loại chính sách.
 - Smoke PostgreSQL tái hiện lỗi constraint trước bản sửa, sau đó kiểm tra hai lượt Admin duyệt đồng thời, lịch sử người duyệt và rollback từ chối khi schema cũ không thể giữ lịch sử.
 
+### BL-009 · P1 · Đổi ưu tiên che mất vi phạm SLA chăm sóc
+
+- Trả lời một ticket đã quá hạn kèm thay đổi ưu tiên. Trước bản sửa, backend dời hạn từ thời điểm phản hồi nên ticket bị tính nhầm là đúng hạn. Giao diện cũng chưa gửi trường ưu tiên đã chọn.
+- Hạn mới tính từ ngày tạo, chỉ có thể siết trước phản hồi đầu và giữ nguyên sau khi phản hồi. Giao diện gửi giá trị đã chọn.
+- Regression xác nhận ticket vẫn ghi vi phạm sau hai lần đổi ưu tiên. Browser kiểm tra payload của Admin khi chọn Khẩn cấp.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

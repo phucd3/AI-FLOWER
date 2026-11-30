@@ -1001,6 +1001,17 @@ def test_crm_customer_preferences_consent_ticket_and_unapproved_policy_are_contr
     sla_ticket = commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="SLA test",
         description="Ticket có hạn phản hồi theo chính sách."), user=customer, db=db)
     assert sla_ticket["sla_due_at"] and sla_ticket["sla_status"] == "OPEN"
+    ticket_row = db.get(commercial_mis.CRMSupportTicket, sla_ticket["id"])
+    ticket_row.created_at -= timedelta(days=7)
+    ticket_row.sla_due_at -= timedelta(days=7)
+    db.commit()
+    response = commercial_mis.admin_crm_ticket_action(ticket_row.id, CRMTicketAction(
+        status="IN_PROGRESS", priority="URGENT", message="Phản hồi yêu cầu hỗ trợ."), user=admin, db=db)
+    assert response["priority"] == "URGENT" and response["sla_status"] == "BREACHED"
+    original_deadline = response["sla_due_at"]
+    response = commercial_mis.admin_crm_ticket_action(ticket_row.id, CRMTicketAction(
+        status="WAITING_CUSTOMER", priority="LOW", message="Đợi phản hồi của khách."), user=admin, db=db)
+    assert response["priority"] == "LOW" and response["sla_due_at"] == original_deadline
     loyalty = commercial_mis.crm_customer_loyalty(user=customer, db=db)
     assert loyalty["balance_points"] == 0 and loyalty["policy_status"] == "NOT_ACTIVATED"
     loyalty_policy = commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="LOYALTY", policy_json={

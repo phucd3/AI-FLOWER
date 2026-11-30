@@ -1523,11 +1523,13 @@ def admin_crm_ticket_action(ticket_id: int, body: CRMTicketAction,
     ticket.status = body.status
     if body.priority:
         ticket.priority = body.priority
+    if body.priority and not ticket.first_response_at and ticket.sla_due_at:
         support_policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "SUPPORT",
             CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
         if support_policy:
             minutes = int(support_policy.policy_json["response_minutes"][body.priority])
-            ticket.sla_due_at = _crm_sla_due(now, minutes, support_policy.policy_json["business_hours"])
+            due = _crm_sla_due(ticket.created_at, minutes, support_policy.policy_json["business_hours"])
+            ticket.sla_due_at = min(ticket.sla_due_at, due)
     ticket.first_response_at = ticket.first_response_at or now
     ticket.resolved_at = now if body.status in {"RESOLVED", "CLOSED"} else None
     db.add(CRMSupportTicketEvent(ticket_id=ticket.id, actor_id=user.id, event_type="ADMIN_ACTION",

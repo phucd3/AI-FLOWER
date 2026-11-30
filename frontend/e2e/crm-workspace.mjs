@@ -49,7 +49,11 @@ try {
       }
       if (path === '/admin/crm/campaigns/1/report') return reply({status:'INSUFFICIENT_DATA', note:'Cần chiến dịch đã duyệt và có voucher liên kết.'})
       if (path === '/admin/crm/tickets') return reply({tickets:[{id:7,customer_id:21,order_id:200,category:'REFUND',priority:'HIGH',status:'OPEN',subject:'Đề nghị hỗ trợ hoàn tiền',description:'Khách cần kiểm tra yêu cầu hoàn tiền.',created_at:'2026-11-30T08:00:00+07:00'}]})
-      if (path === '/admin/crm/tickets/7/actions') return reply({status:'IN_PROGRESS'})
+      if (path === '/admin/crm/tickets/7/actions') {
+        const body = JSON.parse(route.request().postData())
+        assert.equal(body.priority, 'URGENT')
+        return reply({status:'IN_PROGRESS', priority:body.priority})
+      }
       if (path.endsWith('/crm/customers')) return reply({ updated_at:'2026-11-30T10:00:00+07:00', total:2, offset:0, limit:25,
         summary:{ customers:2, qualifying_transactions:2, repeat_customers:1, new_customers:0, gross_purchase_vnd:'120000', customer_refunded_vnd:'10000', net_purchase_vnd:'110000', measured_net_customers:1, unknown_refund_allocations:0 }, customers })
       if (path.includes('/crm/customers/21')) return reply({ customer_id:21, customer_name:role==='ADMIN'?'Khách TEST 21':'Khách hàng #21',
@@ -70,6 +74,13 @@ try {
     await page.getByRole('heading',{name:as==='ADMIN'?'Trung tâm khách hàng':'Khách hàng của shop'}).waitFor()
     if(as==='ADMIN') {
       await page.getByText('Đề nghị hỗ trợ hoàn tiền').waitFor()
+      await page.getByLabel('Mức ưu tiên yêu cầu 7').selectOption('URGENT')
+      await page.getByLabel('Ghi chú yêu cầu 7').fill('Cần xử lý yêu cầu khẩn cấp.')
+      const [update] = await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/admin/crm/tickets/7/actions')),
+        page.getByRole('button', {name:'Cập nhật', exact:true}).click(),
+      ])
+      assert.equal((await update.json()).priority, 'URGENT')
       await page.getByRole('heading',{name:'Chính sách và phiên bản'}).waitFor()
       await page.getByLabel('Khách mới').waitFor().catch(async()=>page.getByLabel('Đơn để xếp khách mới').waitFor())
       await page.getByRole('button',{name:'Lưu phiên bản DRAFT'}).first().click()
