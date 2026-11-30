@@ -58,6 +58,16 @@ function checked(result, status = 200) {
   return result.data
 }
 
+async function readWithRateLimitRetry(page, path) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const result = await request(page, path)
+    if (result.status !== 429) return result
+    const retryAfter = Math.max(1, Number(result.retryAfter) || 1)
+    await delay(retryAfter * 1000 + 150)
+  }
+  return request(page, path)
+}
+
 const viewports = [360, 390, 768, 1024, 1440, 1920]
 
 async function assertFits(page, label) {
@@ -518,7 +528,7 @@ try {
     expected_total: expressQuote.total_amount,
   }, { 'Idempotency-Key': randomUUID() }), 201)
   const expressDelivery = expressOrder.seller_orders[0].delivery
-  const allJobs = checked(await request(admin, '/admin/delivery-jobs'))
+  const allJobs = checked(await readWithRateLimitRetry(admin, '/admin/delivery-jobs'))
   const expressJob = allJobs.find(row => row.delivery_id === expressDelivery.id)
   assert(expressJob?.delivery.sla_started_at && expressJob.delivery.sla_deadline_at)
   assert.equal(Date.parse(expressJob.delivery.sla_deadline_at) - Date.parse(expressJob.delivery.sla_started_at), 120 * 60 * 1000)
