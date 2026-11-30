@@ -3,6 +3,8 @@ import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import AdminCatalogCategories from '../components/AdminCatalogCategories'
 import AdminCODReviewPanel from '../components/AdminCODReviewPanel'
+import AdminFailedAdvances from '../components/AdminFailedAdvances'
+import { useLocation } from 'react-router-dom'
 import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
@@ -72,9 +74,36 @@ function FailedReturnRefund({ job, onChange }) {
 
 export default function AdminDashboard() {
   const [tab, setTab] = useState('overview')
+  const { search } = useLocation()
   const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE)
   const [incidentParcel, setIncidentParcel] = useState(null)
+  useEffect(() => {
+    const params = new URLSearchParams(search)
+    const target = params.get('tab')
+    if (['incidents', 'deliveries', 'sellerFinance', 'wallets'].includes(target)) setTab(target)
+    const parcel = Number(params.get('parcel'))
+    if (parcel > 0 && target === 'incidents') setIncidentParcel(parcel)
+  }, [search])
   const [codTarget, setCodTarget] = useState(null)
+  const [workCounts, setWorkCounts] = useState(null)
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE) return
+    let active = true
+    const loadCounts = async () => {
+      const [finance, reports, advances] = await Promise.allSettled([
+        api.adminFinanceWorkQueue(), api.adminCODCollectionReports(), api.adminFailedAdvances(),
+      ])
+      if (active) setWorkCounts({
+        finance: finance.value?.cases,
+        withdrawals: finance.value?.withdrawals,
+        cod: (reports.value?.filter(row => row.status === 'PENDING').length || 0) +
+          (advances.value?.filter(row => ['ELIGIBLE', 'REQUEST', 'APPROVE', 'PAYMENT_REPORT', 'PAYMENT_REJECT', 'RECOVERY_REPORT'].includes(row.status)).length || 0),
+      })
+    }
+    loadCounts()
+    const timer = window.setInterval(() => { if (!document.hidden) loadCounts() }, 30000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [tab])
   const [dispatchTarget, setDispatchTarget] = useState(null)
   useEffect(() => {
     if (tab === 'deliveries' && dispatchTarget != null) {
@@ -316,11 +345,11 @@ export default function AdminDashboard() {
         {[
           { key: 'overview', label: 'Tổng quan & AI Copilot', icon: <Store size={15} />, count: null },
           ...(COMMERCIAL_LIVE ? [{ key: 'incidents', label: 'Yêu cầu đơn hàng', icon: <ShieldAlert size={15}/>,
-            count: incidentQueue.rows?.filter(row => row.pending).length ?? null }] : []),
+            count: (incidentQueue.rows?.filter(row => row.pending).length || 0) + (workCounts?.finance || 0) + (workCounts?.withdrawals || 0) + (workCounts?.cod || 0) }] : []),
           { key: 'deliveries', label: 'Vận đơn & Tuyến giao', icon: <Truck size={15} />, count: available.jobs ? jobs.length : null },
           { key: 'drivers', label: 'Đội ngũ Tài xế', icon: <Bike size={15} />, count: available.drivers ? drivers.length : null },
-          { key: 'wallets', label: 'Ví & Dòng tiền', icon: <Wallet size={15} />, count: available.wallets ? wallets.length : null },
-          { key: 'sellerFinance', label: 'Đối soát Seller', icon: <FileText size={15} />, count: null },
+          { key: 'wallets', label: 'Ví & Dòng tiền', icon: <Wallet size={15} />, count: COMMERCIAL_LIVE ? workCounts?.withdrawals : available.wallets ? wallets.length : null },
+          { key: 'sellerFinance', label: 'Đối soát nhà bán', icon: <FileText size={15} />, count: workCounts?.finance },
           { key: 'orders', label: 'Toàn bộ Đơn hàng', icon: <ShoppingCart size={15} />, count: available.orders ? orders.length : null },
           { key: 'reviews', label: 'Đánh giá sản phẩm', icon: <Store size={15} />, count: null },
           ...(onboardingEnabled ? [{ key: 'onboarding', label: 'Duyệt hồ sơ', icon: <Users size={15} />, count: null }] : []),
@@ -358,6 +387,14 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
+        {tab === 'incidents' && <section className="financeBox">
+          <h3>Trung tâm công việc</h3>
+          <div className="financeMetrics">
+            <button type="button" className="secondary" onClick={() => setTab('sellerFinance')}>Hồ sơ tài chính · {workCounts?.finance ?? '—'}</button>
+            <button type="button" className="secondary" onClick={() => setTab('sellerFinance')}>Lệnh rút cần xử lý · {workCounts?.withdrawals ?? '—'}</button>
+            <button type="button" className="secondary" onClick={() => setTab('deliveries')}>Đối soát COD · {workCounts?.cod ?? '—'}</button>
+          </div>
+        </section>}
         {tab === 'incidents' && <IncidentQueue queue={incidentQueue} admin onDispatch={(jobId, assign) => {
           setDispatchTarget(jobId)
           if (assign) { setSelectedDriverId(''); setAssignError(''); setAssignReason(''); setAssigningJobId(jobId) }
@@ -474,7 +511,7 @@ export default function AdminDashboard() {
             setTab('deliveries')
           }}/>}
         {/* TAB 2: DELIVERIES */}
-        {tab === 'deliveries' && <AdminCODReviewPanel focusReport={codTarget}/>}
+        {tab === 'deliveries' && <><AdminCODReviewPanel focusReport={codTarget}/>{COMMERCIAL_LIVE && <AdminFailedAdvances />}</>}
         {tab === 'deliveries' && COMMERCIAL_LIVE && <AdminRoutingLocations />}
         {tab === 'deliveries' && <ReceiptQueue />}
         {tab === 'deliveries' && available.jobs && available.drivers && (

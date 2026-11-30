@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import current_user
 from app.config import settings
+from app.services import finance_approval
 from app.database import get_db
 from app.models import Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverProfile, Order, OrderItem, SellerOrder, User
 from app.services import receipt_service as receipt
@@ -289,14 +290,14 @@ def propose_for_job(db, job, user, handoff_id, data):
                 "reason": data.reason}, "PENDING")
 
 
-@router.post("/admin/receipt/corrections/{proposal_id}/decision")
+@router.post("/admin/receipt/corrections/{proposal_id}/decision", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def decide(proposal_id: int, data: Decision, user: User = Depends(current_user), db: Session = Depends(get_db)):
     require(user, "ADMIN")
     job = event_job(db, proposal_id, receipt.PROPOSE)
     proposal = db.get(DeliveryEvent, proposal_id)
     leg = receipt.job_handoffs(db, job.id)[proposal.metadata_json["handoff_id"]]
     pending = next(p for p in leg["corrections"] if p["id"] == proposal_id)
-    if pending["actor_id"] == user.id:
+    if finance_approval.requires_distinct(user.id, pending["actor_id"]):
         raise HTTPException(403, "Cần quản trị viên thứ hai duyệt điều chỉnh.")
     if pending["status"] != "PENDING" or pending["old_handoff_at"] != leg["effective_at"]:
         raise HTTPException(409, "Đề xuất đã được xử lý hoặc chứng từ đã thay đổi.")

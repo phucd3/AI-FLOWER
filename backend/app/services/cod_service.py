@@ -14,12 +14,13 @@ COLLECTION = "COD_COLLECTION_REPORTED"
 REVIEW = "COD_COLLECTION_REVIEWED"
 RETURN_PAID = "COD_ADVANCE_RETURN_PAID"
 RETURN_RECEIVED = "COD_ADVANCE_RETURN_RECEIVED"
+ADMIN_RETURN_VERIFIED = "COD_ADMIN_ADVANCE_REIMBURSED"
 REPORT_TYPES = (DRIVER_ADVANCE, SELLER_RECEIPT, COLLECTION)
 
 
 def open_cash_handoff(job):
     """Any positive advance/receipt still awaiting settlement prevents ordinary cancellation."""
-    if job is None or any(e.event_type == RETURN_RECEIVED for e in job.events):
+    if job is None or any(e.event_type in (RETURN_RECEIVED, ADMIN_RETURN_VERIFIED) for e in job.events):
         return False
     # A rejected proof can require resubmission. Rejection alone is not proof
     # that cash already advanced has been returned to the driver.
@@ -108,7 +109,11 @@ def job_cod(job):
     advance = report_state(job.events, DRIVER_ADVANCE)
     collection = report_state(job.events, COLLECTION)
     returned = next((e for e in job.events if e.event_type == RETURN_PAID), None)
-    confirmed = any(e.event_type == RETURN_RECEIVED for e in job.events)
+    confirmed = any(e.event_type in (RETURN_RECEIVED, ADMIN_RETURN_VERIFIED) for e in job.events)
+    admin_paid = any(e.event_type == ADMIN_RETURN_VERIFIED for e in job.events)
+    admin_review = max((e for e in job.events if e.event_type == "COD_FAILED_ADVANCE_UPDATED"),
+                       key=lambda e: e.id, default=None)
+    admin_managed = bool(admin_review and admin_review.metadata_json.get("action") != "REJECT")
     # The two parties can describe the same advance. Never add the two amounts.
     advance_amount = max((Decimal(str((e.metadata_json or {}).get("amount", 0))) for e in job.events
                           if e.event_type in (DRIVER_ADVANCE, SELLER_RECEIPT)), default=Decimal("0"))
@@ -121,5 +126,6 @@ def job_cod(job):
             "advance_state": advance, "collection_state": collection, "advance_amount": str(advance_amount),
             "return_reported": returned is not None, "return_confirmed": confirmed,
             "return_amount": str(return_amount), "return_due": at_shop and return_amount > 0 and not confirmed,
+            "admin_return_managed": admin_managed, "admin_return_paid": admin_paid,
             "advance_reported": advance in {"PENDING", "APPROVED"} and returned is None,
             "collection_reported": collection in {"PENDING", "APPROVED"}}

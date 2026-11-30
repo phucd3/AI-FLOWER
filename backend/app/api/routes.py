@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
-from pydantic import EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -30,13 +30,14 @@ from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
-from app.models import FinancialCase, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
+from app.models import FinancialCase, SellerFinanceEvent, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
 from app.services.seller_finance_service import SELLER_MOVEMENTS
 from app.services import financial_reconciliation as finance_reconciliation
 from app.services import cod_service as cod
+from app.services import cod_failed_advance, finance_approval, inventory_costing_service
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
@@ -481,11 +482,12 @@ def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, tar
             if pickup_photo_count < MIN_DELIVERY_PHOTOS:
                 raise DriverWorkflowError("PICKUP_PHOTOS_REQUIRED", f"Cần tải lên ít nhất {MIN_DELIVERY_PHOTOS} ảnh đơn hàng trước khi rời shop. Hiện có: {pickup_photo_count}/{MIN_DELIVERY_PHOTOS}.")
             _require_cod_advance(job)
-        record_transition(db, job, target, user.id, event_type=event_type)
+        transition = record_transition(db, job, target, user.id, event_type=event_type)
         if settings.commercial_live and target == "ARRIVED_AT_CUSTOMER":
             _set_delivery_otp(job, timedelta(minutes=15))
         if target == "PICKED_UP":
             job.picked_up_at = _legacy_utc_now()
+            inventory_costing_service.record_pickup(db, job.delivery.seller_order, transition)
             record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id)
             if job.delivery and job.delivery.seller_order:
                 job.delivery.seller_order.status = "DELIVERING"
@@ -1004,6 +1006,8 @@ async def seller_report_cod_collection(
 
 
 async def _return_advance(db, job, user, amount, evidence_file, *, confirm):
+    if cod_failed_advance.direct_return_blocked(db, job.id):
+        raise HTTPException(409, "Khoản ứng đang được Admin xử lý hoặc đã được Admin hoàn")
     state = cod.job_cod(job)
     if not state or not state["return_due"]:
         raise HTTPException(409, "Chưa có khoản ứng cần hoàn tại shop hoặc đã đối soát xong")
@@ -1043,6 +1047,255 @@ async def driver_confirm_cod_advance_return(job_id: int, amount: Decimal = Form(
     if job.driver_id != driver.id:
         raise HTTPException(404, "Delivery job not found")
     return await _return_advance(db, job, user, amount, evidence_file, confirm=True)
+
+
+class FailedAdvanceAction(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    action: Literal["REQUEST", "APPROVE", "REJECT", "PAYMENT_REPORT", "PAYMENT_VERIFY", "PAYMENT_REJECT",
+                    "RECOVERY_REPORT", "RECOVERY_VERIFY", "RECOVERY_REJECT"]
+    reason: Annotated[str, Field(min_length=5, max_length=300)]
+    evidence: Annotated[str, Field(min_length=5, max_length=100)]
+    reference: Annotated[str | None, Field(min_length=5, max_length=100)] = None
+    amount: Annotated[Decimal | None, Field(gt=0, max_digits=14, decimal_places=2)] = None
+    failed_fee: Annotated[Decimal | None, Field(ge=0, max_digits=14, decimal_places=2)] = None
+    seller_fee: Annotated[Decimal | None, Field(ge=0, max_digits=14, decimal_places=2)] = None
+    driver_fee: Annotated[Decimal | None, Field(ge=0, max_digits=14, decimal_places=2)] = None
+    platform_fee: Annotated[Decimal | None, Field(ge=0, max_digits=14, decimal_places=2)] = None
+    policy: Annotated[str | None, Field(min_length=5, max_length=100)] = None
+
+
+def _failed_advance_proofs(job, *, check_files=False):
+    state = cod.job_cod(job)
+    if (job.status != "FAILED" or not state or not state["return_due"] or state["return_reported"]
+            or state["collection_state"] in {"PENDING", "APPROVED"}):
+        return None
+    reports = []
+    for kind in (cod.DRIVER_ADVANCE, cod.SELLER_RECEIPT):
+        report = max((event for event in job.events if event.event_type == kind),
+                     key=lambda event: event.id, default=None)
+        if (not report or cod.report_state(job.events, kind) != "APPROVED"
+                or report.metadata_json.get("outcome") != "COLLECTED"):
+            return None
+        reports.append(report)
+    driver, seller = reports
+    try:
+        amount = cod.collection_amount(driver.metadata_json)
+        seller_amount = cod.collection_amount(seller.metadata_json)
+    except HTTPException:
+        return None
+    parcel = job.delivery.seller_order
+    driver_user_id = job.driver.user_id if job.driver else None
+    inspection = _incident_return_inspection(job)
+    photo = next((photo for photo in job.photos if inspection
+                  and photo.id == inspection.metadata_json.get("photo_id")
+                  and attempts.current_photo(job, photo) and _photo_phase(photo, job) == "RETURN_TO_SHOP"), None)
+    if (not photo or inspection.actor_user_id != parcel.shop.seller.user_id
+            or not driver_user_id or driver.actor_user_id != driver_user_id
+            or seller.actor_user_id != parcel.shop.seller.user_id or seller_amount != amount
+            or amount > parcel.subtotal):
+        return None
+    if check_files:
+        for report in reports:
+            _cod_evidence_response(report)
+        path = Path(photo.file_path).resolve()
+        if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+            raise HTTPException(409, "Không đọc được ảnh trả hàng")
+    return {"principal": str(amount), "driver_id": job.driver_id, "seller_id": parcel.seller_id,
+            "driver_proof_id": driver.id, "seller_proof_id": seller.id,
+            "return_photo_id": photo.id, "return_inspection_id": inspection.id}
+
+
+def _allow_failed_advance(db, user):
+    if not finance_reconciliation.enabled() or not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền tài chính để đối soát hoàn ứng")
+    if not cod_failed_advance.enabled(db):
+        raise HTTPException(404, "Chưa triển khai đối soát hoàn ứng")
+
+
+@router.get("/admin/cod-failed-advance")
+def admin_failed_advances(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _allow_failed_advance(db, user)
+    jobs = db.scalars(select(DeliveryJob).join(Delivery).join(SellerOrder).join(Order).join(Payment)
+        .where(Payment.method == "COD", or_(DeliveryJob.status == "FAILED", DeliveryJob.id.in_(
+            text("SELECT DISTINCT job_id FROM cod_failed_advance_events"))))
+        .order_by(DeliveryJob.id.desc())).all()
+    result = []
+    for job in jobs:
+        rows = cod_failed_advance.events(db, job.id)
+        proof = _failed_advance_proofs(job) if not rows else None
+        if rows or proof:
+            result.append({"job_id": job.id, "parcel_id": job.delivery.seller_order_id,
+                           "shop_name": job.delivery.seller_order.shop.name,
+                           "driver_name": job.driver.full_name if job.driver else None,
+                           **cod_failed_advance.summary(rows), "proof": proof, "history": rows})
+    return result
+
+
+@router.post("/admin/cod-failed-advance/{job_id}", dependencies=[Depends(finance_approval.confirm_sensitive)])
+def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
+                                key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=80)],
+                                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _allow_failed_advance(db, user)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    rows = cod_failed_advance.events(db, job.id)
+    inputs = payload.model_dump(mode="json")
+    prior = next((row for row in rows if row["request_key"] == key), None)
+    if prior:
+        if prior["actor_id"] != user.id or prior["details"]["inputs"] != inputs:
+            raise HTTPException(409, "Khóa yêu cầu đã dùng cho thao tác khác")
+        return {"id": prior["id"]}
+    state = cod_failed_advance.summary(rows)
+    action = payload.action
+    details = {"inputs": inputs}
+    reference = None
+    if action == "REQUEST":
+        proof = _failed_advance_proofs(job, check_files=True)
+        if not proof or state["status"] not in {"ELIGIBLE", "REJECT"}:
+            raise HTTPException(409, "Cần ứng tiền, xác nhận shop giữ khoản ứng và hàng trả đã kiểm")
+        parts = (payload.seller_fee, payload.driver_fee, payload.platform_fee)
+        if (not payload.policy or payload.failed_fee is None or None in parts
+                or sum(parts) != payload.failed_fee):
+            raise HTTPException(422, "Chọn chính sách và phân bổ đủ phí giao thất bại")
+        finance_approval.enforce_limit(Decimal(proof["principal"]))
+        details.update(proof)
+    else:
+        current = state["events"][-1] if state["events"] else None
+        request = state["events"][0] if current else None
+        transitions = {
+            "APPROVE": {"REQUEST"}, "REJECT": {"REQUEST"},
+            "PAYMENT_REPORT": {"APPROVE", "PAYMENT_REJECT"}, "PAYMENT_VERIFY": {"PAYMENT_REPORT"},
+            "PAYMENT_REJECT": {"PAYMENT_REPORT"},
+            "RECOVERY_REPORT": {"PAYMENT_VERIFY", "RECOVERY_VERIFY", "RECOVERY_REJECT"},
+            "RECOVERY_VERIFY": {"RECOVERY_REPORT"}, "RECOVERY_REJECT": {"RECOVERY_REPORT"},
+        }
+        if state["status"] not in transitions[action]:
+            raise HTTPException(409, "Hồ sơ không ở bước phù hợp")
+        if action in {"APPROVE", "REJECT", "PAYMENT_VERIFY", "PAYMENT_REJECT", "RECOVERY_VERIFY", "RECOVERY_REJECT"}:
+            if (finance_approval.requires_distinct(user.id, current["actor_id"])
+                    or (action == "PAYMENT_VERIFY" and finance_approval.requires_distinct(user.id, request["actor_id"]))):
+                raise HTTPException(403, "Người lập hồ sơ hoặc báo giao dịch không được tự xác minh")
+        if action in {"APPROVE", "PAYMENT_REPORT", "PAYMENT_VERIFY"}:
+            proof = _failed_advance_proofs(job, check_files=True)
+            if not proof or any(request["details"][name] != value for name, value in proof.items()):
+                raise HTTPException(409, "Chứng từ đã thay đổi, cần đối soát lại")
+        if action in {"PAYMENT_REPORT", "RECOVERY_REPORT"}:
+            reference = payload.reference.casefold() if payload.reference else None
+            if not reference or payload.amount is None:
+                raise HTTPException(422, "Nhập mã giao dịch và số tiền thực tế")
+            finance_approval.enforce_limit(payload.amount)
+            maximum = Decimal(state["principal"] if action == "PAYMENT_REPORT" else state["seller_debt"])
+            if payload.amount > maximum or (action == "PAYMENT_REPORT" and payload.amount != maximum):
+                raise HTTPException(422, "Số tiền không khớp khoản ứng hoặc vượt công nợ")
+            details["amount"] = str(payload.amount)
+        if action in {"PAYMENT_VERIFY", "RECOVERY_VERIFY"}:
+            details["amount"] = current["details"]["amount"]
+            details["movement_event_id"] = current["id"]
+        details["request_id"] = request["id"]
+    event_id = cod_failed_advance.append(db, job.id, user.id, key, action, reference, details)
+    if action == "PAYMENT_VERIFY":
+        db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
+            event_type=cod.ADMIN_RETURN_VERIFIED, actor_user_id=user.id, from_status=job.status,
+            to_status=job.status, metadata_json={"reimbursement_id": event_id, "amount": details["amount"]}))
+    if action != "PAYMENT_VERIFY":
+        db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
+            event_type="COD_FAILED_ADVANCE_UPDATED", actor_user_id=user.id, from_status=job.status,
+            to_status=job.status, metadata_json={"reimbursement_id": event_id, "action": action}))
+    db.commit()
+    return {"id": event_id}
+
+
+@router.get("/notifications/delivery-incidents")
+def delivery_incident_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not settings.commercial_live:
+        return []
+    audience = {
+        "CUSTOMER": Order.customer_id == user.id,
+        "SELLER": Seller.user_id == user.id,
+        "DRIVER": DriverProfile.user_id == user.id,
+        "ADMIN": True,
+    }.get(user.role, False)
+    event_types = {
+        "INCIDENT_REQUEST": "Đã gửi yêu cầu xử lý giao hàng",
+        "INCIDENT_REQUEST_REVIEWED": "Đã cập nhật yêu cầu xử lý giao hàng",
+        "INCIDENT_SCHEDULE_PROPOSED": "Có lịch giao mới cần xem xét",
+        "INCIDENT_SCHEDULE_ACCEPTED": "Khách đã xác nhận lịch giao",
+        "FAILED_DELIVERY_RETURNED": "Kiện đã được bàn giao lại cho shop",
+        "INCIDENT_RETURN_INSPECTED": "Shop đã kiểm tra hàng trả",
+        "DELIVERY_RETRY_STARTED": "Đã bắt đầu lần giao lại",
+        "FAILED_RETURN_REFUNDED": "Đã ghi nhận hoàn tiền",
+        cod.RETURN_RECEIVED: "Tài xế đã xác nhận nhận lại khoản ứng",
+        cod.ADMIN_RETURN_VERIFIED: "Admin đã xác minh khoản hoàn ứng",
+        "COD_FAILED_ADVANCE_UPDATED": "Đã cập nhật hồ sơ đối soát khoản ứng",
+    }
+
+    def scope(stmt):
+        return (stmt.join(Order, Order.id == SellerOrder.order_id)
+                .join(Seller, Seller.id == SellerOrder.seller_id)
+                .outerjoin(DriverProfile, DriverProfile.id == DeliveryJob.driver_id).where(audience))
+
+    def target(order_id, parcel_id):
+        return {"CUSTOMER": f"/orders/{order_id}", "SELLER": f"/seller?tab=orders&incident={parcel_id}",
+                "DRIVER": "/driver", "ADMIN": f"/admin?tab=incidents&parcel={parcel_id}"}[user.role]
+
+    events = db.execute(scope(select(DeliveryEvent, SellerOrder.id, SellerOrder.order_id)
+        .join(DeliveryJob, DeliveryJob.id == DeliveryEvent.delivery_job_id)
+        .join(Delivery, Delivery.id == DeliveryJob.delivery_id)
+        .join(SellerOrder, SellerOrder.id == Delivery.seller_order_id))
+        .where(DeliveryEvent.event_type.in_(event_types)).order_by(DeliveryEvent.id.desc()).limit(60))
+    notices = []
+    for event, parcel_id, order_id in events:
+        title = event_types[event.event_type]
+        if event.event_type == "INCIDENT_REQUEST_REVIEWED":
+            title = {"REFERRED": "Đã tiếp nhận yêu cầu", "NEEDS_EVIDENCE": "Yêu cầu cần bổ sung chứng từ",
+                     "REJECTED": "Yêu cầu đã bị từ chối", "REFUND_APPROVED": "Admin đã duyệt hồ sơ hoàn tiền"}.get(
+                         event.metadata_json.get("decision"), title)
+        if event.event_type == "COD_FAILED_ADVANCE_UPDATED":
+            title = {"REQUEST": "Đã lập hồ sơ hoàn ứng", "APPROVE": "Admin đã duyệt hồ sơ hoàn ứng",
+                     "REJECT": "Hồ sơ hoàn ứng đã bị từ chối",
+                     "PAYMENT_REPORT": "Đã nộp chứng từ chi hộ", "RECOVERY_REPORT": "Đã nộp chứng từ thu hồi",
+                     "RECOVERY_VERIFY": "Đã xác minh thu hồi khoản chi hộ",
+                     "PAYMENT_REJECT": "Chứng từ chi hộ cần đối soát lại",
+                     "RECOVERY_REJECT": "Chứng từ thu hồi cần đối soát lại"}.get(event.metadata_json.get("action"), title)
+        link = target(order_id, parcel_id)
+        if user.role == "ADMIN" and (event.event_type.startswith("COD_") or event.event_type == cod.ADMIN_RETURN_VERIFIED):
+            link = "/admin?tab=deliveries"
+        notices.append({"id": f"delivery-event-{event.id}", "title": title, "at": event.created_at,
+                        "detail": f"Kiện #{parcel_id}", "to": link, "type": "ORDER"})
+
+    refunds = db.execute(scope(select(FinancialCase, SellerOrder.id, SellerOrder.order_id)
+        .join(SellerOrder, SellerOrder.id == FinancialCase.parcel_id)
+        .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
+        .outerjoin(DeliveryJob, DeliveryJob.delivery_id == Delivery.id))
+        .where(FinancialCase.kind == "REFUND").order_by(FinancialCase.created_at.desc()).limit(60))
+    for case, parcel_id, order_id in refunds:
+        link = target(order_id, parcel_id)
+        if user.role == "ADMIN":
+            link = "/admin?tab=sellerFinance"
+        notices.append({"id": f"refund-request-{case.id}", "title": "Đã lập hồ sơ hoàn tiền",
+                        "at": case.created_at, "detail": f"Kiện #{parcel_id}", "to": link, "type": "ORDER"})
+        if case.reviewed_at:
+            title = "Đã xác minh hoàn tiền" if case.status == "APPLIED" else "Hồ sơ hoàn tiền đã bị từ chối"
+            notices.append({"id": f"refund-reviewed-{case.id}", "title": title, "at": case.reviewed_at,
+                            "detail": f"Kiện #{parcel_id}", "to": link, "type": "ORDER"})
+    return sorted(notices, key=lambda notice: notice["at"], reverse=True)[:60]
+
+
+@router.get("/seller/cod-failed-advance")
+def seller_failed_advances(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    if not cod_failed_advance.enabled(db):
+        return []
+    jobs = db.execute(text("""
+        SELECT DISTINCT j.id,d.seller_order_id FROM cod_failed_advance_events e
+        JOIN delivery_jobs j ON j.id=e.job_id JOIN deliveries d ON d.id=j.delivery_id
+        JOIN seller_orders p ON p.id=d.seller_order_id WHERE p.seller_id=:seller
+    """), {"seller": seller.id})
+    result = []
+    for job_id, parcel_id in jobs:
+        state = cod_failed_advance.summary(cod_failed_advance.events(db, job_id))
+        state.pop("events")
+        result.append({**state, "job_id": job_id, "parcel_id": parcel_id})
+    return result
 
 
 @router.get("/admin/cod-collection/reports")
@@ -1118,7 +1371,7 @@ def _cod_evidence_response(event):
                         headers={"X-Content-Type-Options": "nosniff"})
 
 
-@router.post("/admin/cod-collection/reports/{report_id}/review")
+@router.post("/admin/cod-collection/reports/{report_id}/review", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionReviewIn,
                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
@@ -1135,7 +1388,7 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
     ).with_for_update())
     if not report:
         raise HTTPException(404, "COD report not found")
-    if report.actor_user_id == user.id:
+    if finance_approval.requires_distinct(user.id, report.actor_user_id):
         raise HTTPException(400, "Maker không được tự duyệt báo cáo COD của chính mình")
     prior_reviews = db.scalars(select(DeliveryEvent).where(
         DeliveryEvent.delivery_job_id == report.delivery_job_id,
@@ -1246,7 +1499,7 @@ def _admin_refund_preview(db, job):
             "status": "ELIGIBLE" if eligible else "INELIGIBLE"}
 
 
-@router.post("/admin/delivery-jobs/{job_id}/failed-return/refund")
+@router.post("/admin/delivery-jobs/{job_id}/failed-return/refund", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def admin_refund_failed_return(job_id: int, payload: AdminFailedReturnRefundIn,
                                user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
@@ -1501,12 +1754,17 @@ def _incident_case_views(db, parcel, actor):
         or_(FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True),
             FinancialCase.details["failed_return"].as_boolean().is_(True)))
         .order_by(FinancialCase.created_at.desc())).all()
-    return [{"id": row.id, "request_id": int(row.request_key.split(":")[-1]), "status": row.status,
+    staged = set(db.scalars(select(SellerFinanceEvent.subject_id).where(
+        SellerFinanceEvent.subject_type == "RECONCILE", SellerFinanceEvent.action == "APPROVED",
+        SellerFinanceEvent.subject_id.in_([row.id for row in rows]))))
+    return [{"id": row.id, "request_id": int(row.request_key.split(":")[-1]),
+             "status": "APPROVED" if row.status == "PENDING" and row.id in staged else row.status,
+             "staged_payos": row.details["channel"] == "PAYOS" and (finance_approval.single_admin() or row.id in staged),
              "channel": row.details["channel"], "amount": str(Decimal(row.details["goods"]) + Decimal(row.details["freight"])),
              "goods": row.details["goods"], "freight": row.details["freight"], "failed_return": row.details.get("failed_return", False),
              "maker_id": row.submitted_by, "reviewer_id": row.reviewed_by,
              "evidence_ref": row.evidence_ref if finance_reconciliation.can_review(actor) else None,
-             "can_decide": row.status == "PENDING" and actor.id != row.submitted_by
+             "can_decide": row.status == "PENDING" and not finance_approval.requires_distinct(actor.id, row.submitted_by)
                            and finance_reconciliation.can_review(actor)}
             for row in rows]
 
@@ -1530,8 +1788,10 @@ def _incident_requests(job, audit, refund, proposal, cases, user):
             state, next_step = "REJECTED", "Xem lý do từ chối trước khi lập yêu cầu mới."
         elif case and case["status"] == "APPLIED":
             state, next_step = "COMPLETED", "Đã đối soát và ghi nhận hoàn tiền."
+        elif case and case["status"] == "APPROVED":
+            state, next_step = "APPROVED", "Admin ghi nhận chuyển tiền sau khi có chứng từ."
         elif case and case["status"] == "PENDING":
-            state, next_step = "WAIT_REVIEW", "Người khác đối chiếu số tiền và chứng từ hoàn."
+            state, next_step = "WAIT_REVIEW", "Admin đối chiếu số tiền và chứng từ hoàn."
         elif event.id in accepted:
             state = "COMPLETED" if job.status == "DELIVERED" else "EXECUTED"
             next_step = "Xem biên nhận giao." if state == "COMPLETED" else "Điều phối chuyến theo lịch khách đã xác nhận."
@@ -1547,7 +1807,7 @@ def _incident_requests(job, audit, refund, proposal, cases, user):
         elif decision == "REFERRED":
             state, next_step = "IN_PROGRESS", "Kiểm chứng chứng từ và chọn hành động phù hợp."
         else:
-            state, next_step = "PENDING", "Admin khác người gửi xem xét hồ sơ."
+            state, next_step = "PENDING", "Admin xem xét hồ sơ."
         result.append({"id": event.id, "kind": kind, "reason": event.metadata_json["reason"], "status": state,
                        "next_step": next_step, "created_at": event.created_at, "actor_user_id": event.actor_user_id,
                        "reviewer_id": review.actor_user_id if review else None,
@@ -1714,7 +1974,7 @@ def request_delivery_incident(parcel_id: int, kind: Annotated[str, Body()],
     return result
 
 
-@router.post("/delivery-incidents/{parcel_id}/requests/{request_id}/review")
+@router.post("/delivery-incidents/{parcel_id}/requests/{request_id}/review", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotated[Literal["REFERRED", "NEEDS_EVIDENCE", "REJECTED", "REFUND_APPROVED"], Body()],
                              reason: Annotated[str, Body(min_length=5, max_length=300)],
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1734,7 +1994,7 @@ def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotate
         if prior.metadata_json["decision"] != decision:
             raise HTTPException(409, "Yêu cầu đã được xử lý")
         return {"id": request_id, "status": decision}
-    if decision != "REJECTED" and event.actor_user_id == user.id:
+    if decision != "REJECTED" and finance_approval.requires_distinct(user.id, event.actor_user_id):
         raise HTTPException(403, "Người xét duyệt phải khác người gửi")
     if any(item.event_type == attempts.SCHEDULE_ACCEPTED and item.metadata_json.get("request_id") == request_id
            for item in job.events):
@@ -1743,7 +2003,7 @@ def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotate
     if decision == "REFUND_APPROVED":
         if finance_reconciliation.enabled():
             raise HTTPException(409, "Lập hồ sơ hoàn có tiền hàng và phí giao riêng")
-        if (event.metadata_json["kind"] != "CANCEL_REFUND" or event.actor_user_id == user.id
+        if (event.metadata_json["kind"] != "CANCEL_REFUND" or finance_approval.requires_distinct(user.id, event.actor_user_id)
                 or not finance_reconciliation.can_review(user)):
             raise HTTPException(403, "Cần người đối soát tài chính khác người gửi yêu cầu")
         if _schedule_proposal(job):
@@ -1932,7 +2192,7 @@ def _schedule_terms(db, parcel, day, slot, *, retry=False):
     return normalized, start, end
 
 
-@router.post("/delivery-incidents/{parcel_id}/schedule")
+@router.post("/delivery-incidents/{parcel_id}/schedule", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def propose_incident_schedule(parcel_id: int, day: Annotated[date, Body()], slot: Annotated[str, Body()],
                               reason: Annotated[str, Body(min_length=5, max_length=300)],
                               user: User = Depends(current_user), db: Session = Depends(get_db), *,
@@ -1953,7 +2213,7 @@ def propose_incident_schedule(parcel_id: int, day: Annotated[date, Body()], slot
         if (not request or request.delivery_job_id != job.id or request.event_type != "INCIDENT_REQUEST"
                 or request.metadata_json["kind"] not in {"REDELIVER", "RESCHEDULE"}):
             raise HTTPException(404, "Không tìm thấy yêu cầu phù hợp")
-        if request.actor_user_id == user.id:
+        if finance_approval.requires_distinct(user.id, request.actor_user_id):
             raise HTTPException(403, "Cần Admin khác người gửi yêu cầu")
         if any(event.metadata_json.get("request_id") == request_id and
                 (event.event_type == "INCIDENT_REQUEST_REVIEWED" and event.metadata_json.get("decision") == "REJECTED"
@@ -2243,10 +2503,11 @@ def admin_update_job_status(job_id: int, payload: AdminJobStatusIn, user: User =
         _require_cod_advance(job)
 
     try:
-        record_transition(db, job, next_status, user.id, event_type="ADMIN_STATUS_UPDATED",
+        transition = record_transition(db, job, next_status, user.id, event_type="ADMIN_STATUS_UPDATED",
                           metadata={"reason": payload.reason.strip()})
         if next_status == "PICKED_UP":
             job.picked_up_at = now
+            inventory_costing_service.record_pickup(db, job.delivery.seller_order, transition)
             record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id,
                               event_type="ADMIN_PICKUP_CONFIRMED", metadata={"reason": payload.reason.strip()})
         if job.delivery:

@@ -66,3 +66,10 @@
 .financePanel [role="alert"] { color: #9c2626; }
 .financePanel details, .financeBox details { overflow-wrap: anywhere; }
 .financePanel summary { cursor: pointer; margin-bottom: 6px; }
+
+.inventoryCostChart { display: grid; gap: .35rem; max-height: 18rem; overflow: auto; }
+.inventoryCostChart > div { display: grid; grid-template-columns: minmax(3rem, auto) minmax(3rem, 1fr) minmax(5rem, auto); gap: .5rem; align-items: center; }
+.inventoryCostBars { min-height: 1rem; display: grid; gap: .2rem; align-content: center; }
+.inventoryCostBars i { display: block; height: .32rem; background: #6943ac; border-radius: .2rem; }
+.inventoryCostBars i[data-gross="true"] { background: #146e52; }
+.inventoryCostBars i[data-negative="true"] { background: #a73d4d; }

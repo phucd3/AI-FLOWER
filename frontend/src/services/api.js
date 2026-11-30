@@ -85,6 +85,23 @@ async function request(path, options = {}) {
   return data
 }
 
+async function financeRequest(path, options, context) {
+  if (!COMMERCIAL_LIVE) return request(path, options)
+  const policy = await request('/admin/finance/approval-policy')
+  if (!policy.single_admin) return request(path, options)
+  const bytes = new TextEncoder().encode(options.body || '')
+  const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('')
+  const confirmation = await new Promise((resolve, reject) => {
+    window.dispatchEvent(new CustomEvent('flowerai-finance-confirmation', { detail: {
+      resolve, reject, context, limit: policy.limit_vnd, body: options.body ? JSON.parse(options.body) : null,
+      confirm: async password => (await request('/admin/finance/confirmation', {
+        method: 'POST', body: JSON.stringify({ password, path, fingerprint }),
+      })).confirmation,
+    } }))
+  })
+  return request(path, { ...options, headers: { ...options.headers, 'X-Finance-Confirmation': confirmation } })
+}
+
 /** Upload file without Content-Type header (browser sets multipart boundary) */
 async function uploadFile(path, file, fields = {}, fileField = 'file') {
   const form = new FormData()
@@ -175,14 +192,14 @@ export const api = {
   sellerWithdrawals: () => request('/seller/finance/withdrawals'),
   sellerWithdraw: (body, key) => request('/seller/finance/withdrawals', {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),
   adminFinanceBanks: () => request('/admin/finance/bank-accounts'),
-  adminVerifyFinanceBank: (id, body) => request(`/admin/finance/bank-accounts/${id}/verify`, {method:'POST', body:JSON.stringify(body)}),
+  adminVerifyFinanceBank: (id, body, context) => financeRequest(`/admin/finance/bank-accounts/${id}/verify`, {method:'POST', body:JSON.stringify(body)}, context),
   adminSettlementCandidates: () => request('/admin/finance/settlements'),
   adminSettlementHistory: () => request('/admin/finance/settlements/history'),
-  adminSettleParcel: (id, body) => request(`/admin/finance/settlements/${id}`, {method:'POST', body:JSON.stringify(body)}),
+  adminSettleParcel: (id, body, context) => financeRequest(`/admin/finance/settlements/${id}`, {method:'POST', body:JSON.stringify(body)}, context),
   adminSellerWithdrawals: () => request('/admin/finance/withdrawals'),
-  adminReviewSellerWithdrawal: (id, body) => request(`/admin/finance/withdrawals/${id}/review`, {method:'POST', body:JSON.stringify(body)}),
-  adminSellerPayoutBeneficiary: id => request(`/admin/finance/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
-  adminSellerBankBeneficiary: id => request(`/admin/finance/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
+  adminReviewSellerWithdrawal: (id, body, context) => financeRequest(`/admin/finance/withdrawals/${id}/review`, {method:'POST', body:JSON.stringify(body)}, context),
+  adminSellerPayoutBeneficiary: id => financeRequest(`/admin/finance/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
+  adminSellerBankBeneficiary: id => financeRequest(`/admin/finance/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   adminSellerFinance: id => request(`/admin/finance/sellers/${id}`),
   adminReconciliationCases: filters => {
     const query = new URLSearchParams(Object.fromEntries(Object.entries(filters || {}).filter(([, value]) => value)))
@@ -191,7 +208,7 @@ export const api = {
   adminReconciliationCaseDetail: id => request(`/admin/finance/reconciliation/${id}`),
   adminReconciliationObligations: () => request('/admin/finance/obligations'),
   adminSubmitReconciliation: (parcelId, body, key) => request(`/admin/finance/parcels/${parcelId}/reconciliation`, {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),
-  adminDecideReconciliation: (id, body) => request(`/admin/finance/reconciliation/${id}/decision`, {method:'POST', body:JSON.stringify(body)}),
+  adminDecideReconciliation: (id, body, context) => financeRequest(`/admin/finance/reconciliation/${id}/decision`, {method:'POST', body:JSON.stringify(body)}, context),
   adminSellerLedgerIntegrity: id => request(`/admin/finance/sellers/${id}/ledger-integrity`),
   updateSellerDeliverySlots: slots => request('/seller/shop/delivery-slots',{method:'PUT',body:JSON.stringify({slots})}),
   sellerCategories: signal => request('/seller/categories', { signal }),
@@ -262,13 +279,13 @@ export const api = {
   }),
   adminDriverWallets: () => request('/admin/finance/drivers'),
   adminWalletFundings: () => request('/admin/wallet/fundings'),
-  adminReconcileWalletFunding: id => request(`/admin/wallet/fundings/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }),
-  adminVerifyDriverBank: (id, body) => request(`/admin/finance/drivers/bank-accounts/${id}/verify`, { method: 'POST', body: JSON.stringify(body) }),
-  adminDriverBankBeneficiary: id => request(`/admin/finance/drivers/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
-  adminReviewDriverWithdrawal: (id, body) => request(`/admin/finance/drivers/withdrawals/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
-  adminCreateDriverPayOSPayout: id => request(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos`, { method: 'POST' }),
-  adminReconcileDriverPayOSPayout: id => request(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos/reconcile`, { method: 'POST' }),
-  adminDriverPayoutBeneficiary: id => request(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
+  adminReconcileWalletFunding: id => financeRequest(`/admin/wallet/fundings/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }),
+  adminVerifyDriverBank: (id, body, context) => financeRequest(`/admin/finance/drivers/bank-accounts/${id}/verify`, { method: 'POST', body: JSON.stringify(body) }, context),
+  adminDriverBankBeneficiary: id => financeRequest(`/admin/finance/drivers/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
+  adminReviewDriverWithdrawal: (id, body, context) => financeRequest(`/admin/finance/drivers/withdrawals/${id}/review`, { method: 'POST', body: JSON.stringify(body) }, context),
+  adminCreateDriverPayOSPayout: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos`, { method: 'POST' }),
+  adminReconcileDriverPayOSPayout: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos/reconcile`, { method: 'POST' }),
+  adminDriverPayoutBeneficiary: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   customerDeliveryPhotos: (orderId) => request(`/orders/${orderId}/delivery-photos`),
   adminDeliveryPhotos: (jobId) => request(`/admin/delivery-jobs/${jobId}/photos`),
   cart: () => request('/cart'),
@@ -287,7 +304,7 @@ export const api = {
   payosAvailability: () => request('/payments/payos/availability'),
   payosStatus: id => request(`/orders/${id}/payments/payos`),
   createPayosLink: id => request(`/orders/${id}/payments/payos`, { method: 'POST' }),
-  adminReconcilePayos: id => request(`/admin/orders/${id}/payments/payos/reconcile`, { method: 'POST' }),
+  adminReconcilePayos: id => financeRequest(`/admin/orders/${id}/payments/payos/reconcile`, { method: 'POST' }),
   demoPaymentStatus: id => request(`/orders/${id}/payments/demo`),
   finishDemoPayment: (id, outcome) => request(`/orders/${id}/payments/demo`, {
     method: 'POST', body: JSON.stringify({ outcome }),
@@ -301,25 +318,38 @@ export const api = {
   adminCreateDriver: body => request('/admin/drivers', {method:'POST', body:JSON.stringify(body)}),
   submitPrepaidCancellation: (id, request_id, reason, evidence) => request(`/delivery-incidents/${id}/prepaid-cancellation`, {method:'POST',body:JSON.stringify({request_id,reason,evidence})}),
   cancelUnpaidIncident: (id, reason) => request(`/delivery-incidents/${id}/cancel-unpaid`, {method:"POST",body:JSON.stringify({reason})}),
+  sellerCostingCSV: async (shop, period) => {
+    const result = await fetch(`${API_BASE}/seller/inventory-costing/${shop}/report.csv?${new URLSearchParams(period)}`, {headers:authHeaders(), cache:"no-store"})
+    if (!result.ok) throw new Error("Không tải được CSV giá vốn")
+    return result.blob()
+  },
   sellerCosting: (shop, path, options) => request(`/seller/inventory-costing/${shop}/${path}`, options),
   deliveryIncidentQueue: () => request('/delivery-incidents'),
   inspectIncidentReturn: (id, body) => request(`/delivery-incidents/${id}/return-inspection`, {method:'POST',body:JSON.stringify(body)}),
   submitFailedIncidentRefund: (id, body) => request(`/delivery-incidents/${id}/failed-refund`, {method:'POST',body:JSON.stringify(body)}),
   deliveryIncident: id => request(`/delivery-incidents/${id}`),
-  proposeIncidentSchedule: (id, body) => request(`/delivery-incidents/${id}/schedule`, {method:'POST',body:JSON.stringify(body)}),
+  proposeIncidentSchedule: (id, body, context) => financeRequest(`/delivery-incidents/${id}/schedule`, {method:'POST',body:JSON.stringify(body)}, context),
   customerScheduleProposal: id => request(`/orders/${id}/schedule-proposal`),
   confirmIncidentSchedule: (id, proposal) => request(`/orders/${id}/schedule-proposal/${proposal}/confirm`, {method:'POST'}),
   requestDeliveryIncident: (id, kind, reason, supplement_of) => request(`/delivery-incidents/${id}/request`, {method:'POST',body:JSON.stringify({kind,reason,supplement_of})}),
-  reviewDeliveryIncident: (id, requestId, decision, reason) => request(`/delivery-incidents/${id}/requests/${requestId}/review`, {method:'POST',body:JSON.stringify({decision,reason})}),
+  reviewDeliveryIncident: (id, requestId, decision, reason) => financeRequest(`/delivery-incidents/${id}/requests/${requestId}/review`, {method:'POST',body:JSON.stringify({decision,reason})}),
   adminReleaseDriver: (id, reason) => request(`/admin/delivery-jobs/${id}/release-driver`, {method:'POST',body:JSON.stringify({reason})}),
   adminDeliveryJobs: () => request('/admin/delivery-jobs'),
   adminAssignDriver: (jobId, driverId, reason) => request(`/admin/delivery-jobs/${jobId}/assign`,{method:'POST',body:JSON.stringify({driver_id:driverId,reason})}),
   adminUpdateJobStatus: (jobId, status, reason) => request(`/admin/delivery-jobs/${jobId}/status`,{method:'POST',body:JSON.stringify({status, reason})}),
   sellerReportCODCollection: (sellerOrderId, file, fields) => uploadFile(`/seller/orders/${sellerOrderId}/cod-collection/report`, file, fields, 'evidence_file'),
   sellerReturnAdvance: (id, file, amount) => uploadFile(`/seller/orders/${id}/cod-advance-return`, file, {amount}, 'evidence_file'),
+  adminFailedAdvances: () => request("/admin/cod-failed-advance"),
+  sellerFailedAdvances: () => request("/seller/cod-failed-advance"),
+  deliveryIncidentNotifications: () => request("/notifications/delivery-incidents"),
+  adminFinanceWorkQueue: () => request("/admin/finance/work-queue"),
+  adminFinancePolicy: () => request("/admin/finance/approval-policy"),
+  adminRecordFailedAdvance: (job, body, key, context) => financeRequest(`/admin/cod-failed-advance/${job}`, {
+    method: "POST", body: JSON.stringify(body), headers: {"Idempotency-Key": key},
+  }, context),
   adminCODCollectionReports: () => request('/admin/cod-collection/reports'),
-  adminReviewCODCollection: (reportId, body) => request(`/admin/cod-collection/reports/${reportId}/review`, {method:'POST',body:JSON.stringify(body)}),
-  adminRefundFailedReturn: (id, reason) => request(`/admin/delivery-jobs/${id}/failed-return/refund`, { method:'POST', body:JSON.stringify({reason}) }),
+  adminReviewCODCollection: (reportId, body) => financeRequest(`/admin/cod-collection/reports/${reportId}/review`, {method:'POST',body:JSON.stringify(body)}),
+  adminRefundFailedReturn: (id, reason) => financeRequest(`/admin/delivery-jobs/${id}/failed-return/refund`, { method:'POST', body:JSON.stringify({reason}) }),
   driverReceipt: id => request(`/drivers/jobs/${id}/receipt`),
   recordHandoff: (id, body) => request(`/drivers/jobs/${id}/receipt/handoffs`, {method:'POST', body:JSON.stringify(body)}),
   proposeDriverReceiptTime: (id, leg, body) => request(`/drivers/jobs/${id}/receipt/handoffs/${leg}/corrections`, {method:'POST', body:JSON.stringify(body)}),
@@ -329,7 +359,7 @@ export const api = {
   receiptConflicts: () => request('/admin/receipt/conflicts'),
   resolveReceipt: (leg, body) => request(`/admin/receipt/handoffs/${leg}/resolve`, {method:'POST', body:JSON.stringify(body)}),
   proposeReceiptTime: (leg, body) => request(`/admin/receipt/handoffs/${leg}/corrections`, {method:'POST', body:JSON.stringify(body)}),
-  decideReceiptTime: (proposal, body) => request(`/admin/receipt/corrections/${proposal}/decision`, {method:'POST', body:JSON.stringify(body)}),
+  decideReceiptTime: (proposal, body) => financeRequest(`/admin/receipt/corrections/${proposal}/decision`, {method:'POST', body:JSON.stringify(body)}),
   adminGetUsers: () => request('/admin/users'),
   adminGetShops: () => request('/admin/shops'),
   adminGetOrders: () => request('/admin/orders'),

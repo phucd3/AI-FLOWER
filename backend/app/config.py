@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     commercial_public_payos_enabled: bool = False
     commercial_payos_wallet_funding_enabled: bool = False
     commercial_payos_seller_funding_enabled: bool = False
+    commercial_finance_approval_mode: Literal['MULTI_ADMIN', 'SINGLE_ADMIN'] = 'MULTI_ADMIN'
+    commercial_finance_transaction_limit_vnd: int = Field(default=10_000_000, gt=0, le=999_999_999_999)
     seller_finance_enabled: bool = False
     financial_reconciliation_enabled: bool = False
     financial_admin_user_ids: set[int] = Field(default_factory=set)
@@ -253,7 +255,7 @@ class Settings(BaseSettings):
     @property
     def payos_driver_payout_available(self) -> bool:
         return bool(self.payos_payout_enabled and self.commercial_live and self.seller_finance_enabled
-                    and self.financial_reconciliation_enabled and len(self.financial_admin_user_ids) >= 2
+                    and self.financial_reconciliation_enabled and len(self.financial_admin_user_ids) >= (1 if self.commercial_finance_approval_mode == "SINGLE_ADMIN" else 2)
                     and all(secret.get_secret_value() for secret in (
                         self.payos_payout_client_id, self.payos_payout_api_key, self.payos_payout_checksum_key)))
 

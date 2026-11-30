@@ -1,5 +1,8 @@
 """Seller proceeds and independently reconciled manual payouts."""
 
+from base64 import b64decode
+from binascii import Error as BinasciiError
+from hashlib import sha256
 import hmac
 import json
 import re
@@ -8,12 +11,13 @@ from typing import Annotated, Literal
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, SecretStr, StringConstraints
 from sqlalchemy import String, cast, func, literal, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.api.routes import _acquire_sqlite_write_lock, _require_driver
+from app.api.routes import _acquire_sqlite_write_lock, _MEDIA_DIR, _require_driver, _validated_photo
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
@@ -22,7 +26,7 @@ from app.models import (
     SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
 )
 from app.services import financial_reconciliation as reconciliation
-from app.services import driver_wallet
+from app.services import driver_wallet, finance_approval
 from app.services import seller_finance_service as finance
 from app.services.payos import PayOSUnavailable, PayOSPayout, PaymentProtocolError
 
@@ -91,11 +95,12 @@ CaseIn = Annotated[ShippingCaseIn | RefundCaseIn | DebtCaseIn, Field(discriminat
 
 
 class CaseDecisionIn(BaseModel):
-    status: Literal["APPLIED", "REJECTED"]
-    reason: Literal["EVIDENCE_VERIFIED", "EVIDENCE_REJECTED", "DUPLICATE_CASE", "NOT_EXECUTED"]
+    status: Literal["APPROVED", "APPLIED", "REJECTED", "NEEDS_EVIDENCE"]
+    reason: Literal["EVIDENCE_VERIFIED", "EVIDENCE_REJECTED", "EVIDENCE_INCOMPLETE", "DUPLICATE_CASE", "NOT_EXECUTED"]
     evidence_ref: Reference
     movement_ref: Reference | None = None
     verified_amount: Money | None = None
+    transfer_image: Annotated[str | None, Field(max_length=2_800_000)] = None
 
 
 def require_enabled():
@@ -352,7 +357,7 @@ def admin_banks(pending: bool = True, offset: Annotated[int, Query(ge=0)] = 0,
     return [{**bank_view(row), "seller_id": row.seller_id} for row in rows]
 
 
-@router.post("/admin/finance/bank-accounts/{bank_id}/verify")
+@router.post("/admin/finance/bank-accounts/{bank_id}/verify", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def verify_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     admin_actor(user)
     write_lock(db)
@@ -364,7 +369,7 @@ def verify_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(curren
     return bank_view(row)
 
 
-@router.post("/admin/finance/bank-accounts/{bank_id}/beneficiary")
+@router.post("/admin/finance/bank-accounts/{bank_id}/beneficiary", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def seller_bank_beneficiary(bank_id: int, response: Response,
                             user: User = Depends(current_user), db: Session = Depends(get_db)):
     reconciliation_actor(user)
@@ -510,14 +515,14 @@ def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depen
         "withdrawals": [{**_driver_withdrawal_view(db, row, admin=True),
                          "can_view_beneficiary": _can_view_payout_beneficiary(user, row),
                          "can_payos_payout": bool(settings.payos_driver_payout_available
-                             and row.status == "PROCESSING" and row.processing_by != user.id),
+                             and row.status == "PROCESSING" and not finance_approval.requires_distinct(user.id, row.processing_by)),
                          "payos_payout_id": (_driver_payout_event(db, row).evidence_ref
                              if _driver_payout_event(db, row) else None)}
                         for row in driver_withdrawals],
     }
 
 
-@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/verify")
+@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/verify", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def verify_driver_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
     row = driver_wallet.bank(db, bank_id, lock=True)
@@ -531,7 +536,7 @@ def verify_driver_bank(bank_id: int, payload: VerifyBankIn, user: User = Depends
     return bank_view(verified)
 
 
-@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/beneficiary")
+@router.post("/admin/finance/drivers/bank-accounts/{bank_id}/beneficiary", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def driver_bank_beneficiary(bank_id: int, response: Response,
                             user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
@@ -542,7 +547,7 @@ def driver_bank_beneficiary(bank_id: int, response: Response,
     return result
 
 
-@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/review")
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/review", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
@@ -556,7 +561,7 @@ def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
     return _driver_withdrawal_view(db, row, admin=True)
 
 
-@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos")
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_user),
                                db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
@@ -565,8 +570,9 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
                      {"id": withdrawal_id}).one_or_none()
     if row is None:
         raise HTTPException(404, "Không tìm thấy yêu cầu rút")
-    if row.status != "PROCESSING" or row.processing_by == user.id:
+    if row.status != "PROCESSING" or finance_approval.requires_distinct(user.id, row.processing_by):
         raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được chi yêu cầu đang xử lý")
+    finance_approval.enforce_limit(row.amount)
     expected = _driver_payout_expected(db, row)
     prior = _driver_payout_event(db, row)
     try:
@@ -596,7 +602,7 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
             "payos_payout_id": payout["id"]}
 
 
-@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos/reconcile")
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos/reconcile", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_user),
                                   db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
@@ -605,7 +611,7 @@ def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(curre
                      {"id": withdrawal_id}).one_or_none()
     if row is None:
         raise HTTPException(404, "Không tìm thấy yêu cầu rút")
-    if row.status != "PROCESSING" or row.processing_by == user.id:
+    if row.status != "PROCESSING" or finance_approval.requires_distinct(user.id, row.processing_by):
         raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được xác nhận trạng thái chi")
     prior = _driver_payout_event(db, row)
     if not prior:
@@ -618,7 +624,7 @@ def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(curre
             "payos_payout_id": payout["id"]}
 
 
-@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/beneficiary")
+@router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/beneficiary", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def driver_payout_beneficiary(withdrawal_id: str, response: Response,
                               user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
@@ -664,7 +670,7 @@ def admin_withdrawals(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depe
              "history": timeline(db, "WITHDRAWAL", row.id, admin=True)} for row in rows]
 
 
-@router.post("/admin/finance/withdrawals/{withdrawal_id}/review")
+@router.post("/admin/finance/withdrawals/{withdrawal_id}/review", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def review(withdrawal_id: str, payload: WithdrawalReviewIn, user: User = Depends(current_user),
            db: Session = Depends(get_db)):
     admin_actor(user)
@@ -673,7 +679,7 @@ def review(withdrawal_id: str, payload: WithdrawalReviewIn, user: User = Depends
     return {**withdrawal_view(row), "history": timeline(db, "WITHDRAWAL", row.id, admin=True)}
 
 
-@router.post("/admin/finance/withdrawals/{withdrawal_id}/beneficiary")
+@router.post("/admin/finance/withdrawals/{withdrawal_id}/beneficiary", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def seller_payout_beneficiary(withdrawal_id: str, response: Response,
                               user: User = Depends(current_user), db: Session = Depends(get_db)):
     reconciliation_actor(user)
@@ -694,13 +700,13 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
                          SellerSettlement.seller_order_id == SellerOrder.id).exists())
                       .order_by(SellerOrder.id.desc()).offset(offset).limit(100))
     return [{"seller_order_id": row.id, "seller_id": row.seller_id, "order_id": row.order_id,
-             "goods": str(row.subtotal), "commission": str(row.commission_amount),
+             "shop_name": row.shop_name, "goods": str(row.subtotal), "commission": str(row.commission_amount),
              "shipping_charge": str(row.delivery.delivery_fee) if row.delivery else None,
              "payment_method": row.order.payment.method if row.order.payment else None,
              "payment_status": row.order.payment_status} for row in rows]
 
 
-@router.post("/admin/finance/settlements/{parcel_id}")
+@router.post("/admin/finance/settlements/{parcel_id}", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def settle(parcel_id: int, payload: SettlementIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     admin_actor(user)
     write_lock(db)
@@ -735,13 +741,47 @@ def review_seller(seller_id: int, user: User = Depends(current_user), db: Sessio
             "ledger": [ledger_view(row) for row in ledger]}
 
 
-def case_view(row, seller_id, order_id, shop_id):
+def case_view(row, seller_id, order_id, shop_id, db=None):
+    approved = _approved_finance_case(db, row.id) if db is not None else None
+    parcel = db.get(SellerOrder, row.parcel_id) if db is not None else None
+    customer = db.get(User, parcel.order.customer_id) if parcel else None
     return dict(id=row.id, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
-                shop_id=shop_id,
+                shop_id=shop_id, shop_name=parcel.shop.name if parcel else None,
+                customer_name=customer.full_name if customer else None,
+                approved_by=approved.actor_id if approved else None, approved_at=approved.created_at if approved else None,
+                transfer_evidence_url=(f"/api/v1/admin/finance/reconciliation/{row.id}/evidence"
+                                       if (row.outcome or {}).get("proof_sha256") else None),
                 kind=row.kind, status=row.status, reason=row.reason_code, evidence_ref=row.evidence_ref,
                 details=row.details, outcome=row.outcome, movement_ref=row.movement_ref,
                 submitted_by=row.submitted_by, reviewed_by=row.reviewed_by, created_at=row.created_at,
                 reviewed_at=row.reviewed_at)
+
+
+@router.get("/admin/finance/work-queue")
+def work_queue(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    admin_actor(user)
+    open_states = ("PENDING", "APPROVED", "PROCESSING")
+    cases = db.scalar(select(func.count()).select_from(FinancialCase).where(FinancialCase.status == "PENDING"))
+    withdrawals = db.scalar(select(func.count()).select_from(SellerWithdrawal)
+                            .where(SellerWithdrawal.status.in_(open_states)))
+    driver_pending = db.scalar(text(
+        "SELECT count(*) FROM public.driver_withdrawals WHERE status IN ('PENDING','APPROVED','PROCESSING')"
+    )) if driver_wallet.schema_exists(db) else 0
+    return {"cases": cases, "withdrawals": withdrawals + driver_pending}
+
+
+@router.get("/admin/finance/approval-policy")
+def approval_policy(user: User = Depends(current_user)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Cần quyền Admin")
+    return {"single_admin": finance_approval.single_admin(),
+            "limit_vnd": settings.commercial_finance_transaction_limit_vnd}
+
+
+@router.post("/admin/finance/confirmation")
+def finance_confirmation(payload: finance_approval.ConfirmOperationIn, response: Response,
+                         user: User = Depends(current_user)):
+    return finance_approval.issue_confirmation(payload, user, response)
 
 
 @router.get("/admin/finance/reconciliation")
@@ -759,7 +799,7 @@ def reconciliation_cases(status: Literal["PENDING", "APPLIED", "REJECTED"] | Non
     if shop_id:
         query = query.where(SellerOrder.shop_id == shop_id)
     rows = db.execute(query.order_by(FinancialCase.created_at.desc(), FinancialCase.id.desc()).offset(offset).limit(100))
-    return [case_view(*row) for row in rows]
+    return [case_view(*row, db=db) for row in rows]
 
 
 @router.get("/admin/finance/reconciliation/{case_id}")
@@ -769,7 +809,7 @@ def reconciliation_detail(case_id: str, user: User = Depends(current_user), db: 
     if not row:
         raise HTTPException(404, "Không tìm thấy hồ sơ")
     parcel = db.get(SellerOrder, row.parcel_id)
-    result = case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+    result = case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
     result["history"] = timeline(db, "RECONCILE", row.id, admin=True)
     return result
 
@@ -787,21 +827,108 @@ def submit_reconciliation(parcel_id: int, payload: CaseIn,
     row = commit_conflict_safe(db, lambda: reconciliation.submit_case(
         db, parcel_id, payload.kind, user.id, key, payload.reason, payload.evidence_ref, values))
     parcel = db.get(SellerOrder, row.parcel_id)
-    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
 
 
-@router.post("/admin/finance/reconciliation/{case_id}/decision")
+def _approved_finance_case(db, case_id):
+    return db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == "RECONCILE", SellerFinanceEvent.subject_id == case_id,
+        SellerFinanceEvent.action == "APPROVED"))
+
+
+def _apply_finance_decision(db, case_id, payload, actor, amount):
+    case = db.get(FinancialCase, case_id)
+    if not case:
+        raise HTTPException(404, "Không tìm thấy hồ sơ")
+    order, parcel = reconciliation.lock_parcel(db, case.parcel_id)
+    case = db.get(FinancialCase, case_id, populate_existing=True)
+    approved = _approved_finance_case(db, case_id)
+    if payload.status == "NEEDS_EVIDENCE":
+        if (case.status != "PENDING" or approved or payload.movement_ref or amount is not None
+                or payload.transfer_image or payload.reason != "EVIDENCE_INCOMPLETE"):
+            raise HTTPException(409, "Chỉ yêu cầu bổ sung cho hồ sơ chưa được duyệt")
+        if finance_approval.requires_distinct(actor, case.submitted_by):
+            raise HTTPException(403, "Cần người khác xem xét hồ sơ")
+        prior = db.scalar(select(SellerFinanceEvent).where(
+            SellerFinanceEvent.subject_type == "RECONCILE", SellerFinanceEvent.subject_id == case.id,
+            SellerFinanceEvent.action == "NEEDS_EVIDENCE"))
+        if prior:
+            if prior.actor_id == actor and prior.evidence_ref == payload.evidence_ref:
+                return case
+            raise HTTPException(409, "Đã ghi yêu cầu bổ sung cho hồ sơ")
+        finance.event(db, actor, "RECONCILE", case.id, "NEEDS_EVIDENCE",
+                      evidence=payload.evidence_ref, reason=payload.reason)
+        return case
+    manual_payos = case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
+    if payload.status == "APPROVED":
+        if not finance_approval.single_admin() or not manual_payos or case.status != "PENDING":
+            raise HTTPException(409, "Hồ sơ chưa thể duyệt chuyển khoản thủ công")
+        if payload.movement_ref or payload.transfer_image:
+            raise HTTPException(422, "Ghi chứng từ chuyển tiền ở bước xác nhận đã chi")
+        gross = Decimal(case.details["goods"]) + Decimal(case.details["freight"])
+        finance_approval.enforce_limit(gross)
+        if amount != gross:
+            raise HTTPException(422, "Số tiền duyệt khác số tiền phải hoàn")
+        reconciliation.validate_refund(db, order, parcel, case.details, excluding=case.id)
+        if approved:
+            if approved.actor_id == actor and approved.evidence_ref == payload.evidence_ref:
+                return case
+            raise HTTPException(409, "Hồ sơ đã được duyệt")
+        finance.event(db, actor, "RECONCILE", case.id, "APPROVED",
+                      evidence=payload.evidence_ref, reason=payload.reason)
+        return case
+    if payload.status == "APPLIED" and manual_payos and (finance_approval.single_admin() or approved):
+        if not approved or not payload.transfer_image or not payload.movement_ref:
+            raise HTTPException(409, "Cần duyệt trước rồi nhập mã giao dịch và ảnh xác nhận đã chuyển tiền")
+        try:
+            data = b64decode(payload.transfer_image, validate=True)
+        except (BinasciiError, ValueError):
+            raise HTTPException(422, "Ảnh chứng từ không hợp lệ") from None
+        media_type, extension = _validated_photo(data, "", "")
+        digest = sha256(data).hexdigest()
+        if case.status == "APPLIED" and digest != (case.outcome or {}).get("proof_sha256"):
+            raise HTTPException(409, "Ảnh không khớp chứng từ đã xác nhận")
+        path = _MEDIA_DIR / f"finance_refund_{case.id}_{digest}{extension}"
+        record = reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
+                                            payload.evidence_ref, payload.movement_ref, amount)
+        if not path.exists():
+            path.write_bytes(data)
+        record.outcome = {**record.outcome, "proof_sha256": digest, "proof_type": media_type, "proof_extension": extension}
+        return record
+    if payload.transfer_image:
+        raise HTTPException(422, "Ảnh này chỉ dùng cho xác nhận hoàn payOS thủ công")
+    return reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
+                                      payload.evidence_ref, payload.movement_ref, amount)
+
+
+@router.get("/admin/finance/reconciliation/{case_id}/evidence")
+def reconciliation_evidence(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    row = db.get(FinancialCase, case_id)
+    outcome = row.outcome if row and row.status == "APPLIED" else {}
+    outcome = outcome or {}
+    digest = outcome.get("proof_sha256", "")
+    extension = outcome.get("proof_extension")
+    if not re.fullmatch(r"[a-f0-9]{64}", digest) or extension not in {".jpg", ".png", ".webp"}:
+        raise HTTPException(404, "Không tìm thấy ảnh chứng từ")
+    path = (_MEDIA_DIR / f"finance_refund_{row.id}_{digest}{extension}").resolve()
+    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+        raise HTTPException(404, "Không tìm thấy ảnh chứng từ")
+    return FileResponse(path, media_type=outcome["proof_type"],
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/admin/finance/reconciliation/{case_id}/decision", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def review_reconciliation(case_id: str, payload: CaseDecisionIn,
                           user: User = Depends(current_user), db: Session = Depends(get_db)):
     reconciliation_actor(user)
-    if (payload.status == "APPLIED") != (payload.reason == "EVIDENCE_VERIFIED"):
+    if (payload.status in {"APPLIED", "APPROVED"}) != (payload.reason == "EVIDENCE_VERIFIED"):
         raise HTTPException(422, "Lý do không khớp quyết định")
     write_lock(db)
     amount = payload.verified_amount.quantize(finance.CENT) if payload.verified_amount is not None else None
-    row = commit_conflict_safe(db, lambda: reconciliation.decide_case(
-        db, case_id, user.id, payload.status, payload.reason, payload.evidence_ref, payload.movement_ref, amount))
+    row = commit_conflict_safe(db, lambda: _apply_finance_decision(db, case_id, payload, user.id, amount))
     parcel = db.get(SellerOrder, row.parcel_id)
-    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id)
+    return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
 
 
 @router.get("/admin/finance/obligations")

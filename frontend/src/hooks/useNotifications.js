@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 
 const POLL_MS = 15000
 const SEEN_LIMIT = 200
@@ -158,23 +158,24 @@ export function useNotifications(user) {
         role === 'CUSTOMER' ? api.orders() : empty,
         role === 'SELLER' ? api.sellerOrders() : empty,
         role === 'ADMIN' ? api.shops() : empty,
+        COMMERCIAL_LIVE ? api.deliveryIncidentNotifications() : empty,
       ])
       if (!active) return
-      const [conversations, orders, sellerOrders, shops] = results
+      const [conversations, orders, sellerOrders, shops, incidents] = results
       const list = result => (result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : [])
       const conversationsValue = list(conversations)
       const failed = results.filter(result => result.status === 'rejected')
-      setItems(buildItems(role, {
+      setItems([...buildItems(role, {
         conversations: conversationsValue,
         orders: list(orders),
         sellerOrders: list(sellerOrders),
         shops: list(shops),
-      }))
+      }), ...list(incidents)].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)))
       setUnreadMessages(conversationsValue.reduce((total, conversation) => total + Number(conversation.unread_count || 0), 0))
       setMeta({
         loading: false,
         /* A single failing endpoint must never hide the rest of the bell. */
-        error: failed.length === (inbox ? 2 : role === 'ADMIN' ? 1 : 4) ? (failed[0].reason?.message || 'Không tải được thông báo') : '',
+        error: failed.length && !results.some(result => list(result).length) ? (failed[0].reason?.message || 'Không tải được thông báo') : '',
         updatedAt: new Date().toISOString(),
       })
     }

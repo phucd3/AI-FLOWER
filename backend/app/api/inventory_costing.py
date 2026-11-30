@@ -1,10 +1,13 @@
-"""Additive, TEST-gated supplier, lot and costing API."""
+"""Supplier, lot and verified inventory costing API."""
 
+import csv
+import io
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -12,7 +15,8 @@ from sqlalchemy.orm import Session
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
-from app.models import InventoryBatch, Order, OrderItem, Product, ProductVariant, Seller, SellerOrder, Shop, User
+from app.services import cod_service as cod, inventory_costing_service as costing
+from app.models import FinancialCase, InventoryBatch, Order, OrderItem, Product, ProductVariant, Seller, SellerOrder, Shop, User
 
 router = APIRouter(prefix="/seller/inventory-costing")
 Ref = Annotated[str, Field(min_length=3, max_length=100)]
@@ -53,6 +57,8 @@ class AdjustmentIn(BaseModel):
 class ReturnIn(BaseModel):
     batch_id: int
     quantity: Qty
+    refund_case_id: Annotated[str | None, Field(min_length=32, max_length=32)] = None
+    incident_event_id: int | None = None
     condition: Literal["GOOD", "DAMAGED", "EXPIRED"]
     evidence: Ref
 
@@ -76,8 +82,7 @@ def _shop(db, user, shop_id):
 
 
 def _enabled(db):
-    return (settings.commercial_data_mode == "TEST" and db.get_bind().dialect.name == "postgresql"
-            and db.scalar(text("SELECT to_regclass('public.inventory_movements') IS NOT NULL")))
+    return costing.enabled(db)
 
 
 def _require(db, user, shop_id):
@@ -111,12 +116,14 @@ def _prior(db, batch_id, key, action, quantity, evidence, item_id=None, disposit
     return row
 
 
-def _post(db, batch, user, key, action, quantity, evidence, item_id=None, disposition=None):
+def _post(db, batch, user, key, action, quantity, evidence, item_id=None, disposition=None,
+          *, refund_case_id=None, incident_event_id=None):
     movement_id = db.scalar(text("""
-        INSERT INTO inventory_movements(batch_id,actor_id,order_item_id,action,quantity,evidence_ref,request_key,disposition)
-        VALUES (:batch,:actor,:item,:action,:quantity,:proof,:key,:disposition) RETURNING id
+        INSERT INTO inventory_movements(batch_id,actor_id,order_item_id,action,quantity,evidence_ref,request_key,disposition,refund_case_id,incident_event_id)
+        VALUES (:batch,:actor,:item,:action,:quantity,:proof,:key,:disposition,:refund,:incident) RETURNING id
     """), {"batch": batch.id, "actor": user.id, "item": item_id, "action": action,
-           "quantity": quantity, "proof": evidence, "key": key, "disposition":disposition})
+           "quantity": quantity, "proof": evidence, "key": key, "disposition":disposition,
+           "refund":refund_case_id, "incident":incident_event_id})
     db.commit()
     return {"id": movement_id}
 
@@ -240,6 +247,83 @@ def adjust(shop_id: int, batch_id: int, payload: AdjustmentIn, key: Key,
     return _post(db, batch, user, key, payload.action, payload.quantity, payload.evidence)
 
 
+
+@router.get("/{shop_id}/dispatches")
+def dispatches(shop_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require(db, user, shop_id)
+    parcels = db.scalars(select(SellerOrder).where(SellerOrder.shop_id == shop_id,
+        SellerOrder.status.in_(("CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP")))
+        .order_by(SellerOrder.id.desc()).limit(60))
+    result = []
+    for parcel in parcels:
+        job = parcel.delivery.job if parcel.delivery else None
+        if not job or job.picked_up_at:
+            continue
+        lots = costing.allocation(db, parcel)
+        if not lots:
+            continue
+        batches = {batch.id: batch.batch_code for batch in db.scalars(
+            select(InventoryBatch).where(InventoryBatch.id.in_({lot["batch_id"] for lot in lots})))}
+        result.append({"id": parcel.id, "confirmed": costing.confirmed(db, parcel.id) is not None,
+                       "lots": [{**lot, "code": batches.get(lot["batch_id"])} for lot in lots]})
+    return result
+
+
+class PickupIn(BaseModel):
+    lots: list[dict[str, int]] = Field(min_length=1, max_length=400)
+    evidence: Ref
+
+
+@router.put("/{shop_id}/dispatches/{parcel_id}")
+def confirm_dispatch(shop_id: int, parcel_id: int, payload: PickupIn,
+                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require(db, user, shop_id)
+    order_id = select(SellerOrder.order_id).where(SellerOrder.id == parcel_id,
+                                                 SellerOrder.shop_id == shop_id).scalar_subquery()
+    parent = db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
+    if parent is None:
+        raise HTTPException(404, "Không tìm thấy kiện thuộc shop")
+    parcel = db.get(SellerOrder, parcel_id)
+    prior = costing.confirmed(db, parcel.id)
+    if prior:
+        if prior["allocation"] != payload.lots or prior["evidence_ref"] != payload.evidence:
+            raise HTTPException(409, "Kiện đã xác nhận lô bằng chứng từ khác")
+        return {"confirmed": True}
+    job = parcel.delivery.job if parcel.delivery else None
+    if (not job or job.picked_up_at or parcel.status not in {"CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP"}
+            or payload.lots != costing.allocation(db, parcel)):
+        raise HTTPException(409, "Lô hoặc số lượng không khớp phiếu soạn, hoặc kiện đã rời shop")
+    costing.confirm(db, parcel.id, user.id, payload.evidence, payload.lots)
+    db.commit()
+    return {"confirmed": True}
+
+
+def _return_proofs(db, parcel, payload):
+    job = parcel.delivery.job if parcel and parcel.delivery else None
+    if not job or job.status not in {"FAILED", "DELIVERED"} or job.status != parcel.status:
+        raise HTTPException(409, "Kiện chưa kết thúc")
+    case = db.get(FinancialCase, payload.refund_case_id) if payload.refund_case_id else None
+    if payload.refund_case_id and (not case or case.parcel_id != parcel.id or case.kind != "REFUND"
+                                  or case.status != "APPLIED" or Decimal(case.details["goods"]) <= 0):
+        raise HTTPException(409, "Hồ sơ hoàn tiền hàng chưa được duyệt cho kiện")
+    if job.status == "DELIVERED":
+        if not case or payload.incident_event_id:
+            raise HTTPException(409, "Cần hồ sơ hoàn tiền hàng đã duyệt")
+        return
+    from app.api.routes import _incident_return_inspection
+
+    inspection = _incident_return_inspection(job)
+    if not inspection or inspection.id != payload.incident_event_id:
+        raise HTTPException(409, "Cần xác nhận kiểm hàng trả của lần giao cuối")
+    if case and case.details.get("failed_return") and case.details.get("return_check_id") == inspection.id:
+        return
+    if not case and parcel.order.payment and parcel.order.payment.method == "COD" and any(
+        event.event_type in {cod.RETURN_RECEIVED, cod.ADMIN_RETURN_VERIFIED} for event in job.events
+    ):
+        return
+    raise HTTPException(409, "Chờ quyết định hoàn tiền hoặc hoàn ứng. Hàng giữ để giao lại chưa nhập kho")
+
+
 @router.post("/{shop_id}/returns/{item_id}")
 def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
                 user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -254,18 +338,24 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
     action = "RETURN" if payload.condition == "GOOD" else "RETURN_WASTE"
     prior = _prior(db, batch.id, key, action, payload.quantity, payload.evidence, item.id, payload.condition)
     if prior:
+        if (prior["refund_case_id"], prior["incident_event_id"]) != (payload.refund_case_id, payload.incident_event_id):
+            raise HTTPException(409, "Khóa yêu cầu đã dùng cho hồ sơ khác")
         return {"id": prior["id"]}
-    if db.scalar(text("SELECT id FROM inventory_movements WHERE order_item_id=:item AND batch_id=:batch AND evidence_ref=:evidence"),
-                 {"item": item.id, "batch": batch.id, "evidence": payload.evidence}):
+    values = {"item": item.id, "batch": batch.id, "evidence": payload.evidence}
+    if db.scalar(text("SELECT id FROM inventory_movements WHERE order_item_id=:item AND batch_id=:batch AND evidence_ref=:evidence"), values):
         raise HTTPException(409, "Chứng từ này đã nhập cho dòng hàng và lô")
-    info = item.inventory_reservation or {}
-    maximum = next((lot["quantity"] for lot in info.get("lots", []) if lot["batch_id"] == batch.id), 0)
-    already = db.scalar(text("SELECT COALESCE(SUM(quantity),0) FROM inventory_movements WHERE order_item_id=:item AND batch_id=:batch"),
-                        {"item": item.id, "batch": batch.id})
-    # A failed parcel may still be eligible for re-delivery. Its stock remains reserved.
-    if (not parcel or parcel.status != "DELIVERED" or info.get("released") or batch.variant_id != item.variant_id
-            or already + payload.quantity > maximum):
-        raise HTTPException(409, "Lô xuất không khớp, chưa giao hoặc số hoàn vượt số đã xuất")
+    if not parcel:
+        raise HTTPException(409, "Không tìm thấy kiện của dòng hàng")
+    _return_proofs(db, parcel, payload)
+    maximum = db.scalar(text("""
+        SELECT quantity FROM inventory_issues WHERE order_item_id=:item AND batch_id=:batch
+    """), values)
+    already = db.scalar(text("""
+        SELECT COALESCE(SUM(quantity),0) FROM inventory_movements
+        WHERE order_item_id=:item AND batch_id=:batch AND action IN ('RETURN','RETURN_WASTE')
+    """), values)
+    if not maximum or already + payload.quantity > maximum:
+        raise HTTPException(409, "Thiếu lô thực xuất đã xác nhận hoặc số hoàn vượt số đã xuất")
     if action == "RETURN":
         if batch.expires_at < datetime.now(VN).date() or batch.status not in {"ACTIVE", "DEPLETED"}:
             raise HTTPException(409, "Lô đóng hoặc hết hạn, cần ghi nhận hao hụt")
@@ -273,7 +363,8 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
         batch.status = "ACTIVE"
     else:
         batch.wasted_quantity += payload.quantity
-    return _post(db, batch, user, key, action, payload.quantity, payload.evidence, item.id, payload.condition)
+    return _post(db, batch, user, key, action, payload.quantity, payload.evidence, item.id, payload.condition,
+                 refund_case_id=payload.refund_case_id, incident_event_id=payload.incident_event_id)
 
 
 @router.post("/{shop_id}/expense-declarations")
@@ -281,7 +372,14 @@ def declare_expenses(shop_id: int, payload: ExpensesIn, user: User = Depends(cur
     _require(db, user, shop_id)
     if not 0 < (payload.end - payload.start).days <= 366 or payload.end > datetime.now(VN).date() + timedelta(days=1):
         raise HTTPException(422, "Chọn kỳ chi phí đã phát sinh")
+    db.scalar(select(Shop.id).where(Shop.id == shop_id).with_for_update())
     values = {"shop":shop_id, "actor":user.id, **payload.model_dump()}
+    if db.scalar(text("""
+        SELECT EXISTS (SELECT 1 FROM inventory_period_expenses WHERE shop_id=:shop
+           AND period_start < :end AND period_end > :start
+           AND (period_start <> :start OR period_end <> :end))
+    """), values):
+        raise HTTPException(409, "Kỳ chi phí chồng lấn với bản khai đã ghi nhận")
     result = db.execute(text("""
         INSERT INTO inventory_period_expenses(shop_id,period_start,period_end,packing,seller_freight,operations,evidence_ref,declared_by)
         VALUES (:shop,:start,:end,:packing,:seller_freight,:operations,:evidence_ref,:actor) ON CONFLICT DO NOTHING
@@ -299,94 +397,72 @@ def declare_expenses(shop_id: int, payload: ExpensesIn, user: User = Depends(cur
 
 @router.get("/{shop_id}/report")
 def report(shop_id: int, start: date, end: date, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    from app.api.commercial_mis import _finance_rows, _finance_summary
+    from app.services.inventory_costing_report import build
 
     _require(db, user, shop_id)
-    shop = _shop(db, user, shop_id)
-    rows = _finance_rows(db, start, end, shop_id=shop_id, seller_id=shop.seller_id)
-    finance = _finance_summary(rows)
-    delivered_ids = [row["order_id"] for row in rows if row["parcel_status"] == "DELIVERED"
-                     and row["payment_status"] in {"PAID", "PARTIALLY_REFUNDED", "REFUNDED"}]
-    paid_lines = db.scalars(select(OrderItem).where(OrderItem.order_id.in_(delivered_ids), OrderItem.shop_id == shop_id)).all()
-    cost_rows = db.execute(text("""
-        SELECT d.batch_id,d.unit_cost,d.supplier_id FROM inventory_lot_details d
-        JOIN inventory_suppliers s ON s.id=d.supplier_id WHERE s.shop_id=:shop
-    """), {"shop":shop_id}).all()
-    costs = {batch_id:(cost,supplier) for batch_id,cost,supplier in cost_rows}
-    returns = {(item,batch): amount for item,batch,amount in db.execute(text("""
-        SELECT m.order_item_id,m.batch_id,SUM(m.quantity) FROM inventory_movements m
-        JOIN order_items i ON i.id=m.order_item_id
-        WHERE i.shop_id=:shop AND m.action='RETURN' GROUP BY m.order_item_id,m.batch_id
-    """), {"shop":shop_id})}
-    costs_known = Decimal(0)
-    measured = total = 0
-    breakdown = {}
-    for item in paid_lines:
-        total += item.quantity
-        allocation = item.inventory_reservation or {}
-        if allocation.get("released") or allocation.get("source") != "BATCH":
-            continue
-        for lot in allocation.get("lots", []):
-            batch_id, count = lot["batch_id"], lot["quantity"]
-            cost = costs.get(batch_id)
-            if cost is None:
-                continue
-            measured += count
-            returned = returns.get((item.id,batch_id),0)
-            value = (count - returned) * cost[0]
-            costs_known += value
-            entry = breakdown.setdefault((item.product_id,item.variant_id,cost[1]),
-                {"product":item.product_name,"variant_id":item.variant_id,"supplier_id":cost[1],"cogs":Decimal(0),"units":0})
-            entry["cogs"] += value
-            entry["units"] += count - returned
-    stock = db.execute(text("""
-        SELECT COALESCE(SUM(b.available_quantity) FILTER (WHERE b.expires_at >= :today AND b.status='ACTIVE'),0),
-           COALESCE(SUM(b.available_quantity) FILTER (WHERE b.expires_at >= :today AND b.status='ACTIVE' AND d.unit_cost IS NOT NULL),0),
-           COALESCE(SUM(b.available_quantity*d.unit_cost) FILTER (WHERE b.expires_at >= :today AND b.status='ACTIVE'),0)
+    if not 0 < (end - start).days <= 366:
+        raise HTTPException(422, "Chọn kỳ báo cáo tối đa 366 ngày")
+    return build(db, shop_id, start, end)
+
+
+@router.get("/{shop_id}/report.csv")
+def report_csv(shop_id: int, start: date, end: date, user: User = Depends(current_user),
+               db: Session = Depends(get_db)):
+    data = report(shop_id, start, end, user, db)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+
+    def cell(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    writer.writerow(["Từ ngày", "Đến trước", "Loại", "Mã", "Tên", "Số bán", "Số hoàn", "Số hao hụt",
+                     "Giá vốn VND", "Doanh số hàng VND", "Hao hụt VND"])
+    for row in data["skus"]:
+        writer.writerow([start, end, "SKU", cell(row["sku"]), cell(row["product"]), row["sold_units"],
+                         row["returned_units"], row["waste_units"], row["cogs"] if row["known"] else None,
+                         row["gross_sales"], row["waste_cost"] if row["waste_known"] else None])
+    for row in data["suppliers"]:
+        writer.writerow([start, end, "Nhà cung cấp", "", cell(row["name"]), row["units"], "", "",
+                         row["cogs"], "", ""])
+    writer.writerow([])
+    writer.writerow(["Ngày VN", "Doanh thu Seller VND", "Lãi gộp VND"])
+    writer.writerows((row["date"], row["revenue"], row["gross"]) for row in data["days"])
+    return Response(content="\ufeff" + output.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="gia-von-va-ton-kho.csv"'})
+
+
+@router.get("/{shop_id}/alerts")
+def stock_alerts(shop_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.services.inventory_costing_report import build
+
+    _require(db, user, shop_id)
+    today = datetime.now(VN).date()
+    since = today - timedelta(days=28)
+    data = build(db, shop_id, since, today + timedelta(days=1))
+    sales = {row["variant_id"]: row for row in data["skus"]}
+    batches = db.execute(text("""
+        SELECT v.id,v.sku,p.name,SUM(b.available_quantity) FILTER (WHERE b.expires_at>=:today) AS available,
+               SUM(b.available_quantity) FILTER (WHERE b.expires_at>=:today AND b.expires_at<=:soon) AS expiring
         FROM inventory_batches b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
-        LEFT JOIN inventory_lot_details d ON d.batch_id=b.id WHERE p.shop_id=:shop
-    """), {"shop":shop_id,"today":datetime.now(VN).date()}).one()
-    uncosted_nonlot = db.scalar(text("""
-        SELECT COALESCE(SUM(v.stock_quantity),0) FROM product_variants v JOIN products p ON p.id=v.product_id
-        WHERE p.shop_id=:shop AND v.availability_type='IN_STOCK'
-        AND NOT EXISTS (SELECT 1 FROM inventory_batches b WHERE b.variant_id=v.id)
-    """), {"shop":shop_id})
-    start_utc, end_utc = (datetime.combine(day,datetime.min.time(),VN).astimezone(timezone.utc).replace(tzinfo=None)
-                          for day in (start,end))
-    waste, unknown_waste = db.execute(text("""
-        SELECT COALESCE(SUM(m.quantity*d.unit_cost),0), COUNT(*) FILTER (WHERE d.unit_cost IS NULL)
-        FROM inventory_movements m JOIN inventory_batches b ON b.id=m.batch_id
-        JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
-        LEFT JOIN inventory_lot_details d ON d.batch_id=b.id
-        WHERE p.shop_id=:shop AND m.action IN ('WASTE','COUNT_OUT') AND m.created_at>=:start AND m.created_at<:end
-    """), {"shop":shop_id,"start":start_utc,"end":end_utc}).one()
-    settled = [row for row in rows if row["settlement_status"]=="SETTLED"]
-    recognized = finance["seller_revenue_after_refunds_vnd"] if all(
-        row["settlement_status"] == "SETTLED" for row in rows if row["order_id"] in delivered_ids) else None
-    complete = measured == total and bool(paid_lines)
-    gross = Decimal(recognized) - costs_known if complete and recognized is not None and settled else None
-    legacy_waste = db.scalar(text("""
-        SELECT EXISTS(
-            SELECT 1 FROM inventory_batches b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
-            WHERE p.shop_id=:shop AND b.wasted_quantity > COALESCE((
-                SELECT sum(quantity) FROM inventory_movements m WHERE m.batch_id=b.id AND m.action IN ('WASTE','RETURN_WASTE')),0))
-    """), {"shop":shop_id})
-    expenses = db.execute(text("""
-        SELECT packing,seller_freight,operations FROM inventory_period_expenses
-        WHERE shop_id=:shop AND period_start=:start AND period_end=:end
-    """),{"shop":shop_id,"start":start,"end":end}).mappings().first()
-    profit = gross - waste - sum(expenses.values(),Decimal(0)) if gross is not None and expenses and not unknown_waste and not legacy_waste else None
-    margin = profit * 100 / Decimal(recognized) if profit is not None and Decimal(recognized) > 0 else None
-    return {
-        "finance": finance, "units_costed":measured, "units_observed":total,
-        "known_cogs_vnd":str(costs_known), "cogs_vnd":str(costs_known) if complete else None,
-        "available_units":int(stock[0]+uncosted_nonlot),"costed_available_units":int(stock[1]),
-        "known_available_value_vnd":str(stock[2]),
-        "inventory_value_vnd":str(stock[2]) if stock[0]+uncosted_nonlot==stock[1] else None,
-        "recorded_waste_cost_vnd":str(waste), "unpriced_waste_events":unknown_waste, "has_untracked_waste": legacy_waste,
-        "gross_profit_vnd":str(gross) if gross is not None else None,
-        "seller_net_revenue_vnd":recognized, "operating_profit_vnd":str(profit) if profit is not None else None,
-        "margin_pct":str(margin.quantize(Decimal(".01"))) if margin is not None else None,
-        "declared_expenses":dict(expenses) if expenses else None,
-        "breakdown":list(breakdown.values()),
-    }
+        WHERE p.shop_id=:shop AND b.status='ACTIVE' GROUP BY v.id,v.sku,p.name
+    """), {"shop": shop_id, "today": today, "soon": today + timedelta(days=3)}).mappings()
+    alerts = []
+    for row in batches:
+        counts = sales.get(row["id"], {})
+        sold = max(0, counts.get("sold_units", 0) - counts.get("returned_units", 0))
+        available = row["available"] or 0
+        common = {"variant_id": row["id"], "sku": row["sku"], "product": row["name"],
+                  "available": available, "sold_28d": sold}
+        if row["expiring"]:
+            alerts.append({**common, "code": "EXPIRING", "units": row["expiring"]})
+        if sold >= 5 and available * 28 < sold * 3:
+            alerts.append({**common, "code": "LOW_STOCK", "units": available})
+        if sold <= 2 and available >= 10:
+            alerts.append({**common, "code": "SLOW", "units": available})
+        if counts.get("waste_units", 0):
+            alerts.append({**common, "code": "WASTE", "units": counts["waste_units"]})
+    if data["margin_pct"] is not None and data["margin_pct"] < 10:
+        alerts.append({"code": "LOW_MARGIN", "margin_pct": data["margin_pct"]})
+    return alerts[:60]

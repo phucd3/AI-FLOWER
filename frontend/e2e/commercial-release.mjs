@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
@@ -21,6 +21,14 @@ function request(page, path, method = 'GET', data, headers = {}) {
     return { status: res.status, data: await res.json().catch(() => null),
       retryAfter: res.headers.get('Retry-After') }
   }, { path, method, data, headers })
+}
+
+async function confirmAdminRequest(page, path, body) {
+  const fingerprint = createHash('sha256').update(body === undefined ? '' : JSON.stringify(body)).digest('hex')
+  const result = checked(await request(page, '/admin/finance/confirmation', 'POST', {
+    password: passwords.ADMIN, path, fingerprint,
+  }))
+  return request(page, path, 'POST', body, { 'X-Finance-Confirmation': result.confirmation })
 }
 
 function evidence(page, path, field, data) {
@@ -191,7 +199,7 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   await checkWidths(driver, 'Driver jobs')
   const admin = accounts.ADMIN
   await openScreen(admin, '/admin', '#commercial-mis-title', viewports[0])
-  for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát Seller/]) {
+  for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát nhà bán/]) {
     await admin.locator('.admin-tabs').getByRole('button', { name }).click()
     await checkWidths(admin, `Admin ${name}`)
   }
@@ -402,7 +410,11 @@ try {
     await jobCard.getByRole('button', { name: 'Phân công tài xế', exact: true }).click()
     await jobCard.getByRole('combobox', { name: `Tài xế cho cuốc ${job.id}` }).selectOption('1')
     await checkWidths(adminRouting, 'Admin driver assignment')
-    await jobCard.getByRole('button', { name: 'Xác nhận phân công', exact: true }).click()
+    const [assignment] = await Promise.all([
+      adminRouting.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/admin/delivery-jobs/${job.id}/assign`),
+      jobCard.getByRole('button', { name: 'Xác nhận phân công', exact: true }).click(),
+    ])
+    assert(assignment.ok(), `Dispatch HTTP ${assignment.status()} ${(await assignment.json()).detail || ''}`)
     await jobCard.getByText('Đã phân công tài xế', { exact: true }).waitFor()
   }
   const driver = accounts.DRIVER
@@ -433,7 +445,10 @@ try {
   assert.equal(Number(sellerMetrics.revenue), 0)
   assert.equal((await request(driver, `${jobPath}/complete`, 'POST', { ...coords, otp: deliveryCode })).status, 409)
   const cash = checked(await evidence(driver, `${jobPath}/cod-collection`, 'evidence_file', { amount: done.cod.total }), 201)
-  checked(await request(accounts.ADMIN, `/admin/cod-collection/reports/${cash.report_id}/review`, 'POST', { approved: true, reason: 'fixture reconciliation' }))
+  const codReview = `/admin/cod-collection/reports/${cash.report_id}/review`
+  const reviewTerms = { approved: true, reason: 'fixture reconciliation' }
+  assert.equal((await request(accounts.ADMIN, codReview, 'POST', reviewTerms)).status, 403)
+  checked(await confirmAdminRequest(accounts.ADMIN, codReview, reviewTerms))
   const driverWallet = checked(await request(driver, '/drivers/wallet'))
   assert.equal(driverWallet.minimum_vnd, 50000)
   assert.equal(Number(driverWallet.available), 0)
@@ -445,7 +460,7 @@ try {
   assert.equal(driverBank.verified, false)
   const verification = `/admin/finance/drivers/bank-accounts/${driverBank.id}/verify`
   assert.equal((await request(accounts.SELLER, verification, 'POST', { ...fixtureBank, evidence_ref: 'test-driver-bank' })).status, 403)
-  assert.equal(checked(await request(accounts.ADMIN, verification, 'POST',
+  assert.equal(checked(await confirmAdminRequest(accounts.ADMIN, verification,
     { ...fixtureBank, evidence_ref: 'test-driver-bank' })).verified, true)
   assert.equal((await request(driver, '/drivers/wallet/withdrawals', 'POST',
     { amount: 50000, bank_account_id: driverBank.id }, { 'Idempotency-Key': randomUUID() })).status, 409)
@@ -533,11 +548,18 @@ try {
   await action.locator('summary').click()
   await action.getByLabel('Lý do').fill('Fixture: bổ sung mã biên nhận')
   await action.getByRole('button', { name: 'Yêu cầu bổ sung chứng từ' }).click()
+  const confirmation = admin.getByRole('dialog', { name: 'Xác nhận nghiệp vụ tài chính' })
+  await confirmation.getByLabel('Mật khẩu Admin').fill('incorrect-fixture-password')
+  await confirmation.getByRole('button', { name: 'Xác nhận thao tác' }).click()
+  await confirmation.getByRole('alert').getByText('Mật khẩu xác thực chưa đúng').waitFor()
+  await confirmation.getByLabel('Mật khẩu Admin').fill(passwords.ADMIN)
+  await confirmation.getByRole('button', { name: 'Xác nhận thao tác' }).click()
+  await confirmation.waitFor({ state: 'hidden' })
   await incident.getByText('Báo sự cố · Cần bổ sung chứng từ').waitFor()
   const supplemented = checked(await request(accounts.SELLER, incidentPath + '/request', 'POST',
     { kind: 'REPORT', reason: 'Fixture: mã biên nhận đã bổ sung', supplement_of: raised.id }))
   assert.notEqual(supplemented.id, raised.id)
-  console.log('PASS incident queue: four roles, evidence request and Seller supplement')
+  console.log('PASS incident queue: four roles, Single Admin re-auth UI, evidence request and Seller supplement')
 
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
 

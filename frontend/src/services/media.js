@@ -6,7 +6,7 @@ export function evidenceURL(value, base = API_BASE, origin = window.location.ori
   const api = new URL(base, origin)
   const target = new URL(value, api.origin)
   const path = target.pathname.replace(/^\/api\/v1(?=\/)/, '')
-  if (target.origin !== api.origin || !/^\/(delivery-photos\/\d+\/content|admin\/cod-collection\/reports\/\d+\/evidence)$/.test(path)) {
+  if (target.origin !== api.origin || !/^\/(delivery-photos\/\d+\/content|admin\/cod-collection\/reports\/\d+\/evidence|admin\/finance\/reconciliation\/[a-f0-9]{32}\/evidence)$/.test(path)) {
     throw new Error('Đường dẫn ảnh bằng chứng không hợp lệ.')
   }
   return api.href.replace(/\/$/, '') + path

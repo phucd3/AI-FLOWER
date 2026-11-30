@@ -72,17 +72,19 @@ class DriverWorkflowError(Exception):
 
 
 def record_transition(db: Session, job: DeliveryJob, target: str, actor_user_id: int | None,
-                      event_type: str | None = None, metadata: dict | None = None) -> None:
+                      event_type: str | None = None, metadata: dict | None = None) -> DeliveryEvent:
     source = job.status
     if target not in TRANSITIONS.get(source, set()):
         raise DriverWorkflowError("INVALID_TRANSITION", f"Cannot transition delivery job from {source} to {target}")
     job.status = target
     job.updated_at = _utcnow()
-    db.add(DeliveryEvent(
+    event = DeliveryEvent(
         delivery_id=job.delivery_id, delivery_job_id=job.id,
         event_type=event_type or target, from_status=source, to_status=target,
         actor_user_id=actor_user_id, metadata_json=metadata or {},
-    ))
+    )
+    db.add(event)
+    return event
 
 
 def _otp_for(job: DeliveryJob, secret: str | None = None) -> str:

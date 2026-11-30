@@ -9,6 +9,7 @@ from sqlalchemy import case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.services import finance_approval
 from app.models import (
     Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
@@ -140,6 +141,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         commission_debt = max(ZERO, commission - platform_funded_goods_refund)
     elif confirmed_amount != expected_receipt(goods, shipping_charge, seller_net, custody):
         raise HTTPException(409, "Số tiền trên chứng từ không khớp phân bổ")
+    finance_approval.enforce_limit(confirmed_amount)
     credit = seller_net if custody == "PLATFORM" else ZERO
     ledger = None
     if credit > ZERO:
@@ -213,8 +215,12 @@ def validate_payout_transition(row, beneficiary, actor, terms):
     if target == "FAILED" and terms.reason not in {"BANK_REJECTED", "UNEXECUTED_CONFIRMED"}:
         raise HTTPException(422, "Cần xác minh ngân hàng đã từ chối hoặc lệnh chưa thực hiện")
     if target in {"PAID", "FAILED"}:
-        if not terms.evidence_ref or actor == row.processing_by:
-            raise HTTPException(409, "Cần chứng từ và Admin đối soát khác người xử lý")
+        if not terms.evidence_ref:
+            raise HTTPException(409, "Cần chứng từ thực hiện")
+        if finance_approval.requires_distinct(actor, row.processing_by):
+            raise HTTPException(409, "Cần Admin đối soát khác người xử lý")
+    if target in {"APPROVED", "PROCESSING", "PAID"}:
+        finance_approval.enforce_limit(row.amount)
     if target in {"APPROVED", "PROCESSING"}:
         if not beneficiary.verified_at:
             raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")

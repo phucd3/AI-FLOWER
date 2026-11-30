@@ -8,6 +8,7 @@ import { maskEmail } from '../utils/privacy'
 import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
+import FinanceConfirmation from './FinanceConfirmation'
 import { COMMERCIAL_LIVE } from '../services/api'
 
 const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
@@ -119,9 +120,10 @@ export default function Layout({ children }) {
           <Link className={location.pathname.startsWith('/messages') ? 'active' : ''} to="/messages">Hộp thư</Link>
         </nav>}
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label="Điều hướng tài xế"><Link to="/driver">Bảng điều khiển</Link></nav>}
-        <div className="backOfficeActions"><span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
+        <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
       <div className="backOfficeContent">{children}</div>
+      {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
   }
 

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
-from app.services import cod_service as cod
+from app.services import cod_service as cod, finance_approval, cod_failed_advance
 from app.services.wallet_service import get_or_create_wallet, total_refunded
 
 ZERO = Decimal("0.00")
@@ -314,8 +314,9 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
             return row
     if row.status != "PENDING":
         raise HTTPException(409, "Hồ sơ đã được xử lý")
-    if actor == row.submitted_by:
+    if finance_approval.requires_distinct(actor, row.submitted_by):
         raise HTTPException(409, "Người duyệt phải khác người lập hồ sơ")
+    cod_failed_advance.exclude_duplicate_reference(db, movement_ref, row.id)
     outcome = {"decision": decision}
     if target == "REJECTED":
         if movement_ref or verified_amount is not None:
@@ -323,6 +324,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     elif row.kind == "REFUND":
         external = row.details["channel"] != "WALLET"
         gross = Decimal(row.details["goods"]) + Decimal(row.details["freight"])
+        finance_approval.enforce_limit(gross)
         if verified_amount != gross or bool(movement_ref) != external:
             raise HTTPException(409, "Thiếu số tiền xác minh hoặc chứng từ hoàn tiền đúng kênh")
         if movement_ref and order.payment.transaction_code and movement_ref == order.payment.transaction_code.lower():
@@ -331,6 +333,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     elif row.kind in DEBT_TYPES:
         kind = DEBT_TYPES[row.kind]
         amount = Decimal(row.details["amount"])
+        finance_approval.enforce_limit(amount)
         if not movement_ref or amount != verified_amount or amount > obligation(db, parcel.id, kind):
             raise HTTPException(409, "Chứng từ công nợ không khớp hoặc vượt số còn phải thu")
         seller = db.get(Seller, parcel.seller_id)

@@ -1,0 +1,188 @@
+"""PostgreSQL TEST probe for single Admin, returned stock and historical costing."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from threading import Barrier
+
+from fastapi import HTTPException
+from PIL import Image
+from sqlalchemy import select, text
+
+from app.api import inventory_costing, routes
+from app.commercial_runtime import verify_provenance
+from app.config import settings
+from app.database import engine, SessionLocal
+from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, InventoryBatch, Order, OrderItem,
+                        Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, WalletTransaction)
+from app.services import cod_service as cod, inventory_costing_service as costing
+
+
+def reject(status, operation):
+    try:
+        operation()
+    except HTTPException as exc:
+        assert exc.status_code == status, (exc.status_code, exc.detail)
+    else:
+        raise AssertionError(f"Expected HTTP {status}")
+
+
+def run():
+    if settings.commercial_data_mode != "TEST" or not settings.commercial_live:
+        raise RuntimeError("Fixture is only available on Commercial TEST")
+    verify_provenance(engine, "TEST")
+    settings.commercial_finance_approval_mode = "SINGLE_ADMIN"
+    settings.seller_finance_enabled = settings.financial_reconciliation_enabled = True
+    with SessionLocal() as db:
+        users = {user.role: user for user in db.scalars(select(User).where(
+            User.email.in_(["admin@example.org", "customer@example.org", "seller@example.org", "driver@example.org"])))}
+        admin, buyer, seller_user, driver = (users[role] for role in ("ADMIN", "CUSTOMER", "SELLER", "DRIVER"))
+        settings.financial_admin_user_ids = {admin.id}
+        seller = db.scalar(select(Seller).where(Seller.user_id == seller_user.id))
+        shop = seller.shops[0]
+        variant = db.scalar(select(ProductVariant).where(ProductVariant.sku == "TEST-ROSE"))
+        today = datetime.now(inventory_costing.VN).date()
+        vendor = inventory_costing.save_supplier(shop.id, "probe", inventory_costing.SupplierIn(code="probe", name="Probe Supplier"),
+                                                 seller_user, db)
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=variant.id, supplier_id=vendor["id"], code="VERIFIED-TEST-SALE", quantity=10,
+            unit_cost=30, received_on=today, expires_on=today + timedelta(days=10), policy="FEFO",
+            evidence="invoice-probe"), "receipt-probe", seller_user, db)
+        batch = db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant.id,
+                                                     InventoryBatch.batch_code == "VERIFIED-TEST-SALE"))
+
+        def parcel_fixture():
+            order = Order(customer_id=buyer.id, total_amount=110, subtotal=100, delivery_fee=10, status="CONFIRMED",
+                          payment_status="PENDING", requested_delivery_date=today, shipping_address="Fixture",
+                          recipient_name="Fixture", recipient_phone="000",
+                          payment=Payment(method="COD", amount=110, status="PENDING"))
+            db.add(order)
+            db.flush()
+            parcel = SellerOrder(order_id=order.id, seller_id=seller.id, shop_id=shop.id,
+                                 subtotal=100, commission_amount=5, seller_payout=95, status="READY")
+            item = OrderItem(order_id=order.id, seller_id=seller.id, shop_id=shop.id, product_id=variant.product_id,
+                 variant_id=variant.id, product_name="Fixture rose", quantity=2, unit_price=50, line_total=100,
+                 inventory_reservation={"source":"BATCH", "lots":[{"batch_id":batch.id,"quantity":2}], "stock_quantity":2})
+            batch.available_quantity -= 2
+            db.add_all((parcel, item))
+            db.flush()
+            delivery = Delivery(seller_order_id=parcel.id, shop_id=shop.id, recipient_name="Fixture",
+                recipient_phone="000", address="Fixture", delivery_date=today, delivery_type="STANDARD",
+                time_slot="10:00-11:00", delivery_fee=10, status="ARRIVED_AT_SHOP")
+            db.add(delivery)
+            db.flush()
+            profile = routes._require_driver(driver, db)
+            job = DeliveryJob(delivery_id=delivery.id, driver_id=profile.id, status="ARRIVED_AT_SHOP")
+            db.add(job)
+            db.commit()
+            return parcel, item, job
+
+        def write_event(job, name, actor, metadata):
+            row = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type=name,
+                                actor_user_id=actor.id, to_status=job.status, metadata_json=metadata)
+            db.add(row)
+            db.flush()
+            return row
+
+        def issue(parcel, item, job):
+            listing = inventory_costing.dispatches(shop.id, seller_user, db)
+            assert any(entry["id"] == parcel.id for entry in listing)
+            inventory_costing.confirm_dispatch(shop.id, parcel.id, inventory_costing.PickupIn(
+                evidence=f"pick-{parcel.id}", lots=[{"item_id":item.id,"batch_id":batch.id,"quantity":2}]), seller_user, db)
+            pickup = write_event(job, "PICKED_UP", driver, {})
+            costing.record_pickup(db, parcel, pickup)
+            costing.record_pickup(db, parcel, pickup)
+            assert db.scalar(text("SELECT count(*) FROM inventory_issues WHERE parcel_id=:id"), {"id":parcel.id}) == 1
+
+        failed, failed_item, fail_job = parcel_fixture()
+        issue(failed, failed_item, fail_job)
+        failed.status = fail_job.status = "FAILED"
+        fail_job.delivery.status = "FAILED"
+        evidence_path = routes._MEDIA_DIR / "p2-probe-evidence.png"
+        Image.new("RGB", (16, 16), "#7cf").save(evidence_path, format="PNG")
+        photo = DeliveryPhoto(delivery_job_id=fail_job.id, driver_id=fail_job.driver_id, file_path=str(evidence_path),
+                              original_filename="proof.png", content_type="image/png", file_size_bytes=evidence_path.stat().st_size)
+        db.add(photo)
+        db.flush()
+        write_event(fail_job, "PHOTO_UPLOADED", driver, {"photo_id":photo.id,"phase":"RETURN_TO_SHOP"})
+        write_event(fail_job, "FAILED_DELIVERY_RETURNED", driver, {})
+        inspection = write_event(fail_job, "INCIDENT_RETURN_INSPECTED", seller_user,
+                                 {"photo_id":photo.id,"condition":"GOOD","reason":"Fixture returned"})
+        for kind, actor in ((cod.DRIVER_ADVANCE, driver), (cod.SELLER_RECEIPT, seller_user)):
+            proof = write_event(fail_job, kind, actor, {"outcome":"COLLECTED","amount":"100",
+                                "evidence_file_path":str(evidence_path),"evidence_content_type":"image/png"})
+            write_event(fail_job, cod.REVIEW, admin, {"report_event_id":proof.id,"approved":True})
+        db.commit()
+        fail_id, admin_id = fail_job.id, admin.id
+        refund = inventory_costing.ReturnIn(batch_id=batch.id, quantity=1, condition="GOOD",
+                                             evidence="receive-good", incident_event_id=inspection.id)
+        reject(409, lambda: inventory_costing.return_item(shop.id, failed_item.id, refund, "return-blocked", seller_user, db))
+        db.rollback()
+        assert routes.admin_failed_advances(admin, db)[0]["proof"]["principal"] == "100"
+        request = dict(action="REQUEST", evidence="approved-invoice", reason="Checked failed return",
+                       policy="approved-policy-fixture", failed_fee=10, seller_fee=3, driver_fee=2, platform_fee=5)
+        def post(action, key, **kwargs):
+            data = routes.FailedAdvanceAction(action=action, evidence="proof-reference", reason="Checked proof", **kwargs)
+            return routes.admin_record_failed_advance(fail_id, data, key, admin, db)
+
+        reject(403, lambda: routes.admin_record_failed_advance(
+            fail_id, routes.FailedAdvanceAction(**request), "forged-key", seller_user, db))
+        routes.admin_record_failed_advance(fail_id, routes.FailedAdvanceAction(**request), "submit-probe", admin, db)
+        gate = Barrier(2)
+        def approve(number):
+            with SessionLocal() as session:
+                actor = session.get(User, admin_id)
+                gate.wait(timeout=10)
+                try:
+                    routes.admin_record_failed_advance(fail_id, routes.FailedAdvanceAction(
+                        action="APPROVE", reason="Checked policy", evidence="checked-proof"), f"approve-{number}", actor, session)
+                    return 200
+                except HTTPException as exc:
+                    session.rollback()
+                    return exc.status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(approve, (1, 2))) == [200, 409]
+        post("PAYMENT_REPORT", "payment-report", reference="tx-admin-probe", amount=100)
+        result = post("PAYMENT_VERIFY", "payment-verify")
+        assert result == post("PAYMENT_VERIFY", "payment-verify")
+        assert not cod.job_cod(db.get(DeliveryJob, fail_id))["return_due"]
+        post("RECOVERY_REPORT", "recovery-report", reference="tx-seller-probe", amount=40)
+        post("RECOVERY_VERIFY", "recovery-verify")
+        row = routes.seller_failed_advances(seller_user, db)[0]
+        assert Decimal(row["seller_debt"]) == 60 and Decimal(row["admin_paid_driver"]) == 100
+        receipt = inventory_costing.return_item(shop.id, failed_item.id, refund, "failed-return", seller_user, db)
+        assert receipt == inventory_costing.return_item(shop.id, failed_item.id, refund, "failed-return", seller_user, db)
+        assert db.get(InventoryBatch, batch.id).available_quantity == 9
+
+        delivered, sold_item, sold_job = parcel_fixture()
+        issue(delivered, sold_item, sold_job)
+        delivered.status = sold_job.status = sold_job.delivery.status = "DELIVERED"
+        yesterday = today - timedelta(days=1)
+        db.add(SellerSettlement(seller_order_id=delivered.id, goods=100, commission=5, shipping_charge=10,
+                  shipping_cost=10, seller_net=95, credit=0, custody="DIRECT", evidence_ref="settlement-p2-probe",
+                  reviewed_by=admin.id, created_at=datetime.combine(yesterday, datetime.min.time()) + timedelta(hours=8)))
+        from app.models import FinancialCase
+        case = FinancialCase(id="ab" * 16, parcel_id=delivered.id, kind="REFUND", status="APPLIED", request_key="p2-return-test",
+                             submitted_by=admin.id, reason_code="CUSTOMER_RETURN", evidence_ref="order-return-probe",
+                             reviewed_by=admin.id, reviewed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                             details={"goods":"50","freight":"0","seller_share":"20","channel":"COD","funded_by":"SELLER"})
+        db.add(case)
+        db.commit()
+        earlier = inventory_costing.report(shop.id, yesterday, today, seller_user, db)
+        assert earlier["cogs_vnd"] == Decimal(60) and earlier["seller_net_revenue_vnd"] == Decimal(95)
+        completed_return = inventory_costing.ReturnIn(batch_id=batch.id, quantity=1, condition="GOOD",
+                                          evidence="return-sold-unit", refund_case_id=case.id)
+        inventory_costing.return_item(shop.id, sold_item.id, completed_return, "sold-return-key", seller_user, db)
+        assert inventory_costing.report(shop.id, yesterday, today, seller_user, db)["cogs_vnd"] == Decimal(60)
+        current = inventory_costing.report(shop.id, today, today + timedelta(days=1), seller_user, db)
+        assert current["returned_cogs_adjustment_vnd"] == 30 and current["seller_net_revenue_vnd"] == -20
+        assert inventory_costing.report_csv(shop.id, today, today + timedelta(days=1), seller_user, db).body.startswith(b"\xef\xbb\xbf")
+        reject(403, lambda: inventory_costing.report(shop.id, today, today + timedelta(days=1), buyer, db))
+        assert any(row["detail"] == f"Kiện #{failed.id}" for row in routes.delivery_incident_notifications(driver, db))
+        assert not [row for row in db.scalars(select(WalletTransaction).where(
+            WalletTransaction.reference_id.in_(["tx-admin-probe","tx-seller-probe"])))]
+
+    print("PASS PostgreSQL single Admin, COD evidence/concurrency/partial recovery, issue/retry idempotency, failed/partial stock return, period MIS/CSV and role scope", flush=True)
+
+
+if __name__ == "__main__":
+    run()

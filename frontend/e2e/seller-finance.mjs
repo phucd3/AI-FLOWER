@@ -57,7 +57,7 @@ try {
 
   const admin = await login('admin', '/admin')
   const openAdmin = async page => {
-    await page.getByRole('button', { name: 'Đối soát Seller' }).click()
+    await page.getByRole('button', { name: 'Đối soát nhà bán' }).click()
     await page.getByRole('heading', { name: 'Đối soát doanh thu và rút tiền' }).waitFor()
   }
   await openAdmin(admin)

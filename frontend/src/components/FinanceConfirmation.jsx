@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react'
+
+const amounts = new Set(['amount', 'verified_amount', 'confirmed_amount', 'shipping_cost', 'failed_fee',
+  'seller_fee', 'driver_fee', 'platform_fee'])
+const names = {
+  amount: 'Số tiền', verified_amount: 'Số tiền xác minh', confirmed_amount: 'Số tiền thu',
+  shipping_cost: 'Chi phí giao', failed_fee: 'Phí giao thất bại', seller_fee: 'Shop chịu',
+  driver_fee: 'Tài xế chịu', platform_fee: 'Nền tảng chịu', evidence_ref: 'Mã chứng từ',
+  evidence: 'Chứng từ', movement_ref: 'Mã giao dịch', reference: 'Mã giao dịch',
+  beneficiary_last_four: 'Bốn số cuối tài khoản', reason: 'Lý do', transfer_image: 'Ảnh chứng từ',
+}
+const terms = {
+  EVIDENCE_VERIFIED: 'Đã đối chiếu chứng từ', EVIDENCE_REJECTED: 'Chứng từ chưa đạt',
+  BENEFICIARY_MISMATCH: 'Thụ hưởng không khớp', INELIGIBLE: 'Không đủ điều kiện',
+  BANK_REJECTED: 'Ngân hàng từ chối', UNEXECUTED_CONFIRMED: 'Chưa chuyển tiền',
+  DUPLICATE_REQUEST: 'Yêu cầu trùng',
+}
+const money = value => new Intl.NumberFormat('vi-VN', { style:'currency', currency:'VND', maximumFractionDigits: 2 }).format(value)
+
+export default function FinanceConfirmation() {
+  const [entry, setEntry] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const dialog = useRef(null)
+  useEffect(() => {
+    const open = event => {
+      if (dialog.current.open) { event.detail.reject(new Error('Đang có thao tác cần xác thực')); return }
+      setEntry(event.detail)
+      setError('')
+      dialog.current.showModal()
+    }
+    window.addEventListener('flowerai-finance-confirmation', open)
+    return () => window.removeEventListener('flowerai-finance-confirmation', open)
+  }, [])
+  const close = () => {
+    entry?.reject(new Error('Đã hủy thao tác'))
+    dialog.current.close()
+    setEntry(null)
+  }
+  return <dialog ref={dialog} className="codEvidenceDialog" aria-labelledby="finance-confirmation-title" onCancel={event => {
+    event.preventDefault()
+    if (!busy) close()
+  }}>
+    {entry && <form className="financeBox" onSubmit={async event => {
+      event.preventDefault()
+      if (busy) return
+      setBusy(true)
+      setError('')
+      const input = event.currentTarget.elements.namedItem('finance-password')
+      const password = input.value
+      input.value = ''
+      try {
+        entry.resolve(await entry.confirm(password))
+        dialog.current.close()
+        setEntry(null)
+      } catch (err) { setError(err.message); input.focus() }
+      finally { setBusy(false) }
+    }}>
+      <h3 id="finance-confirmation-title">Xác nhận nghiệp vụ tài chính</h3>
+      <p>{entry.context?.title || 'Xác thực thao tác đã chọn'}{entry.context?.recipient && ` · ${entry.context.recipient}`}</p>
+      {entry.context?.amount != null && <p>Số tiền hồ sơ <strong>{money(entry.context.amount)}</strong></p>}
+      <dl>{Object.entries(entry.body || {}).filter(([key, value]) => names[key] && value != null && value !== '')
+        .map(([key, value]) => <div key={key}><dt>{names[key]}</dt>
+          <dd>{key === 'transfer_image' ? 'Đã chọn ảnh' : amounts.has(key) ? money(value) : terms[value] || value}</dd></div>)}</dl>
+      {Math.max(Number(entry.context?.amount || 0), ...[...amounts].map(key => Number(entry.body?.[key] || 0))) >= entry.limit * 0.8 &&
+        <p role="alert">Giao dịch gần hoặc vượt hạn mức {money(entry.limit)}. Đối chiếu lại số tiền và người nhận.</p>}
+      {error && <p role="alert">{error}</p>}
+      <label>Mật khẩu Admin<input type="password" name="finance-password" autoComplete="current-password" required autoFocus /></label>
+      <div className="codDialogHead">
+        <button type="button" className="secondary" disabled={busy} onClick={close}>Hủy</button>
+        <button type="submit" className="btn" disabled={busy}>{busy ? 'Đang xác thực…' : 'Xác nhận thao tác'}</button>
+      </div>
+    </form>}
+  </dialog>
+}

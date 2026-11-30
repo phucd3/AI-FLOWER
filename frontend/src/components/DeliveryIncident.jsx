@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../services/api'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { money, status } from './FinanceMISParts'
@@ -77,7 +78,8 @@ function PrepaidCases({ cases, busy, run }) {
   return cases.map(item => <div className="incidentCase" key={item.id}>
     <p>{status(item.channel)} · {money(item.amount)} ({money(item.goods)} hàng + {money(item.freight)} phí giao) · {states[item.status]} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
     {item.evidence_ref && <small>Chứng từ lập hồ sơ: {item.evidence_ref}</small>}
-    {item.can_decide && <>
+    {item.can_decide && item.staged_payos && <Link to={`/admin?tab=sellerFinance&case=${item.id}`}>Mở hồ sơ duyệt và xác nhận chuyển tiền</Link>}
+    {item.can_decide && !item.staged_payos && <>
       <ActionForm title="Đối chiếu hoàn và hủy kiện" action="Xác nhận thực hiện" busy={busy} maxLength={100}
         submit={(values,form) => {
           if (window.confirm('Xác nhận hồ sơ ' + money(item.amount) + ' và hủy kiện?')) submit(item, 'APPLIED', values, form)

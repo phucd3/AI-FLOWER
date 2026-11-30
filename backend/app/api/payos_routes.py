@@ -11,6 +11,7 @@ from app.auth import current_user
 from app.database import get_db
 from app.models import User
 from app.config import settings
+from app.services import finance_approval
 from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
@@ -127,7 +128,7 @@ def reconcile_wallet_funding(funding_id: UUID, response: Response,
     return _reconcile_wallet_funding(funding_id, response, db, user.id)
 
 
-@router.post('/admin/wallet/fundings/{funding_id}/reconcile')
+@router.post('/admin/wallet/fundings/{funding_id}/reconcile', dependencies=[Depends(finance_approval.confirm_sensitive)])
 def admin_reconcile_wallet_funding(funding_id: UUID, response: Response,
                                    user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
@@ -257,7 +258,7 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
-@router.post('/admin/orders/{order_id}/payments/payos/reconcile')
+@router.post('/admin/orders/{order_id}/payments/payos/reconcile', dependencies=[Depends(finance_approval.confirm_sensitive)])
 def reconcile(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != 'ADMIN':
         raise HTTPException(403, 'Admin role required')

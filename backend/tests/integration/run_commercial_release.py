@@ -122,7 +122,7 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False):
+def main(reuse_staging=False, costing_only=False):
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -153,6 +153,7 @@ def main(reuse_staging=False):
     media_path = f"{mount_path}/delivery_photos/commercial-live" if reuse_staging else mount_path
     env = {
         "APP_ENV": "commercial_live", "COMMERCIAL_DATA_MODE": "TEST", "RAILWAY_ENVIRONMENT_NAME": "commercial-live",
+        "COMMERCIAL_FINANCE_APPROVAL_MODE": "SINGLE_ADMIN",
         "DATABASE_URL": f"postgresql://flower_commercial_api:{runtime}@{host}/{DB}",
         "CORS_FRONTEND_ORIGINS": ORIGIN, "JWT_EXPIRE_MINUTES": "30",
         "MEDIA_ROOT": media_path, "RAILWAY_VOLUME_MOUNT_PATH": mount_path,
@@ -254,6 +255,12 @@ def main(reuse_staging=False):
                                     "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "false"}, check=False)
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
+        p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue")
+        for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
+            for migration in order:
+                sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
+                docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + sql)
+        print("PASS P2 up/down/up before operational data", flush=True)
         container(f"{api}-fixtures", api_image, "python", "-c", 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()',
                   values=env, flags=fixture)
         admin = {**jobs, "COMMERCIAL_INITIAL_ADMIN_EMAIL": "admin@example.org", "COMMERCIAL_INITIAL_ADMIN_PASSWORD": passwords["ADMIN"]}
@@ -280,6 +287,27 @@ def main(reuse_staging=False):
                                values={**env, "STAGING_MIGRATION_DATABASE_URL": "not-a-dsn"}, check=False)
             assert denied.returncode and b"legacy staging migration credential" in denied.stderr
             print("PASS commercial pre-deploy validates PostgreSQL without the volume or migration credentials", flush=True)
+        def prove_p2():
+            costing = container(f"{api}-single-admin-costing", api_image, "python", "/fixtures/single_admin_costing_smoke.py",
+                                values={**env, "PYTHONPATH":"/app"}, flags=fixture + media_mount, check=False)
+            if costing.returncode:
+                errors = costing.stderr.decode(errors="replace").splitlines()
+                safe = [line for line in errors if line.startswith(("AssertionError", "AttributeError", "TypeError", "HTTPException"))
+                        or 'File "/fixtures/single_admin_costing_smoke.py"' in line or line.startswith("sqlalchemy.exc.")]
+                raise RuntimeError("P2 PostgreSQL probe failed: " + "; ".join(safe))
+            print(costing.stdout.decode().strip(), flush=True)
+            denied = docker(*psql, "-d", DB, data=(
+                b"SET ROLE flower_commercial_api; UPDATE cod_failed_advance_events SET details='{}' WHERE id=-1;"
+            ), check=False)
+            assert denied.returncode and b"permission denied" in denied.stderr
+            rollback = (ROOT / "backend/migrations/20261130_inventory_verified_issue.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + rollback, check=False)
+            assert guarded.returncode and b"Cannot remove inventory issue" in guarded.stderr
+            print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
+
+        if costing_only:
+            prove_p2()
+            return
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
         def start_api():
@@ -321,6 +349,7 @@ def main(reuse_staging=False):
         wallet_proof = docker("exec", api, "python", "-c",
             'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["prove_driver_wallet"]()')
         print(wallet_proof.stdout.decode().strip(), flush=True)
+        prove_p2()
         photo = docker(*psql, "-d", DB, data=b"SELECT file_path FROM delivery_photos ORDER BY id LIMIT 1;").stdout.decode().strip()
         assert photo.startswith(f"{media_path}/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()
@@ -348,4 +377,6 @@ def main(reuse_staging=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reuse-staging", action="store_true")
-    main(parser.parse_args().reuse_staging)
+    parser.add_argument('--costing-only', action='store_true')
+    arguments = parser.parse_args()
+    main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only)

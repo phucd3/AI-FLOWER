@@ -1,0 +1,77 @@
+"""Recording of reviewed external COD reimbursement and recovery. No payment initiation."""
+
+import json
+from decimal import Decimal
+
+from fastapi import HTTPException
+from sqlalchemy import text
+
+from app.config import settings
+
+ZERO = Decimal("0")
+TABLE = "public.cod_failed_advance_events"
+
+
+def enabled(db):
+    return (settings.commercial_live and not settings.recovery_mode
+            and db.get_bind().dialect.name == "postgresql"
+            and db.scalar(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": TABLE}))
+
+
+def events(db, job_id):
+    return list(db.execute(text("""
+        SELECT id, action, actor_id, request_key, reference, details, created_at
+        FROM cod_failed_advance_events WHERE job_id=:job ORDER BY id
+    """), {"job": job_id}).mappings())
+
+
+def summary(rows):
+    request = next((row for row in reversed(rows) if row["action"] == "REQUEST"), None)
+    rows = [row for row in rows if request and row["id"] >= request["id"]]
+    action = rows[-1]["action"] if rows else None
+    payment = next((row for row in rows if row["action"] == "PAYMENT_VERIFY"), None)
+    recovery = sum((Decimal(row["details"]["amount"]) for row in rows
+                    if row["action"] == "RECOVERY_VERIFY"), ZERO)
+    principal = Decimal(request["details"]["principal"]) if request else ZERO
+    return {
+        "status": action or "ELIGIBLE",
+        "principal": str(principal),
+        "admin_paid_driver": str(principal if payment else ZERO),
+        "seller_debt": str(principal - recovery if payment else ZERO),
+        "seller_recovered": str(recovery),
+        "events": rows,
+    }
+
+
+def direct_return_blocked(db, job_id):
+    if not enabled(db):
+        return False
+    return summary(events(db, job_id))["status"] not in {"ELIGIBLE", "REJECT"}
+
+
+def exclude_duplicate_reference(db, reference, case_id=None):
+    if not reference:
+        return
+    if enabled(db):
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:reference,734895))"), {"reference": reference})
+        if case_id and db.scalar(text(
+            "SELECT EXISTS (SELECT 1 FROM cod_failed_advance_events WHERE reference=:reference)"
+        ), {"reference": reference}):
+            raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ hoàn ứng")
+    if case_id is None and db.scalar(text(
+        "SELECT EXISTS (SELECT 1 FROM financial_cases WHERE lower(movement_ref)=:reference)"
+    ), {"reference": reference}):
+        raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ đối soát")
+
+
+def append(db, job_id, actor_id, key, action, reference, details):
+    exclude_duplicate_reference(db, reference)
+    event = db.execute(text("""
+        INSERT INTO cod_failed_advance_events(job_id,actor_id,request_key,action,reference,details)
+        VALUES (:job,:actor,:key,:action,:reference,CAST(:details AS jsonb))
+        ON CONFLICT DO NOTHING RETURNING id
+    """), {"job": job_id, "actor": actor_id, "key": key, "action": action,
+           "reference": reference, "details": json.dumps(details)}).scalar_one_or_none()
+    if event is None:
+        raise HTTPException(409, "Mã giao dịch hoặc khóa yêu cầu đã được sử dụng")
+    return event
