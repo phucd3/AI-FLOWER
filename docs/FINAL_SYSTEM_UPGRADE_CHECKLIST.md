@@ -47,7 +47,11 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Add read-only Admin/Seller CRM customer aggregates from delivered parcels with recorded payment; omit cancelled/failed/unpaid/fully-refunded transactions and subtract applied refund evidence when allocation is known. Admin also sees customers without qualifying transactions as a separate state.
 - [x] Seller CRM is scoped by authenticated Seller ID and returns pseudonymous customer labels only; no email, phone or address is exposed. Admin export is role-gated and both exports disable caching.
 - [x] PostgreSQL 16 smoke verifies Admin/Seller endpoint role gates and refund-aware RFM; unit tests verify CSV output, PII omission, cross-shop isolation and fully-refunded exclusion.
-- [ ] Add CRM browser verification and CSV formula-injection-specific coverage.
-- [ ] Owner-configure RFM segment boundaries, VIP criteria, loyalty rules, marketing consent/campaign budgets and support SLA before applying labels or sending anything.
-- [ ] Implement consent audit, customer points ledger, support tickets and campaigns/voucher targeting only after confirming existing workflows and idempotency requirements; no marketing auto-send or financial action by AI.
-- [ ] Add Customer/Seller/Admin CRM UI, drill-down and CRM MIS/DSS with explicit unknown states for insufficient data.
+- [x] Fix RFM money semantics: customer cash refunds are separate from `seller_share`; multi-shop Seller orders count once; date windows use paid_at with VN UTC+7 boundaries; PostgreSQL reports use repeatable-read snapshots and paginated results.
+- [x] CSV escapes spreadsheet formulas; unit coverage includes a malicious customer name, refund exclusions, multi-shop deduplication, shop isolation and PII removal.
+- [x] Add Customer preference/budget profile, append-only consent/revocation history with idempotency, non-cash loyalty ledger read view, support tickets with event history, Admin triage actions and unsent campaign drafts.
+- [x] Keep loyalty and segment-targeted campaigns inactive until a policy is explicitly approved; configured policy drafts remain labeled as waiting approval. No send endpoint exists.
+- [x] Admin/Seller CRM workspaces, refund-aware KPIs, full-result frequency counts, paginated search/filter/CSV, 360° order/review/conversation/ticket views; Admin support queue; Customer profile, consent and ticket UI.
+- [x] Browser E2E covers Admin, Seller, Customer consent/ticket flow and responsive widths 360/390/768/1024/1366/1440/1920; PostgreSQL 16 TEST runs CRM migration up/down/up, endpoint scope, consent idempotency, ticket persistence and append-only ACL.
+- [ ] Owner approval of RFM boundaries/VIP criteria, loyalty earning/redemption, consent purpose/retention, and support SLA; voucher product/customer targeting, budgets/funding, refund accounting and conversion MIS remain incomplete.
+- [ ] Expand CRM MIS to repeat/retention cohorts, campaign conversion/cost, satisfaction score and data-qualified CLV; add Gemini-backed CRM product/voucher suggestions with evidence-backed data sources.

@@ -6,6 +6,7 @@ from threading import Barrier
 
 from fastapi import HTTPException, Response
 from PIL import Image
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy import select, text
 
 from app.api import commercial_mis, inventory_costing, routes
@@ -215,8 +216,28 @@ def run():
         admin_customer = next(row for row in admin_crm["customers"] if row["customer_id"] == buyer.id)
         seller_customer = next(row for row in seller_crm["customers"] if row["customer_id"] == buyer.id)
         assert admin_customer["transaction_count"] == seller_customer["transaction_count"] == 1
-        assert Decimal(admin_customer["net_purchase_vnd"]) == 60 and Decimal(seller_customer["net_purchase_vnd"]) == 80
+        assert Decimal(admin_customer["customer_refunded_vnd"]) == 50
+        assert Decimal(admin_customer["seller_refund_share_vnd"]) == 20
+        assert Decimal(admin_customer["net_purchase_vnd"]) == 60
+        assert Decimal(seller_customer["customer_refunded_vnd"]) == 50
+        assert Decimal(seller_customer["seller_refund_share_vnd"]) == 20
+        assert Decimal(seller_customer["net_purchase_vnd"]) == 50
         assert seller_customer["customer_name"] == f"Khách hàng #{buyer.id}"
+        from app.api.commercial_mis import CRMConsentIn, CRMTicketCreate
+        consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
+        repeated_consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
+        assert consent == repeated_consent
+        ticket = commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="Hỗ trợ TEST",
+            description="Kiểm tra lưu yêu cầu hỗ trợ CRM."), user=buyer, db=db)
+        assert ticket["status"] == "OPEN" and ticket["sla_status"] == "NOT_CONFIGURED"
+        assert commercial_mis.crm_customer_tickets(user=buyer, db=db)["tickets"][0]["id"] == ticket["id"]
+        try:
+            db.execute(text("UPDATE crm_marketing_consent_events SET source='TAMPERED' WHERE customer_id=:id"), {"id": buyer.id})
+            raise AssertionError("Runtime role must not update append-only consent history")
+        except DBAPIError:
+            db.rollback()
         earlier = inventory_costing.report(shop.id, yesterday, today, seller_user, db)
         assert earlier["cogs_vnd"] == Decimal(60) and earlier["seller_net_revenue_vnd"] == Decimal(95)
         completed_return = inventory_costing.ReturnIn(batch_id=batch.id, quantity=1, condition="GOOD",

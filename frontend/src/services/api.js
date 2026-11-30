@@ -126,6 +126,11 @@ export const api = {
     return response.blob()
   },
   adminFinanceMIS: params => request(`/admin/mis/finance?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  adminCRMCustomers: params => request(`/admin/crm/customers?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  adminCRMTickets: () => request('/admin/crm/tickets'),
+  adminCRMTicketAction: (id, body) => request(`/admin/crm/tickets/${id}/actions`, { method:'POST', body:JSON.stringify(body) }),
+  adminCRMCustomer: id => request(`/admin/crm/customers/${id}`),
+  adminCRMCustomersCSV: async params => { const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format:'csv' }); const response = await fetch(`${API_BASE}/admin/crm/customers?${query}`, { headers:authHeaders(), cache:'no-store' }); if (!response.ok) throw new Error('Không tải được CSV CRM.'); return response.blob() },
   adminFinanceMISCSV: async params => {
     const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
     const response = await fetch(`${API_BASE}/admin/mis/finance?${query}`, { headers: authHeaders(), cache: 'no-store' })
@@ -178,6 +183,16 @@ export const api = {
   setSellerDeliveryClosure: (shop, day, closed) => request(`/seller/shops/${shop}/delivery-closures/${day}`, {method:'PUT', body:JSON.stringify({closed})}),
   sellerFinance: () => request('/seller/finance'),
   sellerFinanceMIS: params => request(`/seller/finance/mis?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  sellerCRMCustomers: params => request(`/seller/crm/customers?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  sellerCRMCustomer: id => request(`/seller/crm/customers/${id}`),
+  sellerCRMCustomersCSV: async params => { const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format:'csv' }); const response = await fetch(`${API_BASE}/seller/crm/customers?${query}`, { headers:authHeaders(), cache:'no-store' }); if (!response.ok) throw new Error('Không tải được CSV CRM.'); return response.blob() },
+  customerCRMProfile: () => request('/customer/crm/profile'),
+  updateCustomerCRMProfile: body => request('/customer/crm/profile', { method:'PUT', body:JSON.stringify(body) }),
+  customerCRMConsents: () => request('/customer/crm/consents'),
+  setCustomerCRMConsent: (body, idempotencyKey) => request('/customer/crm/consents', { method:'POST', headers:{'Idempotency-Key':idempotencyKey}, body:JSON.stringify(body) }),
+  customerCRMLoyalty: () => request('/customer/crm/loyalty'),
+  customerCRMTickets: () => request('/customer/crm/tickets'),
+  createCustomerCRMTicket: body => request('/customer/crm/tickets', { method:'POST', body:JSON.stringify(body) }),
   sellerFinanceMISCSV: async params => {
     const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
     const response = await fetch(`${API_BASE}/seller/finance/mis?${query}`, { headers: authHeaders(), cache: 'no-store' })

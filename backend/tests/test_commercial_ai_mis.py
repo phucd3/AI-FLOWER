@@ -802,7 +802,7 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
                                   transaction_code="CRM-PAID-DELIVERED"))
     db.add(order)
     db.flush()
-    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=100000, status="DELIVERED")
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=80000, status="DELIVERED")
     db.add(parcel)
     db.flush()
     db.add(FinancialCase(id="crmfixturecase00000000000000001", parcel_id=parcel.id, kind="REFUND", status="APPLIED",
@@ -815,6 +815,10 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     other_seller_user = User(full_name="Other Seller", email="other-seller@example.org", password_hash="unused", role="SELLER")
     db.add_all((other_customer, dormant_customer, refunded_customer, other_seller_user))
     db.flush()
+    extra_shop = Shop(seller_id=1, name="Shop phụ cùng Seller")
+    db.add(extra_shop)
+    db.flush()
+    db.add(SellerOrder(order_id=order.id, seller_id=1, shop_id=extra_shop.id, subtotal=20000, status="DELIVERED"))
     other_seller = Seller(user_id=other_seller_user.id, business_name="Other Shop Owner")
     db.add(other_seller)
     db.flush()
@@ -844,6 +848,8 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     customer_row = next(row for row in admin_report["customers"] if row["customer_id"] == customer.id)
     assert customer_row["transaction_count"] == 1
     assert Decimal(customer_row["gross_purchase_vnd"]) == 120000
+    assert Decimal(customer_row["customer_refunded_vnd"]) == 10000
+    assert Decimal(customer_row["seller_refund_share_vnd"]) == 9000
     assert Decimal(customer_row["net_purchase_vnd"]) == 110000
     assert customer_row["rfm_status"] == "MEASURED"
     assert any(row["customer_id"] == other_customer.id for row in admin_report["customers"])
@@ -859,10 +865,94 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     assert all(row["customer_id"] != other_customer.id for row in seller_report["customers"])
     assert all(row["customer_id"] != refunded_customer.id for row in seller_report["customers"])
     assert "email" not in seller_row and "phone" not in seller_row and "address" not in seller_row
-    assert Decimal(seller_row["net_purchase_vnd"]) == 91000
+    assert Decimal(seller_row["customer_refunded_vnd"]) == 10000
+    assert Decimal(seller_row["seller_refund_share_vnd"]) == 9000
+    assert Decimal(seller_row["net_purchase_vnd"]) == 90000
+    assert seller_row["transaction_count"] == 1 and Decimal(seller_row["gross_purchase_vnd"]) == 100000
+    seller_profile = commercial_mis.seller_crm_customer_detail(customer.id, user=seller, db=db)
+    assert len(seller_profile["order_history"]) == 1
+    assert seller_profile["order_history"][0]["customer_refunded_vnd"] == "10000"
+    assert "email" not in seller_profile and "phone" not in seller_profile
     csv_response = commercial_mis.seller_crm_customers(Response(), format="csv", user=seller, db=db)
     assert b"customer@example.com" not in csv_response.body
+    injected = commercial_mis._crm_csv([{"customer_id": 999, "customer_name": "=HYPERLINK(\"https://bad\")",
+        "transaction_count": 1, "last_purchase_at": None, "recency_days": 0, "gross_purchase_vnd": "1",
+        "net_purchase_vnd": "1", "rfm_status": "MEASURED"}], Response(), "test.csv")
+    assert b"'=HYPERLINK" in injected.body
 
     with pytest.raises(HTTPException) as denied:
         commercial_mis.seller_crm_customers(Response(), user=customer, db=db)
     assert denied.value.status_code == 403
+
+    filtered = commercial_mis.admin_crm_customers(Response(), start=date(2026, 11, 29), end=date(2026, 11, 30),
+        search=str(customer.id), user=admin, db=db)
+    assert filtered["total"] == 1 and filtered["summary"]["qualifying_transactions"] == 1
+    assert filtered["from"] == "2026-11-29" and filtered["timezone"] == "Asia/Ho_Chi_Minh"
+    paged = commercial_mis.admin_crm_customers(Response(), offset=1, limit=1, user=admin, db=db)
+    assert paged["total"] >= 4 and len(paged["customers"]) == 1
+    with pytest.raises(HTTPException) as unapproved:
+        commercial_mis.admin_crm_customers(Response(), segment="VIP", user=admin, db=db)
+    assert unapproved.value.status_code == 409
+    with pytest.raises(HTTPException) as bad_page:
+        commercial_mis.admin_crm_customers(Response(), limit=201, user=admin, db=db)
+    assert bad_page.value.status_code == 422
+
+
+def test_crm_customer_preferences_consent_ticket_and_unapproved_policy_are_controlled(demo_db):
+    from app.api.commercial_mis import (CRMConsentIn, CRMCampaignDraftIn, CRMPolicyDraftIn,
+        CRMProfileUpdate, CRMTicketAction, CRMTicketCreate)
+    from app.crm_models import CRMMarketingConsentEvent, CRMSupportTicketEvent
+
+    db = demo_db["db"]
+    customer, seller, admin = (demo_db["users"][key] for key in ("customer", "seller", "admin"))
+    assert commercial_mis.crm_customer_profile(user=customer, db=db)["preferred_flowers"] == []
+    profile = commercial_mis.update_crm_customer_profile(CRMProfileUpdate(
+        preferred_flowers=["Hoa hồng"], preferred_colors=["Hồng nhạt"], budget_min_vnd=100000,
+        budget_max_vnd=500000, special_occasions=[{"type": "birthday", "date": "12-10"}]), user=customer, db=db)
+    assert profile["preferred_flowers"] == ["Hoa hồng"] and Decimal(profile["budget_max_vnd"]) == 500000
+    with pytest.raises(HTTPException) as invalid_budget:
+        commercial_mis.update_crm_customer_profile(CRMProfileUpdate(budget_min_vnd=500, budget_max_vnd=100), user=customer, db=db)
+    assert invalid_budget.value.status_code == 422
+
+    consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+        idempotency_key="crm-consent-1", user=customer, db=db)
+    repeated = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+        idempotency_key="crm-consent-1", user=customer, db=db)
+    assert consent == repeated and db.query(CRMMarketingConsentEvent).count() == 1
+    with pytest.raises(HTTPException) as collision:
+        commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="REVOKED"),
+            idempotency_key="crm-consent-1", user=customer, db=db)
+    assert collision.value.status_code == 409
+    commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="REVOKED"),
+        idempotency_key="crm-consent-2", user=customer, db=db)
+    assert commercial_mis.crm_customer_consents(user=customer, db=db)["current"][0]["decision"] == "REVOKED"
+
+    ticket = commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="Hỗ trợ tài khoản",
+        description="Tôi cần cập nhật tùy chọn tài khoản."), user=customer, db=db)
+    assert ticket["status"] == "OPEN" and ticket["sla_status"] == "NOT_CONFIGURED"
+    assert commercial_mis.crm_customer_tickets(user=customer, db=db)["tickets"][0]["id"] == ticket["id"]
+    with pytest.raises(HTTPException) as seller_cannot_create:
+        commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="Không được phép",
+            description="Seller không thể tạo ticket giả khách hàng."), user=seller, db=db)
+    assert seller_cannot_create.value.status_code == 403
+    result = commercial_mis.admin_crm_ticket_action(ticket["id"], CRMTicketAction(
+        status="IN_PROGRESS", message="Đã tiếp nhận và đang xử lý."), user=admin, db=db)
+    assert result["status"] == "IN_PROGRESS" and len(result["history"]) == 2
+    assert db.query(CRMSupportTicketEvent).count() == 2
+
+    with pytest.raises(HTTPException) as seller_policy:
+        commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="RFM",
+            policy_json={"segments": {"VIP": {"minimum_orders": 4}}}), user=seller, db=db)
+    assert seller_policy.value.status_code == 403
+    policy = commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="RFM",
+        policy_json={"segments": {"VIP": {"minimum_orders": 4}}}), user=admin, db=db)
+    assert policy["status"] == "DRAFT" and policy["activation_status"] == "WAITING_APPROVAL"
+    with pytest.raises(HTTPException) as unapproved_segment:
+        commercial_mis.admin_crm_customers(Response(), segment="VIP", user=admin, db=db)
+    assert unapproved_segment.value.status_code == 409
+    with pytest.raises(HTTPException) as unapproved_campaign:
+        commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(name="VIP chăm sóc", scope="PLATFORM",
+            target_segment="VIP", budget_vnd=100000, funded_by="PLATFORM"), user=admin, db=db)
+    assert unapproved_campaign.value.status_code == 409
+    loyalty = commercial_mis.crm_customer_loyalty(user=customer, db=db)
+    assert loyalty["balance_points"] == 0 and loyalty["policy_status"] == "NOT_ACTIVATED"

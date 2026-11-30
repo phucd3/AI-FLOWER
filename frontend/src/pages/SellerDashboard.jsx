@@ -1,7 +1,7 @@
 import {
   AlertTriangle, ArrowRight, BarChart3, Boxes, CalendarClock, CheckCircle2, ChevronRight,
   Clock3, Eye, EyeOff, ImagePlus, Info, Loader2, LockKeyhole, MapPin, MessageCircle, Package, Pencil, Pin, Plus,
-  RefreshCw, Save, Search, ShieldCheck, ShoppingBag, Sparkles, Star, Store, TrendingUp, Truck, Wallet, X,
+  RefreshCw, Save, Search, ShieldCheck, ShoppingBag, Sparkles, Star, Store, TrendingUp, Truck, Users, Wallet, X,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -17,6 +17,7 @@ import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCente
 import { maskEmail, maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import InventoryCosting from '../components/InventoryCosting'
+import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { status as deliveryStatus } from '../components/FinanceMISParts'
@@ -64,6 +65,7 @@ const TABS = [
   { key: 'orders', label: 'Đơn hàng', icon: <ShoppingBag size={15} /> },
   ...(COMMERCIAL_LIVE ? [{ key:'incidents', label:'Sự cố đơn hàng', icon:<AlertTriangle size={15}/> }] : []),
   { key: 'finance', label: 'Ví doanh thu', icon: <Wallet size={15} /> },
+  ...(COMMERCIAL_LIVE ? [{ key:'crm', label:'Khách hàng', icon:<Users size={15}/> }] : []),
   { key: 'settings', label: 'Bảo mật', icon: <ShieldCheck size={15} /> },
 ]
 
@@ -1617,6 +1619,7 @@ export default function SellerDashboard() {
       : loading && <div className="sellerLoading" role="status">Đang tải hồ sơ cửa hàng…</div>)}
     {tab === 'settings' && <SellerSettings user={user} />}
     {tab === 'finance' && <SellerFinance />}
+    {tab === 'crm' && COMMERCIAL_LIVE && !needsShop && <CRMWorkspace role="SELLER" />}
     {tab === 'products' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải sản phẩm...</div>
       : loaded && <ProductManager products={products} onReload={load} startCreating={searchParams.get('action') === 'add'} onCloseAdd={searchParams.has('action') ? () => setSearchParams({ tab: 'products' }, { replace: true }) : undefined} />)}

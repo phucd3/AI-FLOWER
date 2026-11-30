@@ -255,7 +255,8 @@ def main(reuse_staging=False, costing_only=False):
                                     "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "false"}, check=False)
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
-        p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue")
+        p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
+              "20261201_crm_core")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()

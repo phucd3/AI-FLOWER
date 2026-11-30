@@ -126,6 +126,20 @@ jobs:
           curl --fail --silent http://127.0.0.1:5174/e2e/location-picker-harness.html >/dev/null
           node e2e/location-picker.mjs "$BROWSER_PATH"
 
+      - name: CRM Customer/Admin/Seller responsive browser regression
+        working-directory: frontend
+        run: |
+          BROWSER_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
+          VITE_COMMERCIAL_LIVE=true npm run dev -- --host 127.0.0.1 --port 5175 --strictPort > /tmp/aiflower-crm-vite.log 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:5175/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:5175/ >/dev/null
+          BROWSER_EXECUTABLE="$BROWSER_PATH" CRM_E2E_ORIGIN=http://127.0.0.1:5175 node e2e/crm-workspace.mjs
+
       - name: Build disposable integration images
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie

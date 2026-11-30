@@ -3,7 +3,8 @@ import ProductReviewForm from '../components/ProductReviewForm'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, Mail, MessageCircle, Package, Pencil, Save, ShieldCheck, Star, Truck, UserRound, XCircle } from 'lucide-react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
+import CustomerCRM from '../components/CustomerCRM'
 import { useStore } from '../context/StoreContext'
 import { loadProfileData } from '../utils/profileData'
 import { maskEmail } from '../utils/privacy'
@@ -301,6 +302,7 @@ export default function Profile() {
           </form>
         </div>
 
+        {COMMERCIAL_LIVE && user.role === 'CUSTOMER' && <CustomerCRM/>}
         {user.role === 'CUSTOMER' && (notices.length > 0 || noticeError) && <section aria-label="Thông báo đánh giá" className="review-management">
           <h2>Thông báo đánh giá</h2>
           {noticeError && <p role="alert">{noticeError} <button onClick={() => setNoticeRetry(n => n + 1)}>Thử lại</button></p>}

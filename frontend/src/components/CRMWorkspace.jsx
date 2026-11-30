@@ -1,0 +1,60 @@
+import { useEffect, useState } from 'react'
+import { Download, Search, Users, Repeat2, ShoppingBag, RotateCcw, MessageCircle, Star, X, ChevronLeft, ChevronRight } from 'lucide-react'
+import { api } from '../services/api'
+import '../crm-workspace.css'
+
+const money = value => value == null ? 'Chưa xác định' : new Intl.NumberFormat('vi-VN', { style:'currency', currency:'VND', maximumFractionDigits:0 }).format(Number(value))
+const stamp = value => value ? new Date(value).toLocaleString('vi-VN', { timeZone:'Asia/Ho_Chi_Minh' }) : 'Chưa có giao dịch'
+const orderStatus = value => ({ DELIVERED:'Đã giao', FAILED:'Giao thất bại', CANCELLED:'Đã hủy', PREPARING:'Đang chuẩn bị', CONFIRMED:'Đã xác nhận' }[value] || value || 'Chưa rõ')
+const paymentStatus = value => ({ PAID:'Đã thanh toán', PARTIALLY_REFUNDED:'Đã hoàn một phần', REFUNDED:'Đã hoàn đủ', PENDING:'Chờ thanh toán', FAILED:'Thanh toán thất bại' }[value] || value || 'Chưa rõ')
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Ho_Chi_Minh' }).format(new Date())
+const daysAgo = days => { const d = new Date(`${today()}T12:00:00+07:00`); d.setDate(d.getDate() - days); return new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Ho_Chi_Minh' }).format(d) }
+
+export default function CRMWorkspace({ role = 'ADMIN' }) {
+  const isSeller = role === 'SELLER'
+  const [start, setStart] = useState(daysAgo(89)); const [end, setEnd] = useState(today())
+  const [search, setSearch] = useState(''); const [appliedSearch, setAppliedSearch] = useState('')
+  const [offset, setOffset] = useState(0); const [data, setData] = useState(null); const [profile, setProfile] = useState(null)
+  const [tickets, setTickets] = useState([]); const [ticketDrafts, setTicketDrafts] = useState({})
+  const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const limit = 25
+  const load = async () => {
+    setBusy(true); setError('')
+    try {
+      const params = { start, end, search:appliedSearch, offset, limit }
+      if (isSeller) setData(await api.sellerCRMCustomers(params))
+      else { const [customers, support] = await Promise.all([api.adminCRMCustomers(params), api.adminCRMTickets()]); setData(customers); setTickets(support.tickets || []) }
+    }
+    catch { setError('Không tải được dữ liệu CRM. Hãy thử lại.') } finally { setBusy(false) }
+  }
+  useEffect(() => { load() }, [role, start, end, appliedSearch, offset])
+  const rows = data?.customers || []; const summary = data?.summary || {}; const measured = summary.measured_net_customers || 0
+  const average = measured ? Number(summary.net_purchase_vnd || 0) / measured : null
+  const exportCsv = async () => {
+    try {
+      const params = { start, end, search:appliedSearch, offset, limit }
+      const blob = isSeller ? await api.sellerCRMCustomersCSV(params) : await api.adminCRMCustomersCSV(params)
+      const href = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = href; a.download = isSeller ? 'crm-shop.csv' : 'crm-khach-hang.csv'; a.click(); URL.revokeObjectURL(href)
+    } catch { setError('Không xuất được CSV. Hãy thử lại.') }
+  }
+  const showProfile = async id => { try { setProfile(isSeller ? await api.sellerCRMCustomer(id) : await api.adminCRMCustomer(id)) } catch { setError('Không tải được hồ sơ trong phạm vi quyền hiện tại.') } }
+  const handleTicket = async ticket => {
+    const draft=ticketDrafts[ticket.id] || {}; if (!draft.message?.trim()) return setError('Nhập ghi chú xử lý yêu cầu hỗ trợ.')
+    try { await api.adminCRMTicketAction(ticket.id,{status:draft.status||'IN_PROGRESS',message:draft.message.trim()}); setTicketDrafts(old=>({...old,[ticket.id]:{...old[ticket.id],message:''}})); await load() }
+    catch { setError('Không cập nhật được yêu cầu hỗ trợ.') }
+  }
+  return <section className="crmWorkspace" aria-label={isSeller ? 'CRM cửa hàng' : 'CRM khách hàng'}>
+    <header className="crmHeader"><div><span className="eyebrow">CHĂM SÓC KHÁCH HÀNG</span><h2>{isSeller ? 'Khách hàng của shop' : 'Trung tâm khách hàng'}</h2><p>Giao dịch đã giao và thanh toán; kỳ theo ngày thanh toán, múi giờ Việt Nam.</p></div><button type="button" className="secondary" onClick={exportCsv}><Download size={16}/> Tải CSV trang này</button></header>
+    <div className="crmFilters"><label>Từ ngày<input type="date" value={start} max={end} onChange={e => {setOffset(0);setStart(e.target.value)}}/></label><label>Đến ngày (chưa gồm)<input type="date" value={end} min={start} max={today()} onChange={e => {setOffset(0);setEnd(e.target.value)}}/></label><form onSubmit={e => {e.preventDefault();setOffset(0);setAppliedSearch(search.trim())}}><label htmlFor="crm-search">Tìm khách hàng</label><div><Search size={16}/><input id="crm-search" value={search} maxLength={100} placeholder="Tên hoặc mã khách" onChange={e => setSearch(e.target.value)}/><button type="submit">Tìm</button></div></form></div>
+    {error && <p className="crmError" role="alert">{error}</p>}
+    {!isSeller&&<section className="crmSegments crmTicketQueue"><h3>Trung tâm chăm sóc · {tickets.length} đang chờ</h3>{tickets.map(ticket=><article key={ticket.id}><strong>{ticket.subject} · {ticket.priority==='URGENT'?'Khẩn cấp':ticket.priority==='HIGH'?'Cao':ticket.priority==='LOW'?'Thấp':'Bình thường'}</strong><span>{ticket.category} · Khách #{ticket.customer_id} · {ticket.order_id?`Đơn #${ticket.order_id}`:'Hỗ trợ chung'} · {stamp(ticket.created_at)}</span><p>{ticket.description}</p><div><select aria-label={`Trạng thái yêu cầu ${ticket.id}`} value={ticketDrafts[ticket.id]?.status||'IN_PROGRESS'} onChange={e=>setTicketDrafts(old=>({...old,[ticket.id]:{...old[ticket.id],status:e.target.value}}))}><option value="IN_PROGRESS">Đang xử lý</option><option value="WAITING_CUSTOMER">Chờ khách hàng</option><option value="RESOLVED">Đã giải quyết</option><option value="CLOSED">Đóng yêu cầu</option></select><input aria-label={`Ghi chú yêu cầu ${ticket.id}`} maxLength={5000} placeholder="Ghi chú gửi khách hàng" value={ticketDrafts[ticket.id]?.message||''} onChange={e=>setTicketDrafts(old=>({...old,[ticket.id]:{...old[ticket.id],message:e.target.value}}))}/><button type="button" onClick={()=>handleTicket(ticket)}>Cập nhật</button></div></article>)}{!tickets.length&&<p>Không có yêu cầu đang chờ xử lý.</p>}</section>}
+    <div className="crmKpis"><article><Users/><span>Khách hàng trong kết quả</span><strong>{summary.customers ?? '—'}</strong></article><article><ShoppingBag/><span>Giao dịch hợp lệ</span><strong>{summary.qualifying_transactions ?? '—'}</strong></article><article><Repeat2/><span>Khách mua từ 2 lần trở lên</span><strong>{summary.repeat_customers ?? '—'}</strong></article><article><RotateCcw/><span>Đã hoàn cho khách</span><strong>{money(summary.customer_refunded_vnd)}</strong></article><article><Star/><span>Chi tiêu ròng bình quân/khách có số liệu</span><strong>{money(average)}</strong></article></div>
+    <section className="crmSegments"><h3>Tần suất mua trong kỳ</h3><div>{[['Chưa phát sinh giao dịch',summary.never_purchased_customers],['Mua một lần',summary.new_customers],['Mua từ hai lần',summary.repeat_customers],['Lần mua gần nhất trên 90 ngày',summary.dormant_90d_customers]].map(([label,value])=><div key={label}><span>{label}</span><strong>{value ?? 0}</strong></div>)}</div><small>Số liệu tính trên toàn bộ kết quả đang lọc, không chỉ trang hiện tại. Phân khúc chưa áp dụng vì ngưỡng RFM cần phê duyệt.</small></section>
+    <div className="crmTableWrap"><table><thead><tr><th>Khách hàng</th><th>Đơn hợp lệ</th><th>Lần mua gần nhất</th><th>Trước hoàn</th><th>Hoàn cho khách</th><th>Phần Seller chịu</th><th>Sau hoàn</th><th>Trạng thái RFM</th></tr></thead><tbody>{rows.map(row=><tr key={row.customer_id} onClick={()=>showProfile(row.customer_id)} tabIndex={0} onKeyDown={e=>e.key==='Enter'&&showProfile(row.customer_id)}><td><button className="crmCustomerLink" type="button" onClick={e=>{e.stopPropagation();showProfile(row.customer_id)}}>{row.customer_name || `Khách #${row.customer_id}`}</button><small>Mã #{row.customer_id}</small></td><td>{row.transaction_count}</td><td>{stamp(row.last_purchase_at)}</td><td>{money(row.gross_purchase_vnd)}</td><td>{money(row.customer_refunded_vnd)}</td><td>{money(row.seller_refund_share_vnd)}</td><td>{money(row.net_purchase_vnd)}</td><td>{row.rfm_status==='MEASURED'?'Đủ dữ liệu':row.rfm_status==='NO_QUALIFYING_TRANSACTIONS'?'Chưa phát sinh':'Thiếu dữ liệu hoàn'}</td></tr>)}{!rows.length&&!busy&&<tr><td colSpan="8">Không có khách hàng khớp bộ lọc.</td></tr>}</tbody></table></div>
+    <footer className="crmPager"><span>{busy?'Đang tải…':`Hiển thị ${rows.length?offset+1:0}–${offset+rows.length} / ${data?.total||0}`}</span><div><button type="button" disabled={!offset||busy} onClick={()=>setOffset(Math.max(0,offset-limit))}><ChevronLeft/> Trước</button><button type="button" disabled={busy||offset+limit>=(data?.total||0)} onClick={()=>setOffset(offset+limit)}>Sau <ChevronRight/></button></div></footer>
+    {profile&&<div className="crmModalBackdrop" role="presentation" onClick={()=>setProfile(null)}><section className="crmProfile" role="dialog" aria-modal="true" aria-label="Hồ sơ khách hàng" onClick={e=>e.stopPropagation()}><header><div><span className="eyebrow">HỒ SƠ 360°</span><h2>{profile.customer_name}</h2><small>Mã khách #{profile.customer_id}</small></div><button type="button" aria-label="Đóng hồ sơ" onClick={()=>setProfile(null)}><X/></button></header>
+      <h3>Lịch sử đơn hàng</h3><div className="crmHistory">{profile.order_history?.map(order=><article key={order.order_id}><strong>{order.order_code}</strong><span>{orderStatus(order.order_status)} · {paymentStatus(order.payment_status)}</span><span>{stamp(order.paid_at)}</span><span>Tiền khách hoàn: {money(order.customer_refunded_vnd)}</span><span>Phần Seller chịu: {money(order.seller_refund_share_vnd)}</span><b>{money(order.net_purchase_vnd)}</b></article>)}{!profile.order_history?.length&&<p>Chưa có đơn hàng trong phạm vi.</p>}</div>
+      <h3>Đánh giá đã gửi</h3><div className="crmHistory">{profile.reviews?.map(review=><article key={review.id}><strong>{review.product_name} · {review.rating}/5 ★</strong><span>{review.shop_name} · {stamp(review.created_at)}</span><p>{review.comment||'Không có nội dung'}</p></article>)}{!profile.reviews?.length&&<p>Chưa có đánh giá.</p>}</div>
+      <h3>Tương tác tại shop</h3><div className="crmHistory">{profile.conversations?.map(conversation=><article key={conversation.id}><strong><MessageCircle size={15}/> {conversation.shop_name}</strong><span>{conversation.message_count} tin · {stamp(conversation.last_message_at)}</span></article>)}{!profile.conversations?.length&&<p>Chưa có hội thoại.</p>}</div><h3>Yêu cầu hỗ trợ</h3><div className="crmHistory">{profile.tickets?.map(ticket=><article key={ticket.id}><strong>{ticket.subject} · {ticket.status==='OPEN'?'Mới tiếp nhận':ticket.status==='IN_PROGRESS'?'Đang xử lý':ticket.status==='WAITING_CUSTOMER'?'Chờ khách hàng':ticket.status==='RESOLVED'?'Đã giải quyết':'Đã đóng'}</strong><span>{ticket.category} · {ticket.order_id?`Đơn #${ticket.order_id}`:'Hỗ trợ chung'} · {stamp(ticket.created_at)}</span><p>{ticket.description}</p>{ticket.history?.map((event,index)=><small key={`${ticket.id}-${index}`}>{event.message} · {stamp(event.created_at)}</small>)}</article>)}{!profile.tickets?.length&&<p>Chưa có yêu cầu hỗ trợ.</p>}</div>
+    </section></div>}
+  </section>
+}

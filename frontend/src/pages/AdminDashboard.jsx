@@ -11,6 +11,7 @@ import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, 
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import CommercialMIS from '../components/CommercialMIS'
+import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { vietnamDateTime as dispatchTime } from '../utils/vietnamTime'
@@ -80,7 +81,7 @@ export default function AdminDashboard() {
   useEffect(() => {
     const params = new URLSearchParams(search)
     const target = params.get('tab')
-    if (['incidents', 'deliveries', 'sellerFinance', 'wallets'].includes(target)) setTab(target)
+    if (['incidents', 'deliveries', 'sellerFinance', 'wallets', 'crm'].includes(target)) setTab(target)
     const parcel = Number(params.get('parcel'))
     if (parcel > 0 && target === 'incidents') setIncidentParcel(parcel)
   }, [search])
@@ -345,6 +346,7 @@ export default function AdminDashboard() {
           { key: 'drivers', label: 'Đội ngũ Tài xế', icon: <Bike size={15} />, count: available.drivers ? drivers.length : null },
           { key: 'wallets', label: 'Ví & Dòng tiền', icon: <Wallet size={15} />, count: COMMERCIAL_LIVE ? workCounts?.withdrawals : available.wallets ? wallets.length : null },
           { key: 'sellerFinance', label: 'Đối soát nhà bán', icon: <FileText size={15} />, count: workCounts?.finance },
+          ...(COMMERCIAL_LIVE ? [{ key:'crm', label:'Khách hàng & CRM', icon:<Users size={15}/>, count:null }] : []),
           { key: 'orders', label: 'Toàn bộ Đơn hàng', icon: <ShoppingCart size={15} />, count: available.orders ? orders.length : null },
           { key: 'reviews', label: 'Đánh giá sản phẩm', icon: <Store size={15} />, count: null },
           ...(onboardingEnabled ? [{ key: 'onboarding', label: 'Duyệt hồ sơ', icon: <Users size={15} />, count: null }] : []),
@@ -400,6 +402,7 @@ export default function AdminDashboard() {
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
         {tab === 'reviews' && <ReviewManagement admin />}
+        {tab === 'crm' && COMMERCIAL_LIVE && <CRMWorkspace role="ADMIN" />}
         {tab === 'sellerFinance' && <AdminSellerFinance />}
         {/* TAB 1: OVERVIEW */}
         {tab === 'overview' && available.summary && summary && (
