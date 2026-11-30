@@ -290,7 +290,7 @@ def test_commercial_driver_location_redacted_for_closed_jobs(demo_db, monkeypatc
     profile = db.get(DriverProfile, 1)
     profile.current_lat = Decimal("21.01")
     profile.current_lng = Decimal("105.81")
-    job = DeliveryJob(id=901, delivery_id=902, driver=profile, status="DELIVERED")
+    job = DeliveryJob(id=901, delivery=Delivery(id=902, delivery_type="EXPRESS"), driver=profile, status="DELIVERED")
     assert routes._driver_job_payload(job)["driver"]["current_lat"] is None
     job.status = "DRIVER_TO_CUSTOMER"
     assert routes._driver_job_payload(job)["driver"]["current_lat"] == Decimal("21.01")
