@@ -68,7 +68,7 @@ async function readWithRateLimitRetry(page, path) {
   return request(page, path)
 }
 
-const viewports = [360, 390, 768, 1024, 1440, 1920]
+const viewports = [360, 390, 768, 1024, 1366, 1440, 1920]
 
 async function assertFits(page, label) {
   const { overflow, staleFont } = await page.evaluate(() => {
@@ -518,6 +518,27 @@ try {
     return response.text()
   }, { today, tomorrow })
   assert(csv.includes(`${today},${tomorrow},TEST,orders,1`))
+  const incidentPath = `/delivery-incidents/${parcel.id}`
+  assert.equal((await request(page, '/delivery-incidents')).status, 403)
+  assert.equal((await request(driver, incidentPath)).status, 403)
+  assert.equal((await request(accounts.SELLER, `/seller/orders/${parcel.id}/delivery/cancel`, 'POST')).status, 403)
+  const raised = checked(await request(accounts.SELLER, incidentPath + '/request', 'POST',
+    { kind: 'REPORT', reason: 'Fixture: đề nghị kiểm tra chứng từ' }))
+  const items = checked(await request(admin, '/delivery-incidents'))
+  assert(items.some(row => row.parcel_id === parcel.id && row.flags.includes('PENDING')))
+  await admin.locator('.admin-tabs').getByRole('button', { name: /Yêu cầu đơn hàng/ }).click()
+  const incident = admin.getByRole('region', { name: 'Yêu cầu đơn hàng' }).getByRole('article', { name: 'Xử lý sự cố giao hàng' })
+  await incident.getByText('Fixture: đề nghị kiểm tra chứng từ', { exact: false }).waitFor()
+  const action = incident.locator('details').filter({ has: admin.locator('summary', { hasText: 'Yêu cầu bổ sung chứng từ' }) })
+  await action.locator('summary').click()
+  await action.getByLabel('Lý do').fill('Fixture: bổ sung mã biên nhận')
+  await action.getByRole('button', { name: 'Yêu cầu bổ sung chứng từ' }).click()
+  await incident.getByText('Báo sự cố · Cần bổ sung chứng từ').waitFor()
+  const supplemented = checked(await request(accounts.SELLER, incidentPath + '/request', 'POST',
+    { kind: 'REPORT', reason: 'Fixture: mã biên nhận đã bổ sung', supplement_of: raised.id }))
+  assert.notEqual(supplemented.id, raised.id)
+  console.log('PASS incident queue: four roles, evidence request and Seller supplement')
+
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
 
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
