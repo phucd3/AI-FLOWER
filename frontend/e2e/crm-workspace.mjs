@@ -11,6 +11,7 @@ const customers = [
 ]
 let role = 'ADMIN'
 let policies=[]
+let campaigns=[]
 try {
   const page = await browser.newPage({ viewport:{ width:1440, height:1000 } })
   page.on('pageerror', error => { console.error('CRM-PAGE-ERROR', error.message) })
@@ -20,6 +21,7 @@ try {
     const reply = data => route.fulfill({ status:200, contentType:'application/json', body:JSON.stringify(data) })
     if (path === '/auth/me') return reply({ id:role==='ADMIN'?99:20, role, full_name:'Tài khoản CRM TEST', email:'crm@example.test' })
     if (path === '/products') return reply([])
+    if (path === '/vouchers') return reply([])
     if (path === '/admin/mis/finance') return reply({data_mode:'TEST',timezone:'Asia/Ho_Chi_Minh',from:'2026-11-01',to_exclusive:'2026-12-01',bucket:'day',date_basis:'created',updated_at:'2026-11-30T10:00:00+07:00',filters:{},summary:{sla_counts:{}},rows:[],alerts:[],shops:[],trends:[],previous_summary:{},top_shops:[],top_products:[],cod_evidence:[],obligations:null,payment_methods:[],balances:{seller_wallet_current_vnd:'0',seller_withdrawal_reserved_vnd:'0',seller_paid_vnd:'0',pending_settlement_estimate_vnd:'0',cod_reported_waiting_reconciliation_vnd:'0',driver_wallet_credited_vnd:'0',driver_withdrawal_reserved_vnd:'0',driver_paid_vnd:'0',driver_wallet_available_vnd:'0'}})
     if (path === '/seller/shop') return reply({ id:1, name:'Shop CRM TEST', status:'ACTIVE' })
     if (path === '/seller/products' || path === '/seller/orders') return reply([])
@@ -33,6 +35,19 @@ try {
       if (path === '/admin/crm/policies/drafts') { const policy={id:1,version:1,policy_type:'RFM',status:'DRAFT',policy_json:JSON.parse(route.request().postData()).policy_json}; policies=[policy,...policies]; return reply(policy) }
       if (path === '/admin/crm/policies/1/preview') return reply({status:'DRAFT_PREVIEW',policy_id:1,version:1,counts:{NEW:4,RETURNING:3,LOYAL:2,VIP:1,AT_RISK:1,INACTIVE:0,POTENTIAL:5},sample:[]})
       if (path === '/admin/crm/policies/1/confirm') { policies=policies.map(row=>({...row,status:'APPROVED'})); return reply({id:1,status:'APPROVED'}) }
+      if (path === '/admin/crm/campaigns') return reply({campaigns})
+      if (path === '/admin/crm/campaigns/drafts') {
+        const draft = { ...JSON.parse(route.request().postData()), id:1, status:'DRAFT' }
+        campaigns = [draft]
+        return reply(draft)
+      }
+      if (path === '/admin/crm/campaigns/1/preview') return reply({audience_count:2, consented_by_channel:{EMAIL:1,SMS:0,PUSH:0}})
+      if (path === '/admin/crm/campaigns/1/approve' || path === '/admin/crm/campaigns/1/pause') {
+        assert.equal(route.request().method(), 'POST')
+        campaigns = [{...campaigns[0], status:path.endsWith('approve')?'APPROVED':'PAUSED'}]
+        return reply(campaigns[0])
+      }
+      if (path === '/admin/crm/campaigns/1/report') return reply({status:'INSUFFICIENT_DATA', note:'Cần chiến dịch đã duyệt và có voucher liên kết.'})
       if (path === '/admin/crm/tickets') return reply({tickets:[{id:7,customer_id:21,order_id:200,category:'REFUND',priority:'HIGH',status:'OPEN',subject:'Đề nghị hỗ trợ hoàn tiền',description:'Khách cần kiểm tra yêu cầu hoàn tiền.',created_at:'2026-11-30T08:00:00+07:00'}]})
       if (path === '/admin/crm/tickets/7/actions') return reply({status:'IN_PROGRESS'})
       if (path.endsWith('/crm/customers')) return reply({ updated_at:'2026-11-30T10:00:00+07:00', total:2, offset:0, limit:25,
@@ -64,6 +79,17 @@ try {
       page.once('dialog', dialog=>dialog.accept())
       await page.getByRole('button',{name:'Xác nhận kích hoạt'}).click()
       await page.getByText('Đã xác nhận Phân nhóm khách hàng (RFM) v1.').waitFor()
+      await page.getByText('Chiến dịch chăm sóc khách hàng', {exact:true}).click()
+      await page.getByLabel('Tên chiến dịch').fill('Chăm sóc tháng 12')
+      await page.getByRole('button',{name:'Lưu nháp chiến dịch'}).click()
+      await page.getByRole('button',{name:'Xem trước đối tượng'}).click()
+      await page.getByText('2 khách trong nhóm').waitFor()
+      page.once('dialog', dialog => dialog.accept())
+      await page.getByRole('button',{name:'Duyệt cấu hình'}).click()
+      await page.getByRole('button',{name:'Tạm dừng'}).click()
+      await page.getByText('Chăm sóc tháng 12 · Đã tạm dừng').waitFor()
+      await page.getByRole('button',{name:'Xem báo cáo'}).click()
+      await page.getByText('Cần chiến dịch đã duyệt và có voucher liên kết.').waitFor()
     }
     await page.getByText('Khách TEST 21').waitFor()
     await page.getByText('110.000 ₫').waitFor().catch(async()=>page.getByText(/110.000/).first().waitFor())

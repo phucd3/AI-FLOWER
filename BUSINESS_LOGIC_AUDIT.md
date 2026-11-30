@@ -28,6 +28,12 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Kết quả cuối đã xác minh, khi không có hồ sơ cần đối soát, giải phóng đơn, tồn và voucher qua luồng hủy hiện có trong cùng transaction và sau khóa Order. Capture muộn vẫn đi vào đường đối soát.
 - TEST test_pg_verified_unpaid_cancellation_releases_inventory_once thất bại trước bản sửa và đạt sau bản sửa trên PostgreSQL 16. Hai transaction cạnh tranh chỉ hoàn tồn một lần và không tạo giao dịch ví. Suite payOS với provider fixture đạt 32 test.
 
+### BL-005 · P1 · Tạm dừng campaign làm vỡ ràng buộc duyệt
+
+- Tạo bản nháp, duyệt và tạm dừng trên PostgreSQL từ API Admin. Trước bản sửa, bản ghi PAUSED có người duyệt và giờ duyệt bị từ chối bởi ràng buộc chỉ chấp nhận hai trường này ở trạng thái APPROVED.
+- Schema lưu nguyên thông tin duyệt và thêm thời điểm dừng. Rollback từ chối khi schema cũ không lưu được lịch sử. Báo cáo voucher dùng khoảng thời gian duyệt đến tạm dừng và giới hạn theo shop khi có.
+- Smoke PostgreSQL phát hiện đúng constraint trước bản sửa. Sau bản sửa, up/down/up, pause với lịch sử, chặn rollback khi có lịch sử và kiểm quyền xem trước đã đạt. Browser E2E kiểm tra màn hình Admin tạo, xem trước, duyệt, dừng và xem báo cáo.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

@@ -788,7 +788,7 @@ def test_failed_payos_refund_has_explicit_freight_and_customer_channel(demo_db, 
 
 
 def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db):
-    from app.models import Seller, Shop
+    from app.models import Seller, Shop, Voucher, VoucherRedemption
 
     db = demo_db["db"]
     customer = demo_db["users"]["customer"]
@@ -896,6 +896,34 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     with pytest.raises(HTTPException) as bad_page:
         commercial_mis.admin_crm_customers(Response(), limit=201, user=admin, db=db)
     assert bad_page.value.status_code == 422
+
+    voucher = Voucher(code="OTHER-CAMPAIGN", name="Ưu đãi TEST", discount_type="FIXED",
+                      discount_value=100, scope="SHOP", shop_id=other_shop.id)
+    db.add(voucher)
+    db.flush()
+    campaign_id = commercial_mis.create_crm_campaign_draft(commercial_mis.CRMCampaignDraftIn(
+        name="Chăm sóc TEST", scope="SHOP", shop_id=other_shop.id, voucher_id=voucher.id,
+        budget_vnd=2000, funded_by="SELLER"), user=admin, db=db)["id"]
+    preview = commercial_mis.preview_crm_campaign(campaign_id, user=admin, db=db)
+    assert preview["audience_count"] == 1
+    assert commercial_mis.approve_crm_campaign(campaign_id, user=admin, db=db)["status"] == "APPROVED"
+    campaign = db.get(commercial_mis.CRMCampaign, campaign_id)
+    redemption = VoucherRedemption(voucher_id=voucher.id, order_id=other_order.id,
+        customer_id=other_customer.id, code=voucher.code, discount_amount=100,
+        created_at=campaign.approved_at - timedelta(seconds=1))
+    db.add(redemption)
+    db.commit()
+    assert commercial_mis.report_crm_campaign(campaign_id, user=admin, db=db)["redemptions"] == 0
+    redemption.created_at = campaign.approved_at
+    db.commit()
+    report = commercial_mis.report_crm_campaign(campaign_id, user=admin, db=db)
+    assert report["redemptions"] == 1 and Decimal(report["discount_cost_vnd"]) == 100
+    assert Decimal(report["goods_at_checkout_vnd"]) == 50000 and report["historical_net_revenue_vnd"] is None
+    commercial_mis.pause_crm_campaign(campaign_id, user=admin, db=db)
+    assert campaign.approved_at and campaign.paused_at
+    redemption.created_at = campaign.paused_at
+    db.commit()
+    assert commercial_mis.report_crm_campaign(campaign_id, user=admin, db=db)["redemptions"] == 0
 
 
 def test_crm_customer_preferences_consent_ticket_and_unapproved_policy_are_controlled(demo_db):

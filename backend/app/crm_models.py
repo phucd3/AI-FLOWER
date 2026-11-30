@@ -113,6 +113,13 @@ class CRMCampaign(Base):
         CheckConstraint("scope IN ('PLATFORM','SHOP')", name="ck_crm_campaign_scope"),
         CheckConstraint("status IN ('DRAFT','APPROVED','PAUSED','CANCELLED')", name="ck_crm_campaign_status"),
         CheckConstraint("budget_vnd >= 0", name="ck_crm_campaign_budget"),
+        CheckConstraint(
+            "(status = 'DRAFT' AND approved_by IS NULL AND approved_at IS NULL) "
+            "OR (status IN ('APPROVED', 'PAUSED') AND approved_by IS NOT NULL AND approved_at IS NOT NULL) "
+            "OR (status = 'CANCELLED' AND ((approved_by IS NULL) = (approved_at IS NULL)))",
+            name="ck_crm_campaign_approval",
+        ),
+        CheckConstraint("(status = 'PAUSED') = (paused_at IS NOT NULL)", name="ck_crm_campaign_pause"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(160))
@@ -127,3 +134,4 @@ class CRMCampaign(Base):
     approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

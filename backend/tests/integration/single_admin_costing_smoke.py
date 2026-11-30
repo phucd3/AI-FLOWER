@@ -223,7 +223,19 @@ def run():
         assert Decimal(seller_customer["seller_refund_share_vnd"]) == 20
         assert Decimal(seller_customer["net_purchase_vnd"]) == 50
         assert seller_customer["customer_name"] == f"Khách hàng #{buyer.id}"
-        from app.api.commercial_mis import CRMConsentIn, CRMTicketCreate
+        from app.api.commercial_mis import CRMCampaignDraftIn, CRMConsentIn, CRMTicketCreate
+        draft = commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(
+            name="Chăm sóc khách TEST", scope="SHOP", shop_id=shop.id,
+            budget_vnd=10000, funded_by="PLATFORM"), user=admin, db=db)
+        reject(403, lambda: commercial_mis.preview_crm_campaign(draft["id"], user=seller_user, db=db))
+        preview = commercial_mis.preview_crm_campaign(draft["id"], user=admin, db=db)
+        assert preview["audience_count"] == 1 and preview["consented_by_channel"]["EMAIL"] == 0
+        assert commercial_mis.approve_crm_campaign(draft["id"], user=admin, db=db)["status"] == "APPROVED"
+        assert commercial_mis.pause_crm_campaign(draft["id"], user=admin, db=db)["status"] == "PAUSED"
+        campaign = db.get(commercial_mis.CRMCampaign, draft["id"])
+        assert campaign.approved_by == admin.id and campaign.approved_at <= campaign.paused_at
+        report = commercial_mis.report_crm_campaign(campaign.id, user=admin, db=db)
+        assert report["budget_vnd"] == "10000.00" and report["redemptions"] is None
         consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
             idempotency_key="pg-crm-consent-1", user=buyer, db=db)
         repeated_consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),

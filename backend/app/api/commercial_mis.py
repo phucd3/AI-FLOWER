@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, aliased, selectinload
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
-from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, VoucherRedemption, Wallet, WalletTransaction
+from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Voucher, VoucherRedemption, Wallet, WalletTransaction
 from app.crm_models import CRMCustomerProfile, CRMMarketingConsentEvent, CRMLoyaltyLedger, CRMPolicyVersion, CRMSupportTicket, CRMSupportTicketEvent, CRMCampaign
 from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
@@ -867,7 +867,7 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
 
 
 def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
-                       start: date | None = None, end: date | None = None):
+                       start: date | None = None, end: date | None = None, shop_id: int | None = None):
     """Build an RFM fact set from paid and delivered orders in one snapshot.
 
     Customer refunds (goods + freight) are distinct from seller_share, which is
@@ -894,10 +894,13 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
         for parcel, order in parcel_rows:
             parcel_ids_by_order.setdefault(order.id, []).append(parcel.id)
     else:
+        parcel_filters = [SellerOrder.seller_id == seller_id]
+        if shop_id is not None:
+            parcel_filters.extend((SellerOrder.shop_id == shop_id, SellerOrder.status == "DELIVERED"))
         records = db.execute(select(SellerOrder, Order, Payment, User)
             .join(Order, Order.id == SellerOrder.order_id).join(Payment, Payment.order_id == Order.id)
             .join(User, User.id == Order.customer_id)
-            .where(SellerOrder.seller_id == seller_id, *filters)
+            .where(*parcel_filters, *filters)
             .order_by(Payment.paid_at.desc(), Order.id.desc(), SellerOrder.id.desc())).all()
         parcel_ids_by_order = {}
         for parcel, order, _, _ in records:
@@ -1314,8 +1317,9 @@ class CRMCampaignDraftIn(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     scope: str = Field(pattern="^(PLATFORM|SHOP)$")
     shop_id: int | None = Field(default=None, ge=1)
-    target_segment: str = Field(default="ALL", max_length=20)
-    budget_vnd: Decimal = Field(ge=0, le=1_000_000_000)
+    voucher_id: int | None = Field(default=None, ge=1)
+    target_segment: str = Field(default="ALL", pattern="^(ALL|NEW|RETURNING|LOYAL|VIP|AT_RISK|INACTIVE|POTENTIAL)$")
+    budget_vnd: Decimal = Field(ge=0, le=1_000_000_000, decimal_places=2)
     funded_by: str = Field(pattern="^(PLATFORM|SELLER|SHARED)$")
 
 
@@ -1654,14 +1658,19 @@ def create_crm_campaign_draft(body: CRMCampaignDraftIn, user: User = Depends(cur
         raise HTTPException(403, "Admin role required")
     if (body.scope == "PLATFORM") != (body.shop_id is None):
         raise HTTPException(422, "Phạm vi shop của chiến dịch không hợp lệ")
+    if not body.name.strip() or (body.scope == "PLATFORM" and body.funded_by != "PLATFORM"):
+        raise HTTPException(422, "Tên hoặc nguồn tài trợ không hợp lệ")
     if body.shop_id is not None and not db.get(Shop, body.shop_id):
         raise HTTPException(404, "Không tìm thấy shop")
-    if body.target_segment != "ALL" and not db.scalar(select(CRMPolicyVersion.id).where(
-        CRMPolicyVersion.policy_type == "RFM", CRMPolicyVersion.status == "APPROVED")):
-        raise HTTPException(409, "Chính sách phân nhóm chưa được duyệt")
+    if body.voucher_id is not None:
+        voucher = db.scalar(select(Voucher).where(Voucher.id == body.voucher_id).with_for_update())
+        if not voucher or (voucher.scope, voucher.shop_id) != (body.scope, body.shop_id):
+            raise HTTPException(422, "Voucher không cùng phạm vi với chiến dịch")
+        if db.scalar(select(CRMCampaign.id).where(CRMCampaign.voucher_id == voucher.id).limit(1)):
+            raise HTTPException(409, "Voucher đã được gắn với một chiến dịch")
     campaign = CRMCampaign(name=body.name.strip(), scope=body.scope, shop_id=body.shop_id,
         target_segment=body.target_segment, budget_vnd=body.budget_vnd, funded_by=body.funded_by,
-        status="DRAFT", created_by=user.id)
+        voucher_id=body.voucher_id, status="DRAFT", created_by=user.id)
     db.add(campaign)
     db.commit()
     return {"id": campaign.id, "status": campaign.status, "message": "Đã lưu bản nháp; chưa gửi chiến dịch hoặc chi ngân sách."}
@@ -1687,7 +1696,8 @@ def preview_crm_campaign(campaign_id: int, user: User = Depends(current_user), d
     if campaign.target_segment != "ALL" and not db.scalar(select(CRMPolicyVersion.id).where(
         CRMPolicyVersion.policy_type == "RFM", CRMPolicyVersion.status == "APPROVED")):
         raise HTTPException(409, "Chính sách RFM chưa được xác nhận")
-    customers = _crm_customer_rows(db)
+    shop = db.get(Shop, campaign.shop_id) if campaign.shop_id else None
+    customers = _crm_customer_rows(db, seller_id=shop.seller_id, shop_id=shop.id) if shop else _crm_customer_rows(db)
     policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
         CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
     matched = [row for row in customers if campaign.target_segment == "ALL" or
@@ -1730,6 +1740,7 @@ def pause_crm_campaign(campaign_id: int, user: User = Depends(current_user), db:
     if not campaign or campaign.status != "APPROVED":
         raise HTTPException(409, "Chỉ chiến dịch đã phê duyệt mới tạm dừng được")
     campaign.status = "PAUSED"
+    campaign.paused_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
     return {"id": campaign.id, "status": campaign.status}
 
@@ -1741,13 +1752,38 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
     campaign = db.get(CRMCampaign, campaign_id)
     if not campaign:
         raise HTTPException(404, "Không tìm thấy chiến dịch")
-    if not campaign.voucher_id:
-        return {"campaign_id": campaign.id, "status": "INSUFFICIENT_DATA", "redemptions": None,
-            "discount_cost_vnd": None, "note": "Chiến dịch chưa liên kết voucher; không suy đoán chuyển đổi hoặc chi phí."}
-    rows = db.execute(select(func.count(VoucherRedemption.id), func.coalesce(func.sum(VoucherRedemption.discount_amount), 0))
-        .where(VoucherRedemption.voucher_id == campaign.voucher_id)).one()
-    return {"campaign_id": campaign.id, "status": "MEASURED", "redemptions": rows[0],
-        "discount_cost_vnd": str(rows[1])}
+    base = {"campaign_id": campaign.id, "budget_vnd": str(campaign.budget_vnd), "redemptions": None,
+            "discount_cost_vnd": None, "goods_at_checkout_vnd": None, "historical_net_revenue_vnd": None}
+    if not campaign.voucher_id or not campaign.approved_at:
+        return {**base, "status": "INSUFFICIENT_DATA", "note": "Cần chiến dịch đã duyệt và có voucher liên kết."}
+    active_window = [VoucherRedemption.created_at >= campaign.approved_at]
+    if campaign.paused_at:
+        active_window.append(VoucherRedemption.created_at < campaign.paused_at)
+    if campaign.shop_id:
+        delivered_parcel = select(SellerOrder.subtotal).where(
+            SellerOrder.order_id == Order.id, SellerOrder.shop_id == campaign.shop_id,
+            SellerOrder.status == "DELIVERED",
+        ).correlate(Order)
+        goods = delivered_parcel.scalar_subquery()
+        completion = delivered_parcel.exists()
+    else:
+        goods = Order.subtotal - Order.discount_amount
+        completion = ~select(SellerOrder.id).where(
+            SellerOrder.order_id == Order.id, SellerOrder.status != "DELIVERED",
+        ).correlate(Order).exists()
+    count, discount, goods = db.execute(select(
+        func.count(VoucherRedemption.id),
+        func.coalesce(func.sum(VoucherRedemption.discount_amount), 0),
+        func.coalesce(func.sum(goods), 0),
+    ).join(Order, Order.id == VoucherRedemption.order_id).join(Payment, Payment.order_id == Order.id).where(
+        VoucherRedemption.voucher_id == campaign.voucher_id,
+        *active_window,
+        Order.status == "DELIVERED", Payment.status == "PAID", Payment.paid_at.is_not(None),
+        completion,
+    )).one()
+    return {**base, "status": "MEASURED", "redemptions": count, "discount_cost_vnd": str(discount),
+        "goods_at_checkout_vnd": str(goods),
+        "note": "Chỉ gồm đơn giao đủ và thanh toán đủ. Chi phí ròng sau hoàn và chuyển đổi marketing chưa xác định."}
 
 
 @router.get("/admin/mis/overview")
