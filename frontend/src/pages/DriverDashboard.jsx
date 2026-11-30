@@ -374,6 +374,26 @@ function DeliveryProgress({ status }) {
 /* ── Active Job card (high-visibility) ─────────────────────────── */
 function DriverCashForm({ job, advance, onAction, busy }) {
   const [file, setFile] = useState(null)
+  const [preview, setPreview] = useState('')
+  const [invalidFile, setInvalidFile] = useState('')
+  useEffect(() => {
+    if (!file) return
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  const selectImage = event => {
+    const selected = event.target.files?.[0]
+    if (selected && (!['image/jpeg', 'image/png', 'image/webp'].includes(selected.type)
+        || selected.size === 0 || selected.size > 10 * 1024 * 1024)) {
+      setFile(null)
+      setInvalidFile('Chọn ảnh JPEG, PNG hoặc WebP, tối đa 10 MB.')
+      event.target.value = ''
+      return
+    }
+    setInvalidFile('')
+    setFile(selected || null)
+  }
   const cod = job.cod
   const step = driverCashStep(job, advance)
   if (!step) return null
@@ -388,7 +408,10 @@ function DriverCashForm({ job, advance, onAction, busy }) {
     <p>{advance ? `Tiền hoa cần ứng: ${money(amount)}.` : `Tiền hoa ${money(cod.goods_amount)} + phí giao ${money(cod.delivery_fee)} = ${money(amount)}. Thu một lần khi giao thành công.`}</p>
     {state && <p role="status">{({PENDING: 'Chờ Admin duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Bị từ chối'})[state]}</p>}
     {canSubmit && <form onSubmit={submit}>
-      <label>Ảnh chứng từ<input type="file" accept="image/jpeg,image/png,image/webp" required onChange={e => setFile(e.target.files?.[0] || null)} /></label>
+      <label>Ảnh chứng từ<input type="file" accept="image/jpeg,image/png,image/webp" required
+        aria-invalid={!!invalidFile} onChange={selectImage}/></label>
+      {invalidFile && <p role="alert" className="cashFormError">{invalidFile}</p>}
+      {file && preview && <img src={preview} alt="Xem trước ảnh chứng từ COD"/>}
       <button className="btnAction primary" disabled={busy || !file}>{state === 'REJECTED' ? 'Gửi lại chứng từ' : 'Gửi chứng từ'}</button>
     </form>}
   </section>

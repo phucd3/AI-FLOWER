@@ -1466,7 +1466,7 @@ function MiniBars({ data }) {
   return <div className="miniBars">
     {rows.map(row => <div key={row.date} className="miniBar" title={`${row.date}: ${money(row.revenue)}`}>
       <span className="miniBarValue">{compactMoney(row.revenue)}</span>
-      <div className="miniBarTrack"><div className="miniBarFill" style={{ height: `${Math.max(6, (Number(row.revenue || 0) / max) * 100)}%` }} /></div>
+      <div className="miniBarTrack"><div className="miniBarFill" style={{ height: `${(Number(row.revenue || 0) / max) * 100}%` }} /></div>
       <small>{row.date.slice(5)}</small>
     </div>)}
   </div>
@@ -1544,7 +1544,7 @@ export default function SellerDashboard() {
         <StatCard icon={<Wallet size={17} />} label={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} value={metrics ? compactMoney(metrics.revenue) : '—'} hint={metrics ? money(metrics.revenue) : ''} tone="good" />
         <StatCard icon={<ShoppingBag size={17} />} label="Đơn hàng" value={orderCount ?? '—'} hint={activeOrders == null ? 'Chưa tải được dữ liệu' : activeOrders ? `${activeOrders} đang xử lý` : 'Không có đơn chờ'} tone="default" />
         <StatCard icon={<Package size={17} />} label="Sản phẩm" value={activeProducts ?? '—'} hint={metrics?.out_of_stock_count ? `${metrics.out_of_stock_count} hết hàng` : loaded || metrics ? 'Danh mục sẵn sàng' : 'Chưa tải được dữ liệu'} tone={metrics?.out_of_stock_count > 0 ? 'critical' : 'default'} />
-        <StatCard icon={<Star size={17} />} label="Tỉ lệ giao thành công" value={metrics ? `${metrics.delivery_rate}%` : '—'} hint={metrics ? `Huỷ ${metrics.cancellation_rate}%` : ''} tone="default" />
+        <StatCard icon={<Star size={17} />} label="Tỉ lệ giao thành công" value={metrics?.delivery_rate != null ? `${metrics.delivery_rate.toLocaleString('vi-VN')}%` : 'Chưa có mẫu'} hint={metrics ? `Huỷ ${metrics.cancellation_rate}%` : ''} tone="default" />
       </div>
       <div className="sellerOverviewGrid">
         <SellerAICopilot insights={insights} refreshing={insights.refreshing} onRefresh={insights.refresh} onNavigate={path => window.location.assign(path)} />

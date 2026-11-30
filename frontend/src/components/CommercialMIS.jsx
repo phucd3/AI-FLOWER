@@ -3,7 +3,7 @@ import { BarChart3, CalendarDays, Download, FileSpreadsheet, Filter, RefreshCw, 
 import { api } from '../services/api'
 import './financialMIS.css'
 
-import { BasisFilter, ParcelTable, ReportMeta, RevenueStages, TrendChart, money, status, vnPeriod } from './FinanceMISParts'
+import { BasisFilter, BreakdownBars, DeliveryKPIs, ParcelTable, ReportMeta, RevenueStages, SLAAlerts, TrendChart, money, status, vnPeriod } from './FinanceMISParts'
 
 const percent = value => value == null ? 'Chưa đủ dữ liệu' : count(value) + '%'
 const count = value => new Intl.NumberFormat('vi-VN').format(Number(value || 0))
@@ -30,12 +30,20 @@ export default function CommercialMIS() {
     finally { setBusy(false) }
   }
   useEffect(() => { request(filters) }, [])
-  const rows = report?.rows || []
+  const [detail, setDetail] = useState(null)
+  const [shopSort, setShopSort] = useState('gmv_vnd')
+  const rows = (report?.rows || []).filter(row => detail === null || row.seller_order_id === detail
+    || (detail === 'delivered' && row.parcel_status === 'DELIVERED')
+    || (detail === 'sla' && row.sla_on_time != null))
+  const reveal = selection => {
+    setDetail(selection)
+    document.getElementById('admin-finance-mis-detail')?.scrollIntoView({ block: 'start' })
+  }
   const summary = report?.summary || {}
   const allSources = useMemo(() => [...new Set((report?.rows || []).map(row => row.source))], [report])
   const change = key => value => setFilters(current => ({ ...current, [key]: value }))
   const apply = event => { event.preventDefault(); request(filters) }
-  const drill = settlement_status => { const next = { ...filters, settlement_status }; setFilters(next); request(next).then(() => document.getElementById('admin-finance-mis-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
+  const drill = settlement_status => { setDetail(null); const next = { ...filters, settlement_status }; setFilters(next); request(next).then(() => document.getElementById('admin-finance-mis-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
   const exportCSV = async () => {
     setExporting(true); setError('')
     try { download(await api.adminFinanceMISCSV(applied), 'ai-flower-mis-tai-chinh-admin.csv') }
@@ -63,41 +71,55 @@ export default function CommercialMIS() {
     {error && <p className="mis-error" role="alert">{error}</p>}
     {busy && <p className="financeMISHint" role="status">Đang tổng hợp dữ liệu…</p>}
     {report && <>
+      <SLAAlerts rows={report.alerts} onSelect={reveal}/>
+      <DeliveryKPIs summary={summary} onSelect={reveal}/>
       <div className="financeMISKpis">
-        <Metric label="GMV tiền hàng" value={money(summary.gmv_vnd)} note={`${count(summary.orders)} đơn · ${count(summary.parcels)} kiện`} onClick={() => drill('')}/>
+        <Metric label="GMV tiền hàng" value={money(summary.gmv_vnd)} note={`${count(summary.orders)} đơn · ${count(summary.parcels)} kiện · tiền hàng theo phân bổ đặt đơn`} onClick={() => drill('')}/>
         <Metric label="Thanh toán ghi nhận" value={money(summary.collected_vnd)} note="Một đơn nhiều shop được phân bổ, không nhân đôi"/>
-        <Metric label="Doanh số sau hoàn" value={money(summary.sales_after_refunds_vnd)} note={`Hoàn đã duyệt ${money(summary.refunds_vnd)}`}/>
+        <Metric label="Doanh số đã thanh toán sau hoàn" value={money(summary.sales_after_refunds_vnd)} note={`Hoàn đã duyệt ${money(summary.refunds_vnd)}`}/>
         <Metric label="GMV bình quân mỗi đơn" value={money(summary.aov_vnd)} note="GMV chia số đơn theo bộ lọc"/>
         <Metric label="Thực thu ngoài ví" value={money(summary.external_receipts_vnd)} note="payOS và chứng từ COD đã duyệt"/>
         <Metric label="Hoa hồng dự kiến" value={money(summary.commission_expected_vnd)}/>
         <Metric label="Hoa hồng đã quyết toán" value={money(summary.commission_settled_vnd)}/>
         <Metric label="COD chưa xác nhận" value={money(summary.cod_unconfirmed_vnd)} note={money(summary.cod_pending_vnd) + ' đã báo thu, chờ đối soát'}/>
-        <Metric label="Phí giao dự kiến" value={money(summary.shipping_estimated_vnd)} note={money(summary.shipping_settled_vnd) + " đã quyết toán"}/>
+        <Metric label="Thanh toán cần kiểm tra" value={count(summary.payment_review_orders) + ' đơn'} note="Thất bại, hết hạn hoặc lệch trạng thái; COD chờ duyệt có chỉ số riêng"/>
+        <Metric label="Phí giao theo báo giá" value={money(summary.shipping_estimated_vnd)} note="Toàn bộ kiện trong kỳ"/>
+        <Metric label="Phí giao đã quyết toán" value={money(summary.shipping_settled_vnd)} note="Phần đã quyết toán trong tổng phí; theo chứng từ"/>
         <Metric label="Chi phí giao đã xác minh" value={money(summary.shipping_cost_verified_vnd)} note={`${count(summary.settled_parcels)} kiện đã quyết toán`}/>
-        <Metric label="Lãi gộp nền tảng đã xác minh" value={money(summary.gross_platform_profit_verified_vnd)} note={summary.gross_platform_profit_scope}/>
+        <Metric label="Lãi gộp trước điều chỉnh hoàn" value={money(summary.gross_platform_profit_verified_vnd)} note={summary.gross_platform_profit_scope}/>
+        <Metric label="Lãi gộp sau điều chỉnh hoàn" value={money(summary.gross_profit_after_refunds_vnd)} note="Lãi gộp ban đầu trừ phần hoàn nền tảng chịu trên kiện đã quyết toán"/>
         <Metric label="Doanh thu Seller chờ quyết toán" value={money(summary.seller_revenue_pending_estimate_vnd)} note="Ước tính từ phân bổ checkout" onClick={() => drill('PENDING')} active={filters.settlement_status === 'PENDING'}/>
       </div>
       <div className="financeMISSections">
-        <section className="financeMISCard"><h3>Diễn biến theo kỳ</h3><TrendChart rows={report.trends}
-          series={[[ 'commission_vnd', 'Hoa hồng đã quyết toán'], ['shipping_revenue_vnd', 'Phí giao đã quyết toán'], ['gross_profit_verified_vnd', 'Lãi gộp']]}
+        <section className="financeMISCard"><h3>Doanh thu, chi phí và lãi gộp nền tảng</h3><TrendChart rows={report.trends}
+          series={[[ 'platform_revenue_vnd', 'Doanh thu quyết toán', 'platform_revenue_vnd'],
+            ['delivery_cost_vnd', 'Chi phí giao', 'shipping_cost_verified_vnd'],
+            ['profit_after_refunds_vnd', 'Lãi gộp sau điều chỉnh', 'gross_profit_after_refunds_vnd']]}
           summary={summary} previous={report.previous_summary}/></section>
         <section className="financeMISCard"><h3>Doanh thu nhà bán theo giai đoạn</h3><RevenueStages summary={summary}/></section>
-        <section className="financeMISCard"><h3>Nguồn thu theo phương thức</h3>{report.payment_methods?.length ? <ul className="financeMIRanking">{report.payment_methods.map(method => <li key={method.method}><span>{status(method.method)} · {count(method.orders)} đơn</span><b>{money(method.collected_vnd)}</b></li>)}</ul> : <p className="financeMISHint">Chưa có khoản thu.</p>}</section>
+        <section className="financeMISCard"><h3>Cơ cấu thanh toán theo phương thức</h3>
+          <BreakdownBars entries={report.payment_methods.map(method => [status(method.method) + ' · ' + method.orders + ' đơn', method.collected_vnd])}/>
+        </section>
         <section className="financeMISCard"><h3>Số dư và đối soát hiện tại</h3><div className="financeMISBalances"><p><span>Số dư ví Seller</span><b>{money(report.balances.seller_wallet_current_vnd)}</b></p><p><span>Ví Driver khả dụng</span><b>{report.balances.driver_wallet_available_vnd == null ? 'Chưa khả dụng' : money(report.balances.driver_wallet_available_vnd)}</b></p><p><span>COD báo thu chờ đối soát</span><b>{money(report.balances.cod_reported_waiting_reconciliation_vnd)}</b></p><p><span>Seller đang giữ để rút</span><b>{money(report.balances.seller_withdrawal_reserved_vnd)}</b></p><p><span>Seller đã chi</span><b>{money(report.balances.seller_paid_vnd)}</b></p><p><span>Chờ quyết toán</span><b>{money(report.balances.pending_settlement_estimate_vnd)}</b></p><p><span>Driver đang giữ / đã chi</span><b>{report.balances.driver_withdrawal_reserved_vnd == null ? 'Chưa khả dụng' : `${money(report.balances.driver_withdrawal_reserved_vnd)} / ${money(report.balances.driver_paid_vnd)}`}</b></p></div><small>Số dư và yêu cầu rút là ảnh chụp hiện tại, độc lập với bộ lọc kỳ. COD chờ đối soát chỉ gồm báo thu chưa có quyết định.</small></section>
       </div>
-      <section className="financeMISCard"><h3>Kết quả giao hàng</h3>
-        <p>Hoàn thành đơn {percent(summary.order_completion_pct)} · Giao thành công {percent(summary.delivery_success_pct)} · Đúng hạn {percent(summary.sla_on_time_pct)}</p>
-        <small>Đúng hạn xét {summary.sla_evaluated} kiện có đủ mốc giao và hạn. Giao thành công xét các kiện đã có kết quả giao.</small>
+      <section className="financeMISCard"><h3>Kết quả SLA</h3>
+        <p>{['EARLY', 'ON_TIME', 'LATE', 'AT_RISK', 'OVERDUE'].map(key => status(key) + ' ' + (summary.sla_counts?.[key] ?? 0)).join(' · ')}</p>
       </section>
-      <section className="financeMISCard"><h3>MIS theo cửa hàng</h3><div className="financeMITable" tabIndex="0"><table>
+      <section className="financeMISCard"><h3>MIS theo cửa hàng</h3>
+        <label className="financeMISSort">Xếp theo <select value={shopSort} onChange={event => setShopSort(event.target.value)}>
+          <option value="gmv_vnd">GMV</option><option value="commission_settled_vnd">Hoa hồng đã quyết toán</option>
+          <option value="gross_profit_after_refunds_vnd">Lãi gộp sau điều chỉnh</option><option value="sla_on_time_pct">Đúng SLA</option><option value="orders">Số đơn</option>
+        </select></label>
+        <div className="financeMITable" tabIndex="0"><table>
         <thead><tr><th>Cửa hàng</th><th>Đơn</th><th>GMV</th><th>Hoa hồng</th><th>Phí giao</th><th>Hoàn tiền</th><th>Doanh thu nhà bán</th><th>Lãi gộp</th><th>Đúng hạn</th></tr></thead>
-        <tbody>{report.top_shops.map(shop => <tr key={shop.shop_id}><td>{shop.shop_name}</td><td>{shop.orders}</td>
+        <tbody>{[...report.top_shops].sort((a,b) => Number(b[shopSort] ?? -Infinity) - Number(a[shopSort] ?? -Infinity)).map(shop => <tr key={shop.shop_id}><td>{shop.shop_name}</td><td>{shop.orders}</td>
           <td>{money(shop.gmv_vnd)}</td><td>{money(shop.commission_expected_vnd)} dự kiến<small>{money(shop.commission_settled_vnd)} đã quyết toán</small></td>
           <td>{money(shop.shipping_estimated_vnd)} dự kiến<small>{money(shop.shipping_settled_vnd)} đã quyết toán</small><small>{money(shop.shipping_cost_verified_vnd)} chi phí</small></td>
           <td>{money(shop.refunds_vnd)}</td><td>{money(shop.seller_revenue_settled_vnd)} đã quyết toán<small>{money(shop.seller_revenue_pending_estimate_vnd)} dự kiến</small></td>
-          <td>{money(shop.gross_platform_profit_verified_vnd)}</td><td>{percent(shop.sla_on_time_pct)}</td></tr>)}</tbody>
+          <td>{money(shop.gross_profit_after_refunds_vnd)}</td><td>{percent(shop.sla_on_time_pct)}</td></tr>)}</tbody>
       </table></div></section>
-      <section className="financeMISCard"><h3>Sản phẩm bán chạy · {count(summary.products_sold)} sản phẩm</h3>
+      <section className="financeMISCard"><h3>Sản phẩm bán chạy · {count(summary.products_sold)} đơn vị đã xác định</h3>
+        {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện hoàn tiền hàng thiếu số lượng trả theo sản phẩm.</p>}
         <ol className="financeMIRanking">{report.top_products.map(product => <li key={product.product_id}><span>{product.product_name}</span><b>{count(product.units)}</b></li>)}</ol>
       </section>
       <section className="financeMISCard"><h3>Chứng từ thu COD</h3><div className="financeMITable" tabIndex="0"><table>
@@ -107,9 +129,11 @@ export default function CommercialMIS() {
           <td>{money(item.amount_vnd)}</td><td>{item.custody_hint ? 'Tài xế khai đang giữ' : 'Người báo'} · #{item.reported_by ?? 'chưa rõ'}</td><td>{status(item.status)}</td>
           <td>{item.has_evidence ? <a href={item.evidence_url}>Mở chứng từ</a> : 'Chưa có tệp'}</td></tr>)}</tbody>
       </table></div>
+        {report.obligations && <p>Công nợ các kiện trong kỳ · Hoàn tiền {money(report.obligations.refund_vnd)} · Hoa hồng {money(report.obligations.commission_vnd)}</p>}
         <small>Khoản tài xế ứng cho cửa hàng được theo dõi riêng. COD còn thiếu báo thu hoặc xác nhận: {money(Math.max(0, Number(summary.cod_unconfirmed_vnd) - Number(summary.cod_pending_vnd)))}.</small>
       </section>
       <section className="financeMISCard financeMISDetail" id="admin-finance-mis-detail"><div className="financeMISDetailHead"><div><h3>Chi tiết theo kiện / shop</h3><p>{count(rows.length)} dòng theo bộ lọc hiện tại</p></div><div className="financeMISDrill"><button type="button" onClick={() => drill('')}>Tất cả</button><button type="button" onClick={() => drill('SETTLED')}>Đã quyết toán</button><button type="button" onClick={() => drill('PENDING')}>Chờ quyết toán</button></div></div>
+        {detail !== null && <button type="button" className="secondary smallBtn" onClick={() => setDetail(null)}>Bỏ lọc chi tiết</button>}
         <ParcelTable rows={rows} admin/>
       </section>
     </>}

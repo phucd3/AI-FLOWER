@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 export const money = value => value == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', {
   style: 'currency', currency: 'VND', maximumFractionDigits: 2,
@@ -12,7 +12,11 @@ export const status = value => ({
   SETTLED: 'Đã quyết toán', NOT_DELIVERED: 'Chưa giao', NOT_PAID: 'Chưa thu đủ tiền',
   RECONCILIATION: 'Đã giao, cần đối soát', ELIGIBLE: 'Đủ điều kiện nghiệp vụ', EXCLUDED: 'Ngoài phạm vi quyết toán',
   PLATFORM: 'Nền tảng giữ', DIRECT: 'Thu trực tiếp', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối', MATCHED: 'Khớp sổ ví', NO_CREDIT: 'Không phát sinh ghi có',
-  REVIEW: 'Cần kiểm tra bút toán',
+  REVIEW: 'Cần kiểm tra bút toán', COD_REVIEW: 'COD báo thu chờ đối soát',
+  COD_UNCONFIRMED: 'COD chưa xác nhận thu', PAYMENT_REVIEW: 'Thanh toán cần kiểm tra',
+  EARLY: 'Giao sớm', ON_TIME: 'Đúng SLA', LATE: 'Giao trễ', AT_RISK: 'Nguy cơ trễ',
+  OVERDUE: 'Quá hạn', OPEN: 'Trong hạn', UNKNOWN: 'Thiếu mốc',
+  FAST: 'Giao nhanh', EXPRESS: 'Giao nhanh', STANDARD: 'Giao theo khung', SCHEDULED: 'Giao theo khung',
 }[value] || value)
 
 export function vnPeriod(days) {
@@ -37,34 +41,83 @@ export function ReportMeta({ data, quick }) {
 
 export function TrendChart({ rows, series, summary, previous }) {
   const titleId = useId()
-  const values = rows.flatMap(row => series.map(([key]) => Number(row[key])))
+  const viewport = useRef(null)
+  const [viewportWidth, setViewportWidth] = useState(0)
+  useEffect(() => {
+    const target = viewport.current
+    const observer = new ResizeObserver(([entry]) => setViewportWidth(entry.contentRect.width))
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [])
+  const values = rows.flatMap(row => series.map(([key]) => Number(row[key] || 0)))
   const high = Math.max(1, ...values)
   const low = Math.min(0, ...values)
-  const width = Math.max(350, 125 + rows.length * (series.length * 9 + 12))
-  const step = (width - 125) / Math.max(1, rows.length)
+  const step = Math.max(series.length * 11 + 10, viewportWidth / Math.max(1, rows.length))
+  const width = step * Math.max(1, rows.length)
   const y = value => 12 + 130 * (high - value) / (high - low)
+  const ticks = [high, 0, low < 0 ? low : high / 2]
   return <div>
     <div className="financeMISLegend">{series.map(([, label]) => <span key={label}>{label}</span>)}</div>
-    <div className="financeMISChartScroll"><svg width={width} height="173" role="img" aria-labelledby={titleId}>
-      <title id={titleId}>Biểu đồ theo thời gian, đơn vị VND</title>
-      {[high, 0, ...(low < 0 ? [low] : [high / 2])].map((value, i) => <g key={i}>
-        <text x="115" y={y(value) + 4} textAnchor="end">{money(value)}</text>
-        <line x1="120" x2={width} y1={y(value)} y2={y(value)} stroke="#d7cdca"/>
-      </g>)}
-      {rows.map((row, i) => <g key={row.date}>
-        {series.map(([key, label], j) => {
-          const value = Number(row[key])
-          return value === 0 ? null : <rect key={key} tabIndex="0" aria-label={row.date + ' ' + label + ' ' + money(value)}
-            className={'misSeries' + j} x={125 + i * step + j * 9} width="8"
-            y={Math.min(y(value), y(0))} height={Math.abs(y(value) - y(0))}>
-            <title>{row.date} · {label} · {money(row[key])}</title>
-          </rect>
-        })}
-        <text x={125 + i * step} y="161"><title>{row.date}</title>{row.date.slice(5)}</text>
-      </g>)}
-    </svg></div>
-    {previous && <p className="financeMISHint">GMV kỳ này {money(summary.gmv_vnd)} · Kỳ trước {money(previous.gmv_vnd)}</p>}
+    <div className="financeMISChart">
+      <svg width="90" height="173" aria-label="Trục tiền Việt Nam đồng">
+        {ticks.map(value => <text key={value} x="84" y={y(value) + 4} textAnchor="end">{money(value)}</text>)}
+      </svg>
+      <div ref={viewport} className="financeMISChartScroll" tabIndex="0">
+        <svg width={width} height="173" role="img" aria-labelledby={titleId}>
+          <title id={titleId}>Biểu đồ theo thời gian, đơn vị VND</title>
+          {ticks.map(value => <line key={value} x1="0" x2={width} y1={y(value)} y2={y(value)} stroke="#d7cdca"/>)}
+          {rows.map((row, i) => <g key={row.date}>
+            {series.map(([key, label], j) => {
+              const value = Number(row[key] || 0)
+              return value === 0 ? null : <rect key={key} tabIndex="0" aria-label={row.date + ' ' + label + ' ' + money(value)}
+                className={'misSeries' + j} x={i * step + (step - series.length * 11) / 2 + j * 11} width="9"
+                y={Math.min(y(value), y(0))} height={Math.abs(y(value) - y(0))}>
+                <title>{row.date} · {label} · {money(row[key])}</title>
+              </rect>
+            })}
+            <text x={(i + .5) * step} y="161" textAnchor="middle"><title>{row.date}</title>{row.date.slice(5)}</text>
+          </g>)}
+        </svg>
+      </div>
+    </div>
+    {previous && <div className="financeMISComparison">
+      {series.filter(([, , summaryKey]) => summaryKey).map(([key, label, summaryKey]) => <p key={key}>
+        <strong>{label}</strong> · {money(summary[summaryKey])} kỳ này · {money(previous[summaryKey])} kỳ trước
+      </p>)}
+    </div>}
   </div>
+}
+
+export function DeliveryKPIs({ summary, onSelect }) {
+  const rates = [
+    ['Hoàn thành đơn', summary.order_completion_pct, summary.completed_orders, summary.order_denominator, 'Đơn đã giao / toàn bộ đơn trong kỳ'],
+    ['Giao thành công', summary.delivery_success_pct, summary.delivered_parcels, summary.delivery_denominator, 'Kiện đã giao / kiện trong kỳ sau khi loại kiện đã hủy'],
+    ['Đúng SLA', summary.sla_on_time_pct, summary.sla_counts?.ON_TIME, summary.sla_evaluated, 'Đúng hạn / kiện đã giao có đủ mốc để đánh giá'],
+  ]
+  return <div className="financeMISKpis">{rates.map(([label, value, numerator, denominator, formula], index) =>
+    <button className="financeMISMetric" type="button" key={label} onClick={() => onSelect(index === 2 ? 'sla' : 'delivered')}>
+      <span>{label}</span><strong>{value == null ? 'Chưa có mẫu' : value.toLocaleString('vi-VN') + '%'}</strong>
+      <small>{numerator ?? 0}/{denominator ?? 0} · {formula}</small>
+    </button>)}</div>
+}
+
+export function SLAAlerts({ rows, onSelect }) {
+  if (!rows?.length) return null
+  return <section className="financeMISCard financeMISAlerts"><h3>Cần điều phối</h3>
+    <ul>{rows.map(row => <li key={row.seller_order_id}>
+      <button type="button" className="secondary smallBtn" onClick={() => onSelect(row.seller_order_id)}>{row.order_code} · kiện #{row.seller_order_id}</button>
+      <strong>{status(row.sla_status)}{row.sla_minutes != null && ' ' + row.sla_minutes.toLocaleString('vi-VN') + ' phút'}</strong>
+      <span>{status(row.delivery_mode)} · Tiền hàng {money(row.goods_vnd)} · {row.sla_status === 'OVERDUE' ? 'Đã qua hạn giao' : 'Gần hạn hoặc ETA vượt hạn'}. Kiểm tra vị trí chuyến và điều phối tài xế.</span>
+    </li>)}</ul>
+  </section>
+}
+
+export function BreakdownBars({ entries }) {
+  const max = Math.max(1, ...entries.map(([, amount]) => Number(amount || 0)))
+  return <ul className="financeMISBreakdown">{entries.map(([label, amount]) => <li key={label}>
+    <span>{label}</span><strong>{money(amount)}</strong>
+    <div className="financeMISBarTrack" aria-hidden="true">{Number(amount) > 0 && <i style={{ width: (Number(amount) / max * 100) + '%' }}/>}</div>
+  </li>)}</ul>
 }
 
 export function ParcelTable({ rows, admin = false }) {
@@ -78,7 +131,12 @@ export function ParcelTable({ rows, admin = false }) {
         {row.paid_at && <small>Thanh toán {row.paid_at.slice(0, 10)}</small>}</td>
       <td><b>{status(row.revenue_stage)}</b>{row.settled_at && <small>{row.settled_at.slice(0, 10)} · {status(row.ledger_status)} · {status(row.settlement_custody)}</small>}
         {row.ledger_id && <small>Bút toán #{row.ledger_id} · {money(row.wallet_credit_vnd)}</small>}</td>
-      <td>{row.shop_name}</td><td>{status(row.payment_method)}<small>{status(row.payment_status)}</small>
+      <td>{row.shop_name}
+        <small>{status(row.delivery_mode)} · {status(row.sla_status)}</small>
+        {row.sla_minutes != null && <small>{row.sla_minutes.toLocaleString('vi-VN')} phút</small>}
+        {row.sla_end_at && <small>Hạn {row.sla_end_at.slice(0, 16).replace('T', ' ')}</small>}
+        {row.delivered_at && <small>Giao {row.delivered_at.slice(0, 16).replace('T', ' ')}</small>}
+      </td><td>{status(row.payment_method)}<small>{status(row.payment_stage ?? row.payment_status)}</small>
         {Number(row.cod_unconfirmed_vnd) > 0 && <small>{money(row.cod_unconfirmed_vnd)} COD chưa xác nhận</small>}
         {Number(row.cod_pending_vnd) > 0 && <small>{money(row.cod_pending_vnd)} báo thu chờ duyệt</small>}</td>
       <td>{money(row.goods_vnd)}</td>
@@ -92,7 +150,8 @@ export function ParcelTable({ rows, admin = false }) {
 }
 
 export function RevenueStages({ summary }) {
-  return <div className="financeMISBalances">
-    {Object.entries(summary.revenue_stages || {}).map(([stage, amount]) => <p key={stage}><span>{status(stage)}</span><b>{money(amount)}</b></p>)}
-  </div>
+  return <>
+    <BreakdownBars entries={Object.entries(summary.revenue_stages || {}).map(([stage, amount]) => [status(stage), amount])}/>
+    <small>{summary.settled_parcels ?? 0} kiện đã quyết toán · {summary.settlement_pct == null ? 'Chưa phát sinh' : summary.settlement_pct.toLocaleString('vi-VN') + '% số kiện trong phạm vi quyết toán'}</small>
+  </>
 }

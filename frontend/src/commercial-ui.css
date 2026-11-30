@@ -124,3 +124,10 @@
   .commercial-ui .cartLineImage { inline-size: 50px !important; block-size: 50px !important; }
   .commercial-ui .cartLinePrice { margin-inline-start: 0 !important; }
 }
+
+.commercial-ui .driverCashForm { display:grid; gap:8px; padding:12px; border:1px solid #dfd2d1; border-radius:12px; background:#fffaf7; }
+.commercial-ui .driverCashForm form { display:grid; gap:8px; }
+.commercial-ui .driverCashForm p,.commercial-ui .driverCashForm h3 { margin:0; }
+.commercial-ui .driverCashForm img { max-width:min(100%,260px); max-height:190px; object-fit:contain; }
+.commercial-ui .driverCashForm .cashFormError { color:#9b2b20; }
+.commercial-ui :is(.sellerProductPrice,.sellerProductTable td:nth-child(4),.sellerProductTable td:last-child button,.sellerProductCard button) { white-space:nowrap; }

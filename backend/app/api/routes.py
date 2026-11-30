@@ -201,6 +201,7 @@ def _delivery_stream_scope(db: Session, order_id: int, user: User) -> set[int] |
         delivery_ids = set(db.scalars(select(Delivery.id).join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
             .join(SellerOrder, SellerOrder.id == Delivery.seller_order_id).where(
             SellerOrder.order_id == order_id, DeliveryJob.driver_id == profile_id,
+            DeliveryJob.status.in_(ACTIVE_JOB_STATUSES) if settings.commercial_live else True,
         )).all())
         return delivery_ids or False
     return False
@@ -273,12 +274,13 @@ def _publish_delivery_update(job: DeliveryJob, event_type: str = "delivery.updat
     driver = job.driver
     if not order or not driver:
         return
+    share_location = not settings.commercial_live or job.status in ACTIVE_JOB_STATUSES
     delivery_streams.publish(order.id, {
         "type": event_type, "order_id": order.id,
         "delivery_id": job.delivery_id, "job_id": job.id, "status": job.status,
-        "latitude": float(driver.current_lat) if driver.current_lat is not None else None,
-        "longitude": float(driver.current_lng) if driver.current_lng is not None else None,
-        "location_updated_at": driver.location_updated_at.isoformat() if driver.location_updated_at else None,
+        "latitude": float(driver.current_lat) if share_location and driver.current_lat is not None else None,
+        "longitude": float(driver.current_lng) if share_location and driver.current_lng is not None else None,
+        "location_updated_at": driver.location_updated_at.isoformat() if share_location and driver.location_updated_at else None,
     })
 
 
@@ -298,6 +300,7 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
     seller_order = delivery.seller_order if delivery else None
     order = seller_order.order if seller_order else None
     shop = delivery.shop if delivery else None
+    share_location = not settings.commercial_live or job.status in ACTIVE_JOB_STATUSES
     sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
     return {
         "id": job.id, "status": job.status, "delivery_id": job.delivery_id,
@@ -324,9 +327,9 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
         },
         "driver": ({"id": job.driver.id, "full_name": job.driver.full_name, "phone": job.driver.phone,
                     "vehicle_type": job.driver.vehicle_type, "vehicle_number": job.driver.vehicle_number,
-                    "rating": job.driver.rating, "current_lat": job.driver.current_lat,
-                    "current_lng": job.driver.current_lng,
-                    "location_updated_at": job.driver.location_updated_at,
+                    "rating": job.driver.rating, "current_lat": job.driver.current_lat if share_location else None,
+                    "current_lng": job.driver.current_lng if share_location else None,
+                    "location_updated_at": job.driver.location_updated_at if share_location else None,
                     "status": job.driver.status} if job.driver else None),
         "location_status": job.location_status,
         "driver_location_status": job.driver_location_status,
@@ -1293,16 +1296,18 @@ def _record_driver_location(db: Session, profile: DriverProfile, user: User,
     profile.current_lat = latitude
     profile.current_lng = longitude
     profile.location_updated_at = now
+    active_jobs = db.scalars(select(DeliveryJob).where(
+        DeliveryJob.driver_id == profile.id,
+        DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}),
+    ).with_for_update(skip_locked=True)).all()
+    if settings.commercial_live and not active_jobs:
+        return []
     latest = db.scalar(select(DriverLocation).where(DriverLocation.driver_id == profile.id)
                        .order_by(DriverLocation.recorded_at.desc(), DriverLocation.id.desc()).limit(1))
     location_sampled = latest is None or (now - latest.recorded_at).total_seconds() >= 15
     if location_sampled:
         db.add(DriverLocation(driver_id=profile.id, latitude=latitude,
                               longitude=longitude, recorded_at=now))
-    active_jobs = db.scalars(select(DeliveryJob).where(
-        DeliveryJob.driver_id == profile.id,
-        DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}),
-    ).with_for_update(skip_locked=True)).all()
     if location_sampled:
         for job in active_jobs:
             last_location_event = db.scalar(select(DeliveryEvent.created_at).where(
@@ -6058,6 +6063,16 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
     counted_order_value = total_orders - cancelled_orders
     average_order_value = (subtotal_sum / counted_order_value) if counted_order_value else Decimal("0")
     delivery_rate = round(100 * delivered_orders / total_orders, 1) if total_orders else 0.0
+    delivery_metrics = None
+    if settings.commercial_live:
+        from app.api.commercial_mis import delivery_kpis
+
+        delivery_metrics, seller_alerts = delivery_kpis(db, seller.id)
+        delivery_rate = delivery_metrics["delivery_success_pct"]
+        overdue_orders = [row for row in seller_alerts if row["sla_status"] == "OVERDUE"]
+        revenue_by_day = {(start_day + timedelta(days=offset)).isoformat():
+                          revenue_by_day.get((start_day + timedelta(days=offset)).isoformat(), Decimal(0))
+                          for offset in range(7)}
     cancellation_rate = round(100 * cancelled_orders / total_orders, 1) if total_orders else 0.0
     recommendations = []
     def _add(rec_id, severity, category, title, detail, tab, action):
@@ -6066,7 +6081,12 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
             "title": title, "detail": detail, "action_label": action, "action_tab": tab,
         })
 
-    if overdue_orders:
+    if overdue_orders and settings.commercial_live:
+        first = overdue_orders[0]
+        _add("overdue", "critical", "orders", f"{first['order_code']} quá hạn {first['sla_minutes']} phút",
+             f"Kiện #{first['seller_order_id']}, tiền hàng {Decimal(first['goods_vnd']):,.0f} VND. Kiểm tra bàn giao và báo điều phối.",
+             "orders", "Mở đơn hàng")
+    elif overdue_orders:
         first_order = overdue_orders[0].order if overdue_orders else None
         customer = getattr(first_order, "recipient_name", None) or "khách"
         _add("overdue", "critical", "orders", f"{len(overdue_orders)} đơn trễ hạn cam kết",
@@ -6137,7 +6157,7 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
             "upcoming_orders": len(upcoming_orders),
             "revenue": str(revenue),
             "average_order_value": str(average_order_value),
-            "delivery_rate": delivery_rate,
+            "delivery_rate": delivery_rate, "delivery_metrics": delivery_metrics,
             "cancellation_rate": cancellation_rate,
             "unread_messages": int(unread),
             "active_products": len(products),
@@ -6233,8 +6253,14 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
 
         top_products = [{"product_id": row["product_id"], "product_name": row["product_name"],
                          "quantity": row["units"]} for row in sold_products(db)[:5]]
+    delivery_metrics = None
+    sla_alerts = []
+    if settings.commercial_live:
+        from app.api.commercial_mis import delivery_kpis
+
+        delivery_metrics, sla_alerts = delivery_kpis(db)
     now_utc = _legacy_utc_now()
-    sla_risk_deliveries = db.scalar(
+    sla_risk_deliveries = sum(delivery_metrics["sla_counts"][key] for key in ("AT_RISK", "OVERDUE")) if delivery_metrics else db.scalar(
         select(func.count(Delivery.id)).where(
             Delivery.status.not_in(["DELIVERED", "CANCELLED"]),
             Delivery.sla_deadline_at.is_not(None),
@@ -6268,6 +6294,7 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         "total_orders": total_orders,
         "gmv": monetary_metrics["gmv"],
         "delivered_orders": delivered,
+        "delivery_metrics": delivery_metrics, "sla_alerts": sla_alerts,
         "cancelled_orders": cancelled,
         "average_order_value": monetary_metrics["average_order_value"],
         "pending_orders": pending_orders,

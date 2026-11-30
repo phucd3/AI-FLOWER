@@ -18,6 +18,7 @@ import { maskEmail, maskPhone } from '../utils/privacy'
 
 const money = n => n == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 2 }).format(Number(n))
 const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
+const rate = (metrics, key, fallback) => metrics ? (metrics[key] == null ? 'Chưa có mẫu' : metrics[key].toLocaleString('vi-VN') + '%') : fallback
 const DRIVER_STATUS_LABELS = { AVAILABLE: 'Sẵn sàng', BUSY: 'Đang giao', OFFLINE: 'Ngoại tuyến', SUSPENDED: 'Đã đình chỉ' }
 const dispatchTime = value => new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`)
   .toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
@@ -271,7 +272,7 @@ export default function AdminDashboard() {
             <div className="admin-kpi-value">{summary.total_orders.toLocaleString('vi-VN')}</div>
             <div className="admin-kpi-label">Tổng đơn hàng</div>
             <div className="admin-kpi-sub">
-              Hoàn thành: {percent(summary.delivered_orders, summary.total_orders)}
+              Hoàn thành: {rate(summary.delivery_metrics, "order_completion_pct", percent(summary.delivered_orders, summary.total_orders))}
             </div>
           </div>
 
@@ -362,7 +363,7 @@ export default function AdminDashboard() {
                 <div className="admin-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 10, borderBottom: '1px solid var(--c-border)' }}>
                     <span style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Tỷ lệ giao thành công</span>
-                    <strong style={{ color: '#2E7D52' }}>{percent(summary.delivered_orders, summary.total_orders)}</strong>
+                    <strong style={{ color: '#2E7D52' }}>{rate(summary.delivery_metrics, 'delivery_success_pct', percent(summary.delivered_orders, summary.total_orders))}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 10, borderBottom: '1px solid var(--c-border)' }}>
                     <span style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Tỷ lệ đơn hủy</span>

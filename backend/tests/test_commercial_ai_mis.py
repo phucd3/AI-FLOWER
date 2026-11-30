@@ -196,7 +196,7 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
                          evidence_ref="mis-fixture-settlement", reviewed_by=99, created_at=settled_at),
         FinancialCase(id="misfixturecase0000000000000001", parcel_id=parcel.id, kind="REFUND", status="APPLIED",
                       request_key="mis-fixture-refund", submitted_by=99, reason_code="GOODWILL",
-                      evidence_ref="mis-fixture-refund-proof", details={"goods": "10000", "freight": "2000", "channel": "WALLET"},
+                      evidence_ref="mis-fixture-refund-proof", details={"goods": "10000", "freight": "2000", "seller_share": "9500", "channel": "WALLET"},
                       reviewed_at=created, reviewed_by=99, created_at=created),
     ])
     db.commit()
@@ -223,6 +223,10 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
     assert Decimal(report["summary"]["collected_vnd"]) == 163500
     assert Decimal(report["summary"]["sales_after_refunds_vnd"]) == 138500
     assert Decimal(report["summary"]["gross_platform_profit_verified_vnd"]) == 8000
+    assert Decimal(report["summary"]["gross_profit_after_refunds_vnd"]) == 5500
+    assert report["summary"]["delivery_success_pct"] == overview["delivery_metrics"]["delivery_success_pct"] == 100
+    assert report["summary"]["sla_counts"]["LATE"] == 1
+    assert report["summary"]["quantity_review_parcels"] == 1
     assert any(row["shop_name"] == db.get(Shop, 1).name for row in report["rows"])
     assert any(row["settlement_status"] == "SETTLED" for row in report["rows"])
     shop_report = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
@@ -248,6 +252,49 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
     csv_response = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                                      format="csv", user=admin, db=db)
     assert b"Bloom House" in csv_response.body and b"Second Shop" in csv_response.body and b"mis-fixture" not in csv_response.body
+    order.payment.status = order.payment_status = "PARTIALLY_REFUNDED"
+    db.flush()
+    paid_products = commercial_mis.sold_products(db, Order.id == order.id)
+    assert [product["units"] for product in paid_products] == [1]
+
+
+def test_sla_classifies_early_late_and_active_with_vietnam_window():
+    delivery = SimpleNamespace(
+        delivery_type="STANDARD", delivery_date=date(2026, 11, 30), time_slot="08:00-09:00",
+        sla_delivered_at=datetime(2026, 11, 30, 0, 0), job=None,
+    )
+    def check(status, now=datetime(2026, 11, 30, 1, 45)):
+        return commercial_mis.parcel_sla(delivery, status, now)
+
+    early = check("DELIVERED")
+    assert (early["sla_status"], early["sla_minutes"]) == ("EARLY", 60)
+    assert early["sla_end_at"] == "2026-11-30T09:00:00+07:00"
+    delivery.sla_delivered_at = datetime(2026, 11, 30, 2, 29)
+    late = check("DELIVERED")
+    assert (late["sla_status"], late["sla_minutes"]) == ("LATE", 29)
+    assert check("DELIVERING")["sla_status"] == "AT_RISK"
+    assert check("DELIVERING", datetime(2026, 11, 30, 2, 16))["sla_status"] == "OVERDUE"
+    ratings = commercial_mis.delivery_rates([
+        {"order_id": 1, "order_status": "DELIVERED", "parcel_status": "DELIVERED", **early},
+        {"order_id": 2, "order_status": "READY", "parcel_status": "DELIVERING", **check("DELIVERING")},
+    ])
+    assert ratings["delivery_success_pct"] == ratings["order_completion_pct"] == 50
+    assert ratings["sla_on_time_pct"] == 0 and ratings["sla_evaluated"] == 1
+
+
+def test_commercial_driver_location_redacted_for_closed_jobs(demo_db, monkeypatch):
+    from app.models import DeliveryJob, DriverProfile
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    db = demo_db["db"]
+    profile = db.get(DriverProfile, 1)
+    profile.current_lat = Decimal("21.01")
+    profile.current_lng = Decimal("105.81")
+    job = DeliveryJob(id=901, delivery_id=902, driver=profile, status="DELIVERED")
+    assert routes._driver_job_payload(job)["driver"]["current_lat"] is None
+    job.status = "DRIVER_TO_CUSTOMER"
+    assert routes._driver_job_payload(job)["driver"]["current_lat"] == Decimal("21.01")
+
 
 
 def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):
