@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { CheckCircle2, Clock3, Landmark, Wallet } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { api, COMMERCIAL_LIVE } from '../services/api'
+import SellerFinanceMIS from '../components/SellerFinanceMIS'
 import { WalletFundingStatus } from './Wallet'
 import './sellerFinance.css'
 
@@ -177,7 +178,7 @@ function PayoutForms({ state, addBank, requestWithdrawal }) {
     setWithdrawAmount('')
   }
   return <>
-      <section className="financeBox sellerFinanceStep">
+      <section id={driver ? undefined : 'seller-withdrawal-request'} className="financeBox sellerFinanceStep">
         <h3><Landmark size={20} aria-hidden="true" /> Tài khoản nhận tiền</h3>
         {data.banks.length > 0 && <ul className="financeBankList">{data.banks.map(bank => <li key={bank.id}>
           <strong>{bank.bank_code} {bank.masked_number}</strong>
@@ -299,7 +300,8 @@ export function SellerFinance() {
     return { summary, history, banks, withdrawals }
   })
   const data = state.data
-  return <section className="financePanel sellerFinancePanel">
+  return <section id="seller-revenue-wallet" className="financePanel sellerFinancePanel">
+    <SellerFinanceMIS />
     <h2>Ví doanh thu</h2>
     <Feedback state={state} />
     {data && <>

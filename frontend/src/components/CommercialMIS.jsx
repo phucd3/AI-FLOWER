@@ -1,135 +1,98 @@
-import { useState } from 'react'
-import { BarChart3, CalendarDays, Download, Search, FileText } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { BarChart3, CalendarDays, Download, FileSpreadsheet, Filter, RefreshCw, Store } from 'lucide-react'
 import { api } from '../services/api'
+import './financialMIS.css'
 
-const METRICS = [
-  ['orders', 'Đơn đã đặt'], ['ordering_customers', 'Khách đã đặt đơn'], ['new_customer_accounts', 'Tài khoản khách mới'],
-  ['repeat_buyers_in_period', 'Khách đặt nhiều đơn trong kỳ'], ['captured_payment_orders', 'Đơn đã ghi nhận thanh toán'],
-  ['cancelled_orders', 'Đơn đã hủy'], ['new_customer_accounts_with_paid_order', 'Khách mới có đơn đã thanh toán trong kỳ'],
-  ['paid_order_pct', 'Tỷ lệ đơn đặt đã thanh toán'], ['new_customer_paid_pct', 'Tỷ lệ khách mới có đơn đã thanh toán'],
-  ['placed_order_value_vnd', 'Tổng giá trị đơn đã đặt'], ['gross_external_collections_vnd', 'Tiền thu COD và payOS trước hoàn'],
-  ['completed_wallet_refunds_vnd', 'Tiền hoàn qua ví'], ['unexpired_available_batch_units_now', 'Tồn lô còn hạn hiện tại'],
-  ['customer_payos_wallet_funding_vnd', 'Customer nạp ví qua payOS'],
-  ['seller_payos_wallet_funding_vnd', 'Seller nạp ví qua payOS'],
-  ['driver_prepaid_credits_vnd', 'Ghi có ví tài xế từ đơn trả trước'],
-  ['external_refunds_vnd', 'Hoàn tiền ngoài ví theo sổ đối soát'],
-  ['net_collected_after_external_refunds_vnd', 'Tiền thu sau hoàn ngoài ví'],
-  ['reported_cod_cash_vnd', 'COD báo cáo đã thu'], ['reconciled_cod_cash_vnd', 'COD đã duyệt đối soát'],
-  ['sla_deliveries_evaluated', 'Kiện đã giao có SLA'], ['deliveries_within_sla', 'Kiện giao đúng SLA'],
-  ['sla_on_time_pct', 'Tỷ lệ giao đúng SLA'],
-  ['reviews_submitted', 'Lượt gửi đánh giá'], ['avg_submitted_rating', 'Điểm đánh giá trung bình'],
-  ['ai_advised_customers', 'Khách nhận tư vấn có sản phẩm'],
-  ['ai_advised_customers_with_paid_order_within_7d', 'Khách đã thanh toán trong 7 ngày sau tư vấn'],
-  ['ai_gemini_advice_queries', 'Lượt tư vấn dùng Gemini'],
-  ['ai_advised_customer_paid_pct', 'Tỷ lệ khách đã thanh toán trong 7 ngày sau tư vấn'],
-]
+const money = value => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(Number(value || 0))
+const count = value => new Intl.NumberFormat('vi-VN').format(Number(value || 0))
+const today = () => { const date = new Date(); date.setDate(date.getDate() + 1); return date.toISOString().slice(0, 10) }
+const defaultStart = () => { const date = new Date(); date.setDate(date.getDate() - 30); return date.toISOString().slice(0, 10) }
+const download = (blob, name) => { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000) }
 
-const BREAKDOWNS = [
-  ['orders_by_day', 'Đơn theo ngày', 'date', 'orders'],
-  ['seller_parcels', 'Kiện theo Seller', 'seller_id', 'parcels'],
-  ['top_products', 'Sản phẩm giao và thanh toán đủ', 'product_id', 'units'],
-  ['driver_deliveries', 'Kiện đã giao theo Driver', 'driver_id', 'deliveries'],
-]
-
-const SOURCE_LABELS = {
-  TEST: 'TEST', LIVE_OWNER_PILOT: 'LIVE OWNER PILOT', LIVE_CUSTOMER: 'LIVE CUSTOMER',
-  LIVE_UNATTRIBUTED: 'LIVE · chưa rõ nguồn',
+function Metric({ label, value, note, onClick, active = false }) {
+  return <button type="button" className={`financeMISMetric${active ? ' isActive' : ''}`} onClick={onClick}>
+    <span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}
+  </button>
 }
 
-const number = new Intl.NumberFormat('vi-VN')
-const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' })
-
-function MetricChart({ title, rows, metric, format }) {
-  const displayRows = rows.filter(row => row[metric] != null && Number.isFinite(Number(row[metric])))
-  const max = Math.max(0, ...displayRows.map(row => Number(row[metric])))
-  return <section className="mis-chart" aria-label={title}>
-    <h4>{title}</h4>
-    {displayRows.length ? <ul>{displayRows.map(row => {
-      const value = Number(row[metric])
-      const width = max > 0 ? `${Math.max(0, value) / max * 100}%` : '0%'
-      return <li key={row.source}>
-        <div className="mis-chart-label"><span>{SOURCE_LABELS[row.source] ?? row.source}</span><strong>{format.format(value)}</strong></div>
-        <div className="mis-chart-track" aria-hidden="true"><span style={{ width }} /></div>
-      </li>
-    })}</ul> : <p className="mis-hint">Chưa có dữ liệu trong kỳ.</p>}
-  </section>
+function TrendChart({ rows }) {
+  const max = Math.max(1, ...rows.flatMap(row => [Number(row.commission_vnd), Number(row.shipping_revenue_vnd), Number(row.gross_profit_verified_vnd)]))
+  return <div className="financeMISTrend" role="img" aria-label="Biểu đồ hoa hồng, phí vận chuyển và lãi gộp đã quyết toán theo thời gian">
+    {rows.length ? rows.map(row => <div className="financeMISDay" key={row.date}>
+      <div className="financeMISBars"><i title={`Hoa hồng ${money(row.commission_vnd)}`} style={{ height: `${Math.max(3, Number(row.commission_vnd) / max * 100)}%` }} />
+        <i title={`Phí ship ${money(row.shipping_revenue_vnd)}`} style={{ height: `${Math.max(3, Number(row.shipping_revenue_vnd) / max * 100)}%` }} />
+        <i title={`Lãi gộp ${money(row.gross_profit_verified_vnd)}`} style={{ height: `${Math.max(3, Number(row.gross_profit_verified_vnd) / max * 100)}%` }} />
+      </div><small>{row.date}</small>
+    </div>) : <p className="financeMISHint">Chưa có giao dịch trong khoảng ngày này.</p>}
+  </div>
 }
 
 export default function CommercialMIS() {
-  const [start, setStart] = useState('')
-  const [end, setEnd] = useState('')
+  const [filters, setFilters] = useState({ start: defaultStart(), end: today(), shop_id: '', parcel_status: '', settlement_status: '', payment_method: '', source: '', bucket: 'day' })
   const [report, setReport] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-
-  const load = async event => {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    try { setReport(await api.commercialMIS(start, end)) }
-    catch { setError('Không thể tải báo cáo. Kiểm tra khoảng ngày từ 1 đến 93 ngày và quyền Admin.') }
+  const [exporting, setExporting] = useState(false)
+  const request = async next => {
+    setBusy(true); setError('')
+    try { const data = await api.adminFinanceMIS(next); setReport(data); return data }
+    catch (err) { setError(err.message || 'Không thể tải báo cáo tài chính.'); return null }
     finally { setBusy(false) }
   }
-
-  const download = async () => {
-    setBusy(true)
-    setError('')
-    try {
-      const blob = await api.commercialMISCSV(report.from, report.to_exclusive)
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = 'commercial-mis.csv'
-      anchor.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch { setError('Không thể xuất báo cáo CSV.') }
-    finally { setBusy(false) }
+  useEffect(() => { request(filters) }, [])
+  const rows = report?.rows || []
+  const summary = report?.summary || {}
+  const allSources = useMemo(() => [...new Set((report?.rows || []).map(row => row.source))], [report])
+  const change = key => value => setFilters(current => ({ ...current, [key]: value }))
+  const apply = event => { event.preventDefault(); request(filters) }
+  const drill = settlement_status => { const next = { ...filters, settlement_status }; setFilters(next); request(next).then(() => document.getElementById('admin-finance-mis-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
+  const exportCSV = async () => {
+    setExporting(true); setError('')
+    try { download(await api.adminFinanceMISCSV(filters), 'ai-flower-mis-tai-chinh-admin.csv') }
+    catch (err) { setError(err.message || 'Không xuất được CSV.') }
+    finally { setExporting(false) }
   }
-
-  return <section className="admin-card commercial-mis" aria-labelledby="commercial-mis-title" aria-busy={busy}>
-    <div className="admin-card-header">
-      <div className="mis-heading">
-        <span className="mis-heading-icon" aria-hidden="true"><BarChart3 size={22} /></span>
-        <div><h2 className="admin-card-title" id="commercial-mis-title">MIS thương mại</h2><p className="admin-card-sub">Phân tích đơn hàng, dòng tiền, giao nhận và hiệu quả AI theo kỳ.</p></div>
+  const sourceText = filters.source || report?.data_mode || '—'
+  return <section className="admin-card commercial-mis financeMIS" aria-label="MIS tài chính Admin" aria-busy={busy}>
+    <header className="financeMISHead"><div className="financeMISTitle"><span><BarChart3 size={21}/></span><div><h2>MIS tài chính</h2><p>Doanh số, quyết toán và lãi gộp theo dữ liệu thương mại hiện có.</p></div></div>
+      <button type="button" className="admin-btn admin-btn-secondary mis-action" onClick={exportCSV} disabled={!report || exporting || busy}><Download size={16}/>{exporting ? 'Đang xuất…' : 'Xuất CSV đã lọc'}</button>
+    </header>
+    <form className="financeMISFilters" onSubmit={apply}>
+      <label><span><CalendarDays size={14}/> Từ ngày</span><input type="date" value={filters.start} onChange={e => change('start')(e.target.value)} required/></label>
+      <label><span><CalendarDays size={14}/> Đến trước</span><input type="date" value={filters.end} onChange={e => change('end')(e.target.value)} required/></label>
+      <label><span><Store size={14}/> Cửa hàng</span><select value={filters.shop_id} onChange={e => change('shop_id')(e.target.value)}><option value="">Tất cả cửa hàng</option>{report?.shops?.map(shop => <option key={shop.shop_id} value={shop.shop_id}>{shop.shop_name}</option>)}</select></label>
+      <label><span><Filter size={14}/> Trạng thái kiện</span><select value={filters.parcel_status} onChange={e => change('parcel_status')(e.target.value)}><option value="">Tất cả</option>{['CONFIRMED','PREPARING','READY','DELIVERING','DELIVERED','CANCELLED','FAILED'].map(s => <option key={s} value={s}>{s}</option>)}</select></label>
+      <label><span>Nguồn dữ liệu</span><select value={filters.source} onChange={e => change('source')(e.target.value)}><option value="">{report?.data_mode || 'Theo môi trường hiện tại'}</option><option value="LIVE">LIVE</option><option value="TEST">TEST</option></select></label>
+      <label><span>Thanh toán</span><select value={filters.payment_method} onChange={e => change('payment_method')(e.target.value)}><option value="">Tất cả phương thức</option><option value="COD">COD</option><option value="PAYOS">payOS</option><option value="WALLET">Ví</option></select></label>
+      <label><span>Đơn vị thời gian</span><select value={filters.bucket} onChange={e => change('bucket')(e.target.value)}><option value="day">Ngày</option><option value="week">Tuần</option><option value="month">Tháng</option></select></label>
+      <button className="admin-btn admin-btn-primary mis-action" disabled={busy}><RefreshCw size={16}/>{busy ? 'Đang tải…' : 'Cập nhật báo cáo'}</button>
+    </form>
+    <p className="financeMISProvenance"><FileSpreadsheet size={14}/> Nguồn {sourceText} · {report?.from || filters.start} đến trước {report?.to_exclusive || filters.end} (giờ Việt Nam). Phí giao thực tế và lãi gộp chỉ cộng từ kiện đã quyết toán.</p>
+    {error && <p className="mis-error" role="alert">{error}</p>}
+    {busy && <p className="financeMISHint" role="status">Đang tổng hợp dữ liệu…</p>}
+    {report && <>
+      <div className="financeMISKpis">
+        <Metric label="GMV tiền hàng" value={money(summary.gmv_vnd)} note={`${count(summary.orders)} đơn · ${count(summary.parcels)} kiện`} onClick={() => drill('')}/>
+        <Metric label="Tiền thực thu phân bổ" value={money(summary.collected_vnd)} note="Một đơn nhiều shop được phân bổ, không nhân đôi"/>
+        <Metric label="Doanh số sau hoàn" value={money(summary.sales_after_refunds_vnd)} note={`Hoàn đã duyệt ${money(summary.refunds_vnd)}`}/>
+        <Metric label="Hoa hồng" value={money(summary.commission_vnd)} note="Quyết toán thực tế + mức ghi nhận trên kiện chờ"/>
+        <Metric label="Phí vận chuyển" value={money(summary.shipping_revenue_vnd)}/>
+        <Metric label="Chi phí giao đã xác minh" value={money(summary.shipping_cost_verified_vnd)} note={`${count(summary.settled_parcels)} kiện đã quyết toán`}/>
+        <Metric label="Lãi gộp nền tảng đã xác minh" value={money(summary.gross_platform_profit_verified_vnd)} note={summary.gross_platform_profit_scope}/>
+        <Metric label="Doanh thu Seller chờ quyết toán" value={money(summary.seller_revenue_pending_estimate_vnd)} note="Ước tính từ phân bổ checkout" onClick={() => drill('PENDING')} active={filters.settlement_status === 'PENDING'}/>
       </div>
-      {report && <button type="button" className="admin-btn admin-btn-secondary mis-action" disabled={busy} onClick={download}><Download size={17} aria-hidden="true" /> Xuất CSV</button>}
-    </div>
-    <div className="admin-card-body">
-      <form className="mis-filter" onSubmit={load}>
-        <label className="mis-field"><span><CalendarDays size={15} aria-hidden="true" /> Ngày bắt đầu (giờ Việt Nam)</span><input type="date" required value={start} onChange={event => setStart(event.target.value)} /></label>
-        <label className="mis-field"><span><CalendarDays size={15} aria-hidden="true" /> Ngày kết thúc (không gồm)</span><input type="date" required value={end} onChange={event => setEnd(event.target.value)} /></label>
-        <button type="submit" className="admin-btn admin-btn-primary mis-action" disabled={busy}><Search size={17} aria-hidden="true" /> {busy ? 'Đang xử lý…' : 'Xem báo cáo'}</button>
-        <p className="mis-hint">Chọn khoảng từ 1 đến 93 ngày. Ngày kết thúc không được tính vào báo cáo.</p>
-      </form>
-      {error && <p className="mis-error" role="alert">{error}</p>}
-      {busy && <p className="mis-hint" role="status">Đang xử lý…</p>}
-      {!report && !busy && !error && <div className="mis-empty"><FileText size={22} aria-hidden="true" /><div><strong>Chưa chọn kỳ báo cáo</strong><p>Chọn khoảng ngày và bấm Xem báo cáo để phân tích dữ liệu thực tế.</p></div></div>}
-      {report && <>
-        <div className="mis-report-header"><span className="mis-mode">{report.data_mode}</span><span>{report.from} đến trước {report.to_exclusive} (giờ Việt Nam)</span></div>
-        <section className="mis-section" aria-labelledby="mis-charts-title">
-          <h3 id="mis-charts-title">Đơn hàng và tiền thu theo nguồn</h3>
-          <div className="mis-charts">
-            <MetricChart title="Số đơn đã đặt" rows={report.orders_by_source ?? []} metric="orders" format={number} />
-            <MetricChart title="Tiền thu COD và payOS trước hoàn" rows={report.orders_by_source ?? []} metric="gross_external_collections_vnd" format={currency} />
-          </div>
-        </section>
-        {[
-          ['Đơn hàng và khách hàng', METRICS.slice(0, 10)],
-          ['Dòng tiền và đối soát', METRICS.slice(10, 12).concat(METRICS.slice(13, 17))],
-          ['Kho hàng, giao nhận và đánh giá', METRICS.slice(12, 13).concat(METRICS.slice(17, 22))],
-          ['Hiệu quả tư vấn AI', METRICS.slice(22)],
-        ].map(([title, items]) => <section className="mis-section" key={title}><h3>{title}</h3>
-          <dl className="mis-metrics">{items.map(([key, label]) => <div className="mis-metric" key={key}>
-            <dt>{label}</dt><dd>{report.metrics[key] == null ? '—' : <>{Number(report.metrics[key]).toLocaleString('vi-VN')}{key.endsWith('_vnd') ? ' ₫' : key.endsWith('_pct') ? '%' : ''}</>}</dd>
-          </div>)}</dl>
-        </section>)}
-        <section className="mis-section"><h3>Chi tiết vận hành</h3>
-          <div className="mis-breakdowns">{BREAKDOWNS.map(([key, label, dimension, metric]) => <details className="mis-detail" key={key}>
-            <summary>{label}</summary>
-            {report[key]?.length ? <div className="mis-detail-scroll"><table><thead><tr><th scope="col">Đối tượng</th><th scope="col">Số lượng</th></tr></thead><tbody>{report[key].map(row => <tr key={row[dimension]}><td>{row[dimension]}</td><td>{Number(row[metric]).toLocaleString('vi-VN')}</td></tr>)}</tbody></table></div> : <p className="mis-hint">Chưa có dữ liệu trong kỳ.</p>}
-          </details>)}</div>
-        </section>
-      </>}
-    </div>
+      <div className="financeMISSections">
+        <section className="financeMISCard"><h3>Diễn biến thu và lãi gộp</h3><div className="financeMISLegend"><span>Hoa hồng</span><span>Phí ship</span><span>Lãi gộp đã quyết toán</span></div><TrendChart rows={report.trends}/></section>
+        <section className="financeMISCard"><h3>Shop theo GMV</h3>{report.top_shops?.length ? <ol className="financeMIRanking">{report.top_shops.slice(0, 8).map(shop => <li key={shop.shop_id}><span>{shop.shop_name}</span><b>{money(shop.gmv_vnd)}</b></li>)}</ol> : <p className="financeMISHint">Chưa có dữ liệu shop.</p>}</section>
+        <section className="financeMISCard"><h3>Nguồn thu theo phương thức</h3>{report.payment_methods?.length ? <ul className="financeMIRanking">{report.payment_methods.map(method => <li key={method.method}><span>{method.method} · {count(method.orders)} đơn</span><b>{money(method.collected_vnd)}</b></li>)}</ul> : <p className="financeMISHint">Chưa có khoản thu.</p>}</section>
+        <section className="financeMISCard"><h3>Số dư và đối soát hiện tại</h3><div className="financeMISBalances"><p><span>Số dư ví Seller</span><b>{money(report.balances.seller_wallet_current_vnd)}</b></p><p><span>Ví Driver khả dụng</span><b>{report.balances.driver_wallet_available_vnd == null ? 'Chưa khả dụng' : money(report.balances.driver_wallet_available_vnd)}</b></p><p><span>COD báo thu chờ đối soát</span><b>{money(report.balances.cod_reported_waiting_reconciliation_vnd)}</b></p><p><span>Seller đang giữ để rút</span><b>{money(report.balances.seller_withdrawal_reserved_vnd)}</b></p><p><span>Seller đã chi</span><b>{money(report.balances.seller_paid_vnd)}</b></p><p><span>Chờ quyết toán</span><b>{money(report.balances.pending_settlement_estimate_vnd)}</b></p><p><span>Driver đang giữ / đã chi</span><b>{report.balances.driver_withdrawal_reserved_vnd == null ? 'Chưa khả dụng' : `${money(report.balances.driver_withdrawal_reserved_vnd)} / ${money(report.balances.driver_paid_vnd)}`}</b></p></div><small>Số dư và yêu cầu rút là ảnh chụp hiện tại, độc lập với bộ lọc kỳ. COD chờ đối soát chỉ gồm báo thu chưa có quyết định.</small></section>
+      </div>
+      <section className="financeMISCard financeMISDetail" id="admin-finance-mis-detail"><div className="financeMISDetailHead"><div><h3>Chi tiết theo kiện / shop</h3><p>{count(rows.length)} dòng theo bộ lọc hiện tại</p></div><div className="financeMISDrill"><button type="button" onClick={() => drill('')}>Tất cả</button><button type="button" onClick={() => drill('SETTLED')}>Đã quyết toán</button><button type="button" onClick={() => drill('PENDING')}>Chờ quyết toán</button></div></div>
+        <div className="financeMITable"><table><thead><tr><th>Mã đơn / kiện</th><th>Shop · Seller</th><th>Trạng thái</th><th>Phương thức</th><th>Tiền hàng</th><th>Hoa hồng</th><th>Phí ship</th><th>Chi phí giao</th><th>Giảm giá</th><th>Hoàn tiền</th><th>Doanh thu Seller</th><th>Lãi gộp xác minh</th><th>Quyết toán</th></tr></thead><tbody>
+          {rows.map(row => <tr key={row.seller_order_id}><td><b>{row.order_code}</b><small>Kiện #{row.seller_order_id} · {row.created_at?.slice(0,10)}</small></td><td><b>{row.shop_name}</b><small>{row.seller_name}</small></td><td>{row.parcel_status}</td><td>{row.payment_method}<small>{row.payment_status} · {row.source}</small></td><td>{money(row.goods_vnd)}</td><td>{money(row.commission_vnd)}</td><td>{money(row.shipping_charge_vnd)}</td><td>{row.shipping_cost_vnd == null ? 'Chưa quyết toán' : money(row.shipping_cost_vnd)}</td><td>{money(row.discount_vnd)}</td><td>{money(row.refund_vnd)}</td><td>{money(row.seller_revenue_vnd)}{row.seller_revenue_estimated && <small>Ước tính</small>}</td><td>{row.gross_platform_profit_vnd == null ? '—' : money(row.gross_platform_profit_vnd)}</td><td><span className={`financeMISStatus ${row.settlement_status.toLowerCase()}`}>{row.settlement_status === 'SETTLED' ? 'Đã quyết toán' : 'Đang chờ'}</span></td></tr>)}
+          {!rows.length && <tr><td colSpan="13" className="financeMISEmpty">Không có kiện phù hợp với bộ lọc hiện tại.</td></tr>}
+        </tbody></table></div>
+      </section>
+    </>}
   </section>
 }

@@ -14,7 +14,7 @@ from app.api import commercial_mis, routes
 from app.commercial_runtime import EMBEDDING_NAMESPACE
 from app.config import settings
 from app.database import Base
-from app.models import Order, OrderItem, Payment, Product, ProductVariant, SellerOrder, User
+from app.models import Delivery, FinancialCase, Order, OrderItem, Payment, Product, ProductVariant, SellerOrder, SellerSettlement, User
 from app.schemas import AIChatOut, AIProductCard, AISearchIn
 from app.services import academic_gemini
 from app.services.intent_model import IntentModelError
@@ -150,6 +150,81 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
         with pytest.raises(HTTPException) as unavailable:
             commercial_mis.overview(start, end, Response(), user=admin, db=db)
         assert unavailable.value.status_code == 404
+
+
+def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(demo_db, monkeypatch):
+    from app.models import Shop
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    db = demo_db["db"]
+    created = datetime(2026, 11, 29, 8, 0)
+    order = Order(customer_id=1, total_amount=163500, subtotal=150000, discount_amount=1500,
+                  delivery_fee=15000, status="DELIVERED", payment_status="PAID", shipping_address="Fixture",
+                  recipient_name="Fixture", recipient_phone="000", requested_delivery_date=date(2026, 11, 29),
+                  created_at=created, payment=Payment(method="PAYOS", amount=163500, status="PAID",
+                                                      paid_at=created, transaction_code="MIS-FIXTURE-PAYOS"))
+    db.add(order)
+    db.flush()
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=100000,
+                         commission_amount=5000, seller_payout=95000, status="DELIVERED")
+    db.add(parcel)
+    db.flush()
+    second_shop = Shop(seller_id=1, name="Second Shop")
+    db.add(second_shop)
+    db.flush()
+    second_parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=second_shop.id, subtotal=50000,
+                                commission_amount=2500, seller_payout=47500, status="DELIVERED")
+    db.add(second_parcel)
+    db.flush()
+    db.add_all([
+        OrderItem(order_id=order.id, seller_id=1, shop_id=1, product_id=1, variant_id=1,
+                  product_name="Fixture roses", quantity=2, unit_price=50000, line_total=100000),
+        OrderItem(order_id=order.id, seller_id=1, shop_id=second_shop.id, product_id=1, variant_id=1,
+                  product_name="Fixture roses", quantity=1, unit_price=50000, line_total=50000),
+        Delivery(seller_order_id=parcel.id, shop_id=1, recipient_name="Fixture", recipient_phone="000",
+                 address="Fixture", delivery_date=date(2026, 11, 29), time_slot="10:00-11:00",
+                 delivery_fee=10000, status="DELIVERED"),
+        Delivery(seller_order_id=second_parcel.id, shop_id=second_shop.id, recipient_name="Fixture", recipient_phone="000",
+                 address="Fixture", delivery_date=date(2026, 11, 29), time_slot="10:00-11:00",
+                 delivery_fee=5000, status="DELIVERED"),
+        SellerSettlement(seller_order_id=parcel.id, goods=100000, commission=5000, shipping_charge=10000,
+                         shipping_cost=7000, seller_net=95000, credit=95000, custody="PLATFORM",
+                         evidence_ref="mis-fixture-settlement", reviewed_by=99, created_at=created),
+        FinancialCase(id="misfixturecase0000000000000001", parcel_id=parcel.id, kind="REFUND", status="APPLIED",
+                      request_key="mis-fixture-refund", submitted_by=99, reason_code="GOODWILL",
+                      evidence_ref="mis-fixture-refund-proof", details={"goods": "10000", "freight": "2000", "channel": "WALLET"},
+                      reviewed_at=created, reviewed_by=99, created_at=created),
+    ])
+    db.commit()
+    admin = SimpleNamespace(id=99, role="ADMIN")
+    seller = demo_db["users"]["seller"]
+    report = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                              user=admin, db=db)
+    assert report["summary"]["parcels"] == 2
+    assert Decimal(report["summary"]["gmv_vnd"]) == 150000
+    assert Decimal(report["summary"]["collected_vnd"]) == 163500
+    assert Decimal(report["summary"]["sales_after_refunds_vnd"]) == 138500
+    assert Decimal(report["summary"]["gross_platform_profit_verified_vnd"]) == 8000
+    assert any(row["shop_name"] == db.get(Shop, 1).name for row in report["rows"])
+    assert any(row["settlement_status"] == "SETTLED" for row in report["rows"])
+    shop_report = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                                   shop_id=1, user=admin, db=db)
+    assert Decimal(shop_report["summary"]["collected_vnd"]) == 109000
+    filtered = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                                 settlement_status="PENDING", user=admin, db=db)
+    assert len(filtered["rows"]) == 1 and filtered["rows"][0]["shop_name"] == "Second Shop"
+    seller_report = commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                                       shop_id=1, user=seller, db=db)
+    assert seller_report["summary"]["parcels"] == 1
+    assert seller_report["summary"]["products_sold"] == 2
+    assert seller_report["top_products"][0]["units"] == 2
+    with pytest.raises(HTTPException) as denied:
+        commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                          user=demo_db["users"]["customer"], db=db)
+    assert denied.value.status_code == 403
+    csv_response = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                                     format="csv", user=admin, db=db)
+    assert b"Bloom House" in csv_response.body and b"Second Shop" in csv_response.body and b"mis-fixture" not in csv_response.body
 
 
 def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):

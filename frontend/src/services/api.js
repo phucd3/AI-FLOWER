@@ -108,6 +108,13 @@ export const api = {
     if (!response.ok) throw new Error('Không thể tải dữ liệu MIS.')
     return response.blob()
   },
+  adminFinanceMIS: params => request(`/admin/mis/finance?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  adminFinanceMISCSV: async params => {
+    const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
+    const response = await fetch(`${API_BASE}/admin/mis/finance?${query}`, { headers: authHeaders(), cache: 'no-store' })
+    if (!response.ok) throw new Error('Không thể tải CSV MIS tài chính.')
+    return response.blob()
+  },
   socialProviders: () => request('/auth/social/providers'),
   registrationOptions: () => request('/auth/social/registration'),
   onboardingStatus: () => request('/auth/onboarding'),
@@ -153,6 +160,13 @@ export const api = {
   sellerDeliveryClosures: shop => request(`/seller/shops/${shop}/delivery-closures`),
   setSellerDeliveryClosure: (shop, day, closed) => request(`/seller/shops/${shop}/delivery-closures/${day}`, {method:'PUT', body:JSON.stringify({closed})}),
   sellerFinance: () => request('/seller/finance'),
+  sellerFinanceMIS: params => request(`/seller/finance/mis?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
+  sellerFinanceMISCSV: async params => {
+    const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
+    const response = await fetch(`${API_BASE}/seller/finance/mis?${query}`, { headers: authHeaders(), cache: 'no-store' })
+    if (!response.ok) throw new Error('Không thể tải CSV MIS doanh thu.')
+    return response.blob()
+  },
   variantShippingProfile: id => request('/seller/variants/' + id + '/shipping-profile'),
   saveVariantShippingProfile: (id, profile) => request('/seller/variants/' + id + '/shipping-profile', {method:'PUT', body:JSON.stringify(profile)}),
   sellerFinanceHistory: () => request('/seller/finance/history'),
