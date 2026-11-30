@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
 from app.config import settings
@@ -439,6 +439,11 @@ class VoucherCreateIn(BaseModel):
     scope: str = "PLATFORM"
     shop_id: int|None = Field(default=None, gt=0)
     is_active: bool = True
+    budget_vnd: int | None = Field(default=None, strict=True, gt=0, le=999_999_999_999)
+    funded_by: Literal["SELLER"] | None = None
+    product_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
+    variant_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
+    target_segment: Literal["NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL"] | None = None
 
     @field_validator("discount_type")
     @classmethod
@@ -476,6 +481,15 @@ class VoucherCreateIn(BaseModel):
             raise ValueError("Hạn voucher phải sau thời điểm bắt đầu")
         if self.usage_limit is not None and self.per_customer_limit > self.usage_limit:
             raise ValueError("Lượt dùng cho mỗi khách không được vượt tổng số lượt")
+        advanced = self.budget_vnd is not None or self.product_ids or self.variant_ids or self.target_segment
+        if advanced and (self.funded_by is None or self.budget_vnd is None):
+            raise ValueError("Voucher có ngân sách hoặc đối tượng phải khai báo nguồn tài trợ và ngân sách")
+        if self.funded_by is not None and self.budget_vnd is None:
+            raise ValueError("Voucher tài trợ cần ngân sách")
+        if self.funded_by == "SELLER" and self.scope != "SHOP":
+            raise ValueError("Voucher do Seller tài trợ phải thuộc một cửa hàng")
+        if len(set(self.product_ids)) != len(self.product_ids) or len(set(self.variant_ids)) != len(self.variant_ids):
+            raise ValueError("Sản phẩm hoặc SKU bị lặp")
         return self
 
 class VoucherOut(BaseModel):
@@ -483,6 +497,11 @@ class VoucherOut(BaseModel):
     id: int; code: str; name: str; discount_type: str; discount_value: Decimal
     max_discount: Decimal|None; min_subtotal: Decimal; starts_at: datetime|None; ends_at: datetime|None
     usage_limit: int|None; per_customer_limit: int; used_count: int; scope: str; shop_id: int|None; is_active: bool
+    budget_vnd: int | None = None
+    funded_by: str | None = None
+    product_ids: list[int] = Field(default_factory=list)
+    variant_ids: list[int] = Field(default_factory=list)
+    target_segment: str | None = None
 
 class VoucherApplyOut(BaseModel):
     code: str; discount_amount: Decimal; subtotal: Decimal; total: Decimal

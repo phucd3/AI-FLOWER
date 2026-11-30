@@ -571,19 +571,32 @@ try {
 
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
 
+  const voucherCode = 'TEST-EXPRESS-WHOLE'
+  const expressVoucher = checked(await request(accounts.SELLER, '/vouchers', 'POST', {
+    code: voucherCode, name: 'TEST Express', scope: 'SHOP', shop_id: product.shop_id,
+    variant_ids: [product.variants[0].id], discount_type: 'FIXED', discount_value: '1000.75',
+    funded_by: 'SELLER', budget_vnd: 1000, usage_limit: 1,
+  }), 201)
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
-  const expressQuote = checked(await request(page, `/delivery-quote?address_id=${providerAddress.id}&delivery_date=${date}&delivery_type=EXPRESS`))
+  const expressParams = new URLSearchParams({
+    address_id: providerAddress.id, delivery_date: date, delivery_type: 'EXPRESS', voucher_code: voucherCode,
+  })
+  const expressQuote = checked(await request(page, '/delivery-quote?' + expressParams))
   assert(expressQuote.eligible, JSON.stringify(expressQuote))
+  assert.equal(Number(expressQuote.discount_amount), 1000)
   const expressOrder = checked(await request(page, '/orders/checkout', 'POST', {
-    ...body, delivery_type: 'EXPRESS', delivery_quote_token: expressQuote.delivery_quote_token,
+    ...body, delivery_type: 'EXPRESS', delivery_quote_token: expressQuote.delivery_quote_token, voucher_code: voucherCode,
     expected_total: expressQuote.total_amount,
   }, { 'Idempotency-Key': randomUUID() }), 201)
+  assert.equal(Number(expressOrder.payment.amount), Number(expressQuote.total_amount))
   const expressDelivery = expressOrder.seller_orders[0].delivery
   const allJobs = checked(await readWithRateLimitRetry(admin, '/admin/delivery-jobs'))
   const expressJob = allJobs.find(row => row.delivery_id === expressDelivery.id)
   assert(expressJob?.delivery.sla_started_at && expressJob.delivery.sla_deadline_at)
   assert.equal(Date.parse(expressJob.delivery.sla_deadline_at) - Date.parse(expressJob.delivery.sla_started_at), 120 * 60 * 1000)
   assert.equal(checked(await request(page, `/orders/${expressOrder.id}/cancel`, 'POST')).status, 'CANCELLED')
+  const released = checked(await request(accounts.SELLER, '/vouchers')).find(row => row.id === expressVoucher.id)
+  assert.equal(released.used_count, 0)
   console.log('PASS browser HTTP: commercial Express starts a 120-minute SLA at order confirmation')
 
   await openScreen(page, '/wallet', '.walletPage h1', 360)

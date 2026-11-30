@@ -59,6 +59,19 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Hạn mới tính từ ngày tạo, chỉ có thể siết trước phản hồi đầu và giữ nguyên sau khi phản hồi. Giao diện gửi giá trị đã chọn.
 - Regression xác nhận ticket vẫn ghi vi phạm sau hai lần đổi ưu tiên. Browser kiểm tra payload của Admin khi chọn Khẩn cấp.
 
+### BL-010 · P0 · Đơn Commercial mới có giá trị lẻ VND
+
+- Lấy giá danh mục cũ 10.000,50 VND, số lượng 3 và voucher 10%. Trước bản sửa, tiền hàng 30.001,50 VND bị truyền vào checkout, Wallet và COD. payOS lại yêu cầu số nguyên.
+- Làm tròn tiền hàng mỗi dòng ROUND_HALF_UP, phân bổ giảm giá theo tổng lũy kế và thứ tự ID dòng. Mức giảm cố định và trần giảm được làm tròn xuống để không vượt cam kết. Hoa hồng làm tròn một lần và Seller nhận phần còn lại.
+- Đơn mới được đóng dấu chính sách trong bảng provenance. Hoàn tiền, ứng tiền, công nợ và đối soát cho đơn mới kiểm tra VND nguyên. Ví còn phần lẻ do lịch sử giữ nguyên phần lẻ đó khi thu hồi. Dữ liệu cũ không cần chuyển đổi.
+- Regression tái hiện giá lẻ trước bản sửa. Kiểm tra thuộc tính xác nhận tổng phân bổ khớp, không vượt tiền hàng và không thay đổi theo thứ tự đầu vào. PostgreSQL kiểm tra từ chối phí lẻ trên đơn mới, chấp nhận phí lẻ trên hồ sơ cũ và bảo vệ lịch sử khi rollback.
+
+### BL-011 · P1 · Voucher thiếu ràng buộc SKU và ngân sách
+
+- Trước bản sửa, API từ chối các trường mô tả ngân sách và SKU vì voucher chỉ biết phạm vi cửa hàng hoặc toàn sàn.
+- Đặt điều khoản Commercial cho voucher do Seller tài trợ. Checkout khóa voucher trước khi cộng các khoản giữ ngân sách. Giá giảm tuy tính theo dòng đủ điều kiện vẫn đi qua phân bổ hiện có của Seller. Bản Backend cũ thấy mã mới là tắt khi không đọc được điều khoản.
+- PostgreSQL chạy hai transaction tranh ngân sách cho một lượt. Kiểm tra loại SKU sai và khách ngoài nhóm RFM. Hủy toàn đơn hoặc payOS xác minh không thu vẫn hoàn quota theo đường hiện có. Hoàn một phần giữ phần ngân sách đã dùng cho đến khi có đối soát chi phí riêng.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

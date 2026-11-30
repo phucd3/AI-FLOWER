@@ -867,7 +867,8 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
 
 
 def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
-                       start: date | None = None, end: date | None = None, shop_id: int | None = None):
+                       start: date | None = None, end: date | None = None, shop_id: int | None = None,
+                       customer_id: int | None = None):
     """Build an RFM fact set from paid and delivered orders in one snapshot.
 
     Customer refunds (goods + freight) are distinct from seller_share, which is
@@ -881,6 +882,8 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
             raise HTTPException(422, "Khoảng thời gian phải từ 1 đến 366 ngày, ngày kết thúc không gồm")
         since, until = (datetime.combine(day, time.min) - VN_OFFSET for day in (start, end))
     filters = [Order.status == "DELIVERED", Payment.status.in_(RFM_PAYMENT_STATUSES), Payment.paid_at.is_not(None)]
+    if customer_id is not None:
+        filters.append(Order.customer_id == customer_id)
     if since is not None:
         filters.extend((Payment.paid_at >= since, Payment.paid_at < until))
     if seller_id is None:

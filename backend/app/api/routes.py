@@ -37,7 +37,7 @@ from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_
 from app.services.seller_finance_service import SELLER_MOVEMENTS
 from app.services import financial_reconciliation as finance_reconciliation
 from app.services import cod_service as cod
-from app.services import cod_failed_advance, finance_approval, inventory_costing_service
+from app.services import cod_failed_advance, commercial_money, commercial_vouchers, finance_approval, inventory_costing_service
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
@@ -989,6 +989,7 @@ async def seller_report_cod_collection(
     allocated_amount = Decimal(seller_order.subtotal or 0)
     if not amount.is_finite() or amount < 0 or amount > allocated_amount or amount != amount.quantize(Decimal("0.01")):
         raise HTTPException(422, "Số tiền không hợp lệ")
+    commercial_money.require_whole_for_order(db, order.id, amount)
     if outcome == "COLLECTED":
         if amount <= 0 or amount > allocated_amount:
             raise HTTPException(422, "Collected amount must be greater than zero and no more than the amount allocated to this SellerOrder")
@@ -1144,6 +1145,10 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
         if prior["actor_id"] != user.id or prior["details"]["inputs"] != inputs:
             raise HTTPException(409, "Khóa yêu cầu đã dùng cho thao tác khác")
         return {"id": prior["id"]}
+    commercial_money.require_whole_for_order(db, job.delivery.seller_order.order_id, *(
+        value for value in (payload.amount, payload.failed_fee, payload.seller_fee, payload.driver_fee,
+                            payload.platform_fee) if value is not None
+    ))
     state = cod_failed_advance.summary(rows)
     action = payload.action
     details = {"inputs": inputs}
@@ -1410,6 +1415,7 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
     if confirms_buyer_cash:
         if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
             raise HTTPException(409, "Cần đối soát số tiền thu của chứng từ")
+        commercial_money.require_whole_for_order(db, order.id, amount)
         if payment.status in {"REFUNDED", "CANCELLED"} or seller_order.status == "CANCELLED":
             raise HTTPException(409, "Đối soát thanh toán đã hủy hoặc hoàn tiền")
         if cod.report_kind(report) == "DRIVER_COLLECTION" and job.status != "DELIVERED":
@@ -2550,9 +2556,9 @@ def customer_delivery_otp(order_id: int, user: User = Depends(current_user), db:
                          "expires_at": job.otp_expires_at})
     return {"development_only": not settings.commercial_live, "jobs": response}
 
-def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
+def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db, *, active=None):
     now = _legacy_utc_now()
-    if not voucher or not voucher.is_active:
+    if not voucher or not (voucher.is_active if active is None else active):
         raise HTTPException(400, "Voucher không hợp lệ hoặc đã tắt")
     if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now > voucher.ends_at:
         raise HTTPException(400, "Voucher chưa bắt đầu hoặc đã hết hạn")
@@ -2568,9 +2574,12 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db):
     if voucher.scope == "SHOP" and voucher.shop_id not in shop_ids:
         raise HTTPException(400, "Voucher không áp dụng cho các shop trong giỏ hàng")
     amount = subtotal * voucher.discount_value / Decimal("100") if voucher.discount_type == "PERCENTAGE" else voucher.discount_value
+    ceiling = subtotal
     if voucher.max_discount is not None:
-        amount = min(amount, voucher.max_discount)
-    discount = max(Decimal("0"), min(amount, subtotal)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        ceiling = min(ceiling, voucher.max_discount)
+    if voucher.discount_type == "FIXED":
+        ceiling = min(ceiling, voucher.discount_value)
+    discount = commercial_money.discount_amount(amount, ceiling, commercial_money.quantum())
     if discount <= 0:
         raise HTTPException(400, "Voucher không tạo khoản giảm giá cho giỏ hàng này")
     return discount
@@ -5381,7 +5390,15 @@ def list_vouchers(user: User = Depends(current_user), db: Session = Depends(get_
     if user.role == "SELLER":
         seller = _seller_for_user(user, db)
         stmt = stmt.where((Voucher.seller_id == seller.id) | (Voucher.scope == "PLATFORM"))
-    return db.scalars(stmt).all()
+    return [_voucher_view(db, voucher) for voucher in db.scalars(stmt)]
+
+
+def _voucher_view(db, voucher):
+    terms = commercial_vouchers.get_terms(db, voucher.id)
+    details = {field: terms[field] for field in commercial_vouchers.FIELDS} if terms else {}
+    if terms:
+        details["is_active"] = terms["enabled"]
+    return VoucherOut.model_validate(voucher).model_copy(update=details)
 
 @router.post("/vouchers", response_model=VoucherOut, status_code=201)
 def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -5399,17 +5416,27 @@ def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user),
         if not shop: raise HTTPException(403, "Shop không thuộc seller")
     elif payload.shop_id is not None and not db.get(Shop, payload.shop_id):
         raise HTTPException(404, "Không tìm thấy cửa hàng của voucher")
-    voucher = Voucher(code=code, seller_id=seller_id, **payload.model_dump(exclude={"code"}))
+    voucher = Voucher(code=code, seller_id=seller_id,
+                      **payload.model_dump(exclude={"code"} | commercial_vouchers.FIELDS))
+    if payload.funded_by:
+        # An older Backend must not apply a voucher whose terms it cannot read.
+        voucher.is_active = False
     db.add(voucher)
     try:
+        if payload.funded_by:
+            db.flush()
+            commercial_vouchers.save_terms(db, voucher, payload.model_dump(include=commercial_vouchers.FIELDS), payload.is_active)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError:
         db.rollback()
         if db.scalar(select(Voucher.id).where(Voucher.code == code)) is not None:
             raise HTTPException(409, "Mã voucher đã tồn tại") from None
         raise
     db.refresh(voucher)
-    return voucher
+    return _voucher_view(db, voucher)
 
 def _parse_cart_item_ids(raw: str | None) -> set[int] | None:
     """Parse an optional comma-separated cart-line filter for quote/voucher.
@@ -5462,25 +5489,45 @@ def _checkout_line(db, item):
     unit = base_unit + sum((option.price for option in options), Decimal("0"))
     if not base_unit.is_finite() or not unit.is_finite() or base_unit < 0 or unit < 0 or item.quantity < 1:
         raise HTTPException(409, "Giá hoặc số lượng sản phẩm không hợp lệ. Vui lòng cập nhật giỏ hàng.")
-    return item, unit, unit * item.quantity, options
+    return item, unit, commercial_money.round_amount(unit * item.quantity, commercial_money.quantum()), options
 
 
-def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lock=False):
+def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False):
     if code is None:
-        return None, Decimal("0"), Decimal("0")
+        return None, Decimal("0"), Decimal("0"), set()
     query = select(Voucher).where(func.upper(Voucher.code) == code.strip().upper())
     voucher = db.scalar(query.with_for_update() if lock else query)
+    terms = commercial_vouchers.get_terms(db, voucher.id) if voucher else None
+    products = set(terms["product_ids"]) if terms else set()
+    variants = set(terms["variant_ids"]) if terms else set()
+    eligible = {
+        item.id: gross for item, gross in lines
+        if voucher and (voucher.scope == "PLATFORM" or item.product.shop_id == voucher.shop_id)
+        and (not products and not variants or item.product_id in products or item.variant_id in variants)
+    }
     eligible_subtotal = sum((amount for shop_id, amount in shop_subtotals.items()
                              if not voucher or voucher.scope == "PLATFORM" or shop_id == voucher.shop_id), Decimal("0"))
-    discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db)
-    return voucher, discount, eligible_subtotal
+    if products or variants:
+        eligible_subtotal = sum(eligible.values(), Decimal(0))
+    discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db,
+                                 active=terms["enabled"] if terms else None)
+    if terms:
+        commercial_vouchers.require_segment(db, voucher, terms, customer_id)
+        commercial_vouchers.validate_budget(db, voucher.id, discount, terms["budget_vnd"])
+    return voucher, discount, eligible_subtotal, set(eligible)
 
 
 def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> Decimal:
-    if any(not Decimal(value).is_finite() for value in (subtotal, freight, discount)):
+    amounts = tuple(Decimal(value) for value in (subtotal, freight, discount))
+    if any(not value.is_finite() for value in amounts):
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
+    maximum = Decimal("9999999999.99")
+    if settings.commercial_live:
+        if any(not commercial_money.is_whole(value) for value in amounts):
+            raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
+        maximum = commercial_money.MAX_ORDER_AMOUNT
     total = subtotal + freight - discount
-    if freight < 0 or not 0 <= discount <= subtotal or not 0 < total <= Decimal("9999999999.99"):
+    if freight < 0 or not 0 <= discount <= subtotal <= maximum or not 0 < total <= maximum:
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
     return total
 
@@ -6138,7 +6185,8 @@ def delivery_quote(
             line_amounts[item.id] = _checkout_line(db, item)[2]
             shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
-        voucher, discount, _ = _checkout_voucher(db, customer_id, voucher_code, shop_subtotals)
+        voucher, discount, _, voucher_line_ids = _checkout_voucher(
+            db, customer_id, voucher_code, shop_subtotals, lines=((item, line_amounts[item.id]) for item in cart_items))
         total = _checkout_total(subtotal, total_fee, discount)
     quote_token = quote_id = quote_expires_at = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing):
@@ -6150,6 +6198,7 @@ def delivery_quote(
             subtotal=subtotal, voucher_code=voucher.code if voucher else None, discount=discount,
             packing={row["shop_id"]: row["packing"] for row in details} if pricing else None,
             line_amounts=line_amounts,
+            voucher_line_ids=voucher_line_ids,
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
@@ -6442,8 +6491,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     except DeliveryTariffError as exc:
         raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
 
-    voucher, discount, eligible_subtotal = _checkout_voucher(
-        db, customer_id, payload.voucher_code, shop_subtotals, lock=True
+    voucher, discount, eligible_subtotal, voucher_line_ids = _checkout_voucher(
+        db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
+        lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows)
     )
     total = _checkout_total(subtotal, total_delivery_fee, discount)
     quote_id = None
@@ -6456,6 +6506,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             voucher_code=voucher.code if voucher else None, discount=discount,
             packing=packing_by_shop,
             line_amounts={item.id: amount for rows in shop_groups.values() for item, _, amount, _ in rows},
+            voucher_line_ids=voucher_line_ids,
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -6532,7 +6583,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
     if settings.commercial_live:
         source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
-        db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source) VALUES (:id, :mode, :source)"),
+        db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source, money_version) VALUES (:id, :mode, :source, 1)"),
                    {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
     if voucher:
         voucher.used_count += 1
@@ -6545,22 +6596,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     else:
         db.add(Payment(order_id=order.id, method=payload.payment_method, amount=total, status="PENDING"))
 
-    # Round cumulative shares at ledger precision so that all lines and parcels
-    # add up to exactly the order discount, including the final cent.
+    # Round cumulative shares so that all lines add up to the order discount.
     line_discounts = {}
     if discount and eligible_subtotal:
-        eligible_so_far = Decimal("0")
-        allocated = Decimal("0")
-        eligible_lines = sorted(
-            (row for shop_id, rows in shop_groups.items() for row in rows
-             if voucher.scope == "PLATFORM" or shop_id == voucher.shop_id),
-            key=lambda row: row[0].id,
-        )
-        for item, _unit, line, _options in eligible_lines:
-            eligible_so_far += line
-            cumulative = (discount * eligible_so_far / eligible_subtotal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            line_discounts[item.id] = cumulative - allocated
-            allocated = cumulative
+        eligible_lines = ((item.id, line) for shop_id, rows in shop_groups.items()
+                          for item, _, line, _ in rows if item.id in voucher_line_ids)
+        line_discounts = commercial_money.allocate_discount(
+            eligible_lines, eligible_subtotal, discount, commercial_money.quantum())
     sla_start, sla_deadline = delivery_sla_window(
         order.confirmed_at, payload.delivery_type, commercial_live=settings.commercial_live,
         delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
@@ -6572,7 +6614,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         sub = gross_sub - seller_discount
         seller = db.get(Seller, seller_id)
         rate = seller.commission_rate if seller else Decimal("5")
-        commission = (sub * rate / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if settings.commercial_live and (not rate.is_finite() or not 0 <= rate <= 100):
+            raise HTTPException(409, "Tỷ lệ hoa hồng của cửa hàng cần được kiểm tra")
+        commission = commercial_money.round_amount(sub * rate / Decimal("100"), commercial_money.quantum())
         so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=sub-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
         db.add(so); db.flush()
         distance = shop_distances.get(shop.id)

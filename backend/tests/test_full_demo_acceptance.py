@@ -158,6 +158,43 @@ def demo_db(monkeypatch):
     session.close()
 
 
+def test_commercial_checkout_uses_whole_vnd_for_catalog_line_and_voucher(demo_db, monkeypatch):
+    db = demo_db["db"]
+    monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
+    db.get(ProductVariant, 1).price = Decimal("10000.50")
+    item = CartItem(cart_id=1, product_id=1, variant_id=1, quantity=3)
+    voucher = Voucher(code="WHOLE-VND", name="TEST", discount_type="PERCENTAGE",
+                      discount_value=Decimal("10.00"))
+    db.add_all((item, voucher))
+    db.commit()
+    _, _, gross, _ = routes._checkout_line(db, item)
+    assert gross == Decimal("30002")
+    _, discount, _, _ = routes._checkout_voucher(db, 1, voucher.code, {1: gross})
+    assert discount == Decimal("3000")
+    assert routes._checkout_total(gross, Decimal("8000"), discount) == Decimal("35002")
+    voucher.max_discount = Decimal("500.60")
+    assert routes._checkout_voucher(db, 1, voucher.code, {1: gross})[1] == Decimal("500")
+    with pytest.raises(HTTPException, match="CHECKOUT_TOTAL_INVALID"):
+        routes._checkout_total(gross, Decimal("8000.10"), discount)
+
+
+def test_commercial_whole_vnd_allocation_properties():
+    from itertools import product
+
+    from app.services import commercial_money
+
+    for weights in product(range(5), repeat=3):
+        subtotal = sum(weights)
+        if not subtotal:
+            continue
+        lines = [(index, Decimal(weight)) for index, weight in enumerate(weights, start=1)]
+        for total in range(subtotal + 1):
+            shares = commercial_money.allocate_discount(lines, Decimal(subtotal), Decimal(total), Decimal(1))
+            assert sum(shares.values()) == total
+            assert all(0 <= shares[key] <= gross and commercial_money.is_whole(shares[key]) for key, gross in lines)
+            assert shares == commercial_money.allocate_discount(reversed(lines), Decimal(subtotal), Decimal(total), Decimal(1))
+
+
 def test_checkout_commission_and_payout_sum_to_parcel_subtotal(demo_db):
     db, customer = demo_db["db"], demo_db["users"]["customer"]
     db.get(ProductVariant, 1).price = Decimal("0.10")
@@ -237,6 +274,19 @@ def test_admin_voucher_cannot_reference_missing_shop(demo_db):
             discount_type="FIXED", discount_value="10", scope="SHOP", shop_id=123456), user=admin, db=db)
     assert error.value.status_code == 404
     assert db.query(Voucher).count() == 0
+
+
+def test_commercial_voucher_budget_and_sku_require_explicit_funding():
+    from pydantic import ValidationError
+
+    base = {"code": "BUDGET-SKU", "name": "Voucher TEST", "discount_type": "FIXED",
+            "discount_value": "5000", "scope": "SHOP", "shop_id": 1}
+    terms = VoucherCreateIn(**base, budget_vnd=10000, variant_ids=[3], funded_by="SELLER")
+    assert terms.budget_vnd == 10000 and terms.variant_ids == [3]
+    with pytest.raises(ValidationError):
+        VoucherCreateIn(**base, budget_vnd=10000)
+    with pytest.raises(ValidationError):
+        VoucherCreateIn(**base, budget_vnd=10000, funded_by="SELLER", variant_ids=[3, 3])
 
 
 def test_voucher_cannot_reserve_quota_for_a_discount_rounded_to_zero(demo_db):

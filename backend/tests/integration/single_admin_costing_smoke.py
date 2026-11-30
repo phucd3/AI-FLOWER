@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from threading import Barrier
+from types import SimpleNamespace
 
 from fastapi import HTTPException, Response
 from PIL import Image
@@ -14,7 +15,9 @@ from app.commercial_runtime import verify_provenance
 from app.config import settings
 from app.database import engine, SessionLocal
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, InventoryBatch, Order, OrderItem,
-                        Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, WalletTransaction)
+                        Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, Voucher, VoucherRedemption,
+                        WalletTransaction)
+from app.schemas import VoucherCreateIn
 from app.services import cod_service as cod, inventory_costing_service as costing, inventory_service
 
 
@@ -209,6 +212,16 @@ def run():
                              details={"goods":"50","freight":"0","seller_share":"20","channel":"COD","funded_by":"SELLER"})
         db.add(case)
         db.commit()
+        db.execute(text("""INSERT INTO public.commercial_order_origin (order_id, data_mode, source, money_version)
+                           VALUES (:order, 'TEST', 'TEST', 1)"""), {"order": delivered.order_id})
+        reject(422, lambda: routes.finance_reconciliation.submit_case(
+            db, delivered.id, "SHIPPING", admin.id, "vnd-reject", "CARRIER_INVOICE", "test-vnd",
+            {"actual": "10.50"}))
+        legacy_case = routes.finance_reconciliation.submit_case(
+            db, failed.id, "SHIPPING", admin.id, "legacy-decimal", "CARRIER_INVOICE", "test-vnd",
+            {"actual": "10.50"})
+        assert legacy_case.details["actual"] == "10.50"
+        db.commit()
         admin_crm = commercial_mis.admin_crm_customers(Response(), user=admin, db=db)
         seller_crm = commercial_mis.seller_crm_customers(Response(), user=seller_user, db=db)
         reject(403, lambda: commercial_mis.admin_crm_customers(Response(), user=seller_user, db=db))
@@ -252,6 +265,52 @@ def run():
             commercial_mis.CRMPolicyVersion.policy_type == "RFM")).all()
         assert sum(policy.status == "APPROVED" for policy in policies) == 1
         assert all(policy.approved_by == admin_id and policy.approved_at for policy in policies)
+        rejected_code = "P2-VOUCHER-OTHER-SKU"
+        reject(422, lambda: routes.create_voucher(VoucherCreateIn(code=rejected_code, name="TEST wrong SKU",
+            discount_type="FIXED", discount_value=50, scope="SHOP", shop_id=shop.id,
+            budget_vnd=75, funded_by="SELLER", variant_ids=[variant.id + 100000]),
+            user=seller_user, db=db))
+        assert db.scalar(select(Voucher.id).where(Voucher.code == rejected_code)) is None
+        voucher = routes.create_voucher(VoucherCreateIn(code="P2-SKU-BUDGET", name="TEST SKU budget",
+            discount_type="FIXED", discount_value=50, scope="SHOP", shop_id=shop.id,
+            budget_vnd=75, funded_by="SELLER", variant_ids=[variant.id], per_customer_limit=2, target_segment="NEW"),
+            user=seller_user, db=db)
+        assert voucher.is_active and voucher.budget_vnd == 75 and voucher.variant_ids == [variant.id]
+        assert not db.get(Voucher, voucher.id).is_active
+        product = SimpleNamespace(shop_id=shop.id)
+        eligible_line = SimpleNamespace(id=1, product=product, product_id=variant.product_id, variant_id=variant.id)
+        other_line = SimpleNamespace(id=2, product=product, product_id=variant.product_id, variant_id=fresh.id)
+        only_other = [(other_line, Decimal(50))]
+        reject(400, lambda: routes._checkout_voucher(db, buyer.id, voucher.code, {shop.id: Decimal(50)}, lines=only_other))
+        outsider = User(email="voucher-probe@example.org", full_name="Voucher TEST", role="CUSTOMER", password_hash="unused")
+        db.add(outsider)
+        db.commit()
+        reject(400, lambda: routes._checkout_voucher(db, outsider.id, voucher.code, {shop.id: Decimal(125)},
+                                                     lines=[(eligible_line, Decimal(125))]))
+        arguments = (buyer.id, voucher.code, {shop.id: Decimal(175)})
+        priced = [(eligible_line, Decimal(125)), *only_other]
+        _, discount, subtotal, eligible_ids = routes._checkout_voucher(db, *arguments, lines=priced)
+        assert discount == 50 and subtotal == 125 and eligible_ids == {1}
+        use_gate = Barrier(2, timeout=5)
+        redemption_orders = (failed.order_id, delivered.order_id)
+
+        def reserve_voucher(order_id):
+            with SessionLocal() as worker:
+                use_gate.wait()
+                try:
+                    locked, amount, _, _ = routes._checkout_voucher(worker, *arguments, lines=priced, lock=True)
+                except HTTPException as exc:
+                    assert exc.status_code == 409 and "ngân sách" in exc.detail
+                    return False
+                locked.used_count += 1
+                worker.add(VoucherRedemption(voucher_id=locked.id, customer_id=arguments[0],
+                    order_id=order_id, code=locked.code, discount_amount=amount))
+                worker.commit()
+                return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sum(pool.map(reserve_voucher, redemption_orders)) == 1
+        assert db.scalar(select(Voucher.used_count).where(Voucher.id == voucher.id)) == 1
         draft = commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(
             name="Chăm sóc khách TEST", scope="SHOP", shop_id=shop.id,
             budget_vnd=10000, funded_by="PLATFORM"), user=admin, db=db)

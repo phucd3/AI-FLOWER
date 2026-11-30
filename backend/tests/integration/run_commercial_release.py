@@ -256,7 +256,8 @@ def main(reuse_staging=False, costing_only=False):
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
         p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
-              "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history")
+              "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history",
+              "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -310,6 +311,12 @@ def main(reuse_staging=False, costing_only=False):
             policy_rollback = (ROOT / "backend/migrations/20261202_crm_policy_history.down.sql").read_bytes()
             guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + policy_rollback, check=False)
             assert guarded.returncode and b"crm_policy_versions_check" in guarded.stderr
+            money_rollback = (ROOT / "backend/migrations/20261203_commercial_whole_vnd.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + money_rollback, check=False)
+            assert guarded.returncode and b"Cannot remove Commercial money policy history" in guarded.stderr
+            voucher_rollback = (ROOT / "backend/migrations/20261203_commercial_voucher_terms.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + voucher_rollback, check=False)
+            assert guarded.returncode and b"Cannot remove Commercial voucher funding" in guarded.stderr
             print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
 
         if costing_only:
@@ -347,8 +354,26 @@ def main(reuse_staging=False, costing_only=False):
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
                            input=json.dumps(passwords), text=True, check=True, timeout=260)
-        recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source FROM commercial_order_origin;").stdout.splitlines()
-        assert recorded == [b"TEST:TEST", b"TEST:TEST"]
+        recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source || ':' || money_version FROM commercial_order_origin;").stdout.splitlines()
+        assert recorded == [b"TEST:TEST:1", b"TEST:TEST:1"]
+        money = docker(*psql, "-d", DB, data=b"""
+            SELECT count(*) FROM commercial_order_origin AS origin
+            JOIN orders AS o ON o.id = origin.order_id
+            JOIN payments AS p ON p.order_id = o.id
+            WHERE origin.money_version = 1
+              AND o.total_amount = p.amount
+              AND o.total_amount = o.subtotal + o.delivery_fee - o.discount_amount
+              AND o.subtotal - o.discount_amount =
+                  (SELECT sum(i.line_total) FROM order_items AS i WHERE i.order_id = o.id)
+              AND o.subtotal - o.discount_amount =
+                  (SELECT sum(s.subtotal) FROM seller_orders AS s WHERE s.order_id = o.id)
+              AND NOT EXISTS (
+                  SELECT FROM seller_orders AS s WHERE s.order_id = o.id
+                  AND (s.commission_amount + s.seller_payout <> s.subtotal
+                       OR s.commission_amount <> trunc(s.commission_amount))
+              );
+        """).stdout.strip()
+        assert money == b"2"
         denied = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_api; UPDATE commercial_order_origin SET source='LIVE_CUSTOMER';",
                          check=False)
         assert denied.returncode and b"permission denied" in denied.stderr
