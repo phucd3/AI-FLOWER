@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.services import finance_approval
+from app.services import commercial_money, finance_approval
 from app.models import (
     Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
@@ -97,6 +97,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
                 and confirmed_amount == expected):
             return prior
         raise HTTPException(409, "Kiện hàng đã được đối soát")
+    commercial_money.require_whole_for_order(db, order.id, shipping_cost, confirmed_amount)
     parcel = db.get(SellerOrder, parcel_id)
     delivery, payment = parcel.delivery, order.payment
     if (parcel.status != "DELIVERED" or not delivery or delivery.status != "DELIVERED"

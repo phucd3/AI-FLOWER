@@ -10,7 +10,9 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import User, Wallet, WalletTransaction
+from app.services import commercial_money
 
 
 class WalletError(Exception):
@@ -120,7 +122,9 @@ def pay_with_wallet(
     idempotency_key: str | None = None,
 ) -> WalletTransaction:
     """Debit wallet for order checkout. Fails with HTTP 400 if balance is insufficient."""
-    if amount < Decimal("0"):
+    if not amount.is_finite() or amount < Decimal("0") or (
+        settings.commercial_live and (amount == 0 or not commercial_money.is_whole(amount))
+    ):
         raise HTTPException(400, "Số tiền thanh toán không hợp lệ")
 
     wallet = get_or_create_wallet(db, user_id, lock=True)
@@ -208,6 +212,7 @@ def refund_to_wallet(
         raise HTTPException(409, "Phân bổ hoàn tiền không khớp với số tiền còn lại của đơn")
     if credit == 0:
         return None
+    commercial_money.require_whole_for_order(db, order_id, credit)
     wallet.balance += credit
     tx = WalletTransaction(
         wallet_id=wallet.id,
@@ -256,6 +261,7 @@ def refund_seller_order_to_wallet(
     if total_refunded(db, wallet.id, order_id) + amount > maximum_amount:
         raise HTTPException(409, "Refund would exceed the amount paid for this order")
 
+    commercial_money.require_whole_for_order(db, order_id, amount)
     wallet.balance += amount
     tx = WalletTransaction(
         wallet_id=wallet.id,

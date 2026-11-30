@@ -1,6 +1,6 @@
 """Reviewed exceptions to seller settlement. All writes join the caller's transaction."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
-from app.services import cod_service as cod, finance_approval, cod_failed_advance
+from app.services import cod_service as cod, commercial_money, finance_approval, cod_failed_advance
 from app.services.wallet_service import get_or_create_wallet, total_refunded
 
 ZERO = Decimal("0.00")
@@ -128,6 +128,8 @@ def legacy_parcel_refs(order, parcel):
 def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
+    commercial_money.require_whole_for_order(db, order.id, *(Decimal(details[key])
+        for key in ("goods", "freight", "seller_share")))
     if details.get("cancel_unfulfilled"):
         from app.services.delivery_attempts import validate_prepaid_cancellation
 
@@ -234,6 +236,9 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
                 and prior.submitted_by == actor):
             return prior
         raise HTTPException(409, "Idempotency-Key đã được dùng với nội dung khác")
+    if kind == "SHIPPING" or kind in DEBT_TYPES:
+        commercial_money.require_whole_for_order(db, order.id, Decimal(
+            details["actual" if kind == "SHIPPING" else "amount"]))
     if kind == "SHIPPING":
         if not Decimal(details["difference"]) or active_cases(db, parcel.id, kind):
             raise HTTPException(409, "Không có chênh lệch hoặc đã có hồ sơ cho kiện")
@@ -279,6 +284,8 @@ def apply_refund(db, order, parcel, row, actor):
             if settled.custody == "PLATFORM":
                 balance = finance.available(db, wallet.id)
                 withheld = min(max(balance, ZERO), share)
+                if not commercial_money.is_whole(withheld) and commercial_money.uses_whole_vnd(db, order.id):
+                    withheld = withheld.quantize(commercial_money.VND, rounding=ROUND_DOWN)
                 if withheld:
                     finance.movement(db, wallet, finance.REFUND_RECOVERY, row.id, withheld, balance - withheld)
             debt = share - withheld
@@ -333,6 +340,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     elif row.kind in DEBT_TYPES:
         kind = DEBT_TYPES[row.kind]
         amount = Decimal(row.details["amount"])
+        commercial_money.require_whole_for_order(db, order.id, amount)
         finance_approval.enforce_limit(amount)
         if not movement_ref or amount != verified_amount or amount > obligation(db, parcel.id, kind):
             raise HTTPException(409, "Chứng từ công nợ không khớp hoặc vượt số còn phải thu")
