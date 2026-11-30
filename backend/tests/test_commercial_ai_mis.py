@@ -403,6 +403,139 @@ def test_failed_wallet_queue_preserves_evidence_and_requires_separate_approval(d
     assert len(db.scalars(select(WalletTransaction).where(WalletTransaction.tx_type == "REFUND")).all()) == 1
 
 
+
+def _paid_incident_fixture(ctx, *, failed=False, mode="STANDARD", method="WALLET"):
+    from app.models import DeliveryEvent, DeliveryJob, DeliveryPhoto, Wallet, WalletTransaction
+
+    db = ctx["db"]
+    buyer, seller, admin = (ctx["users"][role] for role in ("customer", "seller", "admin"))
+    today = routes._business_today()
+    created = datetime.combine(today, time(hour=0))
+    status = "FAILED" if failed else "READY"
+    order = Order(customer_id=buyer.id, total_amount=100, subtotal=90, delivery_fee=10, status=status,
+                  payment_status="PAID", requested_delivery_date=today, created_at=created,
+                  shipping_address="Fixture", recipient_name="Fixture", recipient_phone="000",
+                  payment=Payment(method=method, amount=100, status="PAID", paid_at=created,
+                                  transaction_code="verified-incident-test"))
+    db.add(order)
+    db.flush()
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=90, status=status)
+    db.add(parcel)
+    db.flush()
+    item = OrderItem(order_id=order.id, seller_id=1, shop_id=1, product_id=1, variant_id=1, product_name="Fixture",
+                     quantity=2, unit_price=45, line_total=90,
+                     inventory_reservation={"source":"VARIANT", "stock_quantity":2, "calendar_id":None})
+    db.get(ProductVariant, 1).stock_quantity -= 2
+    db.add(item)
+    delivery = Delivery(seller_order_id=parcel.id, shop_id=1, recipient_name="Fixture", recipient_phone="000",
+                        address="Fixture", delivery_date=today, time_slot="10:00-11:00", delivery_type=mode,
+                        sla_started_at=created, sla_deadline_at=created + timedelta(hours=2),
+                        delivery_fee=10, status="FAILED" if failed else "WAITING_FOR_DRIVER")
+    db.add(delivery)
+    db.flush()
+    job = DeliveryJob(delivery_id=delivery.id, driver_id=1 if failed else None,
+                      status="FAILED" if failed else "SEARCHING_DRIVER")
+    db.add(job)
+    db.flush()
+    if method == "WALLET":
+        wallet = Wallet(user_id=buyer.id, balance=0)
+        db.add(wallet)
+        db.flush()
+        db.add(WalletTransaction(wallet_id=wallet.id, tx_type="PAYMENT", amount=100, balance_after=0,
+                                 reference_id=str(order.id), status="COMPLETED"))
+    photo = None
+    if failed:
+        photo = DeliveryPhoto(delivery_job_id=job.id, driver_id=1, file_path="fixture.jpg",
+                              original_filename="proof.jpg", content_type="image/jpeg", file_size_bytes=10)
+        db.add(photo)
+        db.flush()
+        for name, meta in [
+            ("FAILED_DELIVERY_RETURN_STARTED", {"reason_code":"RECIPIENT_UNAVAILABLE"}),
+            ("PHOTO_UPLOADED", {"photo_id":photo.id, "phase":"RETURN_TO_SHOP"}),
+            ("FAILED_DELIVERY_RETURNED", {"return_photo_count":1}),
+        ]:
+            db.add(DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id, event_type=name,
+                                 actor_user_id=admin.id, to_status="FAILED", metadata_json=meta))
+    db.commit()
+    return order, parcel, job, photo, buyer, seller, admin
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_paid_delivery_proposal_preserves_finance_and_prior_evidence(demo_db, monkeypatch, retry, tmp_path):
+    from app.models import DeliveryEvent, WalletTransaction
+    from app.services.delivery_attempts import express_outside_window
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    db = demo_db["db"]
+    order, parcel, job, photo, buyer, seller, admin = _paid_incident_fixture(
+        demo_db, failed=retry, mode="STANDARD" if retry else "EXPRESS")
+    if photo:
+        monkeypatch.setattr(settings, "media_root", tmp_path)
+        evidence = tmp_path / "delivery_photos" / "return-test.jpg"
+        evidence.parent.mkdir()
+        evidence.write_bytes(b"disposable return evidence fixture")
+        photo.file_path = str(evidence)
+        db.commit()
+    original_deadline = job.delivery.sla_deadline_at
+    stock = db.get(ProductVariant, 1).stock_quantity
+    requested = routes.request_delivery_incident(parcel.id, "REDELIVER" if retry else "RESCHEDULE",
+                                                  "Khách yêu cầu phương án mới", seller, db)
+    day = routes._business_today() + timedelta(days=2)
+    proposed = routes.propose_incident_schedule(parcel.id, day, "10:00-11:00", "Kiểm chứng lịch và hàng",
+                                               admin, db, request_id=requested["id"],
+                                               return_photo_id=photo.id if retry else None, reuse_verified=retry)
+    assert job.delivery.sla_deadline_at == original_deadline
+    assert routes.customer_schedule_proposal(order.id, buyer, db)["extra_charge_vnd"] == "0"
+    result = routes.confirm_incident_schedule(order.id, proposed["id"], buyer, db)
+    assert result["status"] == "CONFIRMED" and order.payment.status == "PAID"
+    audit = db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type == "INCIDENT_SCHEDULE_ACCEPTED"))
+    assert audit.metadata_json["previous"]["sla_end"] == original_deadline.isoformat()
+    assert db.get(ProductVariant, 1).stock_quantity == stock
+    assert len(db.scalars(select(WalletTransaction)).all()) == 1
+    if retry:
+        assert job.status == "SEARCHING_DRIVER" and parcel.status == "READY" and job.driver_id is None
+        assert routes.count_job_photos(db, job, "RETURN_TO_SHOP") == 0
+        assert len(job.photos) == 1 and db.get(DeliveryEvent, audit.id) is not None
+        old_driver = demo_db["users"]["driver"]
+        assert routes.driver_jobs(True, old_driver, db)[0]["attempt"] == 1
+        assert routes.delivery_incident(parcel.id, admin, db)["attempt_count"] == 2
+    else:
+        assert job.delivery.sla_deadline_at - job.delivery.sla_started_at == timedelta(minutes=120)
+        assert express_outside_window(job, job.delivery.sla_started_at - timedelta(seconds=1))
+        assert not express_outside_window(job, job.delivery.sla_started_at)
+        assert express_outside_window(job, job.delivery.sla_deadline_at)
+
+
+def test_prepaid_cancellation_records_payos_evidence_without_wallet_credit(demo_db, monkeypatch):
+    from app.models import FinancialCase, WalletTransaction
+    from app.services import delivery_attempts, financial_reconciliation
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "seller_finance_enabled", True)
+    monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
+    db = demo_db["db"]
+    order, parcel, job, _, _, seller, admin = _paid_incident_fixture(demo_db, method="PAYOS", mode="EXPRESS")
+    checker = User(email="checker@example.org", full_name="Checker", password_hash="unused", role="ADMIN", status="ACTIVE")
+    db.add(checker)
+    db.commit()
+    monkeypatch.setattr(settings, "financial_admin_user_ids", [admin.id, checker.id])
+    request = routes.request_delivery_incident(parcel.id, "CANCEL_REFUND", "Không thể giao đơn này", seller, db)
+    case = routes.submit_prepaid_cancellation(parcel.id, request["id"], "Không còn tài xế", "BIEN-NHAN-TEST-1", admin, db)
+    assert delivery_attempts.pending_cancellation(db, job)
+    with pytest.raises(HTTPException):
+        financial_reconciliation.decide_case(db, case["id"], admin.id, "APPLIED", "EVIDENCE_VERIFIED",
+                                             "VERIFIED-TEST", "refund-test-id", Decimal("100"))
+    db.rollback()
+    financial_reconciliation.decide_case(db, case["id"], checker.id, "APPLIED", "EVIDENCE_VERIFIED",
+                                         "VERIFIED-TEST", "refund-test-id", Decimal("100"))
+    db.commit()
+    assert job.status == parcel.status == order.status == "CANCELLED"
+    assert order.payment.status == "REFUNDED"
+    assert db.get(ProductVariant, 1).stock_quantity == 100
+    assert db.get(FinancialCase, case["id"]).movement_ref == "refund-test-id"
+    assert not db.scalars(select(WalletTransaction)).all()
+
+
 def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):
     monkeypatch.setattr(settings, "app_env", "commercial_live")
     monkeypatch.setattr(settings, "ai_gemini_llm_enabled", True)

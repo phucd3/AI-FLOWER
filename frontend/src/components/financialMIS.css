@@ -98,3 +98,13 @@
 .incidentHistory { padding:0; list-style:none; }
 .incidentHistory li { border-top:1px solid #e9dddd; padding-block:8px; display:grid; gap:6px; }
 .dispatchJob { scroll-margin-top:100px; }
+
+.incidentAction { margin-block:8px; padding:8px 10px; border:1px solid #e7d9d5; border-radius:9px; }
+.incidentAction summary { cursor:pointer; font-weight:650; }
+.incidentAction form { margin-top:8px; }
+.incidentAction .incidentCheck { display:flex; align-items:flex-start; }
+.incidentProofs { display:flex; flex-wrap:wrap; gap:8px; }
+.incidentProofs img { max-width:min(100%,180px); max-height:120px; object-fit:contain; }
+.incidentCase { border-block:1px solid #e7d9d5; margin-block:10px; }
+
+.financeMIS [hidden] { display:none !important; }

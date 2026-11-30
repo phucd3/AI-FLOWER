@@ -25,6 +25,7 @@ from app.services.routing_location_service import (
     original_pickup_revision, verified_payos_route,
 )
 from app.services.order_state_service import aggregate_order_status
+from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, rescheduled_express
 from app.services.road_distance_service import MotorcycleRouteProvider, get_road_distance_km, RoadDistanceError, RoadDistanceProvider
 
 ACTIVE_JOB_STATUSES = {
@@ -310,6 +311,8 @@ def _live_dispatch_inputs(db, job, driver, *, lock=False):
             if not _ensure_standard_sla(row.delivery):
                 return None
             deadlines[row.id] = row.delivery.sla_deadline_at
+        elif rescheduled_express(row) and row.delivery.sla_deadline_at:
+            deadlines[row.id] = row.delivery.sla_deadline_at
     for row in sorted(jobs, key=lambda item: (item.delivery.shop_id, item.id)):
         if not dispatch_pickup_verified(db, row, row.delivery, lock=lock):
             return None
@@ -351,8 +354,10 @@ def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, 
     active_standard = bool(db.scalar(select(DeliveryJob.id).join(Delivery, Delivery.id == DeliveryJob.delivery_id).where(
         DeliveryJob.driver_id == driver.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES),
         Delivery.delivery_type.in_(["STANDARD", "SCHEDULED"])).limit(1)))
+    now = _utcnow()
+    if settings.commercial_live and (express_outside_window(job, now) or pending_cancellation(db, job)):
+        return False
     if isinstance(road_provider, MotorcycleRouteProvider):
-        now = _utcnow()
         if (not prepared or prepared.driver_id != driver.id or now - prepared.calculated_at > ROUTE_PLAN_TTL
                 or _live_dispatch_inputs(db, job, driver, lock=True) != (prepared.legs, prepared.deadlines)):
             return False
@@ -583,7 +588,7 @@ def _photo_phase_from_events(job: DeliveryJob, photo: DeliveryPhoto) -> str:
 
 def count_job_photos(db: Session, job: DeliveryJob, phase: str) -> int:
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
-    return sum(1 for photo in photos if _photo_phase_from_events(job, photo) == phase)
+    return sum(1 for photo in photos if current_photo(job, photo) and _photo_phase_from_events(job, photo) == phase)
 
 
 def complete_job_with_photos(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:

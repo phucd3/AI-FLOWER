@@ -15,6 +15,7 @@ from app.database import get_db
 from app.models import Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Wallet, WalletTransaction
 from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
+from app.services.delivery_attempts import RETRY_EVENT, SCHEDULE_ACCEPTED
 from app.services.driver_service import ACTIVE_JOB_STATUSES
 from app.services.inventory_service import sellable_stock
 
@@ -398,6 +399,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "shipping_estimated_vnd": str(shipping_estimate),
             "external_receipts_vnd": str(approved_cod if payment.method == "COD" else collected if payment.method == "PAYOS" else 0),
             "pending_incidents": incident_by_parcel.get(parcel.id, []),
+            "delivery_attempt_count": 1 + sum(event.event_type == RETRY_EVENT for event in job.events) if job else 0,
+            "failed_attempt_count": sum(event.event_type == "FAILED_DELIVERY_RETURN_STARTED" for event in job.events) if job else 0,
+            "prior_sla_breaches": sum(event.event_type == SCHEDULE_ACCEPTED and bool((event.metadata_json or {})
+                                     .get("previous", {}).get("sla_breached")) for event in job.events) if job else 0,
             "failed_payment_state": failed_payment, "failed_payment_due_vnd": str(outstanding),
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
             **sla,
@@ -564,6 +569,9 @@ def _finance_summary(rows):
         "payment_review_orders": len({row["order_id"] for row in rows if row["payment_stage"] == "PAYMENT_REVIEW"}),
         "aov_vnd": str(gmv / orders) if orders else None,
         **delivery_rates(rows), "revenue_stages": revenue_stages,
+        "delivery_attempt_count": sum(row["delivery_attempt_count"] for row in rows),
+        "failed_attempt_count": sum(row["failed_attempt_count"] for row in rows),
+        "prior_sla_breaches": sum(row["prior_sla_breaches"] for row in rows),
         "commission_expected_vnd": str(sum((Decimal(row["commission_vnd"]) for row in pending), Decimal(0))),
         "commission_settled_vnd": str(sum((Decimal(row["commission_vnd"]) for row in settled), Decimal(0))),
         "shipping_estimated_vnd": str(dec("shipping_estimated_vnd")),
@@ -657,7 +665,8 @@ def _finance_csv(rows, response, filename, date_basis):
         ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),
         ("Lãi gộp sau điều chỉnh VND", "gross_profit_after_refunds_vnd"),
         ("Xử lý thanh toán giao lỗi", "failed_payment_state"), ("Còn phải xử lý VND", "failed_payment_due_vnd"),
-        ("Trạng thái SLA", "sla_status"), ("Chênh lệch SLA (phút)", "sla_minutes"), ("Hạn giao VN", "sla_end_at"),
+        ("Số lần giao", "delivery_attempt_count"), ("Số lần lỗi", "failed_attempt_count"),
+        ("SLA cũ đã vi phạm", "prior_sla_breaches"), ("Trạng thái SLA", "sla_status"), ("Chênh lệch SLA (phút)", "sla_minutes"), ("Hạn giao VN", "sla_end_at"),
         ("Giao thực tế VN", "delivered_at"), ("Bút toán ví", "ledger_id"), ("Ghi có ví VND", "wallet_credit_vnd"), ("Giao đúng hạn", "sla_on_time"),
     )
     writer.writerow([label for label, _ in columns] + ["Mốc lọc"])

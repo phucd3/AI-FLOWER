@@ -128,6 +128,15 @@ def legacy_parcel_refs(order, parcel):
 def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
+    if details.get("cancel_unfulfilled"):
+        from app.services.delivery_attempts import validate_prepaid_cancellation
+
+        paid = validate_prepaid_cancellation(db, parcel, excluding)
+        if (details["channel"] != payment.method or details["funded_by"] != "PLATFORM"
+                or Decimal(details["seller_share"]) != ZERO or Decimal(details["goods"]) != parcel.subtotal
+                or Decimal(details["freight"]) != parcel.delivery.delivery_fee):
+            raise HTTPException(409, "Khoản hủy phải khớp toàn bộ tiền hàng và cước đã thu")
+        return paid, ZERO, None
     if (parcel.status != "DELIVERED" or not parcel.delivery or not parcel.delivery.job
             or parcel.delivery.job.status != "DELIVERED" or not parcel.delivery.job.delivered_at):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
@@ -264,6 +273,11 @@ def apply_refund(db, order, parcel, row, actor):
             post_obligation(db, parcel.id, "COMMISSION", -commission_reduced, row.id, actor)
     status = "REFUNDED" if prior + amount == paid else "PARTIALLY_REFUNDED"
     order.payment.status = order.payment_status = status
+    if details.get("cancel_unfulfilled"):
+        from app.api.routes import _cancel_parcel
+
+        _cancel_parcel(db, order, parcel, actor, "ADMIN_PREPAID_CANCELLED", reason="Đã đối soát hoàn toàn bộ",
+                       refund_already_recorded=True)
     return {"amount": str(amount), "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
             "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,

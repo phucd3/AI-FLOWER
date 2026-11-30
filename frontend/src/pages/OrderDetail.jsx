@@ -176,6 +176,7 @@ function DeliveryCard({ delivery }) {
         <div style={{ background: 'var(--c-canvas)', padding: 14, borderRadius: 10, border: '1px solid var(--c-border)', marginTop: 10 }}>
           <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--c-text)', marginBottom: 6 }}>
           {customerDeliveryJobLabel(customerDeliveryStatus(delivery)) || labels[delivery.job.status] || delivery.job.status}
+          {delivery.job.attempt > 1 && ` · lần giao ${delivery.job.attempt}`}
           </div>
           {delivery.job.driver && (
             <div style={{ fontSize: '0.85rem', color: 'var(--c-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -218,7 +219,9 @@ function ScheduleProposal({ orderId, onConfirmed }) {
     finally { setBusy(false) }
   }
   return <section aria-label="Đề xuất đổi lịch giao">
-    <h3>Đề xuất đổi lịch giao</h3><p>{proposal.day} · {proposal.slot} (giờ Việt Nam)</p>
+    <h3>{proposal.kind === 'REDELIVER' ? 'Đề xuất giao lại' : 'Đề xuất đổi lịch giao'}</h3>
+    <p>{proposal.start && proposal.end ? `${vietnamDateTime(proposal.start)} – ${vietnamDateTime(proposal.end)}` : `${proposal.day} · ${proposal.slot}`} (giờ Việt Nam)</p>
+    {proposal.extra_charge_vnd != null && <p>Thu thêm {money(proposal.extra_charge_vnd)}</p>}
     <p>{proposal.reason}</p>
     <button type="button" className="primary" disabled={busy} onClick={confirm}>Xác nhận lịch giao mới</button>
     {error && <p role="alert">{error}</p>}
@@ -391,8 +394,7 @@ export default function OrderDetail() {
         {/* Progress card */}
         <div className="customerOrderProgressCard" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '20px 24px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', marginBottom: 24 }}>
           {COMMERCIAL_LIVE && order.seller_orders?.length === 1 &&
-            ['STANDARD','SCHEDULED'].includes(order.seller_orders[0].delivery?.delivery_type) &&
-            ['CREATED','SEARCHING_DRIVER'].includes(order.seller_orders[0].delivery?.job?.status) &&
+            ['CREATED','SEARCHING_DRIVER','FAILED'].includes(order.seller_orders[0].delivery?.job?.status) &&
             <ScheduleProposal orderId={order.id} onConfirmed={async () => setOrder(await api.order(id))}/>}
           <OrderTimeline status={progress.timelineStatus} deliveryLabel={progress.deliveryLabel} />
           {deliveryCodes.length > 0 && <section aria-label="Mã xác nhận giao hàng">

@@ -30,7 +30,7 @@ from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
-from app.models import DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
+from app.models import FinancialCase, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -86,6 +86,7 @@ from app.services.vietmap_road_distance import configured_road_provider
 from app.services.image_search_service import MAX_IMAGE_BYTES, ImageSearchError, analyze_flower_image, analyze_flower_palette, color_keywords
 from app.services.email_service import EmailDeliveryError, send_otp_email
 from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
+from app.services import delivery_attempts as attempts
 from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver, standard_sla_window,
     complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
     _set_delivery_otp,
@@ -303,6 +304,7 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
     share_location = not settings.commercial_live or job.status in ACTIVE_JOB_STATUSES
     sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
     return {
+        "attempt": 1 + sum(event.event_type == attempts.RETRY_EVENT for event in job.events),
         "id": job.id, "status": job.status, "delivery_id": job.delivery_id,
         "order_id": order.id if order else None, "order_code": order.order_code if order else None,
         "seller_order_id": seller_order.id if seller_order else None,
@@ -313,7 +315,8 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
             "type": delivery.delivery_type, "fee": delivery.delivery_fee,
             "sla_started_at": sla_start, "sla_deadline_at": sla_deadline,
             "sla_delivered_at": delivery.sla_delivered_at, "sla_breached": delivery.sla_breached,
-            "route_eta_minutes": job.route_eta_minutes, "route_eta_at": job.route_eta_at,
+            "route_eta_minutes": job.route_eta_minutes if share_location else None,
+            "route_eta_at": job.route_eta_at if share_location else None,
             "date": delivery.delivery_date, "slot": delivery.time_slot,
             "status": delivery.status, "provider": delivery.provider, "recipient_name": delivery.recipient_name,
             "recipient_phone": delivery.recipient_phone, "address": delivery.address,
@@ -407,7 +410,19 @@ def driver_jobs(history: bool = False, user: User = Depends(current_user), db: S
     else:
         stmt = select(DeliveryJob).where(DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}))
     jobs = db.scalars(stmt.order_by(DeliveryJob.updated_at.desc(), DeliveryJob.id.desc())).all()
-    return [_driver_job_payload(job) for job in jobs]
+    result = [_driver_job_payload(job) for job in jobs]
+    if history and settings.commercial_live:
+        archived = db.scalars(select(DeliveryEvent).where(
+            DeliveryEvent.event_type == attempts.RETRY_EVENT,
+            DeliveryEvent.metadata_json["previous_driver_id"].as_integer() == profile.id)
+            .order_by(DeliveryEvent.id.desc()).limit(100))
+        for event in archived:
+            metadata = event.metadata_json
+            job = event.job
+            result.append({"id": job.id, "archive_id": event.id, "status": "FAILED",
+                           "attempt": sum(row.event_type == attempts.RETRY_EVENT and row.id <= event.id for row in job.events),
+                           "delivery": {"date": metadata["previous"]["day"]}})
+    return result
 
 
 @router.get("/drivers/jobs/{job_id}")
@@ -658,7 +673,7 @@ def _count_current_cycle_pickup_photos(db: Session, job: DeliveryJob) -> int:
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
     return sum(
         1 for photo in photos
-        if _photo_phase(photo, job) == "PICKUP"
+        if attempts.current_photo(job, photo) and _photo_phase(photo, job) == "PICKUP"
         and (job.assigned_at is None or photo.uploaded_at is not None and photo.uploaded_at >= job.assigned_at)
     )
 
@@ -771,6 +786,8 @@ def driver_delete_photo(
     if not photo or photo.driver_id != profile.id:
         raise HTTPException(404, "Photo not found")
     job = _get_driver_job(db, job_id)
+    if not attempts.current_photo(job, photo):
+        raise HTTPException(409, "Ảnh thuộc lần giao đã đóng")
     if db.scalar(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job.id,
                  DeliveryEvent.event_type.in_((receipt_service.HANDOFF, receipt_service.PROPOSE)),
                  DeliveryEvent.metadata_json["photo_id"].as_integer() == photo.id).limit(1)):
@@ -799,6 +816,7 @@ def driver_get_photos(job_id: int, user: User = Depends(current_user), db: Sessi
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id).order_by(DeliveryPhoto.uploaded_at)).all()
+    photos = [photo for photo in photos if attempts.current_photo(job, photo)]
     phase = {"ARRIVED_AT_SHOP": "PICKUP", "RETURN_PENDING": "RETURN_TO_SHOP"}.get(job.status, "DELIVERY")
     phase_photos = [photo for photo in photos if _photo_payload(photo)["phase"] == phase]
     return {
@@ -1295,7 +1313,7 @@ def delivery_photo_content(photo_id: int, user: User = Depends(current_user), db
     allowed = user.role == "ADMIN"
     if user.role == "DRIVER":
         profile = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user.id))
-        allowed = bool(profile and job and job.driver_id == profile.id)
+        allowed = bool(profile and job and job.driver_id == profile.id and attempts.current_photo(job, photo))
     elif user.role == "CUSTOMER":
         order = db.scalar(select(Order).where(Order.id == seller_order.order_id)) if seller_order else None
         if order and order.customer_id == user.id and job and _photo_phase(photo, job) == "DELIVERY":
@@ -1475,6 +1493,64 @@ def _incident_refund_approval(db, job_id):
                  and event.metadata_json.get("decision") == "REFUND_APPROVED"), None)
 
 
+def _incident_case_views(db, parcel, actor):
+    if not finance_reconciliation.enabled():
+        return []
+    rows = db.scalars(select(FinancialCase).where(FinancialCase.parcel_id == parcel.id,
+        FinancialCase.kind == "REFUND", FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True))
+        .order_by(FinancialCase.created_at.desc())).all()
+    return [{"id": row.id, "request_id": int(row.request_key.split(":")[-1]), "status": row.status,
+             "channel": row.details["channel"], "amount": str(Decimal(row.details["goods"]) + Decimal(row.details["freight"])),
+             "maker_id": row.submitted_by, "reviewer_id": row.reviewed_by,
+             "evidence_ref": row.evidence_ref if finance_reconciliation.can_review(actor) else None,
+             "can_decide": row.status == "PENDING" and actor.id != row.submitted_by
+                           and finance_reconciliation.can_review(actor)}
+            for row in rows]
+
+
+def _incident_requests(job, audit, refund, proposal, cases, user):
+    decisions = {event.metadata_json["request_id"]: event for event in audit
+                 if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
+    accepted = {event.metadata_json.get("request_id") for event in job.events if event.event_type == attempts.SCHEDULE_ACCEPTED}
+    case_by_request = {row["request_id"]: row for row in reversed(cases)}
+    result = []
+    for event in audit:
+        if event.event_type != "INCIDENT_REQUEST":
+            continue
+        review = decisions.get(event.id)
+        decision = review.metadata_json["decision"] if review else None
+        kind = event.metadata_json["kind"]
+        case = case_by_request.get(event.id)
+        if decision == "REJECTED" or (case and case["status"] == "REJECTED"):
+            state, next_step = "REJECTED", "Xem lý do từ chối trước khi lập yêu cầu mới."
+        elif case and case["status"] == "APPLIED":
+            state, next_step = "COMPLETED", "Đã hủy kiện và ghi nhận hoàn tiền."
+        elif case and case["status"] == "PENDING":
+            state, next_step = "WAIT_REVIEW", "Người khác đối chiếu số tiền và chứng từ hoàn."
+        elif event.id in accepted:
+            state = "COMPLETED" if job.status == "DELIVERED" else "EXECUTED"
+            next_step = "Xem biên nhận giao." if state == "COMPLETED" else "Điều phối chuyến theo lịch khách đã xác nhận."
+        elif proposal and proposal.metadata_json.get("request_id") == event.id:
+            state, next_step = "WAIT_CUSTOMER", "Khách xác nhận lịch trong chi tiết đơn."
+        elif decision == "REFUND_APPROVED":
+            state = "COMPLETED" if refund and refund["status"] == "REFUNDED" else "APPROVED"
+            next_step = "Đối chiếu bút toán hoàn." if state == "COMPLETED" else "Người có quyền thực hiện hoàn ví."
+        elif decision == "REFERRED":
+            state, next_step = "IN_PROGRESS", "Kiểm chứng chứng từ và chọn hành động phù hợp."
+        else:
+            state, next_step = "PENDING", "Admin khác người gửi xem xét hồ sơ."
+        result.append({"id": event.id, "kind": kind, "reason": event.metadata_json["reason"], "status": state,
+                       "next_step": next_step, "created_at": event.created_at, "actor_user_id": event.actor_user_id,
+                       "reviewer_id": review.actor_user_id if review else None,
+                       "review_reason": review.metadata_json.get("reason") if review else None,
+                       "reviewed_at": review.created_at if review else None,
+                       "different_reviewer": user.role == "ADMIN" and user.id != event.actor_user_id,
+                       "can_review": user.role == "ADMIN" and user.id != event.actor_user_id and state == "PENDING",
+                       "can_reject": user.role == "ADMIN" and user.id != event.actor_user_id
+                                     and state in {"PENDING", "IN_PROGRESS", "WAIT_CUSTOMER"}})
+    return result
+
+
 @router.get("/delivery-incidents/{parcel_id}")
 def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     from app.api.commercial_mis import parcel_sla
@@ -1485,8 +1561,6 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
     order = parcel.order
     payment = order.payment
     audit = _incident_events(db, job.id) if job else []
-    decisions = {event.metadata_json["request_id"]: event.metadata_json["decision"] for event in audit
-                 if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
     latest_failure = next((event.metadata_json.get("reason_code") for event in reversed(job.events)
                            if event.event_type == "FAILED_DELIVERY_RETURN_STARTED"), None) if job else None
     failed_attempts = sum(event.event_type == "FAILED_DELIVERY_RETURN_STARTED" for event in job.events) if job else 0
@@ -1495,28 +1569,47 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
     if refund and refund["eligible"] and settings.financial_reconciliation_enabled:
         approval = _incident_refund_approval(db, job.id)
         refund["pending_approval"] = not approval or approval.metadata_json.get("amount") != refund["amount"]
+    proposal = _schedule_proposal(job) if job else None
+    cases = _incident_case_views(db, parcel, user)
+    return_evidence = [{"id": photo.id, "url": f"/api/v1/delivery-photos/{photo.id}/content"}
+                       for photo in (job.photos if job else ()) if attempts.current_photo(job, photo)
+                       and _photo_phase(photo, job) == "RETURN_TO_SHOP"]
     return {
         "order_id": order.id, "order_code": order.order_code, "parcel_id": parcel.id, "parcel_status": parcel.status,
         "job_id": job.id if job else None, "job_status": job.status if job else None,
         "driver": job.driver.full_name if job and job.driver else None,
-        "eta_minutes": job.route_eta_minutes if job else None,
+        "eta_minutes": job.route_eta_minutes if job and job.status in ACTIVE_JOB_STATUSES else None,
         "reason_code": latest_failure or ("ASSIGNMENT_TIMEOUT" if timeouts else None),
         "failed_attempts": failed_attempts, "assignment_timeouts": timeouts,
         "goods_vnd": str(parcel.subtotal), "fee_vnd": str(delivery.delivery_fee) if delivery else None,
         "payment_method": payment.method if payment else None, "payment_status": payment.status if payment else None,
         "refund": refund,
+        "can_finance_review": finance_reconciliation.can_review(user),
         "can_assign": bool(user.role == "ADMIN" and job and job.status in {"CREATED", "SEARCHING_DRIVER"}
+                           and not attempts.pending_cancellation(db, job)
+                           and not attempts.express_outside_window(job, _legacy_utc_now())
                            and delivery.provider != "GRABEXPRESS" and delivery.status != ROUTING_REVIEW),
         "can_release": bool(user.role == "ADMIN" and job and job.status in {"DRIVER_ASSIGNED", "DRIVER_ACCEPTED"}
                             and not job.picked_up_at and not cod.open_cash_handoff(job) and delivery.provider != "GRABEXPRESS"),
         "can_cancel_unpaid": (user.role == "ADMIN" and _can_cancel_unpaid_incident(parcel)
                              and not cod.confirmed_collections(db, parcel.order_id).get(parcel.id)),
         "can_schedule": user.role == "ADMIN" and _can_reschedule(parcel),
-        "schedule_proposal": _schedule_proposal(job).metadata_json if job and _schedule_proposal(job) else None,
-        "requests": [{"id": event.id, "kind": event.metadata_json["kind"], "reason": event.metadata_json["reason"],
-                      "status": decisions.get(event.id, "PENDING"), "created_at": event.created_at,
-                      "actor_user_id": event.actor_user_id if user.role == "ADMIN" else None}
-                     for event in audit if event.event_type == "INCIDENT_REQUEST"],
+        "can_prepare_redelivery": user.role == "ADMIN" and bool(return_evidence) and job.status == "FAILED"
+                                  and payment is not None and payment.method in {"PAYOS", "WALLET"} and payment.status == "PAID"
+                                  and not _incident_refund_approval(db, job.id),
+        "can_prepare_prepaid_cancel": finance_reconciliation.enabled() and finance_reconciliation.can_review(user)
+                                      and attempts.can_cancel_prepaid(parcel),
+        "schedule_proposal": proposal.metadata_json if proposal else None,
+        "return_evidence": return_evidence, "prepaid_cases": cases,
+        "attempt_count": 1 + sum(event.event_type == attempts.RETRY_EVENT for event in job.events) if job else 0,
+        "history": [{"id": event.id, "type": event.event_type, "actor_id": event.actor_user_id, "at": event.created_at,
+                     "previous": event.metadata_json.get("previous"), "updated": event.metadata_json.get("updated")}
+                    for event in reversed(job.events) if event.event_type in {
+                        "INCIDENT_SCHEDULE_PROPOSED", attempts.SCHEDULE_ACCEPTED, attempts.RETRY_EVENT,
+                        "FAILED_DELIVERY_RETURN_STARTED", "FAILED_DELIVERY_RETURNED", "FAILED_RETURN_REFUNDED",
+                        "ADMIN_PREPAID_CANCELLED", "ADMIN_INCIDENT_CANCELLED", "ADMIN_DRIVER_RELEASED",
+                        "ADMIN_INCIDENT_DRIVER_ASSIGNED"}][:30] if job else [],
+        "requests": _incident_requests(job, audit, refund, proposal, cases, user) if job else [],
         **parcel_sla(delivery, parcel.status, _legacy_utc_now()),
     }
 
@@ -1562,16 +1655,24 @@ def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotate
     if len(reason.strip()) < 5:
         raise HTTPException(422, "Nhập lý do ít nhất 5 ký tự")
     prior = next((item for item in _incident_events(db, job.id) if item.event_type == "INCIDENT_REQUEST_REVIEWED"
-                  and item.metadata_json["request_id"] == request_id), None)
+                  and item.metadata_json["request_id"] == request_id
+                  and not (decision in {"REFUND_APPROVED", "REJECTED"} and item.metadata_json["decision"] == "REFERRED")), None)
     if prior:
         if prior.metadata_json["decision"] != decision:
             raise HTTPException(409, "Yêu cầu đã được xử lý")
         return {"id": request_id, "status": decision}
+    if decision != "REJECTED" and event.actor_user_id == user.id:
+        raise HTTPException(403, "Người xét duyệt phải khác người gửi")
+    if any(item.event_type == attempts.SCHEDULE_ACCEPTED and item.metadata_json.get("request_id") == request_id
+           for item in job.events):
+        raise HTTPException(409, "Lịch đã được khách xác nhận")
     review_amount = None
     if decision == "REFUND_APPROVED":
         if (event.metadata_json["kind"] != "CANCEL_REFUND" or event.actor_user_id == user.id
                 or not finance_reconciliation.can_review(user)):
             raise HTTPException(403, "Cần người đối soát tài chính khác người gửi yêu cầu")
+        if _schedule_proposal(job):
+            raise HTTPException(409, "Cần đóng đề xuất đang chờ khách trước khi duyệt hoàn")
         preview = _admin_refund_preview(db, job)
         if not preview or not preview["eligible"]:
             raise HTTPException(409, "Chưa đủ điều kiện hoàn ví")
@@ -1612,13 +1713,40 @@ def cancel_unpaid_incident(parcel_id: int, payload: AdminFailedReturnRefundIn,
     return {"status": "CANCELLED"}
 
 
+@router.post("/delivery-incidents/{parcel_id}/prepaid-cancellation")
+def submit_prepaid_cancellation(parcel_id: int, request_id: Annotated[int, Body()],
+                                reason: Annotated[str, Body(min_length=5, max_length=40)],
+                                evidence: Annotated[str, Body(min_length=5, max_length=100)],
+                                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not settings.commercial_live or not finance_reconciliation.enabled() or not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền lập hồ sơ đối soát")
+    _acquire_sqlite_write_lock(db, "Kiện đang được đối soát")
+    _, parcel = finance_reconciliation.lock_parcel(db, parcel_id)
+    job = parcel.delivery.job if parcel.delivery else None
+    event = db.get(DeliveryEvent, request_id)
+    if (not job or not event or event.delivery_job_id != job.id or event.event_type != "INCIDENT_REQUEST"
+            or event.metadata_json["kind"] != "CANCEL_REFUND"):
+        raise HTTPException(404, "Không tìm thấy yêu cầu hủy của kiện")
+    if any(line.event_type == "INCIDENT_REQUEST_REVIEWED" and line.metadata_json.get("request_id") == request_id
+           and line.metadata_json.get("decision") == "REJECTED" for line in job.events):
+        raise HTTPException(409, "Yêu cầu đã bị từ chối")
+    if len(reason.strip()) < 5 or len(evidence.strip()) < 5 or not parcel.order.payment:
+        raise HTTPException(422, "Nhập lý do, mã chứng từ và kiểm tra thanh toán")
+    case = finance_reconciliation.submit_case(db, parcel.id, "REFUND", user.id, f"incident:{event.id}",
+        reason.strip(), evidence.strip(), {"goods": str(parcel.subtotal), "freight": str(parcel.delivery.delivery_fee),
+        "seller_share": "0", "channel": parcel.order.payment.method, "funded_by": "PLATFORM", "cancel_unfulfilled": True})
+    case_id = case.id
+    db.commit()
+    return {"id": case_id, "status": case.status}
+
+
 def _can_reschedule(parcel):
     delivery = parcel.delivery
     job = delivery.job if delivery else None
     return bool(job and job.status in {"CREATED", "SEARCHING_DRIVER"} and not job.driver_id
                 and not job.picked_up_at and not cod.open_cash_handoff(job)
                 and parcel.status in {"CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP"}
-                and delivery.delivery_type in {"STANDARD", "SCHEDULED"}
+                and delivery.delivery_type in {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"}
                 and delivery.provider != "GRABEXPRESS" and delivery.status != ROUTING_REVIEW
                 and len(parcel.order.seller_orders) == 1
                 and parcel.order.payment and (parcel.order.payment.status == "PAID"
@@ -1629,14 +1757,17 @@ def _schedule_proposal(job):
     proposal = next((event for event in reversed(job.events)
                      if event.event_type == "INCIDENT_SCHEDULE_PROPOSED"), None)
     if proposal and not any(event.event_type == "INCIDENT_SCHEDULE_ACCEPTED"
-                           and event.metadata_json.get("proposal_id") == proposal.id for event in job.events):
+                           and event.metadata_json.get("proposal_id") == proposal.id for event in job.events) and not any(
+            event.event_type == "INCIDENT_REQUEST_REVIEWED" and event.metadata_json.get("decision") == "REJECTED"
+            and event.metadata_json.get("request_id") == proposal.metadata_json.get("request_id")
+            for event in job.events):
         return proposal
     return None
 
 
-def _schedule_terms(db, parcel, day, slot):
-    if not _can_reschedule(parcel):
-        raise HTTPException(409, "Chỉ đổi lịch Standard, một kiện, còn chờ phân công và chưa lấy hàng")
+def _schedule_terms(db, parcel, day, slot, *, retry=False):
+    if not retry and not _can_reschedule(parcel):
+        raise HTTPException(409, "Chỉ đổi lịch đơn một kiện còn chờ phân công và chưa lấy hàng")
     delivery = parcel.delivery
     try:
         normalized = normalize_slot(slot)
@@ -1648,30 +1779,65 @@ def _schedule_terms(db, parcel, day, slot):
         raise HTTPException(409, "Chọn khung giờ mới trong tương lai")
     if settings.delivery_calendar_enabled and db.get(ShopDeliveryClosure, (parcel.shop_id, day)):
         raise HTTPException(409, "Cửa hàng nghỉ vào ngày đã chọn")
+    if delivery.delivery_type in {"EXPRESS", "FAST"}:
+        end = start + DELIVERY_SLA
     return normalized, start, end
 
 
 @router.post("/delivery-incidents/{parcel_id}/schedule")
 def propose_incident_schedule(parcel_id: int, day: Annotated[date, Body()], slot: Annotated[str, Body()],
                               reason: Annotated[str, Body(min_length=5, max_length=300)],
-                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+                              user: User = Depends(current_user), db: Session = Depends(get_db), *,
+                              request_id: Annotated[int | None, Body()] = None,
+                              return_photo_id: Annotated[int | None, Body()] = None,
+                              reuse_verified: Annotated[bool, Body()] = False):
     if user.role != "ADMIN":
         raise HTTPException(403, "Cần quyền Admin")
     parcel = _incident_parcel(parcel_id, user, db, lock=True)
     job = parcel.delivery.job if parcel.delivery else None
-    if job:
-        db.scalar(select(DeliveryJob).where(DeliveryJob.id == job.id).with_for_update()
-                  .execution_options(populate_existing=True))
-    normalized, _, _ = _schedule_terms(db, parcel, day, slot)
+    if not job:
+        raise HTTPException(409, "Kiện chưa có chuyến")
+    db.scalar(select(DeliveryJob).where(DeliveryJob.id == job.id).with_for_update()
+              .execution_options(populate_existing=True))
+    request = db.get(DeliveryEvent, request_id) if request_id else None
+    kind = "RESCHEDULE"
+    if request_id:
+        if (not request or request.delivery_job_id != job.id or request.event_type != "INCIDENT_REQUEST"
+                or request.metadata_json["kind"] not in {"REDELIVER", "RESCHEDULE"}):
+            raise HTTPException(404, "Không tìm thấy yêu cầu phù hợp")
+        if request.actor_user_id == user.id:
+            raise HTTPException(403, "Cần Admin khác người gửi yêu cầu")
+        if any(event.metadata_json.get("request_id") == request_id and
+                (event.event_type == "INCIDENT_REQUEST_REVIEWED" and event.metadata_json.get("decision") == "REJECTED"
+                 or event.event_type == "INCIDENT_SCHEDULE_ACCEPTED") for event in job.events):
+            raise HTTPException(409, "Yêu cầu đã từ chối hoặc thực hiện")
+        kind = request.metadata_json["kind"]
+    retry = kind == "REDELIVER"
+    if retry:
+        if not reuse_verified or not return_photo_id:
+            raise HTTPException(422, "Xác nhận đủ hàng đạt chất lượng để dùng lại và chọn ảnh trả hàng")
+        attempts.check_redelivery(db, parcel, day, return_photo_id)
+    elif parcel.delivery.delivery_type in {"EXPRESS", "FAST"}:
+        if not request_id:
+            raise HTTPException(409, "Cần yêu cầu đổi lịch Express từ người khác")
+        if parcel.order.payment and parcel.order.payment.method != "COD":
+            attempts.prepaid_balance(db, parcel)
+    if _incident_refund_approval(db, job.id) or attempts.pending_cancellation(db, job):
+        raise HTTPException(409, "Đang có hồ sơ hoàn tiền")
+    normalized, start, end = _schedule_terms(db, parcel, day, slot, retry=retry)
     reason = reason.strip()
     if len(reason) < 5:
         raise HTTPException(422, "Nhập lý do ít nhất 5 ký tự")
     current = _schedule_proposal(job)
-    if current and (current.metadata_json["day"], current.metadata_json["slot"]) == (day.isoformat(), normalized):
+    if current and all(current.metadata_json.get(key) == value for key, value in
+                       {"day": day.isoformat(), "slot": normalized, "request_id": request_id,
+                        "return_photo_id": return_photo_id, "reason": reason}.items()):
         return {"id": current.id}
     event = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="INCIDENT_SCHEDULE_PROPOSED",
                           actor_user_id=user.id, from_status=job.status, to_status=job.status,
-                          metadata_json={"day": day.isoformat(), "slot": normalized, "reason": reason})
+                          metadata_json={"day": day.isoformat(), "slot": normalized, "reason": reason,
+                                         "kind": kind, "request_id": request_id, "return_photo_id": return_photo_id,
+                                         "start": start.isoformat(), "end": end.isoformat(), "extra_charge_vnd": "0"})
     db.add(event)
     db.flush()
     proposal_id = event.id
@@ -1684,10 +1850,18 @@ def customer_schedule_proposal(order_id: int, user: User = Depends(current_user)
     if user.role != "CUSTOMER" or not settings.commercial_live:
         raise HTTPException(403, "Cần tài khoản khách hàng thương mại")
     order = get_order(order_id, user, db)
-    if len(order.seller_orders) != 1 or not _can_reschedule(order.seller_orders[0]):
+    if len(order.seller_orders) != 1:
         return None
-    proposal = _schedule_proposal(order.seller_orders[0].delivery.job)
-    return {"id": proposal.id, **proposal.metadata_json} if proposal else None
+    parcel = order.seller_orders[0]
+    job = parcel.delivery.job if parcel.delivery else None
+    proposal = _schedule_proposal(job) if job else None
+    if not proposal or _incident_refund_approval(db, job.id):
+        return None
+    retry = proposal.metadata_json.get("kind") == "REDELIVER"
+    if (retry and job.status != "FAILED") or (not retry and not _can_reschedule(parcel)):
+        return None
+    return {"id": proposal.id, **{key: proposal.metadata_json.get(key) for key in
+                                  ("day", "slot", "reason", "kind", "start", "end", "extra_charge_vnd")}}
 
 
 @router.post("/orders/{order_id}/schedule-proposal/{proposal_id}/confirm")
@@ -1707,11 +1881,23 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
     proposal = _schedule_proposal(job) if job else None
     if not proposal or proposal.id != proposal_id:
         raise HTTPException(409, "Khung đề xuất đã thay đổi")
+    if (attempts.pending_cancellation(db, job) or any(
+            event.event_type == "INCIDENT_REQUEST_REVIEWED" and event.metadata_json.get("decision") == "REJECTED"
+            and event.metadata_json.get("request_id") == proposal.metadata_json.get("request_id")
+            for event in job.events)):
+        raise HTTPException(409, "Hồ sơ đang chờ hoàn tiền hoặc đề xuất đã bị từ chối")
     day = date.fromisoformat(proposal.metadata_json["day"])
     parcel = order.seller_orders[0]
-    slot, start, end = _schedule_terms(db, parcel, day, proposal.metadata_json["slot"])
+    if _incident_refund_approval(db, job.id):
+        raise HTTPException(409, "Hồ sơ hoàn tiền đã được xác nhận")
+    retry = proposal.metadata_json.get("kind") == "REDELIVER"
+    if retry:
+        attempts.check_redelivery(db, parcel, day, proposal.metadata_json["return_photo_id"])
+    elif delivery.delivery_type in {"EXPRESS", "FAST"} and order.payment and order.payment.method != "COD":
+        attempts.prepaid_balance(db, parcel)
+    slot, start, end = _schedule_terms(db, parcel, day, proposal.metadata_json["slot"], retry=retry)
     try:
-        reserve_delivery_slot_capacity(db, parcel.shop_id, day, slot)
+        reserve_delivery_slot_capacity(db, parcel.shop_id, day, slot, delivery_type=delivery.delivery_type)
         if day != delivery.delivery_date:
             for item in sorted(order.items, key=lambda line: (line.variant_id, line.id)):
                 allocation = item.inventory_reservation
@@ -1734,7 +1920,29 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
         raise HTTPException(409, exc.message) from exc
     old = {"day": str(delivery.delivery_date), "slot": delivery.time_slot,
            "sla_start": delivery.sla_started_at.isoformat() if delivery.sla_started_at else None,
-           "sla_end": delivery.sla_deadline_at.isoformat() if delivery.sla_deadline_at else None}
+           "sla_end": delivery.sla_deadline_at.isoformat() if delivery.sla_deadline_at else None,
+           "sla_breached": bool(delivery.sla_breached or
+                                (delivery.sla_deadline_at and _legacy_utc_now() > delivery.sla_deadline_at))}
+    if retry:
+        db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type=attempts.RETRY_EVENT,
+                            actor_user_id=user.id, from_status="FAILED", to_status="SEARCHING_DRIVER",
+                            metadata_json={"proposal_id": proposal_id, "previous": old, "previous_driver_id": job.driver_id,
+                                           "previous_assigned_at": job.assigned_at.isoformat() if job.assigned_at else None,
+                                           "previous_picked_up_at": job.picked_up_at.isoformat() if job.picked_up_at else None,
+                                           "return_photo_id": proposal.metadata_json["return_photo_id"]}))
+        job.status = "SEARCHING_DRIVER"
+        job.driver = None
+        job.driver_id = None
+        job.assigned_at = job.accepted_at = job.picked_up_at = job.delivered_at = None
+        job.route_eta_at = job.route_eta_minutes = job.otp_hash = job.otp_expires_at = None
+        job.otp_attempts = 0
+        job.rejected_driver_ids = []
+        job.updated_at = _legacy_utc_now()
+        order.status = parcel.status = "READY"
+        delivery.status = "WAITING_FOR_DRIVER"
+        delivery.sla_delivered_at = None
+        delivery.driver_name = delivery.driver_phone = None
+        delivery.sla_breached = False
     delivery.delivery_date = order.requested_delivery_date = day
     delivery.time_slot = order.requested_time_slot = slot
     delivery.sla_started_at, delivery.sla_deadline_at = start.replace(tzinfo=None), end.replace(tzinfo=None)
@@ -1742,7 +1950,8 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
         db.merge(DeliveryAppointment(delivery_id=delivery.id, starts_at=start, ends_at=end))
     db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="INCIDENT_SCHEDULE_ACCEPTED",
                          actor_user_id=user.id, from_status=job.status, to_status=job.status,
-                         metadata_json={"proposal_id": proposal_id, "previous": old,
+                         metadata_json={"proposal_id": proposal_id, "request_id": proposal.metadata_json.get("request_id"),
+                                        "kind": proposal.metadata_json.get("kind", "RESCHEDULE"), "previous": old,
                                         "updated": {"day": str(day), "slot": slot, "sla_start": start.isoformat(),
                                                     "sla_end": end.isoformat()}}))
     db.commit()
@@ -6884,10 +7093,13 @@ def cancel_seller_order_delivery(seller_order_id: int, user: User = Depends(curr
     return {"message": "cancelled", "seller_order_id": so.id, "delivery_status": "CANCELLED", "order_status": order.status}
 
 
-def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | None, event_type: str, *, reason=None):
+def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | None, event_type: str, *, reason=None, refund_already_recorded=False):
     """Release one locked parcel, its reservations and eligible payment in the caller's transaction."""
     if so.status in {"DELIVERED", "CANCELLED"}:
         raise HTTPException(409, f"Seller order is already {so.status}")
+    if (settings.commercial_live and not refund_already_recorded and so.delivery and so.delivery.job
+            and attempts.pending_cancellation(db, so.delivery.job)):
+        raise HTTPException(409, "Kiện có hồ sơ hủy trả trước đang chờ đối soát")
     if so.delivery and so.delivery.provider == "GRABEXPRESS" and event_type != "PROVIDER_CANCELLED":
         raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
     if so.delivery and cod.open_cash_handoff(so.delivery.job):
@@ -6896,11 +7108,11 @@ def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | N
         raise HTTPException(409, "Delivery is already in progress, cannot cancel")
 
     payment = order.payment
-    if payment and payment.method == "PAYOS":
+    if payment and payment.method == "PAYOS" and not refund_already_recorded:
         raise HTTPException(409, "PAYOS_REFUND_RECONCILIATION_REQUIRED")
     if payment and payment.method == "DEMO" and payment.status != "PAID":
         raise HTTPException(409, "DEMO_PAYMENT_REQUIRED")
-    if payment and payment.method == "WALLET":
+    if payment and payment.method == "WALLET" and not refund_already_recorded:
         if payment.status not in {"PAID", "PARTIALLY_REFUNDED"}:
             raise HTTPException(409, "Cần đối soát thanh toán ví trước khi hủy kiện")
         if not so.delivery:

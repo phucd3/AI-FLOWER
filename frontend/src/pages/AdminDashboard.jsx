@@ -72,6 +72,7 @@ function FailedReturnRefund({ job, onChange }) {
 export default function AdminDashboard() {
   const [tab, setTab] = useState('overview')
   const [incidentParcel, setIncidentParcel] = useState(null)
+  const [codTarget, setCodTarget] = useState(null)
   const [dispatchTarget, setDispatchTarget] = useState(null)
   useEffect(() => {
     if (tab === 'deliveries' && dispatchTarget != null) {
@@ -351,7 +352,7 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
-        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS onIncident={setIncidentParcel}/></div>}
+        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS onIncident={setIncidentParcel} onCOD={id => { setCodTarget(id); setTab('deliveries') }}/></div>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
@@ -462,7 +463,7 @@ export default function AdminDashboard() {
             setTab('deliveries')
           }}/>}
         {/* TAB 2: DELIVERIES */}
-        {tab === 'deliveries' && <AdminCODReviewPanel />}
+        {tab === 'deliveries' && <AdminCODReviewPanel focusReport={codTarget}/>}
         {tab === 'deliveries' && COMMERCIAL_LIVE && <AdminRoutingLocations />}
         {tab === 'deliveries' && <ReceiptQueue />}
         {tab === 'deliveries' && available.jobs && available.drivers && (

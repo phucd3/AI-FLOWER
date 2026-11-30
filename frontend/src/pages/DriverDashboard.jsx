@@ -558,7 +558,7 @@ function JobCard({ job, showActions = false, onAction, busy, setBusy, setError }
   return (
     <div className="jobCard">
       <div className="jobCardHead">
-        <span className="jobCardId">Delivery #{job.id}</span>
+        <span className="jobCardId">Chuyến #{job.id}{job.attempt && ` · lần ${job.attempt}`}</span>
         <StatusPill status={job.status} />
       </div>
       <div className="jobCardBody">
@@ -894,13 +894,13 @@ export default function DriverDashboard() {
               ? history.map(job => {
                   const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
                   return (
-                    <div key={job.id} className="historyCard">
+                    <div key={job.archive_id ?? job.id} className="historyCard">
                       <DriverCashForm job={job} advance onAction={run} busy={busy} />
                       <DriverCashForm job={job} advance={false} onAction={run} busy={busy} />
                       {job.status === 'DELIVERED' && <DeliveryReceipt role="DRIVER" id={job.id} />}
                       <AdvanceReturn cod={job.cod} id={job.id} status={job.status} reload={load} />
                       <div className="historyCardHead">
-                        <span className="jobCardId">Delivery #{job.id}</span>
+                        <span className="jobCardId">Chuyến #{job.id}{job.attempt && ` · lần ${job.attempt}`}</span>
                         <StatusPill status={job.status} />
                       </div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>

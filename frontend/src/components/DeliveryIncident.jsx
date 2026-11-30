@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { money, status } from './FinanceMISParts'
+import AuthorizedDeliveryPhoto from './AuthorizedDeliveryPhoto'
 import './financialMIS.css'
 
 const kinds = {
@@ -13,14 +14,88 @@ const reasons = {
   ADDRESS_NOT_FOUND: 'Chưa tìm được địa chỉ', DELIVERY_REFUSED: 'Khách từ chối nhận',
   ACCESS_BLOCKED: 'Không vào được điểm giao', OTHER: 'Lý do khác',
 }
-const states = { REFUND_APPROVED: 'Đã xác nhận hồ sơ hoàn', PENDING: 'Chờ Admin xử lý', REFERRED: 'Đã tiếp nhận để xử lý', REJECTED: 'Đã từ chối' }
+const states = {
+  PENDING: 'Chờ tiếp nhận', IN_PROGRESS: 'Đang xử lý', WAIT_CUSTOMER: 'Chờ khách', WAIT_REVIEW: 'Chờ duyệt',
+  APPROVED: 'Đã duyệt, chờ thực hiện', EXECUTED: 'Đã thực hiện', COMPLETED: 'Hoàn tất', REJECTED: 'Đã từ chối',
+  APPLIED: 'Đã thực hiện', REFUND_APPROVED: 'Đã xác nhận hồ sơ hoàn', REFERRED: 'Đang xử lý',
+}
+const historyLabels = {
+  INCIDENT_SCHEDULE_PROPOSED: 'Đề xuất lịch', INCIDENT_SCHEDULE_ACCEPTED: 'Khách xác nhận lịch',
+  DELIVERY_RETRY_STARTED: 'Mở lần giao mới', FAILED_DELIVERY_RETURN_STARTED: 'Báo giao thất bại',
+  FAILED_DELIVERY_RETURNED: 'Đã trả hàng', FAILED_RETURN_REFUNDED: 'Đã hoàn ví', ADMIN_PREPAID_CANCELLED: 'Hủy trả trước',
+  ADMIN_INCIDENT_CANCELLED: 'Hủy COD', ADMIN_DRIVER_RELEASED: 'Trả chuyến về hàng chờ',
+  ADMIN_INCIDENT_DRIVER_ASSIGNED: 'Phân công tài xế',
+}
+
+function ActionForm({ title, action, busy, submit, children, maxLength = 300 }) {
+  return <details className="incidentAction">
+    <summary>{title}</summary>
+    <form onSubmit={event => {
+      event.preventDefault()
+      if (busy) return
+      const form = event.currentTarget
+      submit(new FormData(form), form)
+    }}>
+      {children}
+      <label>Lý do<textarea name="reason" minLength={5} maxLength={maxLength} required/></label>
+      <button type="submit" className="secondary smallBtn" disabled={busy}>{action || title}</button>
+    </form>
+  </details>
+}
+
+function ProposalForm({ data, item, busy, run }) {
+  const retry = item.kind === 'REDELIVER'
+  if (retry ? !data.can_prepare_redelivery : !data.can_schedule) return null
+  return <ActionForm title={retry ? 'Lập lịch giao lại' : 'Lập lịch mới'} action="Gửi khách xác nhận" busy={busy} submit={(values, form) =>
+    run(() => api.proposeIncidentSchedule(data.parcel_id, {
+      day: values.get('day'), slot: values.get('slot'), reason: values.get('reason').trim(), request_id: item.id,
+      return_photo_id: retry ? Number(values.get('photo')) : undefined,
+      reuse_verified: retry && values.has('reuse'),
+    }), form)}>
+    <label>Ngày giao mới<input type="date" name="day" required/></label>
+    <label>Khung một giờ (giờ Việt Nam)<input name="slot" defaultValue="09:00-10:00"
+      pattern="[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}" required/></label>
+    {['EXPRESS', 'FAST'].includes(data.delivery_mode) && <small>Hạn Express tính 120 phút từ đầu khung khách chọn.</small>}
+    {retry && <>
+      <label>Ảnh trả tại shop<select name="photo" required defaultValue="">
+        <option value="">Chọn chứng từ</option>{data.return_evidence.map(photo => <option key={photo.id} value={photo.id}>Ảnh #{photo.id}</option>)}
+      </select></label>
+      <label className="incidentCheck"><input name="reuse" type="checkbox" required/> Đã đối chiếu đủ số lượng và hoa trả về đạt chất lượng để dùng lại.</label>
+      <small>Tiền thu thêm từ khách {money(0)}. Lần giao mới dùng hàng đã giữ và phần phí giao đã thanh toán.</small>
+    </>}
+  </ActionForm>
+}
+
+function PrepaidCases({ cases, busy, run }) {
+  const submit = (item, state, values, form) => run(() => api.adminDecideReconciliation(item.id, {
+    status: state, reason: state === 'APPLIED' ? 'EVIDENCE_VERIFIED' : 'EVIDENCE_REJECTED',
+    evidence_ref: values.get('reason').trim(),
+    ...(state === 'APPLIED' ? { verified_amount: values.get('amount'),
+      ...(item.channel === 'PAYOS' ? { movement_ref: values.get('movement').trim() } : {}) } : {}),
+  }), form)
+  return cases.map(item => <div className="incidentCase" key={item.id}>
+    <p>{status(item.channel)} · {money(item.amount)} · {states[item.status]} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
+    {item.evidence_ref && <small>Chứng từ lập hồ sơ: {item.evidence_ref}</small>}
+    {item.can_decide && <>
+      <ActionForm title="Đối chiếu hoàn và hủy kiện" action="Xác nhận thực hiện" busy={busy} maxLength={100}
+        submit={(values,form) => {
+          if (window.confirm('Xác nhận hồ sơ ' + money(item.amount) + ' và hủy kiện?')) submit(item, 'APPLIED', values, form)
+        }}>
+        <label>Số tiền kiểm chứng (VND)<input type="number" name="amount" min="0.01" step="0.01" required/></label>
+        {item.channel === 'PAYOS' && <>
+          <small>Nhập mã giao dịch hoàn đã kiểm trên chứng từ ngoài hệ thống.</small>
+          <label>Mã giao dịch đã hoàn<input name="movement" minLength={5} maxLength={100} required/></label>
+        </>}
+      </ActionForm>
+      <ActionForm title="Từ chối hồ sơ tài chính" busy={busy} maxLength={100}
+        submit={(values,form) => submit(item,'REJECTED',values,form)}/>
+    </>}
+  </div>)
+}
 
 export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin = false, onChange }) {
   const dialog = useRef(null)
   const [data, setData] = useState(null)
-  const [kind, setKind] = useState('REPORT')
-  const [reason, setReason] = useState('')
-  const [schedule, setSchedule] = useState({ day: '', slot: '09:00-10:00' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -30,73 +105,77 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
       .catch(err => { if (active) setError(err.message) })
     return () => { active = false }
   }, [parcelId])
-  const submit = async operation => {
-    const note = reason.trim()
+  const run = async (operation, form) => {
     if (busy) return
-    if (note.length < 5) { setError('Nhập lý do từ 5 ký tự.'); return }
     setBusy(true); setError('')
     try {
-      await operation(note)
-      setReason('')
+      await operation()
+      form?.reset()
       setData(await api.deliveryIncident(parcelId))
       onChange?.()
     } catch (err) { setError(err.message) }
     finally { setBusy(false) }
   }
+  const review = (item, decision, values, form) => run(
+    () => api.reviewDeliveryIncident(parcelId,item.id,decision,values.get('reason').trim()), form)
   return <dialog ref={dialog} className="deliveryIncident" aria-label="Xử lý sự cố giao hàng" onCancel={onClose}>
     <header><h3>{data?.order_code || 'Sự cố giao hàng'} · kiện #{parcelId}</h3><button type="button" className="secondary" onClick={onClose}>Đóng</button></header>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Đang tải chuyến giao…</p>}
     {data && <>
       <dl>
-        <div><dt>Chuyến</dt><dd>{data.job_id ? '#' + data.job_id + ' · ' + status(data.job_status) : 'Chưa có'}</dd></div>
-        <div><dt>Tài xế và ETA</dt><dd>{data.driver || 'Chưa phân công'} · {data.eta_minutes == null ? 'Chưa có ETA' : data.eta_minutes + ' phút'}</dd></div>
+        <div><dt>Chuyến</dt><dd>{data.job_id ? '#' + data.job_id + ' · Lần ' + data.attempt_count + ' · ' + status(data.job_status) : 'Chưa có'}</dd></div>
+        <div><dt>Tài xế và ETA</dt><dd>{data.driver || 'Chưa phân công'}{data.eta_minutes == null ? '' : ' · ' + data.eta_minutes + ' phút'}</dd></div>
         <div><dt>Hạn giao</dt><dd>{vietnamDateTime(data.sla_end_at)} · {status(data.sla_status)}{data.sla_minutes != null && ' ' + data.sla_minutes + ' phút'}</dd></div>
         <div><dt>Nguyên nhân</dt><dd>{reasons[data.reason_code] || 'Chưa có ghi nhận'} · {data.failed_attempts} lần giao lỗi · {data.assignment_timeouts} lần hết hạn nhận chuyến</dd></div>
         <div><dt>Tiền ảnh hưởng</dt><dd>{money(Number(data.goods_vnd || 0) + Number(data.fee_vnd || 0))} · {status(data.payment_method)} · {status(data.payment_status)}</dd></div>
         {data.refund && <div><dt>Hoàn tiền</dt><dd>{data.refund.status === 'REFUNDED' ? 'Đã hoàn ' + money(data.refund.amount)
           : data.refund.eligible ? 'Đủ điều kiện ' + money(data.refund.amount) + (data.refund.pending_approval ? ' · Chờ người thứ hai xác nhận' : '') : data.refund.reason || 'Cần đối soát trước khi hoàn'}</dd></div>}
       </dl>
-      {admin && data.job_id && <div className="financeMISDrill">
-        {(data.can_assign || (data.refund?.eligible && !data.refund?.pending_approval)) && onDispatch && <button type="button" onClick={() => onDispatch(data.job_id, data.can_assign)}>
-          {data.can_assign ? 'Mở phân công tài xế' : 'Mở hồ sơ hoàn ví'}</button>}
-      </div>}
-      {data.schedule_proposal && <p role="status">Đang chờ khách xác nhận khung {data.schedule_proposal.day} · {data.schedule_proposal.slot}.</p>}
-      {data.job_id && !['DELIVERED', 'CANCELLED'].includes(data.parcel_status) && <form onSubmit={event => {
-        event.preventDefault()
-        submit(note => api.requestDeliveryIncident(parcelId, kind, note))
-      }}>
-        <label>Loại yêu cầu<select value={kind} onChange={event => setKind(event.target.value)}>
-          {Object.entries(kinds).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <label>Lý do<textarea value={reason} minLength={5} maxLength={300} required onChange={event => setReason(event.target.value)}/></label>
-        {data.can_schedule && kind === 'RESCHEDULE' && <fieldset>
-          <legend>Khung giờ đề xuất cho khách</legend>
-          <label>Ngày giao mới<input type="date" value={schedule.day} onChange={event => setSchedule({...schedule,day:event.target.value})}/></label>
-          <label>Khung một giờ (giờ Việt Nam)<input value={schedule.slot} pattern="[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}" onChange={event => setSchedule({...schedule,slot:event.target.value})}/></label>
-          <button type="button" disabled={busy || !schedule.day} onClick={() =>
-            submit(note => api.proposeIncidentSchedule(parcelId,schedule.day,schedule.slot,note))}>Đề xuất cho khách xác nhận</button>
-        </fieldset>}
-        <div className="financeMISDrill">
-          <button type="submit" disabled={busy}>Gửi yêu cầu</button>
-          {data.can_cancel_unpaid && <button type="button" disabled={busy} onClick={() => {
-            if (window.confirm('Hủy kiện COD chưa thanh toán và giải phóng tồn đã giữ?'))
-              submit(note => api.cancelUnpaidIncident(parcelId,note))
-          }}>Hủy kiện COD chưa thu tiền</button>}
-          {data.can_release && <button type="button" disabled={busy} onClick={() => {
-            if (window.confirm('Đưa chuyến về hàng chờ phân công?')) submit(note => api.adminReleaseDriver(data.job_id, note))
-          }}>Đưa về hàng chờ phân công</button>}
-        </div>
-      </form>}
+      {data.return_evidence?.length > 0 && <details className="incidentAction"><summary>Ảnh trả hàng ({data.return_evidence.length})</summary>
+        <div className="incidentProofs">{data.return_evidence.map(photo => <AuthorizedDeliveryPhoto key={photo.id}
+          url={photo.url} alt={'Ảnh trả hàng #' + photo.id} className="sellerCodEvidence"/>)}</div>
+      </details>}
+      {data.schedule_proposal && <p role="status">Chờ khách xác nhận {data.schedule_proposal.day} · {data.schedule_proposal.slot}.</p>}
+      {admin && data.can_assign && onDispatch && <button type="button" className="secondary smallBtn" onClick={() => onDispatch(data.job_id, true)}>Mở phân công tài xế</button>}
+      {data.job_id && !['DELIVERED', 'CANCELLED'].includes(data.parcel_status) && <ActionForm title="Tạo yêu cầu" action="Gửi yêu cầu" busy={busy}
+        submit={(values,form) => run(() => api.requestDeliveryIncident(parcelId,values.get('kind'),values.get('reason').trim()),form)}>
+        <label>Loại yêu cầu<select name="kind">{Object.entries(kinds).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      </ActionForm>}
+      {data.can_release && <ActionForm title="Đưa về hàng chờ phân công" busy={busy} submit={(values,form) =>
+        run(() => api.adminReleaseDriver(data.job_id,values.get('reason').trim()),form)}/>}
+      {data.can_cancel_unpaid && <ActionForm title="Hủy COD chưa thu tiền" busy={busy} submit={(values,form) => {
+        if (window.confirm('Hủy và giải phóng hàng đã giữ?')) run(() => api.cancelUnpaidIncident(parcelId,values.get('reason').trim()),form)
+      }}/>}
+      {admin && data.can_finance_review && data.refund?.eligible && !data.refund.pending_approval && <ActionForm title="Thực hiện hoàn ví" busy={busy} submit={(values,form) => {
+        if (window.confirm('Hoàn ' + money(data.refund.amount) + ' về ví khách?'))
+          run(() => api.adminRefundFailedReturn(data.job_id,values.get('reason').trim()),form)
+      }}/>}
       {!!data.requests.length && <ul className="incidentHistory">{data.requests.map(item => <li key={item.id}>
-        <strong>{kinds[item.kind]} · {states[item.status]}</strong><span>{item.reason} · {vietnamDateTime(item.created_at)}</span>
-        {admin && item.status === 'PENDING' && <div className="financeMISDrill">
-          {item.kind === 'CANCEL_REFUND' && data.refund?.eligible
-            ? <button type="button" disabled={busy} onClick={() => submit(note => api.reviewDeliveryIncident(parcelId,item.id,'REFUND_APPROVED',note))}>Xác nhận hồ sơ hoàn</button>
-            : <button type="button" disabled={busy} onClick={() => submit(note => api.reviewDeliveryIncident(parcelId,item.id,'REFERRED',note))}>Tiếp nhận</button>}
-          <button type="button" disabled={busy} onClick={() => submit(note => api.reviewDeliveryIncident(parcelId,item.id,'REJECTED',note))}>Từ chối</button>
-        </div>}
+        <strong>{kinds[item.kind]} · {states[item.status] || item.status}</strong>
+        <span>Người gửi #{item.actor_user_id} · {vietnamDateTime(item.created_at)} · {item.reason}</span>
+        {item.reviewer_id && <span>Người xét #{item.reviewer_id} · {vietnamDateTime(item.reviewed_at)} · {item.review_reason}</span>}
+        <small>{item.next_step}</small>
+        {admin && ['PENDING','IN_PROGRESS','WAIT_CUSTOMER'].includes(item.status) && <>
+          {item.can_review && <ActionForm title="Tiếp nhận" busy={busy} submit={(values,form) => review(item,'REFERRED',values,form)}/>}
+          {item.can_reject && <ActionForm title="Từ chối yêu cầu" busy={busy} submit={(values,form) => review(item,'REJECTED',values,form)}/>}
+          {item.kind === 'CANCEL_REFUND' && item.different_reviewer && data.can_finance_review && ['PENDING','IN_PROGRESS'].includes(item.status) && data.refund?.eligible && data.refund.pending_approval && <ActionForm title="Duyệt hoàn ví" busy={busy}
+            submit={(values,form) => review(item,'REFUND_APPROVED',values,form)}/>}
+          {item.kind === 'CANCEL_REFUND' && data.can_prepare_prepaid_cancel && <ActionForm title="Lập hồ sơ hủy trả trước" busy={busy} maxLength={40}
+            submit={(values,form) => run(() => api.submitPrepaidCancellation(parcelId,item.id,values.get('reason').trim(),values.get('evidence').trim()),form)}>
+            <label>Mã chứng từ lập hồ sơ<input name="evidence" minLength={5} maxLength={100} required/></label>
+          </ActionForm>}
+          {['RESCHEDULE','REDELIVER'].includes(item.kind) && item.different_reviewer && item.status !== 'WAIT_CUSTOMER' && <ProposalForm data={data} item={item} busy={busy} run={run}/>}
+        </>}
       </li>)}</ul>}
+      <PrepaidCases cases={data.prepaid_cases || []} busy={busy} run={run}/>
+      {data.history?.length > 0 && <details className="incidentAction"><summary>Lịch sử chuyến và SLA</summary>
+        <ol className="incidentHistory">{data.history.map(event => <li key={event.id}>
+          <strong>{historyLabels[event.type] || event.type}</strong>
+          <span>{vietnamDateTime(event.at)}{event.actor_id && ' · #' + event.actor_id}</span>
+          {event.previous && <small>Hạn cũ {vietnamDateTime(event.previous.sla_end)}{event.previous.sla_breached && ' · Đã vi phạm'}</small>}
+          {event.updated && <small>Hạn mới {vietnamDateTime(event.updated.sla_end)}</small>}
+        </li>)}</ol></details>}
     </>}
   </dialog>
 }

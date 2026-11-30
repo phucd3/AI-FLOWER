@@ -146,6 +146,7 @@ export function ParcelTable({ rows, admin = false, onIncident }) {
         {row.ledger_id && <small>Bút toán #{row.ledger_id} · {money(row.wallet_credit_vnd)}</small>}</td>
       <td>{row.shop_name}
         <small>{status(row.delivery_mode)} · {status(row.sla_status)}</small>
+        {row.delivery_attempt_count > 1 && <small>{row.delivery_attempt_count} lần giao · {row.failed_attempt_count} lần lỗi</small>}
         {row.sla_minutes != null && <small>{row.sla_minutes.toLocaleString('vi-VN')} phút</small>}
         {row.sla_end_at && <small>Hạn {row.sla_end_at.slice(0, 16).replace('T', ' ')}</small>}
         {row.delivered_at && <small>Giao {row.delivered_at.slice(0, 16).replace('T', ' ')}</small>}

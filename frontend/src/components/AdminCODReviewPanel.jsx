@@ -55,7 +55,7 @@ function CODAmounts({ report }) {
   </dl>
 }
 
-export default function AdminCODReviewPanel() {
+export default function AdminCODReviewPanel({ focusReport }) {
   const [reports, setReports] = useState([])
   const [filter, setFilter] = useState('ALL')
   const [drafts, setDrafts] = useState({})
@@ -74,6 +74,9 @@ export default function AdminCODReviewPanel() {
     finally { setLoading(false) }
   }
   useEffect(() => { load() }, [])
+  useEffect(() => {
+    if (focusReport != null) document.getElementById('cod-report-' + focusReport)?.scrollIntoView({ block: 'center' })
+  }, [focusReport, reports])
 
   async function review(reportId, approved) {
     if (busyId !== null || loading || loadFailed) return
@@ -126,7 +129,7 @@ export default function AdminCODReviewPanel() {
       {loading && !reports.length ? <p role="status">Đang tải báo cáo…</p>
         : visible.length === 0 && !loadFailed ? <p className="workflowEmpty">
           {reports.length ? 'Không có báo cáo ở trạng thái này.' : 'Chưa có báo cáo COD.'}
-        </p> : visible.map(report => <article className="codReport" key={report.report_id}>
+        </p> : visible.map(report => <article className="codReport" key={report.report_id} id={`cod-report-${report.report_id}`}>
           <div className="codReportMain">
             <div className="codReportContent">
               <div className="codReportHead">

@@ -302,6 +302,11 @@ class DeliveryJobTrackingOut(BaseModel):
     driver: DriverMiniOut|None = None
     events: list[DeliveryEventOut] = Field(default_factory=list)
 
+    @computed_field
+    @property
+    def attempt(self) -> int:
+        return 1 + sum(event.event_type == "DELIVERY_RETRY_STARTED" for event in self.events)
+
     @model_validator(mode="after")
     def restrict_tracking(self):
         if settings.commercial_live and self.status not in {
