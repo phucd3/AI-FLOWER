@@ -404,7 +404,13 @@ try {
   {
     execFileSync('docker', ['exec', apiContainer, 'python', '-c',
       'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["make_driver_available_for_manual_dispatch"]()'])
-    await adminRouting.goto(origin + '/admin')
+    const [dashboardJobs] = await Promise.all([
+      adminRouting.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/admin/delivery-jobs'),
+      adminRouting.goto(origin + '/admin'),
+    ])
+    assert(dashboardJobs.ok(), `Delivery dashboard HTTP ${dashboardJobs.status()}`)
+    const dashboardJob = (await dashboardJobs.json()).find(row => row.id === job.id)
+    assert(['SEARCHING_DRIVER', 'CREATED'].includes(dashboardJob?.status), `Waiting dispatch changed to ${dashboardJob?.status}`)
     await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
     const jobCard = adminRouting.getByRole('group', { name: `Cuốc giao ${job.id}` })
     await jobCard.getByRole('button', { name: 'Phân công tài xế', exact: true }).click()

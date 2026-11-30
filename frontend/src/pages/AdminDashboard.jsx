@@ -90,20 +90,15 @@ export default function AdminDashboard() {
     if (!COMMERCIAL_LIVE) return
     let active = true
     const loadCounts = async () => {
-      const [finance, reports, advances] = await Promise.allSettled([
-        api.adminFinanceWorkQueue(), api.adminCODCollectionReports(), api.adminFailedAdvances(),
-      ])
-      if (active) setWorkCounts({
-        finance: finance.value?.cases,
-        withdrawals: finance.value?.withdrawals,
-        cod: (reports.value?.filter(row => row.status === 'PENDING').length || 0) +
-          (advances.value?.filter(row => ['ELIGIBLE', 'REQUEST', 'APPROVE', 'PAYMENT_REPORT', 'PAYMENT_REJECT', 'RECOVERY_REPORT'].includes(row.status)).length || 0),
-      })
+      try {
+        const { cases, withdrawals, cod } = await api.adminFinanceWorkQueue()
+        if (active) setWorkCounts({ finance: cases, withdrawals, cod })
+      } catch { if (active) setWorkCounts(null) }
     }
     loadCounts()
-    const timer = window.setInterval(() => { if (!document.hidden) loadCounts() }, 30000)
+    const timer = window.setInterval(() => { if (!document.hidden) loadCounts() }, 60000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [tab])
+  }, [])
   const [dispatchTarget, setDispatchTarget] = useState(null)
   useEffect(() => {
     if (tab === 'deliveries' && dispatchTarget != null) {

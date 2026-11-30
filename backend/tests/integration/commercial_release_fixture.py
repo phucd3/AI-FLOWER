@@ -111,8 +111,9 @@ def make_driver_available_for_manual_dispatch():
     with SessionLocal.begin() as db:
         driver = db.get(DriverProfile, 1)
         assert driver is not None and driver.status == "OFFLINE"
-        # Keep the job waiting so the browser exercises the Admin assignment.
+        # Keep the job waiting and make the recorded GPS current for Admin assignment.
         driver.status = "AVAILABLE"
+        driver.location_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def prove_exposure():

@@ -22,11 +22,11 @@ from app.auth import current_user
 from app.config import settings
 from app.database import get_db
 from app.models import (
-    Delivery, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerBankAccount, SellerFinanceEvent,
+    Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerBankAccount, SellerFinanceEvent,
     SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
 )
 from app.services import financial_reconciliation as reconciliation
-from app.services import driver_wallet, finance_approval
+from app.services import cod_failed_advance, cod_service as cod, driver_wallet, finance_approval
 from app.services import seller_finance_service as finance
 from app.services.payos import PayOSUnavailable, PayOSPayout, PaymentProtocolError
 
@@ -767,7 +767,20 @@ def work_queue(user: User = Depends(current_user), db: Session = Depends(get_db)
     driver_pending = db.scalar(text(
         "SELECT count(*) FROM public.driver_withdrawals WHERE status IN ('PENDING','APPROVED','PROCESSING')"
     )) if driver_wallet.schema_exists(db) else 0
-    return {"cases": cases, "withdrawals": withdrawals + driver_pending}
+    review = aliased(DeliveryEvent)
+    pending_cod = db.scalar(select(func.count()).select_from(DeliveryEvent).where(
+        DeliveryEvent.event_type.in_(cod.REPORT_TYPES),
+        ~select(review.id).where(review.delivery_job_id == DeliveryEvent.delivery_job_id,
+                                 review.event_type == cod.REVIEW,
+                                 review.metadata_json["report_event_id"].as_integer() == DeliveryEvent.id).exists()))
+    outstanding_advance = 0
+    if cod_failed_advance.enabled(db):
+        outstanding_advance = db.scalar(text("""
+            SELECT count(*) FROM (SELECT DISTINCT ON (job_id) action FROM cod_failed_advance_events
+                                 ORDER BY job_id,id DESC) q
+            WHERE action IN ('REQUEST','APPROVE','PAYMENT_REPORT','PAYMENT_REJECT','RECOVERY_REPORT','RECOVERY_REJECT')
+        """))
+    return {"cases": cases, "withdrawals": withdrawals + driver_pending, "cod": pending_cod + outstanding_advance}
 
 
 @router.get("/admin/finance/approval-policy")
