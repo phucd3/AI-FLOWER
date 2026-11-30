@@ -15,7 +15,11 @@ import CommercialLocationPicker from '../components/CommercialLocationPicker'
 import { SocialConnections } from '../components/SocialAuth'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
-import { isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
+import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
+import DeliveryIncident from '../components/DeliveryIncident'
+import { status as deliveryStatus } from '../components/FinanceMISParts'
+import { vietnamDateTime } from '../utils/vietnamTime'
+import { isSellerOrderActive, isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
 
 const money = n => `${Number(n || 0).toLocaleString('vi-VN')}đ`
 const compactMoney = n => {
@@ -35,7 +39,7 @@ const emptyVariant = () => ({
 const emptyBatch = () => ({ batch_code: '', expires_at: '', quantity: COMMERCIAL_LIVE ? '' : '20' })
 const sellableStock = variant => Math.max(0, Number(variant.sellable_stock_quantity ?? variant.stock_quantity ?? 0))
 const emptyOption = () => ({ name: 'Thiệp', price: '20000' })
-const statusLabels = { CONFIRMED: 'Đã xác nhận', PREPARING: 'Đang chuẩn bị', READY: 'Đã chuẩn bị xong', READY_FOR_PICKUP: 'Chờ lấy hàng', DELIVERING: 'Đang giao', DELIVERED: 'Đã giao thành công', CANCELLED: 'Đã hủy' }
+const statusLabels = { CONFIRMED: 'Đã xác nhận', PREPARING: 'Đang chuẩn bị', READY: 'Đã chuẩn bị xong', READY_FOR_PICKUP: 'Chờ lấy hàng', DELIVERING: 'Đang giao', DELIVERED: 'Đã giao thành công', CANCELLED: 'Đã hủy', FAILED: 'Giao thất bại', EXPIRED: 'Hết hạn', RETURN_PENDING: 'Chờ trả hàng', RETURNED: 'Đã trả hàng' }
 const statusTone = status => {
   if (status === 'DELIVERED') return 'isSuccess'
   if (status === 'CANCELLED') return 'isCancelled'
@@ -1202,6 +1206,25 @@ function SellerCODReportForm({ order, onRefresh }) {
   const expected = Number(order.subtotal || 0)
   const [amount, setAmount] = useState(String(expected))
   const [file, setFile] = useState(null)
+  const [note, setNote] = useState('')
+  const [preview, setPreview] = useState('')
+  useEffect(() => {
+    if (!file) return
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  const pickEvidence = event => {
+    const chosen = event.target.files?.[0]
+    if (chosen && (!['image/jpeg', 'image/png', 'image/webp'].includes(chosen.type) || !chosen.size || chosen.size > 10 * 1024 * 1024)) {
+      setError('Chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MB.')
+      setFile(null)
+      event.target.value = ''
+      return
+    }
+    setError('')
+    setFile(chosen || null)
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -1222,6 +1245,7 @@ function SellerCODReportForm({ order, onRefresh }) {
       await api.sellerReportCODCollection(order.id, file, {
         outcome,
         amount: String(numericAmount),
+        note: note.trim(),
         reason_code: outcome === 'NOT_COLLECTED' ? 'OTHER' : numericAmount === expected ? 'FULL_AMOUNT_COLLECTED' : 'PARTIAL_AMOUNT',
       })
       setNotice('Đã gửi báo cáo và bằng chứng cho Admin duyệt.')
@@ -1232,28 +1256,34 @@ function SellerCODReportForm({ order, onRefresh }) {
   }
 
   if (order.payment_method !== 'COD' || !['ARRIVED_AT_SHOP', 'PICKED_UP', 'DRIVER_TO_CUSTOMER', 'ARRIVED_AT_CUSTOMER', 'DELIVERED', 'RETURN_PENDING', 'FAILED'].includes(order.delivery?.job?.status) || expected <= 0) return null
-  return <section className="codReportCard" style={{ marginTop: 12, padding: 12, border: '1px solid var(--c-border)', borderRadius: 12 }}>
+  return <section className="codReportCard">
     <b>{legacy ? 'Chứng từ thu hộ cũ' : 'Biên nhận tiền hoa từ tài xế'}</b>
     {!legacy && <p>Tiền hoa tài xế ứng cho shop: {money(expected)}. Đính kèm chứng từ giao nhận tại shop.</p>}
+    {order.delivery?.job?.cod && <small>Tài xế ứng shop: {deliveryStatus(order.delivery.job.cod.advance_state) || 'Chưa báo'} · Thu từ khách: {deliveryStatus(order.delivery.job.cod.collection_state) || 'Chưa báo'}</small>}
     {report && <div role="status" className={report.status === 'REJECTED' ? 'formError' : 'formSuccess'}>
       Trạng thái: {statusLabel[report.status] || report.status} · {legacy ? 'Số tiền trên chứng từ cũ' : 'Shop báo đã nhận'}: {money(report.amount)}
       {report.review_reason ? <div>Lý do Admin: {report.review_reason}</div> : null}
+      {report.note && <div>Ghi chú: {report.note}</div>}
+      {report.evidence_url && <AuthorizedDeliveryPhoto url={report.evidence_url} alt="Chứng từ đã gửi" className="sellerCodEvidence"/>}
     </div>}
+    {notice && <div className="formSuccess" role="status">{notice}</div>}
     {!order.delivery?.job?.cod?.return_reported && report?.status !== 'PENDING' && report?.status !== 'APPROVED' && <form onSubmit={submit}>
       {legacy && <p>Biên nhận mới ghi nhận riêng số tiền hoa tài xế ứng cho shop: {money(expected)}.</p>}
       <label>Kết quả ứng tiền<select value={outcome} onChange={e => setOutcome(e.target.value)}>
         <option value="COLLECTED">Đã nhận tiền hoa từ tài xế</option><option value="NOT_COLLECTED">Chưa nhận tiền ứng</option>
       </select></label>
-      {outcome === 'COLLECTED' && <label>Số tiền shop thực nhận<input type="number" min="0.01" max={expected} step="0.01" value={amount} onChange={e => setAmount(e.target.value)} required /></label>}
-      <label>Ảnh bằng chứng<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files?.[0] || null)} required /></label>
+      {outcome === 'COLLECTED' && <label>Số tiền shop thực nhận (VND)<input type="number" inputMode="decimal" min="0.01" max={expected} step="0.01" value={amount} onChange={e => setAmount(e.target.value)} required /></label>}
+      {outcome === 'COLLECTED' && amount && <output>{money(amount)}</output>}
+      <label>Ghi chú<textarea maxLength={300} value={note} onChange={event => setNote(event.target.value)}/></label>
+      <label>Ảnh chứng từ<input type="file" accept="image/jpeg,image/png,image/webp" onChange={pickEvidence} required/></label>
+      {file && preview && <img className="sellerCodEvidence" src={preview} alt="Xem trước ảnh chứng từ"/>}
       {error && <div className="formError" role="alert">{error}</div>}
-      {notice && <div className="formSuccess" role="status">{notice}</div>}
-      <button type="submit" className="secondary smallBtn" disabled={busy}>{busy ? 'Đang gửi…' : report?.status === 'REJECTED' ? 'Gửi lại biên nhận' : 'Gửi biên nhận'}</button>
+      <button type="submit" className="secondary smallBtn" disabled={busy || !file}>{busy ? 'Đang gửi…' : report?.status === 'REJECTED' ? 'Gửi lại biên nhận' : 'Gửi biên nhận'}</button>
     </form>}
   </section>
 }
 
-function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = false, pageLoading = false }) {
+function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = false, pageLoading = false, onIncident }) {
   const [orders, setOrders] = useState(initialOrders)
   const [hasLoaded, setHasLoaded] = useState(initialLoaded)
   const [error, setError] = useState('')
@@ -1273,10 +1303,10 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const matches = order => !needle || [order.order_id, order.customer_name, order.customer_phone, order.shipping_address].some(value => String(value || '').toLowerCase().includes(needle))
-    if (filter === 'ACTIVE') return orders.filter(o => matches(o) && !['DELIVERED', 'CANCELLED'].includes(o.status))
+    const matches = order => !needle || [order.order_code, order.order_id, order.customer_name, order.customer_phone, order.shipping_address].some(value => String(value || '').toLowerCase().includes(needle))
+    if (filter === 'ACTIVE') return orders.filter(o => matches(o) && isSellerOrderActive(o))
     if (filter === 'OVERDUE') return orders.filter(o => matches(o) && isOverdueOrder(o))
-    if (filter === 'DONE') return orders.filter(o => matches(o) && ['DELIVERED', 'CANCELLED'].includes(o.status))
+    if (filter === 'DONE') return orders.filter(o => matches(o) && !isSellerOrderActive(o))
     return orders.filter(matches)
   }, [orders, filter, query])
 
@@ -1308,10 +1338,10 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
       <StatCard icon={<ShoppingBag size={17} />} label="Tổng đơn" value={summary?.total ?? '—'} tone="default" />
       <StatCard icon={<Truck size={17} />} label="Đang xử lý" value={summary?.active ?? '—'} tone="warning" />
       <StatCard icon={<AlertTriangle size={17} />} label="Trễ hạn" value={summary?.overdue ?? '—'} tone={summary?.overdue > 0 ? 'critical' : 'good'} />
-      <StatCard icon={<Wallet size={17} />} label="Thu nhập (ước)" value={summary ? compactMoney(summary.revenue) : '—'} hint={summary ? money(summary.revenue) : ''} tone="good" />
+      <StatCard icon={<Wallet size={17} />} label="Doanh thu dự kiến" value={summary ? compactMoney(summary.revenue) : '—'} hint={summary ? money(summary.settled) + " đã quyết toán" : ''} tone="good" />
     </div>
     <div className="sellerFilters">
-      {[['ALL', 'Tất cả'], ['ACTIVE', 'Đang xử lý'], ['OVERDUE', 'Trễ hạn'], ['DONE', 'Hoàn tất / Huỷ']].map(([value, label]) => <button key={value} type="button" className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}
+      {[['ALL', 'Tất cả'], ['ACTIVE', 'Đang xử lý'], ['OVERDUE', 'Trễ hạn'], ['DONE', 'Đã kết thúc']].map(([value, label]) => <button key={value} type="button" className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}
     </div>
     <div className="sellerSearch orderSearch"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Tìm theo mã đơn, tên khách hoặc địa chỉ..." /></div>
     {pageLoading && !hasLoaded
@@ -1327,13 +1357,19 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
           return <article key={order.id} className={`premiumOrderCard${overdue ? ' overdueOrder' : ''}`}>
             <div className="orderCardTop">
               <div>
-                <span className="eyebrow">ĐƠN {order.order_code || `#${order.order_id}`}</span>
+                {COMMERCIAL_LIVE && order.delivery?.job
+                  ? <button type="button" className="incidentLink" onClick={() => onIncident(order.id)}>{order.order_code || `#${order.order_id}`}</button>
+                  : <span className="eyebrow">ĐƠN {order.order_code || `#${order.order_id}`}</span>}
                 <small>Shop: {order.shop_name}</small>
                 <h3>{order.customer_name}</h3>
                 <small><CalendarClock size={11} /> Lịch mong muốn {order.requested_delivery_date} · {order.requested_time_slot}</small>
               </div>
               <div className="orderAmount">
-                <b>{money(order.seller_payout)}</b>
+                {order.settled_revenue != null
+                  ? <><b>{money(order.settled_revenue)}</b><small>Đã quyết toán</small></>
+                  : isSellerOrderActive(order) || order.status === 'DELIVERED'
+                    ? <><b>{money(order.seller_payout)}</b><small>Dự kiến</small></>
+                    : <small>Không đủ điều kiện nhận doanh thu</small>}
                 <span className={`sellerStatusBadge ${statusTone(order.status)}`}>{statusLabels[order.status] || order.status}</span>
               </div>
             </div>
@@ -1349,8 +1385,8 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
               <div className="deliverySummary">
                 <b><MapPin size={12} /> {formatDeliveryAddress(order.shipping_address, order.shipping_district, order.shipping_city)}</b>
                 <small>Khách: {maskPhone(order.customer_phone)} · Đơn: {money(order.subtotal)} · Hoa hồng: {money(order.commission_amount)}</small>
-                {order.delivery && <small>Shipper: {order.delivery.job?.driver?.full_name || (legacyBooking ? 'GrabExpress (lịch sử)' : 'Đang tìm')} · {(legacyBooking && !order.delivery.job?.driver ? order.delivery.status : order.delivery.job?.status || order.delivery.status) || ''}{order.delivery.job?.driver?.current_lat != null ? ` · GPS ${Number(order.delivery.job.driver.current_lat).toFixed(4)}, ${Number(order.delivery.job.driver.current_lng).toFixed(4)}` : ''}{order.delivery.tracking_url ? ' · có link theo dõi' : ''}</small>}
-                {order.delivery?.job && <small>Phân công: {order.delivery.job.assigned_at ? new Date(order.delivery.job.assigned_at).toLocaleString('vi-VN') : '—'} · Lấy hàng: {order.delivery.job.picked_up_at ? new Date(order.delivery.job.picked_up_at).toLocaleString('vi-VN') : '—'} · Hoàn tất: {order.delivery.job.delivered_at ? new Date(order.delivery.job.delivered_at).toLocaleString('vi-VN') : '—'}</small>}
+                {order.delivery && <small>Tài xế: {order.delivery.job?.driver?.full_name || (legacyBooking ? 'GrabExpress (lịch sử)' : 'Chưa phân công')} · {deliveryStatus(order.delivery.job?.status || order.delivery.status)}{isSellerOrderActive(order) && order.delivery.job?.driver?.current_lat != null ? ` · GPS ${Number(order.delivery.job.driver.current_lat).toFixed(4)}, ${Number(order.delivery.job.driver.current_lng).toFixed(4)}` : ''}</small>}
+                {order.delivery?.job && <small>Phân công: {vietnamDateTime(order.delivery.job.assigned_at)} · Lấy hàng: {vietnamDateTime(order.delivery.job.picked_up_at)} · Giao: {vietnamDateTime(order.delivery.job.delivered_at)}</small>}
               </div>
               <div className="orderActions">
                 {next && <button type="button" className="primary smallBtn" onClick={() => advanceStatus(order)} disabled={busy === order.id}>→ {statusLabels[next]}</button>}
@@ -1450,7 +1486,7 @@ function SellerAICopilot({ insights, refreshing, onRefresh, onNavigate }) {
                   <div className="aiRecTop"><b>{rec.title}</b><span className="aiRecTag">{meta.label}</span></div>
                   <p>{rec.detail}</p>
                 </div>
-                {rec.action_tab && <button type="button" className="secondary smallBtn aiRecAction" onClick={() => onNavigate(rec.action_tab === 'messages' ? '/messages' : `/seller?tab=${rec.action_tab}`)}>
+                {rec.action_tab && <button type="button" className="secondary smallBtn aiRecAction" onClick={() => onNavigate(rec.action_tab === 'messages' ? '/messages' : `/seller?tab=${rec.action_tab}${rec.parcel_id ? '&incident=' + rec.parcel_id : ''}`)}>
                   {rec.action_label || 'Xem'} <ChevronRight size={13} />
                 </button>}
               </article>
@@ -1476,6 +1512,8 @@ export default function SellerDashboard() {
   const { user } = useStore()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = searchParams.get('tab') || 'overview'
+  const incidentParcel = Number(searchParams.get('incident')) || null
+  const openIncident = id => setSearchParams(id ? {tab:'orders', incident:String(id)} : {tab:'orders'})
   const [shop, setShop] = useState(null)
   const [needsShop, setNeedsShop] = useState(false)
   const [products, setProducts] = useState([])
@@ -1513,7 +1551,7 @@ export default function SellerDashboard() {
 
   const metrics = insights.data?.metrics
   const orderCount = metrics?.total_orders ?? (loaded ? orders.length : null)
-  const activeOrders = loaded ? orders.filter(o => !['DELIVERED', 'CANCELLED'].includes(o.status)).length : null
+  const activeOrders = loaded ? orders.filter(o => isSellerOrderActive(o)).length : null
   const activeProducts = metrics?.active_products ?? (loaded ? products.length : null)
 
   if (!user) return <main className="page sellerDashboard"><div className="empty"><div>🏪</div><h2>Đăng nhập để quản lý shop</h2><p>Kênh người bán chỉ dành cho tài khoản seller.</p><Link className="primary" to="/login">Đăng nhập</Link></div></main>
@@ -1579,6 +1617,7 @@ export default function SellerDashboard() {
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
       : loaded && <InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />)}
-    {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} />}
+    {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} onIncident={openIncident} />}
+    {tab === 'orders' && incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => openIncident(null)}/>}
   </main>
 }

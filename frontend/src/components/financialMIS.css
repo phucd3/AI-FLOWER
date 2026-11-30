@@ -83,3 +83,18 @@
 .financeMISAlerts strong { color:#a23919; }
 .financeMIS,.sellerFinanceMIS { scroll-margin-top:100px; }
 .backOfficeShell:has(.financeMIS,.sellerFinanceMIS) .backOfficeTopbar { position:relative; z-index:40; isolation:isolate; background:#fff; }
+
+.incidentLink { background:none; border:0; padding:0; text-align:left; color:#733246; font:inherit; font-weight:700; cursor:pointer; text-decoration:underline; overflow-wrap:anywhere; }
+.deliveryIncident { width:min(600px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:16px; border:1px solid #dfd2d1; border-radius:14px; color:#362d2b; background:#fff; }
+.deliveryIncident::backdrop { background:rgb(23 18 21 / .5); }
+.deliveryIncident header { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+.deliveryIncident h3 { margin:0; }
+.deliveryIncident dl { display:grid; gap:8px; }
+.deliveryIncident dl div { display:grid; grid-template-columns:minmax(0,135px) minmax(0,1fr); gap:8px; }
+.deliveryIncident dt { font-weight:700; }
+.deliveryIncident dd { margin:0; overflow-wrap:anywhere; }
+.deliveryIncident form,.deliveryIncident label,.incidentHistory { display:grid; gap:9px; }
+.deliveryIncident :is(select,textarea) { width:100%; min-height:42px; resize:vertical; box-sizing:border-box; }
+.incidentHistory { padding:0; list-style:none; }
+.incidentHistory li { border-top:1px solid #e9dddd; padding-block:8px; display:grid; gap:6px; }
+.dispatchJob { scroll-margin-top:100px; }

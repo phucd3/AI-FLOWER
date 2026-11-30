@@ -1,3 +1,4 @@
+import { vietnamDateTime } from '../utils/vietnamTime'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, CheckCircle2, Clock3, CreditCard, MapPin, Package, Truck, AlertTriangle } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
@@ -196,6 +197,34 @@ function DeliveryCard({ delivery }) {
   )
 }
 
+function ScheduleProposal({ orderId, onConfirmed }) {
+  const [proposal, setProposal] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let active = true
+    api.customerScheduleProposal(orderId).then(value => { if (active) setProposal(value) }).catch(() => {})
+    return () => { active = false }
+  }, [orderId])
+  if (!proposal) return null
+  const confirm = async () => {
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      await api.confirmIncidentSchedule(orderId,proposal.id)
+      setProposal(null)
+      await onConfirmed()
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  return <section aria-label="Đề xuất đổi lịch giao">
+    <h3>Đề xuất đổi lịch giao</h3><p>{proposal.day} · {proposal.slot} (giờ Việt Nam)</p>
+    <p>{proposal.reason}</p>
+    <button type="button" className="primary" disabled={busy} onClick={confirm}>Xác nhận lịch giao mới</button>
+    {error && <p role="alert">{error}</p>}
+  </section>
+}
+
 export default function OrderDetail() {
   const { id } = useParams()
   const [order, setOrder] = useState(null)
@@ -346,7 +375,7 @@ export default function OrderDetail() {
               </h1>
             </div>
             <p style={{ color: 'var(--c-muted)', fontSize: '0.85rem', margin: '4px 0 0' }}>
-              Đặt ngày {order.created_at ? new Date(order.created_at).toLocaleDateString('vi-VN') : '—'}
+              Đặt ngày {order.created_at ? vietnamDateTime(order.created_at, { dateStyle: 'short' }) : '—'}
             </p>
           </div>
           <span style={{
@@ -361,6 +390,10 @@ export default function OrderDetail() {
 
         {/* Progress card */}
         <div className="customerOrderProgressCard" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '20px 24px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', marginBottom: 24 }}>
+          {COMMERCIAL_LIVE && order.seller_orders?.length === 1 &&
+            ['STANDARD','SCHEDULED'].includes(order.seller_orders[0].delivery?.delivery_type) &&
+            ['CREATED','SEARCHING_DRIVER'].includes(order.seller_orders[0].delivery?.job?.status) &&
+            <ScheduleProposal orderId={order.id} onConfirmed={async () => setOrder(await api.order(id))}/>}
           <OrderTimeline status={progress.timelineStatus} deliveryLabel={progress.deliveryLabel} />
           {deliveryCodes.length > 0 && <section aria-label="Mã xác nhận giao hàng">
             <p>Chỉ cung cấp mã cho tài xế sau khi đã kiểm tra kiện hàng.</p>
@@ -433,7 +466,7 @@ export default function OrderDetail() {
                     </div>
                     {deliveryPhotos[0]?.uploaded_at && (
                       <p style={{ fontSize: '0.76rem', color: 'var(--c-muted)', marginTop: 6, marginBottom: 0 }}>
-                        Chụp lúc {new Date(deliveryPhotos[0].uploaded_at).toLocaleString('vi-VN')}
+                        Chụp lúc {vietnamDateTime(deliveryPhotos[0].uploaded_at)}
                       </p>
                     )}
                   </section>

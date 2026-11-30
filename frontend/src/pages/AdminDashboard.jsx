@@ -9,6 +9,8 @@ import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, 
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import CommercialMIS from '../components/CommercialMIS'
+import DeliveryIncident from '../components/DeliveryIncident'
+import { vietnamDateTime as dispatchTime } from '../utils/vietnamTime'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import DeliveryReceipt, { ReceiptQueue } from '../components/DeliveryReceipt'
 import { deliveryPhotoPhaseLabel } from '../utils/deliveryPhotoPhase'
@@ -20,8 +22,6 @@ const money = n => n == null ? 'Chưa có số liệu' : new Intl.NumberFormat('
 const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
 const rate = (metrics, key, fallback) => metrics ? (metrics[key] == null ? 'Chưa có mẫu' : metrics[key].toLocaleString('vi-VN') + '%') : fallback
 const DRIVER_STATUS_LABELS = { AVAILABLE: 'Sẵn sàng', BUSY: 'Đang giao', OFFLINE: 'Ngoại tuyến', SUSPENDED: 'Đã đình chỉ' }
-const dispatchTime = value => new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`)
-  .toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
 const JOB_STATUS_LABELS = {
   CREATED: 'Mới tạo',
   SEARCHING_DRIVER: 'Đang tìm tài xế',
@@ -48,6 +48,7 @@ function FailedReturnRefund({ job, onChange }) {
   if (!preview) return null
   if (result || preview.status === 'REFUNDED') return <p role="status">Đã hoàn {money(result?.amount ?? preview.amount)} về ví khách.</p>
   if (!preview.eligible) return <p>Chưa đủ điều kiện hoàn tiền cho khách.</p>
+  if (preview.pending_approval) return <p>Đủ chứng từ trả hàng. Mở hồ sơ sự cố để yêu cầu và xác nhận hoàn tiền.</p>
   const submit = async event => {
     event.preventDefault()
     const note = reason.trim()
@@ -70,6 +71,13 @@ function FailedReturnRefund({ job, onChange }) {
 
 export default function AdminDashboard() {
   const [tab, setTab] = useState('overview')
+  const [incidentParcel, setIncidentParcel] = useState(null)
+  const [dispatchTarget, setDispatchTarget] = useState(null)
+  useEffect(() => {
+    if (tab === 'deliveries' && dispatchTarget != null) {
+      document.getElementById('dispatch-job-' + dispatchTarget)?.scrollIntoView({ block: 'start' })
+    }
+  }, [tab, dispatchTarget])
   const [summary, setSummary] = useState(null)
   const [jobs, setJobs] = useState([])
   const [drivers, setDrivers] = useState([])
@@ -104,6 +112,7 @@ export default function AdminDashboard() {
   const [assigningJobId, setAssigningJobId] = useState(null)
   const [selectedDriverId, setSelectedDriverId] = useState('')
   const [assignError, setAssignError] = useState('')
+  const [assignReason, setAssignReason] = useState('')
 
   // Delivery photos viewer
   const [viewingPhotosJobId, setViewingPhotosJobId] = useState(null)
@@ -195,7 +204,7 @@ export default function AdminDashboard() {
     setAssignError('')
     setActionNotice('')
     try {
-      const assigned = await api.adminAssignDriver(jobId, Number(selectedDriverId))
+      const assigned = await api.adminAssignDriver(jobId, Number(selectedDriverId), dispatchTarget === jobId ? assignReason.trim() : undefined)
       setJobs(current => current.map(job => job.id === jobId ? { ...job, ...assigned } : job))
       setDrivers(current => current.map(driver => driver.id === Number(selectedDriverId) ? { ...driver, status: 'BUSY' } : driver))
       setActionNotice(`Đã phân công tài xế #${selectedDriverId} cho Chuyến #${jobId}`)
@@ -293,7 +302,7 @@ export default function AdminDashboard() {
             </div>
             <div className="admin-kpi-value">{drivers.length}</div>
             <div className="admin-kpi-label">Đội ngũ Tài xế</div>
-            <div className="admin-kpi-sub">Đang thực hiện {jobs.filter(j => !['DELIVERED', 'CANCELLED'].includes(j.status)).length} chuyến</div>
+            <div className="admin-kpi-sub">Đang thực hiện {jobs.filter(j => !['DELIVERED', 'CANCELLED', 'FAILED', 'EXPIRED'].includes(j.status)).length} chuyến</div>
           </div>}
         </div>
       )}
@@ -342,7 +351,7 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
-        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS /></div>}
+        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS onIncident={setIncidentParcel}/></div>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
@@ -445,6 +454,13 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} admin onChange={loadData}
+          onClose={() => setIncidentParcel(null)} onDispatch={(jobId, assign) => {
+            setIncidentParcel(null)
+            setDispatchTarget(jobId)
+            if (assign) { setSelectedDriverId(''); setAssignError(''); setAssignReason(''); setAssigningJobId(jobId) }
+            setTab('deliveries')
+          }}/>}
         {/* TAB 2: DELIVERIES */}
         {tab === 'deliveries' && <AdminCODReviewPanel />}
         {tab === 'deliveries' && COMMERCIAL_LIVE && <AdminRoutingLocations />}
@@ -463,10 +479,11 @@ export default function AdminDashboard() {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                   {jobs.map(job => (
-                    <div key={job.id} aria-label={`Cuốc giao ${job.id}`} role="group" className="dispatchJob">
+                    <div key={job.id} id={`dispatch-job-${job.id}`} aria-label={`Cuốc giao ${job.id}`} role="group" className="dispatchJob">
                       <div className="dispatchJobHeader">
                         <div className="admin-job-meta">
                           <strong>Cuốc #{job.id}</strong>
+                          {COMMERCIAL_LIVE && job.seller_order_id && <button className="incidentLink" type="button" onClick={() => setIncidentParcel(job.seller_order_id)}>{job.order_code || 'Mở kiện'}</button>}
                           <span className={`badge ${job.status === 'DELIVERED' ? 'badge-success' : job.status === 'CANCELLED' ? 'badge-danger' : 'badge-info'}`}>
                             {job.delivery?.status === 'ROUTING_REVIEW' ? 'Cần xác minh lại điểm giao nhận' : JOB_STATUS_LABELS[job.status] || job.status}
                           </span>
@@ -517,9 +534,12 @@ export default function AdminDashboard() {
                                   </option>)}
                                 </select>
                               </label>
+                              {dispatchTarget === job.id && <label>Lý do điều phối
+                                <textarea value={assignReason} onChange={event => setAssignReason(event.target.value)} minLength={5} maxLength={300} required/>
+                              </label>}
                               <div className="dispatchButtons">
                                 <button type="button" className="secondary" disabled={actionBusy} onClick={() => setAssigningJobId(null)}>Hủy</button>
-                                <button type="submit" className="primary" disabled={!selectedDriverId || actionBusy}>
+                                <button type="submit" className="primary" disabled={!selectedDriverId || actionBusy || (dispatchTarget === job.id && assignReason.trim().length < 5)}>
                                   <CheckCircle2 size={16}/>{actionBusy ? 'Đang phân công…' : 'Xác nhận phân công'}
                                 </button>
                               </div>

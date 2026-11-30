@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { vietnamDateTime } from '../utils/vietnamTime'
 
 export const money = value => value == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', {
   style: 'currency', currency: 'VND', maximumFractionDigits: 2,
@@ -15,6 +16,11 @@ export const status = value => ({
   REVIEW: 'Cần kiểm tra bút toán', COD_REVIEW: 'COD báo thu chờ đối soát',
   COD_UNCONFIRMED: 'COD chưa xác nhận thu', PAYMENT_REVIEW: 'Thanh toán cần kiểm tra',
   EARLY: 'Giao sớm', ON_TIME: 'Đúng SLA', LATE: 'Giao trễ', AT_RISK: 'Nguy cơ trễ',
+  CREATED: 'Mới tạo', SEARCHING_DRIVER: 'Đang tìm tài xế', DRIVER_ASSIGNED: 'Đã phân công',
+  DRIVER_ACCEPTED: 'Tài xế đã nhận', DRIVER_TO_SHOP: 'Tài xế đang đến shop', ARRIVED_AT_SHOP: 'Tài xế đã đến shop',
+  PICKED_UP: 'Đã lấy hàng', DRIVER_TO_CUSTOMER: 'Đang giao', ARRIVED_AT_CUSTOMER: 'Đã tới điểm giao',
+  RETURN_PENDING: 'Chờ trả hàng', EXPIRED: 'Hết hạn', WAIT_RETURN: 'Chờ trả hàng', WAIT_REFUND: 'Chờ hoàn tiền', WAIT_REDELIVERY: 'Có đề nghị giao lại',
+  RETURNED: 'Đã trả hàng', UNPAID: 'Chưa thanh toán', READY_FOR_PICKUP: 'Chờ lấy hàng',
   OVERDUE: 'Quá hạn', OPEN: 'Trong hạn', UNKNOWN: 'Thiếu mốc',
   FAST: 'Giao nhanh', EXPRESS: 'Giao nhanh', STANDARD: 'Giao theo khung', SCHEDULED: 'Giao theo khung',
 }[value] || value)
@@ -35,11 +41,11 @@ export function BasisFilter({ value, onChange }) {
 export function ReportMeta({ data, quick }) {
   return <div className="financeMISDrill">
     {[7, 30, 90].map(days => <button key={days} type="button" onClick={() => quick(vnPeriod(days))}>{days} ngày</button>)}
-    {data?.updated_at && <small>Cập nhật {new Date(data.updated_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} (giờ Việt Nam)</small>}
+    {data?.updated_at && <small>Cập nhật {vietnamDateTime(data.updated_at)} (giờ Việt Nam)</small>}
   </div>
 }
 
-export function TrendChart({ rows, series, summary, previous }) {
+export function TrendChart({ rows: fullRows, series, summary, previous, trimEmpty = false }) {
   const titleId = useId()
   const viewport = useRef(null)
   const [viewportWidth, setViewportWidth] = useState(0)
@@ -49,6 +55,10 @@ export function TrendChart({ rows, series, summary, previous }) {
     observer.observe(target)
     return () => observer.disconnect()
   }, [])
+  const hasAmounts = row => series.some(([key]) => Number(row[key] || 0) !== 0)
+  const first = fullRows.findIndex(hasAmounts)
+  const last = fullRows.findLastIndex(hasAmounts)
+  const rows = trimEmpty && first >= 0 ? fullRows.slice(first, last + 1) : fullRows
   const values = rows.flatMap(row => series.map(([key]) => Number(row[key] || 0)))
   const high = Math.max(1, ...values)
   const low = Math.min(0, ...values)
@@ -91,11 +101,12 @@ export function TrendChart({ rows, series, summary, previous }) {
 export function DeliveryKPIs({ summary, onSelect }) {
   const rates = [
     ['Hoàn thành đơn', summary.order_completion_pct, summary.completed_orders, summary.order_denominator, 'Đơn đã giao / toàn bộ đơn trong kỳ'],
-    ['Giao thành công', summary.delivery_success_pct, summary.delivered_parcels, summary.delivery_denominator, 'Kiện đã giao / kiện trong kỳ sau khi loại kiện đã hủy'],
+    ['Tiến độ giao', summary.delivery_progress_pct, summary.delivered_parcels, summary.delivery_denominator, 'Kiện đã giao / kiện hợp lệ'],
+    ['Giao thành công', summary.delivery_success_pct, summary.delivered_parcels, summary.delivery_outcomes, 'Kiện đã giao / kiện đã có kết quả cuối cùng'],
     ['Đúng SLA', summary.sla_on_time_pct, summary.sla_counts?.ON_TIME, summary.sla_evaluated, 'Đúng hạn / kiện đã giao có đủ mốc để đánh giá'],
   ]
   return <div className="financeMISKpis">{rates.map(([label, value, numerator, denominator, formula], index) =>
-    <button className="financeMISMetric" type="button" key={label} onClick={() => onSelect(index === 2 ? 'sla' : 'delivered')}>
+    <button className="financeMISMetric" type="button" key={label} onClick={() => onSelect(index === rates.length - 1 ? 'sla' : 'delivered')}>
       <span>{label}</span><strong>{value == null ? 'Chưa có mẫu' : value.toLocaleString('vi-VN') + '%'}</strong>
       <small>{numerator ?? 0}/{denominator ?? 0} · {formula}</small>
     </button>)}</div>
@@ -120,13 +131,15 @@ export function BreakdownBars({ entries }) {
   </li>)}</ul>
 }
 
-export function ParcelTable({ rows, admin = false }) {
+export function ParcelTable({ rows, admin = false, onIncident }) {
   return <div className="financeMITable" tabIndex="0" aria-label="Chi tiết tài chính theo kiện"><table><thead><tr>
     <th>Đơn và kiện</th><th>Quyết toán</th><th>Cửa hàng</th><th>Thanh toán</th><th>Tiền hàng</th>
     <th>Hoa hồng và phí giao</th><th>Hoàn tiền</th><th>Doanh thu nhà bán</th>{admin && <th>Lãi gộp</th>}
   </tr></thead><tbody>
     {rows.map(row => <tr key={row.seller_order_id}>
-      <td><b>{row.order_code}</b><small>Kiện #{row.seller_order_id} · {status(row.parcel_status)}</small>
+      <td>{onIncident && row.job_id
+        ? <button type="button" className="incidentLink" onClick={() => onIncident(row.seller_order_id)}>{row.order_code}</button>
+        : <b>{row.order_code}</b>}<small>Kiện #{row.seller_order_id} · {status(row.parcel_status)}</small>
         <small>Tạo {row.created_at?.slice(0, 10)}</small>
         {row.paid_at && <small>Thanh toán {row.paid_at.slice(0, 10)}</small>}</td>
       <td><b>{status(row.revenue_stage)}</b>{row.settled_at && <small>{row.settled_at.slice(0, 10)} · {status(row.ledger_status)} · {status(row.settlement_custody)}</small>}

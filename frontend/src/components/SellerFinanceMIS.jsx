@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CalendarDays, Download, TrendingUp } from 'lucide-react'
 import { api } from '../services/api'
 import './financialMIS.css'
+import DeliveryIncident from './DeliveryIncident'
 
 import { BasisFilter, DeliveryKPIs, ParcelTable, ReportMeta, RevenueStages, TrendChart, money, vnPeriod } from './FinanceMISParts'
 
@@ -10,6 +11,7 @@ const download = blob => { const url = URL.createObjectURL(blob); const a = docu
 
 export default function SellerFinanceMIS() {
   const [filters, setFilters] = useState({ ...vnPeriod(7), date_basis: "created", shop_id: '', bucket: 'day' })
+  const [incidentParcel, setIncidentParcel] = useState(null)
   const [applied, setApplied] = useState(null)
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -75,7 +77,7 @@ export default function SellerFinanceMIS() {
         {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện hoàn tiền hàng thiếu số lượng trả theo sản phẩm.</p>}
         {data.top_products.length ? <div className="sellerFinanceMISTable"><table><thead><tr><th>Sản phẩm</th><th>Số lượng</th><th>Doanh số</th></tr></thead><tbody>{data.top_products.map(row => <tr key={row.product_id}><td>{row.product_name}</td><td>{number(row.units)}</td><td>{money(row.sales_vnd)}</td></tr>)}</tbody></table></div> : <p>{summary.orders ? "Có đơn nhưng chưa có sản phẩm đủ điều kiện để tính bán." : "Chưa phát sinh đơn trong kỳ."}</p>}</section>
       <section className="sellerFinanceMISCard"><h4>Tồn kho và theo dõi nhu cầu nhập</h4>
-        <small>Ảnh chụp sổ kho hiện tại. Giữ cho đơn tính theo phân bổ ghi nhận. Tốc độ bán tham khảo trong 28 ngày, ở cấp sản phẩm.</small>
+        <small>Ảnh chụp sổ kho hiện tại. Giữ cho đơn tính theo phân bổ ghi nhận. Tốc độ bán tham khảo trong 28 ngày, theo biến thể/SKU.</small>
         <div className="financeMITable" tabIndex="0"><table>
           <thead><tr><th>Sản phẩm / SKU</th><th>Tồn theo sổ</th><th>Khả dụng</th><th>Đang giữ</th><th>Sắp hết hạn</th><th>Hết hạn</th><th>Hao hụt</th><th>Đơn vị bán / 28 ngày</th><th>Nhập kho</th></tr></thead>
           <tbody>{data.inventory?.map(item => <tr key={item.variant_id}>
@@ -90,8 +92,9 @@ export default function SellerFinanceMIS() {
         </table></div>
         <p className="financeMISHint">Giá vốn, giá trị tồn kho và chi phí hao hụt chưa xác định.</p>
       </section>
-      <section className="sellerFinanceMISCard" id="seller-mis-parcels"><h4>Doanh thu và quyết toán theo kiện</h4><ParcelTable rows={rows}/></section>
+      <section className="sellerFinanceMISCard" id="seller-mis-parcels"><h4>Doanh thu và quyết toán theo kiện</h4><ParcelTable rows={rows} onIncident={setIncidentParcel}/></section>
       <nav className="sellerFinanceMISActions" aria-label="Tác vụ doanh thu"><a href="#seller-revenue-wallet">Mở Ví doanh thu</a><a href="#seller-withdrawal-request">Đến yêu cầu rút tiền</a></nav>
     </>}
+    {incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => setIncidentParcel(null)}/>}
   </section>
 }

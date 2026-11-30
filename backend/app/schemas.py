@@ -1,8 +1,9 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
+from app.config import settings
 from app.services.delivery_service import DeliveryValidationError, delivery_window
 
 class RegisterIn(BaseModel):
@@ -254,6 +255,7 @@ class DriverMiniOut(BaseModel):
 
 class AdminAssignDriverIn(BaseModel):
     driver_id: int
+    reason: str | None = Field(default=None, min_length=5, max_length=300)
 
 class AdminJobStatusIn(BaseModel):
     status: str
@@ -299,6 +301,26 @@ class DeliveryJobTrackingOut(BaseModel):
     driver_location_status: str = "LOCATION_UNAVAILABLE"
     driver: DriverMiniOut|None = None
     events: list[DeliveryEventOut] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def restrict_tracking(self):
+        if settings.commercial_live and self.status not in {
+            "DRIVER_ASSIGNED", "DRIVER_ACCEPTED", "DRIVER_TO_SHOP", "ARRIVED_AT_SHOP",
+            "PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "RETURN_PENDING",
+        }:
+            if self.driver:
+                self.driver = self.driver.model_copy(update={"current_lat": None, "current_lng": None, "phone": ""})
+            self.driver_location_status = "LOCATION_UNAVAILABLE"
+        return self
+
+    @field_serializer("assigned_at", "accepted_at", "picked_up_at", "delivered_at")
+    def serialize_tracking_time(self, value):
+        if value is None:
+            return None
+        if settings.commercial_live and value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.isoformat()
+
 
 class ProductOptionIn(BaseModel):
     id: int|None = None
@@ -639,6 +661,9 @@ class SellerOrderManageOut(BaseModel):
     delivery: DeliveryOut|None = None
     payment_method: str|None = None
     cod_collection_report: dict|None = None
+    payment_status: str|None = None
+    settled_revenue: Decimal|None = None
+    sla: dict|None = None
     items: list[SellerOrderItemManageOut] = Field(default_factory=list)
 
 

@@ -1,3 +1,4 @@
+import { vietnamDateTime } from '../utils/vietnamTime'
 import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -626,7 +627,7 @@ function GpsBanner({ gpsState, gpsMessage, updatedAt }) {
       <strong>{labels[gpsState] || gpsState}</strong>
       <span style={{ fontWeight: 400, opacity: .8, fontSize: 11, marginLeft: 4 }}>{gpsMessage}</span>
       {updatedAt && (
-        <small>Cập nhật {new Date(updatedAt).toLocaleTimeString('vi-VN')}</small>
+        <small>Cập nhật {vietnamDateTime(updatedAt, { timeStyle: 'short' })}</small>
       )}
     </div>
   )

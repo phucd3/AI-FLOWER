@@ -223,6 +223,20 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     results = []
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     parcel_ids = [row[0].id for row in found]
+    incident_by_parcel = {}
+    if parcel_ids and seller_id is None:
+        incidents = db.execute(select(DeliveryEvent, Delivery.seller_order_id).join(Delivery)
+            .where(Delivery.seller_order_id.in_(parcel_ids), DeliveryEvent.event_type.in_(
+                ("INCIDENT_REQUEST", "INCIDENT_REQUEST_REVIEWED"))).order_by(DeliveryEvent.id.desc())).all()
+        reviewed = {event.metadata_json["request_id"]: event.metadata_json["decision"] for event, _ in incidents
+                    if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
+        for event, parcel_id in incidents:
+            if event.event_type != "INCIDENT_REQUEST":
+                continue
+            decision = reviewed.get(event.id, "PENDING")
+            if decision == "PENDING" or (decision == "REFERRED" and event.metadata_json["kind"] == "REDELIVER"):
+                incident_by_parcel.setdefault(parcel_id, []).append({"id": event.id, "kind": event.metadata_json["kind"],
+                    "reason": event.metadata_json["reason"], "state": decision})
     refunds = {}
     missing_refund_allocation = set()
     if parcel_ids:
@@ -269,7 +283,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         discount_share = residual * subtotal / parcel_goods[order.id] if parcel_goods[order.id] else Decimal(0)
         residual_discounts[parcel.id] = discount_share
         shipping = Decimal(settlement.shipping_charge if settlement else delivery.delivery_fee if delivery else 0)
-        due = max(Decimal("0"), subtotal - discount_share + shipping) if parcel.status not in {"CANCELLED", "FAILED"} else Decimal(0)
+        due = max(Decimal("0"), subtotal - discount_share + shipping)
         parcel_due_by_id[parcel.id] = due
         due_by_order[order.id] = due_by_order.get(order.id, Decimal("0")) + due
     allocation_by_order = {}
@@ -311,7 +325,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         approved_cod = sum((Decimal(item["amount_vnd"]) for item in evidence if item["status"] == "APPROVED"), Decimal(0))
         pending_cod = sum((Decimal(item["amount_vnd"]) for item in evidence if item["status"] == "PENDING"), Decimal(0))
         cod_unconfirmed = max(Decimal(0), parcel_due_by_id[parcel.id] - approved_cod) if (
-            payment.method == "COD" and payment.status not in CAPTURED_STATUSES) else Decimal(0)
+            payment.method == "COD" and payment.status not in CAPTURED_STATUSES and parcel.status not in {"FAILED", "CANCELLED"}) else Decimal(0)
         eligible_payment = payment.status in {"PAID", "PARTIALLY_REFUNDED"} and order.payment_status == payment.status
         if settlement:
             stage = "SETTLED"
@@ -348,9 +362,31 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         else:
             payment_stage = payment.status
         has_refund_allocation = parcel.id not in missing_refund_allocation
+        failed_payment = None
+        job = delivery.job if delivery else None
+        if job and (parcel.status in {"FAILED", "EXPIRED"} or job.status == "RETURN_PENDING") and (
+                payment.status in CAPTURED_STATUSES or approved_cod > 0):
+            from app.api.routes import _admin_refund_preview
+
+            preview = _admin_refund_preview(db, job)
+            if preview and preview["status"] == "REFUNDED":
+                failed_payment = "REFUNDED"
+            elif job.status == "RETURN_PENDING":
+                failed_payment = "WAIT_RETURN"
+            elif any(item["kind"] == "REDELIVER" for item in incident_by_parcel.get(parcel.id, [])):
+                failed_payment = "WAIT_REDELIVERY"
+            elif preview and preview["eligible"]:
+                failed_payment = "WAIT_REFUND"
+            else:
+                failed_payment = "REVIEW"
+            if failed_payment == "REFUNDED" and not refund["total"]:
+                amount = Decimal(preview["amount"])
+                refund["total"] = amount
+                refund["goods"] = max(Decimal(0), amount - shipping_charge)
+        outstanding = max(Decimal(0), (approved_cod or collected) - refund["total"]) if failed_payment else Decimal(0)
         results.append({
             "order_id": order.id, "order_code": order.order_code or f"ORD-{order.id}",
-            "seller_order_id": parcel.id, "shop_id": shop.id, "shop_name": shop.name,
+            "seller_order_id": parcel.id, "job_id": delivery.job.id if delivery and delivery.job else None, "shop_id": shop.id, "shop_name": shop.name,
             "seller_id": seller.id, "seller_name": owner.full_name,
             "created_at": _vn_timestamp(order.created_at), "paid_at": _vn_timestamp(payment.paid_at),
             "settled_at": _vn_timestamp(settlement.created_at if settlement else None),
@@ -361,6 +397,8 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "wallet_credit_vnd": str(settlement.credit) if settlement else None,
             "shipping_estimated_vnd": str(shipping_estimate),
             "external_receipts_vnd": str(approved_cod if payment.method == "COD" else collected if payment.method == "PAYOS" else 0),
+            "pending_incidents": incident_by_parcel.get(parcel.id, []),
+            "failed_payment_state": failed_payment, "failed_payment_due_vnd": str(outstanding),
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
             **sla,
             "sla_on_time": sla["sla_status"] == "ON_TIME" if sla["sla_status"] in SLA_COMPLETED else None,
@@ -430,6 +468,8 @@ def delivery_rates(rows):
     complete = sum(status == "DELIVERED" for status in orders.values())
     delivery_total = sum(row["parcel_status"] not in PARCEL_EXCLUDED for row in rows)
     delivered = sum(row["parcel_status"] == "DELIVERED" for row in rows)
+    failed = sum(row["parcel_status"] in {"FAILED", "EXPIRED", "RETURNED"} for row in rows)
+    outcomes = delivered + failed
     statuses = {status: 0 for status in ("EARLY", "ON_TIME", "LATE", "AT_RISK", "OVERDUE", "OPEN", "UNKNOWN")}
     for row in rows:
         statuses[row["sla_status"]] += 1
@@ -437,8 +477,10 @@ def delivery_rates(rows):
     return {
         "order_completion_pct": round(100 * complete / len(orders), 2) if orders else None,
         "completed_orders": complete, "order_denominator": len(orders),
-        "delivery_success_pct": round(100 * delivered / delivery_total, 2) if delivery_total else None,
+        "delivery_progress_pct": round(100 * delivered / delivery_total, 2) if delivery_total else None,
+        "delivery_success_pct": round(100 * delivered / outcomes, 2) if outcomes else None,
         "delivered_parcels": delivered, "delivery_denominator": delivery_total,
+        "delivery_outcomes": outcomes, "failed_parcels": failed,
         "sla_on_time_pct": round(100 * statuses["ON_TIME"] / measured, 2) if measured else None,
         "sla_evaluated": measured, "sla_counts": statuses,
     }
@@ -502,8 +544,7 @@ def _cod_evidence(db, parcel_ids, *, include_handoffs=False):
 def _finance_summary(rows):
     dec = lambda key: sum((Decimal(row[key] or "0") for row in rows), Decimal("0"))
     settled = [row for row in rows if row["settlement_status"] == "SETTLED"]
-    recognized = [row for row in rows if row["payment_status"] in CAPTURED_STATUSES
-                  and row["parcel_status"] not in {"CANCELLED", "FAILED"}]
+    recognized = [row for row in rows if row["payment_status"] in CAPTURED_STATUSES and row["parcel_status"] == "DELIVERED"]
     pending = [row for row in rows if row["revenue_stage"] not in {"SETTLED", "EXCLUDED"}]
     orders = len({row["order_id"] for row in rows})
     gmv = dec("goods_vnd")
@@ -517,6 +558,8 @@ def _finance_summary(rows):
                                        and row["payment_status"] != "REFUNDED" for row in rows),
         "settlement_pct": round(100 * len(settled) / (len(settled) + len(pending)), 2) if settled or pending else None,
         "seller_revenue_after_refunds_vnd": str(dec("seller_revenue_after_refunds_vnd")) if profit_known else None,
+        "failed_paid_unresolved_orders": len({row["order_id"] for row in rows if Decimal(row["failed_payment_due_vnd"]) > 0}),
+        "failed_paid_outstanding_vnd": str(dec("failed_payment_due_vnd")),
         "payment_review_orders": len({row["order_id"] for row in rows if row["payment_stage"] == "PAYMENT_REVIEW"}),
         "aov_vnd": str(gmv / orders) if orders else None,
         **delivery_rates(rows), "revenue_stages": revenue_stages,
@@ -528,6 +571,9 @@ def _finance_summary(rows):
         "cod_unconfirmed_vnd": str(dec("cod_unconfirmed_vnd")),
         "cod_pending_vnd": str(dec("cod_pending_vnd")),
         "wallet_credit_vnd": str(dec("wallet_credit_vnd")), "collected_vnd": str(dec("collected_allocated_vnd")),
+        "paid_goods_after_refunds_vnd": str(sum((max(Decimal(0), Decimal(row["goods_vnd"])
+            - Decimal(row["discount_vnd"]) - Decimal(row["refund_goods_vnd"]))
+            for row in rows if row["payment_status"] in CAPTURED_STATUSES), Decimal(0))),
         "sales_after_refunds_vnd": str(sum((Decimal(row["goods_vnd"]) - Decimal(row["discount_vnd"])
                                              - Decimal(row["refund_goods_vnd"])
                                              for row in recognized), Decimal("0"))),
@@ -546,14 +592,15 @@ def _finance_summary(rows):
     }
 
 
-def sold_products(db, *filters):
+def sold_products(db, *filters, by_variant=False):
     """Rank delivered, fully paid parcels whose sold quantities are known."""
     goods_refunded = select(FinancialCase.id).where(
         FinancialCase.parcel_id == SellerOrder.id, FinancialCase.kind == "REFUND",
         FinancialCase.status == "APPLIED", FinancialCase.details["goods"].as_string().cast(Numeric) > 0,
     ).exists()
     units = func.sum(OrderItem.quantity)
-    result = db.execute(select(OrderItem.product_id, func.min(OrderItem.product_name), units, func.sum(OrderItem.line_total))
+    product_key = OrderItem.variant_id if by_variant else OrderItem.product_id
+    result = db.execute(select(product_key, func.min(OrderItem.product_name), units, func.sum(OrderItem.line_total))
         .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id, SellerOrder.shop_id == OrderItem.shop_id,
                                 SellerOrder.seller_id == OrderItem.seller_id))
         .join(Order, Order.id == SellerOrder.order_id)
@@ -561,7 +608,7 @@ def sold_products(db, *filters):
         .where(SellerOrder.status == "DELIVERED", Order.status.notin_(("CANCELLED", "FAILED")),
                Payment.method.in_((*EXTERNAL_METHODS, "WALLET")), Payment.status.in_(("PAID", "PARTIALLY_REFUNDED")),
                Order.payment_status == Payment.status, ~goods_refunded, *filters)
-        .group_by(OrderItem.product_id).order_by(units.desc(), OrderItem.product_id))
+        .group_by(product_key).order_by(units.desc(), product_key))
     return [{"product_id": pid, "product_name": name, "units": int(quantity), "sales_vnd": str(amount)}
             for pid, name, quantity, amount in result]
 
@@ -608,6 +655,7 @@ def _finance_csv(rows, response, filename, date_basis):
         ("COD báo thu chờ đối soát VND", "cod_pending_vnd"), ("Lãi gộp VND", "gross_platform_profit_vnd"),
         ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),
         ("Lãi gộp sau điều chỉnh VND", "gross_profit_after_refunds_vnd"),
+        ("Xử lý thanh toán giao lỗi", "failed_payment_state"), ("Còn phải xử lý VND", "failed_payment_due_vnd"),
         ("Trạng thái SLA", "sla_status"), ("Chênh lệch SLA (phút)", "sla_minutes"), ("Hạn giao VN", "sla_end_at"),
         ("Giao thực tế VN", "delivered_at"), ("Bút toán ví", "ledger_id"), ("Ghi có ví VND", "wallet_credit_vnd"), ("Giao đúng hạn", "sla_on_time"),
     )
@@ -739,7 +787,7 @@ def seller_inventory(db, seller_id, shop_id=None):
             reservations[item.variant_id] = reservations.get(item.variant_id, 0) + int(allocation.get("stock_quantity") or 0)
     sales_28d = {row["product_id"]: row["units"] for row in sold_products(
         db, SellerOrder.seller_id == seller_id,
-        Order.created_at >= datetime.combine(today - timedelta(days=27), time.min) - VN_OFFSET)}
+        Order.created_at >= datetime.combine(today - timedelta(days=27), time.min) - VN_OFFSET, by_variant=True)}
     report = []
     for variant, name, _ in db.execute(query.order_by(Product.name, ProductVariant.id)):
         if variant.availability_type != "IN_STOCK":
@@ -754,7 +802,7 @@ def seller_inventory(db, seller_id, shop_id=None):
         report.append({"variant_id": variant.id, "product_name": name, "variant_name": variant.name, "sku": variant.sku,
                        "available": available, "held": held, "observed_stock": available + held + expired,
                        "expires_soon": expires_soon, "expired": expired, "wasted": sum(batch.wasted_quantity for batch in batches),
-                       "product_units_28d": sales_28d.get(variant.product_id, 0),
+                       "product_units_28d": sales_28d.get(variant.id, 0),
                        "batches": [{"code": batch.batch_code, "received_at": _vn_timestamp(batch.received_at),
                                     "expiry": str(batch.expires_at), "available": batch.available_quantity,
                                     "wasted": batch.wasted_quantity} for batch in batches]})

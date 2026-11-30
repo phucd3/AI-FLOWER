@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, Response
 from pydantic import ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.api import commercial_mis, routes
@@ -278,7 +278,8 @@ def test_sla_classifies_early_late_and_active_with_vietnam_window():
         {"order_id": 1, "order_status": "DELIVERED", "parcel_status": "DELIVERED", **early},
         {"order_id": 2, "order_status": "READY", "parcel_status": "DELIVERING", **check("DELIVERING")},
     ])
-    assert ratings["delivery_success_pct"] == ratings["order_completion_pct"] == 50
+    assert ratings["delivery_progress_pct"] == ratings["order_completion_pct"] == 50
+    assert ratings["delivery_success_pct"] == 100
     assert ratings["sla_on_time_pct"] == 0 and ratings["sla_evaluated"] == 1
 
 
@@ -295,6 +296,111 @@ def test_commercial_driver_location_redacted_for_closed_jobs(demo_db, monkeypatc
     job.status = "DRIVER_TO_CUSTOMER"
     assert routes._driver_job_payload(job)["driver"]["current_lat"] == Decimal("21.01")
 
+
+
+
+def test_incident_schedule_requests_require_customer_confirmation(demo_db, monkeypatch):
+    from app.models import DeliveryEvent, DeliveryJob
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    db = demo_db["db"]
+    buyer, seller, admin = (demo_db["users"][role] for role in ("customer", "seller", "admin"))
+    old_day = routes._business_today()
+    new_day = old_day + timedelta(days=2)
+    order = Order(customer_id=buyer.id, total_amount=100, subtotal=90, delivery_fee=10, status="READY",
+                  payment_status="PAID", requested_delivery_date=old_day, requested_time_slot="10:00-11:00",
+                  shipping_address="Fixture", recipient_name="Fixture", recipient_phone="000",
+                  payment=Payment(method="WALLET", amount=100, status="PAID"))
+    db.add(order)
+    db.flush()
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=90, status="READY")
+    db.add(parcel)
+    db.flush()
+    delivery = Delivery(seller_order_id=parcel.id, shop_id=1, recipient_name="Fixture", recipient_phone="000",
+                        address="Fixture", delivery_date=old_day, time_slot="10:00-11:00",
+                        delivery_type="STANDARD", delivery_fee=10, status="WAITING_FOR_DRIVER")
+    db.add(delivery)
+    db.flush()
+    job = DeliveryJob(delivery_id=delivery.id, status="SEARCHING_DRIVER")
+    db.add(job)
+    db.commit()
+    with pytest.raises(HTTPException) as denied:
+        routes.delivery_incident(parcel.id, user=buyer, db=db)
+    assert denied.value.status_code == 403
+    request = routes.request_delivery_incident(parcel.id, "RESCHEDULE", "Khách cần dời giờ", seller, db)
+    replay = routes.request_delivery_incident(parcel.id, "RESCHEDULE", "Khách cần dời giờ", seller, db)
+    assert request["id"] == replay["id"] and not replay["created"]
+    db.rollback()
+    proposed = routes.propose_incident_schedule(parcel.id, new_day, "10:00-11:00", "Khách cần dời giờ", admin, db)
+    assert delivery.delivery_date == old_day
+    assert routes.customer_schedule_proposal(order.id, buyer, db)["id"] == proposed["id"]
+    with pytest.raises(HTTPException) as denied:
+        routes.confirm_incident_schedule(order.id, proposed["id"], admin, db)
+    assert denied.value.status_code == 403
+    assert routes.confirm_incident_schedule(order.id, proposed["id"], buyer, db)["status"] == "CONFIRMED"
+    assert routes.confirm_incident_schedule(order.id, proposed["id"], buyer, db)["status"] == "CONFIRMED"
+    event = db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type == "INCIDENT_SCHEDULE_ACCEPTED"))
+    assert event.metadata_json["previous"]["day"] == old_day.isoformat()
+    assert event.metadata_json["updated"]["sla_end"].startswith(new_day.isoformat() + "T04:00")
+    assert delivery.delivery_date == order.requested_delivery_date == new_day
+    assert order.payment.status == "PAID" and job.status == "SEARCHING_DRIVER"
+
+
+def test_failed_wallet_queue_preserves_evidence_and_requires_separate_approval(demo_db, monkeypatch):
+    from app.models import DeliveryEvent, DeliveryJob, DeliveryPhoto, WalletTransaction
+    from app.schemas import AdminFailedReturnRefundIn
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
+    db = demo_db["db"]
+    buyer, seller, admin = (demo_db["users"][role] for role in ("customer", "seller", "admin"))
+    monkeypatch.setattr(settings, "financial_admin_user_ids", [admin.id])
+    today = routes._business_today()
+    created = datetime.combine(today, time(hour=0))
+    order = Order(customer_id=buyer.id, total_amount=100, subtotal=90, delivery_fee=10, status="FAILED",
+                  payment_status="PAID", requested_delivery_date=today, created_at=created,
+                  shipping_address="Fixture", recipient_name="Fixture", recipient_phone="000",
+                  payment=Payment(method="WALLET", amount=100, status="PAID", paid_at=created))
+    db.add(order)
+    db.flush()
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=90, seller_payout=85, status="FAILED")
+    db.add(parcel)
+    db.flush()
+    delivery = Delivery(seller_order_id=parcel.id, shop_id=1, recipient_name="Fixture", recipient_phone="000",
+                        address="Fixture", delivery_date=today, time_slot="10:00-11:00", delivery_fee=10, status="FAILED")
+    db.add(delivery)
+    db.flush()
+    job = DeliveryJob(delivery_id=delivery.id, status="FAILED")
+    db.add(job)
+    db.flush()
+    evidence = DeliveryPhoto(delivery_job_id=job.id, driver_id=1, file_path="fixture.jpg",
+                            original_filename="fixture.jpg", content_type="image/jpeg", file_size_bytes=10)
+    db.add(evidence)
+    db.flush()
+    db.add(DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id, event_type="PHOTO_UPLOADED",
+                         to_status="RETURN_PENDING", actor_user_id=admin.id,
+                         metadata_json={"photo_id": evidence.id, "phase": "RETURN_TO_SHOP"}))
+    db.commit()
+    report = commercial_mis.admin_finance_mis(today, today + timedelta(days=1), Response(), user=admin, db=db)
+    assert report["summary"]["failed_paid_unresolved_orders"] == 1
+    assert Decimal(report["summary"]["failed_paid_outstanding_vnd"]) == 100
+    assert Decimal(report["summary"]["seller_revenue_pending_estimate_vnd"]) == 0
+    payload = AdminFailedReturnRefundIn(reason="Kiểm tra ảnh trả hàng")
+    with pytest.raises(HTTPException) as no_approval:
+        routes.admin_refund_failed_return(job.id, payload, admin, db)
+    assert no_approval.value.status_code == 409
+    db.rollback()
+    author_case = routes.request_delivery_incident(parcel.id, "CANCEL_REFUND", "Đã kiểm ảnh", admin, db)
+    with pytest.raises(HTTPException) as self_approval:
+        routes.review_delivery_incident(parcel.id, author_case["id"], "REFUND_APPROVED", "Kiểm ảnh", admin, db)
+    assert self_approval.value.status_code == 403
+    db.rollback()
+    routes.review_delivery_incident(parcel.id, author_case["id"], "REJECTED", "Yêu cầu do tôi tạo", admin, db)
+    maker_case = routes.request_delivery_incident(parcel.id, "CANCEL_REFUND", "Đã trả hàng", seller, db)
+    routes.review_delivery_incident(parcel.id, maker_case["id"], "REFUND_APPROVED", "Đủ ảnh trả hàng", admin, db)
+    assert Decimal(routes.admin_refund_failed_return(job.id, payload, admin, db)["amount"]) == 100
+    assert routes.admin_refund_failed_return(job.id, payload, admin, db)["already_refunded"]
+    assert len(db.scalars(select(WalletTransaction).where(WalletTransaction.tx_type == "REFUND")).all()) == 1
 
 
 def test_gemini_advice_ranks_only_eligible_products_and_falls_back(monkeypatch):

@@ -16,7 +16,7 @@ function Metric({ label, value, note, onClick, active = false }) {
   </Tag>
 }
 
-export default function CommercialMIS() {
+export default function CommercialMIS({ onIncident }) {
   const [filters, setFilters] = useState({ ...vnPeriod(30), date_basis: "created", shop_id: '', parcel_status: '', settlement_status: '', payment_method: '', source: '', bucket: 'day' })
   const [applied, setApplied] = useState(null)
   const [report, setReport] = useState(null)
@@ -71,12 +71,20 @@ export default function CommercialMIS() {
     {error && <p className="mis-error" role="alert">{error}</p>}
     {busy && <p className="financeMISHint" role="status">Đang tổng hợp dữ liệu…</p>}
     {report && <>
-      <SLAAlerts rows={report.alerts} onSelect={reveal}/>
+      {report.rows.some(row => row.pending_incidents?.length) && <section className="financeMISCard financeMISAlerts">
+        <h3>Yêu cầu xử lý sự cố</h3>
+        <ul>{report.rows.filter(row => row.pending_incidents?.length).map(row => <li key={row.seller_order_id}>
+          <button type="button" className="incidentLink" onClick={() => onIncident?.(row.seller_order_id)}>{row.order_code} · kiện #{row.seller_order_id}</button>
+          <span>{row.pending_incidents.length} yêu cầu đang xử lý</span>
+        </li>)}</ul>
+      </section>}
+      <SLAAlerts rows={report.alerts} onSelect={onIncident || reveal}/>
       <DeliveryKPIs summary={summary} onSelect={reveal}/>
       <div className="financeMISKpis">
         <Metric label="GMV tiền hàng" value={money(summary.gmv_vnd)} note={`${count(summary.orders)} đơn · ${count(summary.parcels)} kiện · tiền hàng theo phân bổ đặt đơn`} onClick={() => drill('')}/>
         <Metric label="Thanh toán ghi nhận" value={money(summary.collected_vnd)} note="Một đơn nhiều shop được phân bổ, không nhân đôi"/>
-        <Metric label="Doanh số đã thanh toán sau hoàn" value={money(summary.sales_after_refunds_vnd)} note={`Hoàn đã duyệt ${money(summary.refunds_vnd)}`}/>
+        <Metric label="Doanh số đã thanh toán sau hoàn" value={money(summary.paid_goods_after_refunds_vnd)} note="Tiền hàng đã thanh toán, gồm kiện chờ giao hoặc giao thất bại"/>
+        <Metric label="Doanh số đủ điều kiện ghi nhận" value={money(summary.sales_after_refunds_vnd)} note={`Hoàn đã duyệt ${money(summary.refunds_vnd)}`}/>
         <Metric label="GMV bình quân mỗi đơn" value={money(summary.aov_vnd)} note="GMV chia số đơn theo bộ lọc"/>
         <Metric label="Thực thu ngoài ví" value={money(summary.external_receipts_vnd)} note="payOS và chứng từ COD đã duyệt"/>
         <Metric label="Hoa hồng dự kiến" value={money(summary.commission_expected_vnd)}/>
@@ -91,7 +99,7 @@ export default function CommercialMIS() {
         <Metric label="Doanh thu Seller chờ quyết toán" value={money(summary.seller_revenue_pending_estimate_vnd)} note="Ước tính từ phân bổ checkout" onClick={() => drill('PENDING')} active={filters.settlement_status === 'PENDING'}/>
       </div>
       <div className="financeMISSections">
-        <section className="financeMISCard"><h3>Doanh thu, chi phí và lãi gộp nền tảng</h3><TrendChart rows={report.trends}
+        <section className="financeMISCard"><h3>Doanh thu, chi phí và lãi gộp nền tảng</h3><TrendChart rows={report.trends} trimEmpty
           series={[[ 'platform_revenue_vnd', 'Doanh thu quyết toán', 'platform_revenue_vnd'],
             ['delivery_cost_vnd', 'Chi phí giao', 'shipping_cost_verified_vnd'],
             ['profit_after_refunds_vnd', 'Lãi gộp sau điều chỉnh', 'gross_profit_after_refunds_vnd']]}
@@ -102,6 +110,13 @@ export default function CommercialMIS() {
         </section>
         <section className="financeMISCard"><h3>Số dư và đối soát hiện tại</h3><div className="financeMISBalances"><p><span>Số dư ví Seller</span><b>{money(report.balances.seller_wallet_current_vnd)}</b></p><p><span>Ví Driver khả dụng</span><b>{report.balances.driver_wallet_available_vnd == null ? 'Chưa khả dụng' : money(report.balances.driver_wallet_available_vnd)}</b></p><p><span>COD báo thu chờ đối soát</span><b>{money(report.balances.cod_reported_waiting_reconciliation_vnd)}</b></p><p><span>Seller đang giữ để rút</span><b>{money(report.balances.seller_withdrawal_reserved_vnd)}</b></p><p><span>Seller đã chi</span><b>{money(report.balances.seller_paid_vnd)}</b></p><p><span>Chờ quyết toán</span><b>{money(report.balances.pending_settlement_estimate_vnd)}</b></p><p><span>Driver đang giữ / đã chi</span><b>{report.balances.driver_withdrawal_reserved_vnd == null ? 'Chưa khả dụng' : `${money(report.balances.driver_withdrawal_reserved_vnd)} / ${money(report.balances.driver_paid_vnd)}`}</b></p></div><small>Số dư và yêu cầu rút là ảnh chụp hiện tại, độc lập với bộ lọc kỳ. COD chờ đối soát chỉ gồm báo thu chưa có quyết định.</small></section>
       </div>
+      <section className="financeMISCard"><h3>Thanh toán của kiện giao lỗi</h3>
+        <p>{summary.failed_paid_unresolved_orders} đơn còn đối soát · {money(summary.failed_paid_outstanding_vnd)}</p>
+        <ul className="financeMIRanking">{report.rows.filter(row => row.failed_payment_state).map(row => <li key={row.seller_order_id}>
+          <button type="button" className="incidentLink" onClick={() => onIncident?.(row.seller_order_id)}>{row.order_code} · kiện #{row.seller_order_id}</button>
+          <b>{status(row.failed_payment_state)} · {money(row.failed_payment_due_vnd)}</b>
+        </li>)}</ul>
+      </section>
       <section className="financeMISCard"><h3>Kết quả SLA</h3>
         <p>{['EARLY', 'ON_TIME', 'LATE', 'AT_RISK', 'OVERDUE'].map(key => status(key) + ' ' + (summary.sla_counts?.[key] ?? 0)).join(' · ')}</p>
       </section>
@@ -134,7 +149,7 @@ export default function CommercialMIS() {
       </section>
       <section className="financeMISCard financeMISDetail" id="admin-finance-mis-detail"><div className="financeMISDetailHead"><div><h3>Chi tiết theo kiện / shop</h3><p>{count(rows.length)} dòng theo bộ lọc hiện tại</p></div><div className="financeMISDrill"><button type="button" onClick={() => drill('')}>Tất cả</button><button type="button" onClick={() => drill('SETTLED')}>Đã quyết toán</button><button type="button" onClick={() => drill('PENDING')}>Chờ quyết toán</button></div></div>
         {detail !== null && <button type="button" className="secondary smallBtn" onClick={() => setDetail(null)}>Bỏ lọc chi tiết</button>}
-        <ParcelTable rows={rows} admin/>
+        <ParcelTable rows={rows} admin onIncident={onIncident}/>
       </section>
     </>}
   </section>
