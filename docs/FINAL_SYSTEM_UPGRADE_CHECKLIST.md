@@ -12,6 +12,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Reports distinguish measured, forecast and unknown costing/profit; period adjustments do not rewrite earlier period reports.
 - [x] PostgreSQL 16 TEST integration covers FEFO/FIFO allocation, migration upgrade/rollback, single Admin concurrency, COD evidence and partial debt recovery, pickup issue/idempotency, failed and partial returns, period reporting, CSV and role scope.
 - [x] P2/Single Admin CI for `856f10f58375149fed6de9ff173cf3ea92f8b863` passed backend unit, secret scan and regression (`46397137531`); CRM changes below are newer and need their own CI run.
+- [x] CRM API commit `88960f46610f2270321710a8258e26301f9bf4d7` passed Linux/Python 3.12 backend suite (801 passed, 9 skipped, 12 subtests) and PostgreSQL 16 TEST integration; GitHub CI for this commit is pending.
 - [ ] Verify maintenance on the actual Commercial API before source capture.
 - [ ] Capture encrypted Commercial database and media; verify local SHA-256 manifests.
 - [ ] Restore to an isolated PostgreSQL/media target; verify schema, ledger, sequences, ACL, media checksums and migration rollback.
@@ -45,7 +46,8 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Inventory the existing User, Order, SellerOrder, Payment, FinancialCase, Review, Conversation/Message, Voucher/VoucherRedemption data paths before adding tables; avoid parallel customer/order/review/voucher stores.
 - [x] Add read-only Admin/Seller CRM customer aggregates from delivered parcels with recorded payment; omit cancelled/failed/unpaid/fully-refunded transactions and subtract applied refund evidence when allocation is known. Admin also sees customers without qualifying transactions as a separate state.
 - [x] Seller CRM is scoped by authenticated Seller ID and returns pseudonymous customer labels only; no email, phone or address is exposed. Admin export is role-gated and both exports disable caching.
-- [ ] Add PostgreSQL RBAC, refund-allocation, CSV formula-injection, cross-shop isolation and browser verification.
+- [x] PostgreSQL 16 smoke verifies Admin/Seller endpoint role gates and refund-aware RFM; unit tests verify CSV output, PII omission, cross-shop isolation and fully-refunded exclusion.
+- [ ] Add CRM browser verification and CSV formula-injection-specific coverage.
 - [ ] Owner-configure RFM segment boundaries, VIP criteria, loyalty rules, marketing consent/campaign budgets and support SLA before applying labels or sending anything.
 - [ ] Implement consent audit, customer points ledger, support tickets and campaigns/voucher targeting only after confirming existing workflows and idempotency requirements; no marketing auto-send or financial action by AI.
 - [ ] Add Customer/Seller/Admin CRM UI, drill-down and CRM MIS/DSS with explicit unknown states for insufficient data.
