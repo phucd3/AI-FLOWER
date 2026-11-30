@@ -62,7 +62,11 @@ const viewports = [360, 390, 768, 1024, 1440, 1920]
 
 async function assertFits(page, label) {
   const { overflow, staleFont } = await page.evaluate(() => {
-    const root = document.querySelector('.commercial-ui')
+    // Some Admin overlays and route transitions render outside the commercial
+    // shell. Use the shell when present, then the back-office root/body so the
+    // responsive check remains valid for those layouts too.
+    const root = document.querySelector('.commercial-ui') ||
+      document.querySelector('.backOfficeShell') || document.body
     const font = getComputedStyle(root).fontFamily
     return { overflow: document.documentElement.scrollWidth - innerWidth,
       staleFont: [...root.querySelectorAll('main input, main select, main button, main textarea')]
