@@ -12,7 +12,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Reports distinguish measured, forecast and unknown costing/profit; period adjustments do not rewrite earlier period reports.
 - [x] PostgreSQL 16 TEST integration covers FEFO/FIFO allocation, migration upgrade/rollback, single Admin concurrency, COD evidence and partial debt recovery, pickup issue/idempotency, failed and partial returns, period reporting, CSV and role scope.
 - [x] P2/Single Admin CI for `856f10f58375149fed6de9ff173cf3ea92f8b863` passed backend unit, secret scan and regression (`46397137531`); CRM changes below are newer and need their own CI run.
-- [x] CRM API commit `88960f46610f2270321710a8258e26301f9bf4d7` passed Linux/Python 3.12 backend suite (801 passed, 9 skipped, 12 subtests) and PostgreSQL 16 TEST integration; GitHub CI for this commit is pending.
+- [x] CRM API commit `88960f46610f2270321710a8258e26301f9bf4d7` passed Linux/Python 3.12 backend suite (801 passed, 9 skipped, 12 subtests) and PostgreSQL 16 TEST integration; GitHub CI for the same source at workflow-trigger commit `7e05dd506c35da2d1ece107d2e205afc04b1837d` passed all jobs (`46410787879`).
 - [ ] Verify maintenance on the actual Commercial API before source capture.
 - [ ] Capture encrypted Commercial database and media; verify local SHA-256 manifests.
 - [ ] Restore to an isolated PostgreSQL/media target; verify schema, ledger, sequences, ACL, media checksums and migration rollback.
