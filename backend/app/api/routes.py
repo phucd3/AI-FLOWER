@@ -1509,7 +1509,8 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
                            and delivery.provider != "GRABEXPRESS" and delivery.status != ROUTING_REVIEW),
         "can_release": bool(user.role == "ADMIN" and job and job.status in {"DRIVER_ASSIGNED", "DRIVER_ACCEPTED"}
                             and not job.picked_up_at and not cod.open_cash_handoff(job) and delivery.provider != "GRABEXPRESS"),
-        "can_cancel_unpaid": user.role == "ADMIN" and _can_cancel_unpaid_incident(parcel),
+        "can_cancel_unpaid": (user.role == "ADMIN" and _can_cancel_unpaid_incident(parcel)
+                             and not cod.confirmed_collections(db, parcel.order_id).get(parcel.id)),
         "can_schedule": user.role == "ADMIN" and _can_reschedule(parcel),
         "schedule_proposal": _schedule_proposal(job).metadata_json if job and _schedule_proposal(job) else None,
         "requests": [{"id": event.id, "kind": event.metadata_json["kind"], "reason": event.metadata_json["reason"],
@@ -1603,7 +1604,7 @@ def cancel_unpaid_incident(parcel_id: int, payload: AdminFailedReturnRefundIn,
                   .execution_options(populate_existing=True))
     if job and parcel.status == "CANCELLED" and any(event.event_type == "ADMIN_INCIDENT_CANCELLED" for event in job.events):
         return {"status": "CANCELLED"}
-    if not _can_cancel_unpaid_incident(parcel):
+    if not _can_cancel_unpaid_incident(parcel) or cod.confirmed_collections(db, parcel.order_id).get(parcel.id, Decimal(0)) > 0:
         raise HTTPException(409, "Kiện đã có tiền hoặc đã qua bước lấy hàng, cần dùng hồ sơ đối soát")
     _cancel_parcel(db, parcel.order, parcel, user.id, "ADMIN_INCIDENT_CANCELLED", reason=payload.reason)
     db.commit()

@@ -446,7 +446,8 @@ def parcel_sla(delivery, parcel_status, now):
                 stage, minutes = "EARLY", (start - actual).total_seconds() / 60
             else:
                 stage = "ON_TIME"
-        elif end and parcel_status not in PARCEL_TERMINAL:
+        elif (end and parcel_status not in PARCEL_TERMINAL
+              and getattr(delivery, "status", None) != "RETURN_PENDING" and getattr(delivery.job, "status", None) != "RETURN_PENDING"):
             if now > end:
                 stage, minutes = "OVERDUE", (now - end).total_seconds() / 60
             else:

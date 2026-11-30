@@ -7,7 +7,7 @@ export function isSellerOrderActive(order) {
 }
 
 export function isSellerOrderOverdue(order, now = new Date()) {
-  if (!isSellerOrderActive(order)) return false
+  if (!isSellerOrderActive(order) || order.delivery?.job?.status === "RETURN_PENDING") return false
   if (order.sla) {
     const end = parseApiTimestamp(order.sla.sla_end_at)
     return Boolean(end && end < now)
