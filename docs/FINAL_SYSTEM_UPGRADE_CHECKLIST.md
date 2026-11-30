@@ -11,7 +11,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Returns use actual OrderItem/SKU quantity and link to an approved refund or verified failed-delivery inspection; damage/expiry is recorded as waste.
 - [x] Reports distinguish measured, forecast and unknown costing/profit; period adjustments do not rewrite earlier period reports.
 - [x] PostgreSQL 16 TEST integration covers FEFO/FIFO allocation, migration upgrade/rollback, single Admin concurrency, COD evidence and partial debt recovery, pickup issue/idempotency, failed and partial returns, period reporting, CSV and role scope.
-- [x] CI for `103c64f783dda8fc66520b82eedd85fd7058f8ea` passed backend unit, secret scan and regression (`46391079652`).
+- [x] P2/Single Admin CI for `856f10f58375149fed6de9ff173cf3ea92f8b863` passed backend unit, secret scan and regression (`46397137531`); CRM changes below are newer and need their own CI run.
 - [ ] Verify maintenance on the actual Commercial API before source capture.
 - [ ] Capture encrypted Commercial database and media; verify local SHA-256 manifests.
 - [ ] Restore to an isolated PostgreSQL/media target; verify schema, ledger, sequences, ACL, media checksums and migration rollback.
@@ -23,6 +23,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - Its observed deployment is still SHA `a523128`; Railway reports `RECOVERY_MODE=false` and healthcheck `/ready`.
 - The separate `commercial-live` environment is empty. Do not capture/migrate from it or from the active service until the intended maintenance deployment is verified.
 - With Recovery Mode false, the API lifespan creates the delivery worker. Open database writers have not been ruled out. Backup/restore and LIVE migration remain blocked.
+- The encrypted capture runbook creates a temporary read-only backup principal and requires an Owner/DBA execution context with role-management rights; do not send credentials in chat.
 
 ## Phases 2–6 — TEST-first follow-up
 
@@ -38,3 +39,13 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [ ] Reconcile `main`, Commercial and Academic branches; preserve current dirty release checkout and do not merge/deploy outside the release plan.
 - [ ] Verify rollback rehearsal, CI, Railway SHA/health, restored backup, LIVE smoke and Academic isolation.
 - [ ] Prepare only after stabilization: operations runbook, demo scenario and MIS report.
+
+## CRM — TEST-first, reusing Commercial records
+
+- [x] Inventory the existing User, Order, SellerOrder, Payment, FinancialCase, Review, Conversation/Message, Voucher/VoucherRedemption data paths before adding tables; avoid parallel customer/order/review/voucher stores.
+- [x] Add read-only Admin/Seller CRM customer aggregates from delivered parcels with recorded payment; omit cancelled/failed/unpaid/fully-refunded transactions and subtract applied refund evidence when allocation is known. Admin also sees customers without qualifying transactions as a separate state.
+- [x] Seller CRM is scoped by authenticated Seller ID and returns pseudonymous customer labels only; no email, phone or address is exposed. Admin export is role-gated and both exports disable caching.
+- [ ] Add PostgreSQL RBAC, refund-allocation, CSV formula-injection, cross-shop isolation and browser verification.
+- [ ] Owner-configure RFM segment boundaries, VIP criteria, loyalty rules, marketing consent/campaign budgets and support SLA before applying labels or sending anything.
+- [ ] Implement consent audit, customer points ledger, support tickets and campaigns/voucher targeting only after confirming existing workflows and idempotency requirements; no marketing auto-send or financial action by AI.
+- [ ] Add Customer/Seller/Admin CRM UI, drill-down and CRM MIS/DSS with explicit unknown states for insufficient data.

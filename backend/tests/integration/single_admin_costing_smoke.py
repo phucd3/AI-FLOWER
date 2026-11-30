@@ -4,11 +4,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from threading import Barrier
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from PIL import Image
 from sqlalchemy import select, text
 
-from app.api import inventory_costing, routes
+from app.api import commercial_mis, inventory_costing, routes
 from app.commercial_runtime import verify_provenance
 from app.config import settings
 from app.database import engine, SessionLocal
@@ -194,6 +194,9 @@ def run():
         delivered, sold_item, sold_job = parcel_fixture()
         issue(delivered, sold_item, sold_job)
         delivered.status = sold_job.status = sold_job.delivery.status = "DELIVERED"
+        delivered.order.status = "DELIVERED"
+        delivered.order.payment.status = delivered.order.payment_status = "PARTIALLY_REFUNDED"
+        delivered.order.payment.paid_at = datetime.now(timezone.utc).replace(tzinfo=None)
         yesterday = today - timedelta(days=1)
         db.add(SellerSettlement(seller_order_id=delivered.id, goods=100, commission=5, shipping_charge=10,
                   shipping_cost=10, seller_net=95, credit=0, custody="DIRECT", evidence_ref="settlement-p2-probe",
@@ -205,6 +208,15 @@ def run():
                              details={"goods":"50","freight":"0","seller_share":"20","channel":"COD","funded_by":"SELLER"})
         db.add(case)
         db.commit()
+        admin_crm = commercial_mis.admin_crm_customers(Response(), user=admin, db=db)
+        seller_crm = commercial_mis.seller_crm_customers(Response(), user=seller_user, db=db)
+        reject(403, lambda: commercial_mis.admin_crm_customers(Response(), user=seller_user, db=db))
+        reject(403, lambda: commercial_mis.seller_crm_customers(Response(), user=buyer, db=db))
+        admin_customer = next(row for row in admin_crm["customers"] if row["customer_id"] == buyer.id)
+        seller_customer = next(row for row in seller_crm["customers"] if row["customer_id"] == buyer.id)
+        assert admin_customer["transaction_count"] == seller_customer["transaction_count"] == 1
+        assert Decimal(admin_customer["net_purchase_vnd"]) == 60 and Decimal(seller_customer["net_purchase_vnd"]) == 80
+        assert seller_customer["customer_name"] == f"Khách hàng #{buyer.id}"
         earlier = inventory_costing.report(shop.id, yesterday, today, seller_user, db)
         assert earlier["cogs_vnd"] == Decimal(60) and earlier["seller_net_revenue_vnd"] == Decimal(95)
         completed_return = inventory_costing.ReturnIn(batch_id=batch.id, quantity=1, condition="GOOD",

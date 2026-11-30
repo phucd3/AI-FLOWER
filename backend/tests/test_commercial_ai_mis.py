@@ -153,7 +153,7 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
 
 
 def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(demo_db, monkeypatch):
-    from app.models import Shop
+    from app.models import Seller, Shop
 
     monkeypatch.setattr(settings, "app_env", "commercial_live")
     db = demo_db["db"]
@@ -785,3 +785,84 @@ def test_failed_payos_refund_has_explicit_freight_and_customer_channel(demo_db, 
     db.commit()
     assert order.payment.status == "PARTIALLY_REFUNDED" and parcel.status == "FAILED"
     assert not db.scalars(select(WalletTransaction)).all()
+
+
+def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db):
+    from app.models import Seller, Shop
+
+    db = demo_db["db"]
+    customer = demo_db["users"]["customer"]
+    seller = demo_db["users"]["seller"]
+    admin = demo_db["users"]["admin"]
+    created = datetime(2026, 11, 29, 10)
+    order = Order(customer_id=customer.id, total_amount=120000, subtotal=100000, status="DELIVERED",
+                  payment_status="PARTIALLY_REFUNDED", shipping_address="private address", recipient_name="Private",
+                  recipient_phone="private phone", requested_delivery_date=date(2026, 11, 29), created_at=created,
+                  payment=Payment(method="PAYOS", amount=120000, status="PARTIALLY_REFUNDED", paid_at=created,
+                                  transaction_code="CRM-PAID-DELIVERED"))
+    db.add(order)
+    db.flush()
+    parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=100000, status="DELIVERED")
+    db.add(parcel)
+    db.flush()
+    db.add(FinancialCase(id="crmfixturecase00000000000000001", parcel_id=parcel.id, kind="REFUND", status="APPLIED",
+                         request_key="crm-refund-1", submitted_by=admin.id, reason_code="PARTIAL_RETURN",
+                         evidence_ref="crm-refund-proof", details={"goods": "10000", "freight": "0", "seller_share": "9000"},
+                         reviewed_by=admin.id, reviewed_at=created))
+    other_customer = User(full_name="Other Customer", email="other-customer@example.org", password_hash="unused", role="CUSTOMER")
+    dormant_customer = User(full_name="No Purchase Customer", email="no-purchase@example.org", password_hash="unused", role="CUSTOMER")
+    refunded_customer = User(full_name="Refunded Customer", email="fully-refunded@example.org", password_hash="unused", role="CUSTOMER")
+    other_seller_user = User(full_name="Other Seller", email="other-seller@example.org", password_hash="unused", role="SELLER")
+    db.add_all((other_customer, dormant_customer, refunded_customer, other_seller_user))
+    db.flush()
+    other_seller = Seller(user_id=other_seller_user.id, business_name="Other Shop Owner")
+    db.add(other_seller)
+    db.flush()
+    other_shop = Shop(seller_id=other_seller.id, name="Other Shop")
+    db.add(other_shop)
+    db.flush()
+    other_order = Order(customer_id=other_customer.id, total_amount=50000, subtotal=50000, status="DELIVERED",
+                        payment_status="PAID", shipping_address="private", recipient_name="Private", recipient_phone="Private",
+                        requested_delivery_date=date(2026, 11, 29), created_at=created,
+                        payment=Payment(method="PAYOS", amount=50000, status="PAID", paid_at=created,
+                                        transaction_code="CRM-OTHER-SELLER"))
+    db.add(other_order)
+    db.flush()
+    db.add(SellerOrder(order_id=other_order.id, seller_id=other_seller.id, shop_id=other_shop.id,
+                       subtotal=50000, status="DELIVERED"))
+    refunded_order = Order(customer_id=refunded_customer.id, total_amount=50000, subtotal=50000, status="DELIVERED",
+                           payment_status="REFUNDED", shipping_address="private", recipient_name="Private", recipient_phone="Private",
+                           requested_delivery_date=date(2026, 11, 29), created_at=created,
+                           payment=Payment(method="PAYOS", amount=50000, status="REFUNDED", paid_at=created,
+                                           transaction_code="CRM-FULLY-REFUNDED"))
+    db.add(refunded_order)
+    db.flush()
+    db.add(SellerOrder(order_id=refunded_order.id, seller_id=1, shop_id=1, subtotal=50000, status="DELIVERED"))
+    db.commit()
+
+    admin_report = commercial_mis.admin_crm_customers(Response(), user=admin, db=db)
+    customer_row = next(row for row in admin_report["customers"] if row["customer_id"] == customer.id)
+    assert customer_row["transaction_count"] == 1
+    assert Decimal(customer_row["gross_purchase_vnd"]) == 120000
+    assert Decimal(customer_row["net_purchase_vnd"]) == 110000
+    assert customer_row["rfm_status"] == "MEASURED"
+    assert any(row["customer_id"] == other_customer.id for row in admin_report["customers"])
+    no_purchase = next(row for row in admin_report["customers"] if row["customer_id"] == dormant_customer.id)
+    assert no_purchase["transaction_count"] == 0 and no_purchase["rfm_status"] == "NO_QUALIFYING_TRANSACTIONS"
+    refunded = next(row for row in admin_report["customers"] if row["customer_id"] == refunded_customer.id)
+    assert refunded["transaction_count"] == 0 and refunded["rfm_status"] == "NO_QUALIFYING_TRANSACTIONS"
+    assert admin_report["segmentation_status"] == "UNCONFIGURED"
+
+    seller_report = commercial_mis.seller_crm_customers(Response(), user=seller, db=db)
+    seller_row = next(row for row in seller_report["customers"] if row["customer_id"] == customer.id)
+    assert seller_row["customer_name"] == f"Khách hàng #{customer.id}"
+    assert all(row["customer_id"] != other_customer.id for row in seller_report["customers"])
+    assert all(row["customer_id"] != refunded_customer.id for row in seller_report["customers"])
+    assert "email" not in seller_row and "phone" not in seller_row and "address" not in seller_row
+    assert Decimal(seller_row["net_purchase_vnd"]) == 91000
+    csv_response = commercial_mis.seller_crm_customers(Response(), format="csv", user=seller, db=db)
+    assert b"customer@example.com" not in csv_response.body
+
+    with pytest.raises(HTTPException) as denied:
+        commercial_mis.seller_crm_customers(Response(), user=customer, db=db)
+    assert denied.value.status_code == 403
