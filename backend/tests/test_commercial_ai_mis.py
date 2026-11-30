@@ -926,6 +926,25 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     assert commercial_mis.report_crm_campaign(campaign_id, user=admin, db=db)["redemptions"] == 0
 
 
+def test_crm_loyalty_excludes_expired_grants_from_available_balance(demo_db):
+    from datetime import timezone
+
+    from app.crm_models import CRMLoyaltyLedger
+
+    db, customer = demo_db["db"], demo_db["users"]["customer"]
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.add_all([
+        CRMLoyaltyLedger(customer_id=customer.id, entry_type="EARN", source_ref="expired-fixture",
+            points_delta=10, points_balance_after=10, expires_at=now - timedelta(seconds=1)),
+        CRMLoyaltyLedger(customer_id=customer.id, entry_type="EARN", source_ref="active-fixture",
+            points_delta=3, points_balance_after=13, expires_at=now + timedelta(days=1)),
+    ])
+    db.commit()
+    balance = commercial_mis.crm_customer_loyalty(user=customer, db=db)
+    assert balance["balance_points"] == 3
+    assert sum(event["points_delta"] for event in balance["entries"]) == 13
+
+
 def test_crm_customer_preferences_consent_ticket_and_unapproved_policy_are_controlled(demo_db):
     from app.api.commercial_mis import (CRMConsentIn, CRMCampaignDraftIn, CRMPolicyDraftIn,
         CRMProfileUpdate, CRMTicketAction, CRMTicketCreate)

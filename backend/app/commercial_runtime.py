@@ -134,7 +134,7 @@ def verify_provenance(engine, mode):
 
 def verify_order_provenance(engine):
     with engine.connect() as connection:
-        select_ok, insert_ok, can_rewrite, has_money_policy, has_voucher_terms = connection.execute(text("""
+        select_ok, insert_ok, can_rewrite, has_money_policy, has_voucher_terms, has_loyalty = connection.execute(text("""
             SELECT has_table_privilege(current_user, 'public.commercial_order_origin', 'SELECT'),
                    has_table_privilege(current_user, 'public.commercial_order_origin', 'INSERT'),
                    has_table_privilege(current_user, 'public.commercial_order_origin', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
@@ -142,7 +142,8 @@ def verify_order_provenance(engine):
                    EXISTS (SELECT 1 FROM pg_attribute
                            WHERE attrelid = 'public.commercial_order_origin'::regclass
                              AND attname = 'money_version' AND NOT attisdropped),
-                   to_regclass('public.commercial_voucher_terms') IS NOT NULL
+                   to_regclass('public.commercial_voucher_terms') IS NOT NULL,
+                   to_regclass('public.crm_loyalty_order_policy') IS NOT NULL
         """)).one()
     if not select_ok or not insert_ok or can_rewrite:
         raise RuntimeError("Commercial runtime requires append-only order provenance")
@@ -150,6 +151,8 @@ def verify_order_provenance(engine):
         raise RuntimeError("Commercial whole VND migration is required")
     if not has_voucher_terms:
         raise RuntimeError("Commercial voucher terms migration is required")
+    if not has_loyalty:
+        raise RuntimeError("Commercial loyalty ledger migration is required")
 
 
 def order_origin(mode, customer_id, owner_customer_ids):

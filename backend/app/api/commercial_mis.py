@@ -17,7 +17,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Voucher, VoucherRedemption, Wallet, WalletTransaction
 from app.crm_models import CRMCustomerProfile, CRMMarketingConsentEvent, CRMLoyaltyLedger, CRMPolicyVersion, CRMSupportTicket, CRMSupportTicketEvent, CRMCampaign
-from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
+from app.services import cod_service as cod, commercial_loyalty, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
 from app.services.delivery_attempts import RETRY_EVENT, SCHEDULE_ACCEPTED
 from app.services.driver_service import ACTIVE_JOB_STATUSES
@@ -1248,7 +1248,8 @@ def _crm_profile_snapshot(reader, customer_id: int, *, seller_id: int | None):
         "seller_pii_policy": "Không cung cấp thông tin liên hệ trong CRM Seller.",
         "preferences": _crm_profile_json(profile) if seller_id is None else None,
         "order_history": order_rows, "reviews": reviews, "conversations": conversations,
-        "tickets": tickets, "tickets_status": "AVAILABLE"}
+        "tickets": tickets, "tickets_status": "AVAILABLE",
+        "loyalty": _loyalty_balance(reader, customer_id) if seller_id is None else None}
 
 
 @router.get("/admin/crm/customers/{customer_id}")
@@ -1407,16 +1408,36 @@ def set_crm_customer_consent(body: CRMConsentIn, idempotency_key: str = Header(a
 @router.get("/customer/crm/loyalty")
 def crm_customer_loyalty(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _crm_customer(user)
-    entries = list(db.scalars(select(CRMLoyaltyLedger).where(CRMLoyaltyLedger.customer_id == user.id)
-                              .order_by(CRMLoyaltyLedger.created_at.desc(), CRMLoyaltyLedger.id.desc()).limit(100)))
-    policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "LOYALTY",
-        CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
-    return {"balance_points": entries[0].points_balance_after if entries else 0,
+    return _loyalty_balance(db, user.id)
+
+
+def _loyalty_balance(db, customer_id):
+    if commercial_loyalty.enabled(db):
+        entries = commercial_loyalty.history(db, customer_id)
+    else:
+        fields = (CRMLoyaltyLedger.id, CRMLoyaltyLedger.entry_type, CRMLoyaltyLedger.points_delta,
+                  CRMLoyaltyLedger.points_balance_after, CRMLoyaltyLedger.order_id,
+                  CRMLoyaltyLedger.expires_at, CRMLoyaltyLedger.created_at, CRMLoyaltyLedger.reverses_entry_id)
+        entries = list(db.execute(select(*fields).where(CRMLoyaltyLedger.customer_id == customer_id)
+                                  .order_by(CRMLoyaltyLedger.id)).mappings())
+    policy = commercial_loyalty.active_policy(db)
+    account = commercial_loyalty.account_from_rows(entries, commercial_loyalty.utcnow())
+    return {"balance_points": account.available, "held_points": account.held, "debt_points": account.debt,
         "policy_status": "ACTIVE" if policy else "NOT_ACTIVATED",
         "note": "Điểm thưởng không phải tiền mặt và không thể rút về ngân hàng.",
-        "entries": [{"type": entry.entry_type, "points_delta": entry.points_delta,
-            "balance_after": entry.points_balance_after, "expires_at": _vn_timestamp(entry.expires_at),
-            "created_at": _vn_timestamp(entry.created_at)} for entry in entries]}
+        "entries": [{"id": entry["id"], "type": entry["entry_type"], "points_delta": entry["points_delta"],
+            "quantity": entry.get("points_quantity"), "order_id": entry["order_id"], "policy_id": entry.get("policy_id"),
+            "balance_after": entry["points_balance_after"], "expires_at": _vn_timestamp(entry["expires_at"]),
+            "created_at": _vn_timestamp(entry["created_at"])} for entry in reversed(entries[-100:])]}
+
+
+@router.get("/admin/crm/customers/{customer_id}/loyalty")
+def admin_crm_customer_loyalty(customer_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Cần quyền quản trị")
+    if not db.scalar(select(User.id).where(User.id == customer_id, User.role == "CUSTOMER")):
+        raise HTTPException(404, "Không tìm thấy khách hàng")
+    return _loyalty_balance(db, customer_id)
 
 
 def _ticket_json(db: Session, ticket: CRMSupportTicket):
@@ -1568,10 +1589,13 @@ def create_crm_policy_draft(body: CRMPolicyDraftIn, user: User = Depends(current
             raise HTTPException(422, "Ngưỡng không hoạt động phải lớn hơn nguy cơ rời bỏ")
     elif body.policy_type == "LOYALTY":
         required = {"earn_vnd", "earn_points", "redeem_vnd", "expiry_days", "max_redeem_percent"}
-        if set(body.policy_json) != required or any(not isinstance(body.policy_json[key], int) or body.policy_json[key] <= 0 for key in required):
+        if set(body.policy_json) != required or any(
+                type(body.policy_json[key]) is not int or not 1 <= body.policy_json[key] <= 1_000_000_000
+                for key in required):
             raise HTTPException(422, "Cấu hình điểm thưởng không hợp lệ")
-        if not 1 <= body.policy_json["max_redeem_percent"] <= 10:
-            raise HTTPException(422, "Tỷ lệ đổi điểm tối đa phải từ 1% đến 10%")
+        if (body.policy_json["max_redeem_percent"] > 10 or body.policy_json["expiry_days"] > 3650
+                or body.policy_json["earn_points"] > body.policy_json["earn_vnd"]):
+            raise HTTPException(422, "Hệ số tích điểm, hạn điểm hoặc tỷ lệ đổi điểm ngoài phạm vi")
     elif body.policy_type == "SUPPORT":
         expected = {"URGENT": 30, "HIGH": 120, "NORMAL": 1440, "LOW": 2880}
         if body.policy_json.get("response_minutes") != expected or body.policy_json.get("business_hours") is None:

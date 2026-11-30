@@ -257,7 +257,8 @@ def main(reuse_staging=False, costing_only=False):
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
         p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
               "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history",
-              "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms")
+              "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms",
+              "20261204_commercial_loyalty_lots")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -317,6 +318,9 @@ def main(reuse_staging=False, costing_only=False):
             voucher_rollback = (ROOT / "backend/migrations/20261203_commercial_voucher_terms.down.sql").read_bytes()
             guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + voucher_rollback, check=False)
             assert guarded.returncode and b"Cannot remove Commercial voucher funding" in guarded.stderr
+            loyalty_rollback = (ROOT / "backend/migrations/20261204_commercial_loyalty_lots.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + loyalty_rollback, check=False)
+            assert guarded.returncode and b"Cannot remove Commercial loyalty ledger history" in guarded.stderr
             print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
 
         if costing_only:

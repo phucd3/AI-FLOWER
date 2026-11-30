@@ -72,6 +72,12 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Đặt điều khoản Commercial cho voucher do Seller tài trợ. Checkout khóa voucher trước khi cộng các khoản giữ ngân sách. Giá giảm tuy tính theo dòng đủ điều kiện vẫn đi qua phân bổ hiện có của Seller. Bản Backend cũ thấy mã mới là tắt khi không đọc được điều khoản.
 - PostgreSQL chạy hai transaction tranh ngân sách cho một lượt. Kiểm tra loại SKU sai và khách ngoài nhóm RFM. Hủy toàn đơn hoặc payOS xác minh không thu vẫn hoàn quota theo đường hiện có. Hoàn một phần giữ phần ngân sách đã dùng cho đến khi có đối soát chi phí riêng.
 
+### BL-012 · P1 · Số điểm đã hết hạn vẫn hiển thị khả dụng
+
+- TEST ghi hai lượt tích 10 điểm hết hạn và 3 điểm còn hiệu lực. API trả 13 vì lấy số dư cuối cùng đã lưu thay cho số dư tính theo hạn của từng lô.
+- Số dư khả dụng nay được dựng lại từ ledger. Khoản đang giữ, đã đổi, bị đảo và điểm cần bù có số liệu riêng. Hết hạn không sửa lịch sử và thiếu điểm không tạo giao dịch ví. Quote ràng buộc phiên bản chính sách còn đơn dùng snapshot của lần checkout.
+- PostgreSQL kiểm tra hai lần giữ cạnh tranh, replay tích/đổi, giải phóng khi lô hết hạn và ba lần hoàn làm phát sinh điểm cần bù. Ca API hết hạn được tái hiện trước bản sửa. Admin approval và đổi điểm tại checkout vẫn khóa cho đến khi có quyết toán nguồn tài trợ.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

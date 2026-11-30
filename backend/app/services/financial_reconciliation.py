@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
-from app.services import cod_service as cod, commercial_money, finance_approval, cod_failed_advance
+from app.services import cod_service as cod, commercial_loyalty, commercial_money, finance_approval, cod_failed_advance
 from app.services.wallet_service import get_or_create_wallet, total_refunded
 
 ZERO = Decimal("0.00")
@@ -356,6 +356,8 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     row.movement_ref, row.outcome = movement_ref, outcome
     finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)
     db.flush()
+    if target == "APPLIED" and row.kind == "REFUND":
+        commercial_loyalty.sync_order_award(db, order)
     return row
 
 def audit_seller_ledger(db, seller):

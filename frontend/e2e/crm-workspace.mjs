@@ -28,7 +28,8 @@ try {
     if (path === '/customer/crm/profile') return reply({ preferred_flowers:[],preferred_colors:[],budget_min_vnd:null,budget_max_vnd:null,special_occasions:[] })
     if (path === '/customer/crm/consents') return reply({ current:[],history:[] })
     if (path === '/customer/crm/tickets') return reply({ tickets:[] })
-    if (path === '/customer/crm/loyalty') return reply({ balance_points:0,policy_status:'NOT_ACTIVATED',entries:[] })
+    if (path === '/customer/crm/loyalty') return reply({ balance_points:3,held_points:2,debt_points:0,policy_status:'NOT_ACTIVATED',
+      entries:[{id:1,type:'EARN',points_delta:5,expires_at:'2027-11-30T08:00:00+07:00'}] })
     if (path.startsWith('/customer/crm/')) return reply({})
     if (path.startsWith('/admin/') || path.startsWith('/seller/')) {
       if (path === '/admin/crm/policies') return reply({policies})
@@ -59,7 +60,8 @@ try {
       if (path.includes('/crm/customers/21')) return reply({ customer_id:21, customer_name:role==='ADMIN'?'Khách TEST 21':'Khách hàng #21',
         order_history:[{order_id:200,order_code:'ORD-CRM-200',order_status:'DELIVERED',payment_status:'PARTIALLY_REFUNDED',gross_vnd:'120000',customer_refunded_vnd:'10000',seller_refund_share_vnd:'7000',net_purchase_vnd:'110000',shops:['Shop CRM TEST'],paid_at:'2026-11-30T08:00:00+07:00'}],
         reviews:[{id:4,rating:5,product_name:'Hoa TEST',shop_name:'Shop CRM TEST',comment:'Đẹp',created_at:'2026-11-30T08:00:00+07:00'}],
-        conversations:[{id:5,shop_name:'Shop CRM TEST',message_count:2,last_message_at:'2026-11-30T08:00:00+07:00'}],tickets:[],tickets_status:'NOT_CONFIGURED' })
+        conversations:[{id:5,shop_name:'Shop CRM TEST',message_count:2,last_message_at:'2026-11-30T08:00:00+07:00'}],tickets:[],tickets_status:'NOT_CONFIGURED',
+        loyalty:role==='ADMIN'?{balance_points:3,held_points:2,debt_points:0}:null })
       if (path.includes('/crm/')) return route.fulfill({ status:403, contentType:'application/json', body:JSON.stringify({detail:'forbidden'}) })
       if (path === '/admin/summary') return reply({ total_orders:0,total_users:0,gmv:0,top_products:[] })
       return reply([])
@@ -107,6 +109,7 @@ try {
     await page.getByRole('button',{name:'Khách TEST 21'}).click()
     await page.getByRole('dialog',{name:'Hồ sơ khách hàng'}).getByText('ORD-CRM-200').waitFor()
     await page.getByRole('dialog').getByText('Đánh giá đã gửi').waitFor()
+    if (as==='ADMIN') await page.getByRole('dialog').getByText('Khả dụng 3 · Đang giữ 2 · Cần bù 0').waitFor()
     if (as==='SELLER') await page.getByRole('dialog').getByText('Khách hàng #21').waitFor()
     await page.getByRole('button',{name:'Đóng hồ sơ'}).click()
     for (const width of [360,390,768,1024,1366,1440,1920]) {
@@ -118,6 +121,8 @@ try {
   }
   role='CUSTOMER'; await page.setViewportSize({width:390,height:844}); await page.goto(origin+'/profile')
   await page.getByRole('heading',{name:'Sở thích, quyền riêng tư & hỗ trợ'}).waitFor()
+  await page.getByText('Lịch sử điểm',{exact:true}).click()
+  await page.getByText(/Tích điểm · 5 điểm/).waitFor()
   await page.getByLabel('Loại hoa yêu thích').fill('Hoa hồng')
   await page.getByRole('button',{name:'Lưu sở thích'}).click()
   await page.getByLabel('Email',{exact:true}).check()

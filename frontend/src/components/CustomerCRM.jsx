@@ -51,7 +51,20 @@ export default function CustomerCRM() {
       <button type="submit" disabled={busy}>Lưu sở thích</button>
     </form>
     <h3>Đồng ý nhận thông tin tiếp thị</h3><div className="customerCrmConsents">{[['EMAIL','Email'],['SMS','Tin nhắn SMS'],['PUSH','Thông báo ứng dụng']].map(([key,label])=><label key={key}><input type="checkbox" checked={Boolean(consents[key])} disabled={busy} onChange={e=>consent(key,e.target.checked)}/>{label}</label>)}</div>
-    <h3>Điểm thưởng</h3><p>{loyalty?.policy_status==='ACTIVE'?`Số dư: ${loyalty.balance_points} điểm`:'Chương trình điểm thưởng chưa được kích hoạt.'} Điểm không phải tiền mặt và không rút về ngân hàng.</p>
+    <h3>Điểm thưởng</h3>
+    {loyalty?.policy_status !== 'ACTIVE' && <p>Chương trình điểm thưởng chưa được kích hoạt.</p>}
+    {loyalty && <>
+      <p>Khả dụng <strong>{loyalty.balance_points}</strong> · Đang giữ <strong>{loyalty.held_points ?? 0}</strong></p>
+      {loyalty.debt_points > 0 && <p>{loyalty.debt_points} điểm cần bù từ lần tích sau.</p>}
+      {loyalty.entries?.length > 0 && <details><summary>Lịch sử điểm</summary><ul>
+        {loyalty.entries.map(entry => <li key={entry.id}>
+          {({ EARN:'Tích điểm', HOLD:'Giữ điểm', REDEEM:'Đổi điểm', RELEASE:'Giải phóng', EXPIRE:'Hết hạn', REVERSAL:'Đảo điểm', DEBT_OFFSET:'Bù điểm', ADJUSTMENT:'Điều chỉnh' })[entry.type]}
+          {' · '}{entry.quantity ?? Math.abs(entry.points_delta)} điểm
+          {entry.expires_at && <> · Hạn {new Date(entry.expires_at).toLocaleDateString('vi-VN', {timeZone:'Asia/Ho_Chi_Minh'})}</>}
+        </li>)}
+      </ul></details>}
+    </>}
+    <p>Điểm không quy đổi thành tiền mặt.</p>
     <h3>Gửi yêu cầu hỗ trợ</h3><form onSubmit={createTicket}><label>Tiêu đề<input required minLength="3" maxLength="160" value={subject} onChange={e=>setSubject(e.target.value)}/></label><label>Nội dung<textarea required minLength="5" maxLength="5000" value={description} onChange={e=>setDescription(e.target.value)}/></label><button type="submit" disabled={busy}>Gửi yêu cầu</button></form>
     <div className="customerCrmTickets">{tickets.map(ticket=><article key={ticket.id}><strong>{ticket.subject}</strong><span>{ticket.status==='OPEN'?'Mới tiếp nhận':ticket.status==='IN_PROGRESS'?'Đang xử lý':ticket.status==='WAITING_CUSTOMER'?'Chờ bạn':ticket.status==='RESOLVED'?'Đã giải quyết':'Đã đóng'} · {new Date(ticket.created_at).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}</span><p>{ticket.description}</p></article>)}</div>
   </section>

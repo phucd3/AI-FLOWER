@@ -18,7 +18,7 @@ from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, Inv
                         Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, Voucher, VoucherRedemption,
                         WalletTransaction)
 from app.schemas import VoucherCreateIn
-from app.services import cod_service as cod, inventory_costing_service as costing, inventory_service
+from app.services import cod_service as cod, commercial_loyalty, inventory_costing_service as costing, inventory_service
 
 
 def reject(status, operation):
@@ -28,6 +28,85 @@ def reject(status, operation):
         assert exc.status_code == status, (exc.status_code, exc.detail)
     else:
         raise AssertionError(f"Expected HTTP {status}")
+
+
+def probe_loyalty(db, buyer, admin, source):
+    from app.crm_models import CRMPolicyVersion
+    from app.models import FinancialCase
+
+    now = commercial_loyalty.utcnow()
+    terms = {"earn_vnd": 10, "earn_points": 1, "redeem_vnd": 1, "expiry_days": 1, "max_redeem_percent": 10}
+    policy = CRMPolicyVersion(policy_type="LOYALTY", version=1, status="APPROVED",
+        policy_json=terms, created_by=admin.id, approved_by=admin.id, approved_at=now)
+    db.add(policy)
+    db.flush()
+    commercial_loyalty.snapshot_order(db, source.order, policy)
+    assert commercial_loyalty.earned_points(Decimal("19.99"), terms) == 1
+    commercial_loyalty.sync_order_award(db, source.order, now=now)
+    commercial_loyalty.sync_order_award(db, source.order, now=now)
+    assert commercial_mis.crm_customer_loyalty(user=buyer, db=db)["balance_points"] == 5
+    reject(403, lambda: commercial_mis.admin_crm_customer_loyalty(buyer.id, user=buyer, db=db))
+    assert commercial_mis.admin_crm_customer_loyalty(buyer.id, user=admin, db=db)["balance_points"] == 5
+
+    def new_order():
+        original = source.order
+        order = Order(customer_id=buyer.id, total_amount=100, subtotal=100,
+            shipping_address=original.shipping_address, recipient_name=original.recipient_name,
+            recipient_phone=original.recipient_phone, requested_delivery_date=original.requested_delivery_date)
+        db.add(order)
+        db.flush()
+        commercial_loyalty.snapshot_order(db, order, policy)
+        return order
+
+    first, second = new_order(), new_order()
+    candidate_ids = (first.id, second.id)
+    target_customer, policy_id = buyer.id, policy.id
+    db.commit()
+    gate = Barrier(2, timeout=5)
+
+    def hold_four(order_id):
+        with SessionLocal() as worker:
+            order = worker.get(Order, order_id)
+            gate.wait()
+            try:
+                commercial_loyalty.Ledger(worker, target_customer, now).hold(order, policy_id, 4)
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                return None
+            worker.commit()
+            return order_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winner, = [result for result in pool.map(hold_four, candidate_ids) if result]
+    held = db.get(Order, winner)
+    ledger = commercial_loyalty.Ledger(db, buyer.id, now)
+    assert ledger.account.held == 4 and ledger.account.available == 1
+    ledger.finish_hold(held, capture=True)
+    ledger.finish_hold(held, capture=True)
+    leftover = first if first.id != winner else second
+    ledger.hold(leftover, policy_id, 1)
+    db.commit()
+    end = now + timedelta(days=1)
+    expired = commercial_loyalty.Ledger(db, buyer.id, end)
+    expired.finish_hold(leftover, capture=False)
+    assert not expired.account.available and not expired.account.held
+    db.commit()
+
+    for number, goods, debt in ((1, 20, 1), (2, 10, 2), (3, 20, 4)):
+        db.add(FinancialCase(id=f"{10 + number:032x}", parcel_id=source.id, kind="REFUND", status="APPLIED",
+            request_key=f"test-loyalty-refund-{number}", submitted_by=admin.id,
+            reason_code="CUSTOMER_RETURN", evidence_ref="loyalty-test",
+            details={"goods": str(goods), "freight": "0", "seller_share": "0"}))
+        db.flush()
+        commercial_loyalty.sync_order_award(db, source.order, now=end)
+        commercial_loyalty.sync_order_award(db, source.order, now=end)
+        state = commercial_loyalty.Ledger(db, buyer.id, end).account
+        assert state.available == 0 and state.debt == debt
+        db.commit()
+    grant_rows = commercial_loyalty.history(db, buyer.id)
+    assert sum(row["entry_type"] == "EARN" for row in grant_rows) == 1
+    assert sum(row["entry_type"] == "REDEEM" for row in grant_rows) == 1
+    assert sum(row["entry_type"] == "REVERSAL" for row in grant_rows) == 3
 
 
 def run():
@@ -357,6 +436,7 @@ def run():
         assert any(row["detail"] == f"Kiện #{failed.id}" for row in routes.delivery_incident_notifications(driver, db))
         assert not [row for row in db.scalars(select(WalletTransaction).where(
             WalletTransaction.reference_id.in_(["tx-admin-probe","tx-seller-probe"])))]
+        probe_loyalty(db, buyer, admin, delivered)
 
     print("PASS PostgreSQL single Admin, COD evidence/concurrency/partial recovery, issue/retry idempotency, failed/partial stock return, period MIS/CSV and role scope", flush=True)
 

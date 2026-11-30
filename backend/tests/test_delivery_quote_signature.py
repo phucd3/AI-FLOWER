@@ -35,3 +35,11 @@ def test_expired_missing_and_invalid_quotes_are_rejected():
                          quotes._quote_signing_key(secret), algorithm="HS256")
     for token in (None, "", "invalid", expired):
         assert not quotes.verified_delivery_quote_id(token, "test", secret)
+
+
+def test_quote_for_an_old_loyalty_policy_cannot_be_reused():
+    key = "isolated-test-key-for-signed-quote"
+    args = (1, None, (None, None), "STANDARD", date(2030, 1, 1), "17:00-18:00", [], {})
+    first = quotes.delivery_quote_digest(*args, loyalty_policy_id=5)
+    token = quotes.issue_delivery_quote(first, key)
+    assert not quotes.verified_delivery_quote_id(token, quotes.delivery_quote_digest(*args, loyalty_policy_id=6), key)

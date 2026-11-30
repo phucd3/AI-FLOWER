@@ -37,7 +37,7 @@ from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_
 from app.services.seller_finance_service import SELLER_MOVEMENTS
 from app.services import financial_reconciliation as finance_reconciliation
 from app.services import cod_service as cod
-from app.services import cod_failed_advance, commercial_money, commercial_vouchers, finance_approval, inventory_costing_service
+from app.services import cod_failed_advance, commercial_loyalty, commercial_money, commercial_vouchers, finance_approval, inventory_costing_service
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
@@ -546,6 +546,10 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
                            **_delivery_photo_distance_limit(),
                            "checked_at": _legacy_utc_now().isoformat()},
         ))
+        parcel = job.delivery.seller_order if job.delivery else None
+        if parcel:
+            db.flush()
+            commercial_loyalty.sync_order_award(db, parcel.order)
         db.commit()
     except GeofenceValidationError as exc:
         db.rollback()
@@ -581,6 +585,10 @@ def driver_complete_failed_return(job_id: int, user: User = Depends(current_user
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
     try:
         complete_failed_return(db, job, profile, user.id)
+        parcel = job.delivery.seller_order if job.delivery else None
+        if parcel:
+            db.flush()
+            commercial_loyalty.sync_order_award(db, parcel.order)
         db.commit()
     except DriverWorkflowError as exc:
         db.rollback()
@@ -1446,6 +1454,7 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
     db.add(review)
     if confirms_buyer_cash:
         cod.update_payment(order, approved_total + amount, payable)
+        commercial_loyalty.sync_order_award(db, order)
     db.commit()
     return {"report_id": report.id, "approved": payload.approved,
             "payment_status": payment.status, "message": "review recorded"}
@@ -1553,6 +1562,8 @@ def admin_refund_failed_return(job_id: int, payload: AdminFailedReturnRefundIn,
             metadata_json={"amount": str(amount), "wallet_transaction_id": transaction.id,
                            "reason": payload.reason.strip(), "seller_order_id": seller_order.id},
         ))
+        db.flush()
+        commercial_loyalty.sync_order_award(db, order)
         db.commit()
     else:
         db.rollback()
@@ -6190,6 +6201,7 @@ def delivery_quote(
         total = _checkout_total(subtotal, total_fee, discount)
     quote_token = quote_id = quote_expires_at = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing):
+        loyalty_policy = commercial_loyalty.active_policy(db) if commercial_loyalty.enabled(db) else None
         digest = delivery_quote_digest(
             customer_id, address_id, (latitude, longitude), requested_type, delivery_date, time_slot,
             cart_items, {row["shop_id"]: row["fee"] for row in details},
@@ -6199,6 +6211,7 @@ def delivery_quote(
             packing={row["shop_id"]: row["packing"] for row in details} if pricing else None,
             line_amounts=line_amounts,
             voucher_line_ids=voucher_line_ids,
+            loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
@@ -6496,6 +6509,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows)
     )
     total = _checkout_total(subtotal, total_delivery_fee, discount)
+    loyalty_policy = commercial_loyalty.active_policy(db) if commercial_loyalty.enabled(db) else None
     quote_id = None
     if live_routing or settings.delivery_calendar_enabled or pricing:
         digest = delivery_quote_digest(
@@ -6507,6 +6521,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             packing=packing_by_shop,
             line_amounts={item.id: amount for rows in shop_groups.values() for item, _, amount, _ in rows},
             voucher_line_ids=voucher_line_ids,
+            loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -6585,6 +6600,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
         db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source, money_version) VALUES (:id, :mode, :source, 1)"),
                    {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
+        commercial_loyalty.snapshot_order(db, order, loyalty_policy)
     if voucher:
         voucher.used_count += 1
         db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))
@@ -7667,6 +7683,7 @@ def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | N
         cod.update_payment(order, gross, payable)
     if agg == "CANCELLED":
         _release_cancelled_voucher(db, order)
+    commercial_loyalty.sync_order_award(db, order)
 
 @router.get("/admin/grab-bookings/pending")
 def admin_pending_grab_bookings(after_id: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):

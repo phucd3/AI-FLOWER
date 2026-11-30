@@ -59,7 +59,8 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] PostgreSQL policy replacement preserves approval history. Concurrent confirmations retain one active version per policy type, and rollback refuses to remove history.
 - [x] Windows storage symlink test now uses a directory junction fallback when symlink privilege is unavailable; test asserts the resolved target and storage denial rather than skipping.
 - [x] Follow-up verification: 42 backend MIS/runtime tests; PostgreSQL 16 migration/rollback and P2 integration gate; Admin/Seller/Customer browser E2E at 360/390/768/1024/1366/1440/1920; production Vite build.
-- [ ] Loyalty earning, redemption, expiry and full/partial refund reversals are not connected to commercial transactions. Backend rejects policy activation; keep Loyalty as DRAFT.
+- [x] Commercial loyalty ledger projects available, held, expired and deficit points by lot. TEST covers snapshot, serialized holds, replay, expiry and cumulative reversal without wallet movements. Customer and Admin can see the balance.
+- [ ] Loyalty checkout redemption and verified funding/settlement and release/capture wiring. Keep Loyalty activation blocked until the complete transaction path passes.
 - [x] Admin campaign draft, shop-scoped audience preview with current consent counts, approval, pause with retained audit fields, and linked voucher reporting for eligible paid/delivered uses. PostgreSQL 16 migration and rollback guard, Admin browser flow, and no campaign sender.
 - [x] Voucher term validation and rounding property checks, and a positive payable total guard before creating any order/payment, stock reservation or voucher redemption.
 - [x] New Commercial orders use whole VND and record the policy version. Checkout and refund/finance paths preserve pre-policy amounts.
