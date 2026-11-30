@@ -4,9 +4,45 @@ export const ACADEMIC_DEMO = import.meta.env?.VITE_ACADEMIC_DEMO === 'true'
 export const COMMERCIAL_LIVE = !ACADEMIC_DEMO && import.meta.env?.VITE_COMMERCIAL_LIVE === 'true'
 export const COOKIE_SESSION = ACADEMIC_DEMO || COMMERCIAL_LIVE
 let academicSession = null
+let sessionMarker = ''
+const SESSION_HEADER = 'X-AI-Flower-Session'
+export const SESSION_STORAGE_KEY = 'flowerai_browser_session'
+export const SESSION_REPLACED_MESSAGE = 'Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Vui lòng đăng nhập lại.'
+
+export function browserSessionMarker() {
+  try { return localStorage.getItem(SESSION_STORAGE_KEY) }
+  catch { return null }
+}
+
+function rememberSession(marker) {
+  if (!marker) return
+  sessionMarker = marker
+  try { localStorage.setItem(SESSION_STORAGE_KEY, marker) }
+  catch { /* Browser storage is optional for a single tab. */ }
+}
+
+export function forgetBrowserSession() {
+  try { localStorage.removeItem(SESSION_STORAGE_KEY) }
+  catch { /* The server has already revoked the cookie. */ }
+}
+
+function handleCommercialAuthError(status, detail, marker, token) {
+  if (!COMMERCIAL_LIVE || status !== 401 || browserSessionMarker() !== marker || getToken() !== token) return false
+  if (detail === 'SESSION_CHANGED') {
+    window.location.reload()
+    return true
+  }
+  if (detail === 'SESSION_REPLACED') {
+    clearToken()
+    window.dispatchEvent(new CustomEvent('flowerai-session-expired', { detail: { replaced: true } }))
+    return true
+  }
+  return false
+}
 
 export function authHeaders(headers = {}) {
   const token = COOKIE_SESSION ? null : getToken()
+  if (COMMERCIAL_LIVE && sessionMarker) return { ...headers, [SESSION_HEADER]: sessionMarker }
   return token ? { ...headers, Authorization: `Bearer ${token}` } : headers
 }
 
@@ -21,23 +57,30 @@ export async function fetchAuthorizedDeliveryPhoto(url) {
 
 async function request(path, options = {}) {
   const token = getToken()
+  const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
+  const probe = COMMERCIAL_LIVE && path === '/auth/me' && !options.method
   const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
+  if (probe || path === '/auth/login') delete headers[SESSION_HEADER]
   const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     // Social linking uses 401 for an incorrect confirmation password. An absent
     // or expired storefront session on these endpoints is returned as 403.
     const passwordConfirmation = /^\/auth\/social\/(google|facebook)\/(start|unlink)$/.test(path)
-    if (res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && token && getToken() === token) {
+    const handled = handleCommercialAuthError(res.status, data.detail, marker, token)
+    if (!handled && (!COMMERCIAL_LIVE || browserSessionMarker() === marker) && res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && token && getToken() === token) {
       clearToken()
       window.dispatchEvent(new Event('flowerai-session-expired'))
     }
     const detail = Array.isArray(data.detail)
       ? data.detail.map(x => x.msg || JSON.stringify(x)).join(', ')
       : (typeof data.detail === 'string' ? data.detail : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
-    const error = new Error(detail)
+    const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
     throw error
+  }
+  if (probe && browserSessionMarker() === marker && getToken() === token) {
+    rememberSession(res.headers.get(SESSION_HEADER))
   }
   return data
 }
@@ -49,17 +92,7 @@ async function uploadFile(path, file, fields = {}, fileField = 'file') {
   Object.entries(fields).forEach(([key, value]) => {
     if (value !== null && value !== undefined) form.append(key, String(value))
   })
-  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers: authHeaders(), body: form })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const detail = Array.isArray(data.detail)
-      ? data.detail.map(x => x.msg || JSON.stringify(x)).join(', ')
-      : (typeof data.detail === 'string' ? data.detail : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
-    const error = new Error(detail)
-    error.status = res.status
-    throw error
-  }
-  return data
+  return request(path, { method: 'POST', body: form })
 }
 
 export const api = {
@@ -89,15 +122,22 @@ export const api = {
   verifyAdminRoutingLocation: (kind, id, body) => request(`/admin/routing-locations/${kind}/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   socialLinks: () => request('/auth/social/links'),
   startSocial: (provider, body) => request(`/auth/social/${provider}/start`, { method: 'POST', body: JSON.stringify(body) }),
-  unlinkSocial: (provider, password) => request(`/auth/social/${provider}/unlink`, { method: 'POST', body: JSON.stringify({ password }) }),
+  unlinkSocial: async (provider, password) => {
+    const result = await request(`/auth/social/${provider}/unlink`, { method: 'POST', body: JSON.stringify({ password }) })
+    if (COMMERCIAL_LIVE) await api.me()
+    return result
+  },
   login: (email,password) => request('/auth/login', {method:'POST',body:JSON.stringify({username:email,password})}),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: () => request('/auth/me'),
+  me: signal => request('/auth/me', { signal }),
   updateProfile: body => request('/auth/me',{method:'PUT',body:JSON.stringify(body)}),
   async changePassword(body) {
     const previous = getToken()
     const result = await request('/auth/change-password', {method: 'POST', body: JSON.stringify(body)})
-    if ((COOKIE_SESSION || result.access_token) && previous === getToken()) setToken(result.access_token)
+    if ((COOKIE_SESSION || result.access_token) && previous === getToken()) {
+      setToken(result.access_token)
+      if (COMMERCIAL_LIVE) await api.me()
+    }
     return result
   },
   register: body => request('/auth/register',{method:'POST',body:JSON.stringify(body)}),
@@ -295,6 +335,7 @@ export function setToken(token) {
   return getToken()
 }
 export function clearToken() {
+  sessionMarker = ''
   academicSession = null
   localStorage.removeItem(TOKEN_KEY)
 }

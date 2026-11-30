@@ -1,3 +1,4 @@
+import asyncio
 from collections import defaultdict
 import ipaddress
 import logging
@@ -19,7 +20,11 @@ from pydantic import EmailStr
 from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.auth import ACADEMIC_SESSION, PENDING_REVIEW, session_user, current_user, create_token, hash_password, may_use_session, set_academic_session, verify_password
+from app.auth import (
+    ACADEMIC_SESSION, PENDING_REVIEW, SESSION_HEADER, SESSION_REPLACED, _session_from_token,
+    create_token, current_user, hash_password, may_use_session, new_login_version, request_token,
+    session_marker, session_user, set_academic_session, verify_password,
+)
 from app.academic_limits import limit_identity, limit_otp_delivery, proxy_authenticated, storefront_origin_matches
 from app.database import get_db, SessionLocal
 from app.api import onboarding
@@ -127,6 +132,7 @@ def _acquire_sqlite_write_lock(db: Session, message: str) -> None:
         raise HTTPException(409, message) from exc
 DELIVERY_TOTAL_UNAVAILABLE = "DELIVERY_TOTAL_UNAVAILABLE"
 MEDIA_DIR = settings.media_root.resolve()
+SESSION_CHECK_SECONDS = 8
 MAX_PRODUCT_IMAGE_BYTES = 5 * 1024 * 1024
 ALLOWED_PRODUCT_IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 MAX_PRODUCT_VIDEO_BYTES = 30 * 1024 * 1024
@@ -233,9 +239,28 @@ async def delivery_stream(websocket: WebSocket, order_id: int):
     finally:
         db.close()
     try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
+        if settings.commercial_live:
+            loop = asyncio.get_running_loop()
+            next_check = loop.time() + SESSION_CHECK_SECONDS
+            while True:
+                try:
+                    await asyncio.wait_for(websocket.receive_text(), timeout=max(0, next_check - loop.time()))
+                except TimeoutError:
+                    pass
+                if loop.time() >= next_check:
+                    try:
+                        scope = await run_in_threadpool(current_scope)
+                    except HTTPException as error:
+                        await websocket.close(code=4409 if error.detail == SESSION_REPLACED else 4401)
+                        break
+                    if scope is False:
+                        await websocket.close(code=4403)
+                        break
+                    next_check = loop.time() + SESSION_CHECK_SECONDS
+        else:
+            while True:
+                await websocket.receive_text()
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         await delivery_streams.disconnect(order_id, websocket)
@@ -1937,7 +1962,22 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
         raise HTTPException(403, "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.")
     if not may_use_session(user):
         raise HTTPException(403, "Vui lòng xác thực email trước khi đăng nhập.")
-    token = create_token(user)
+    if settings.commercial_live:
+        version = new_login_version()
+        # A single UPDATE serializes simultaneous password and Google logins.
+        # Compare the checked credentials and status in case either changed
+        # while bcrypt was running. Never sign a version read after commit.
+        changed = db.execute(update(User).where(
+            User.id == user.id, User.password_hash == user.password_hash,
+            User.status == user.status, User.role == user.role,
+        ).values(session_version=version).execution_options(synchronize_session=False))
+        if changed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(401, "Incorrect email or password")
+        token = create_token(user, version=version)
+        db.commit()
+    else:
+        token = create_token(user)
     if settings.protected_storefront:
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
         set_academic_session(response, token)
@@ -1945,17 +1985,23 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
     return TokenOut(access_token=token)
 
 @router.get("/auth/me", response_model=UserOut)
-def me(user: User = Depends(session_user)): return user
+def me(response: Response, user: User = Depends(session_user)):
+    if settings.commercial_live:
+        response.headers[SESSION_HEADER] = session_marker(user.id, user.session_version)
+        response.headers["Cache-Control"] = "no-store"
+    return user
 
 
 @router.post("/auth/logout", status_code=204, response_class=Response)
-def logout(user: User = Depends(session_user), db: Session = Depends(get_db)):
+def logout(user: User = Depends(session_user), db: Session = Depends(get_db),
+           token: str = Depends(request_token)):
+    _, issued_version = _session_from_token(token)
     allowed = ('ACTIVE', PENDING_REVIEW) if settings.onboarding_available and user.role in {"SELLER", "DRIVER"} else ('ACTIVE',)
     result = db.execute(
         update(User).where(
             User.id == user.id,
             User.status.in_(allowed),
-            User.session_version == user.session_version,
+            User.session_version == issued_version,
         ).values(session_version=uuid4().hex)
     )
     if result.rowcount != 1:
@@ -1963,7 +2009,9 @@ def logout(user: User = Depends(session_user), db: Session = Depends(get_db)):
         raise HTTPException(401, "Phiên đã hết hiệu lực.")
     db.commit()
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
-    if settings.protected_storefront:
+    # A delayed commercial logout response must never delete a newer cookie
+    # set by a login in another tab. The signed cookie is already revoked.
+    if settings.protected_storefront and not settings.commercial_live:
         response.delete_cookie(ACADEMIC_SESSION, path="/", secure=True, httponly=True, samesite="lax")
     return response
 

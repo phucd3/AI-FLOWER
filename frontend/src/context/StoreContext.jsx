@@ -1,6 +1,9 @@
 import { reviewRating } from '../services/reviewRating'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { ACADEMIC_DEMO, COOKIE_SESSION, api, clearToken, getToken, setToken, TOKEN_KEY } from '../services/api'
+import {
+  ACADEMIC_DEMO, COMMERCIAL_LIVE, COOKIE_SESSION, SESSION_STORAGE_KEY, TOKEN_KEY,
+  api, browserSessionMarker, clearToken, forgetBrowserSession, getToken, setToken,
+} from '../services/api'
 import { absoluteMedia } from '../services/media'
 import { academicCatalogImage } from '../utils/academicCatalog'
 import { toast } from '../utils/toast'
@@ -57,6 +60,19 @@ export function StoreProvider({children}){
      localStorage.removeItem('flowerai_remember_email')
      resetSession()
    }
+   if (COMMERCIAL_LIVE) {
+     const marker = browserSessionMarker()
+     const token = getToken()
+     const finishCurrent = () => {
+       if (getToken() !== token || browserSessionMarker() !== marker) return
+       finish()
+       forgetBrowserSession()
+     }
+     return api.logout().then(finishCurrent).catch(error => {
+       if (error.status === 401) finishCurrent()
+       else toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')
+     })
+   }
    if (COOKIE_SESSION) {
      return api.logout().then(finish).catch(error => {
        if (error.status === 401) finish()
@@ -69,11 +85,23 @@ export function StoreProvider({children}){
    finish()
  }
  useEffect(() => {
-   const expire = () => {
+   const expire = event => {
      resetSession()
+     if (COMMERCIAL_LIVE && event.detail?.replaced) {
+       const path = '/login?session=replaced'
+       if (window.location.pathname + window.location.search !== path) window.location.replace(path)
+       return
+     }
      toast.info('Phiên đã hết hạn. Vui lòng đăng nhập lại.')
    }
    const syncSession = event => {
+     if (COMMERCIAL_LIVE && event.type === 'storage' && event.key === SESSION_STORAGE_KEY &&
+         event.newValue !== event.oldValue) {
+       // All tabs share the HttpOnly cookie. Reload to drop state tied to the
+       // previous account or browser session, then use the shared cookie.
+       if (getToken()) window.location.reload()
+       return
+     }
      if ((event.type === 'pageshow' || event.key === TOKEN_KEY || event.key === null) && !getToken()) resetSession()
    }
    window.addEventListener('flowerai-session-expired', expire)
@@ -85,6 +113,32 @@ export function StoreProvider({children}){
      window.removeEventListener('pageshow', syncSession)
    }
  }, [])
+ useEffect(() => {
+   if (!COMMERCIAL_LIVE || !user?.id) return
+   const controller = new AbortController()
+   let checking = false
+   const checkSession = async () => {
+     if (controller.signal.aborted || checking || !getToken()) return
+     checking = true
+     try {
+       const current = await api.me(controller.signal)
+       if (!controller.signal.aborted && current.id !== user.id) window.location.reload()
+     } catch {
+       // Auth errors are handled centrally. A network outage is not a logout.
+     } finally { checking = false }
+   }
+   const timer = window.setInterval(checkSession, 8000)
+   document.addEventListener('visibilitychange', checkSession)
+   window.addEventListener('pageshow', checkSession)
+   window.addEventListener('online', checkSession)
+   return () => {
+     controller.abort()
+     window.clearInterval(timer)
+     document.removeEventListener('visibilitychange', checkSession)
+     window.removeEventListener('pageshow', checkSession)
+     window.removeEventListener('online', checkSession)
+   }
+ }, [user?.id])
  const addToCart=async(product,variant=product.variants?.[0],options=[],quantity=1)=>{if(!user)throw new Error('Vui lòng đăng nhập trước khi thêm vào giỏ.');if(!Number.isInteger(Number(quantity))||Number(quantity)<1)throw new Error('Số lượng thêm vào giỏ không hợp lệ.');const optionIds=options.map(o=>o.id);await api.addCart({product_id:product.id,variant_id:variant.id,quantity:Number(quantity),option_ids:optionIds});const items=await refreshCart();toast.cart('Đã thêm vào giỏ hoa', product.name);const key=[...optionIds].sort((a,b)=>a-b).join(',');return items.find(x=>x.productId===product.id && x.variantId===variant.id && [...(x.optionIds||[])].sort((a,b)=>a-b).join(',')===key)||null}
  const removeFromCart=async id=>{const removed=cart.find(x=>x.cartId===id);await api.deleteCart(id);await refreshCart();toast.info('Đã xoá khỏi giỏ', removed?.name||'')}
  const updateCartQuantity=async(id,quantity)=>{const current=cart.find(x=>x.cartId===id);if(!current)throw new Error('Không tìm thấy sản phẩm trong giỏ.');if(!Number.isInteger(Number(quantity))||Number(quantity)<1)throw new Error('Số lượng cần là số nguyên dương.');await api.updateCartItem(id,Number(quantity));await refreshCart()}

@@ -6,6 +6,7 @@ import AuthField from '../components/AuthField'
 import PasswordField from '../components/PasswordField'
 import { SocialLogin } from '../components/SocialAuth'
 import { useStore } from '../context/StoreContext'
+import { COMMERCIAL_LIVE, SESSION_REPLACED_MESSAGE } from '../services/api'
 import { authMessage } from '../utils/authMessages'
 import { loginDestination } from '../utils/roleHome'
 
@@ -26,6 +27,7 @@ export default function Login() {
   const { login, user } = useStore()
   const navigate = useNavigate()
   const location = useLocation()
+  const replaced = COMMERCIAL_LIVE && new URLSearchParams(location.search).get('session') === 'replaced'
   const [email, setEmail] = useState(() => localStorage.getItem('flowerai_remember_email') || DEMO_ACCOUNTS[0]?.email || '')
   const [password, setPassword] = useState(DEMO_ACCOUNTS[0]?.password || '')
   const [remember, setRemember] = useState(true)
@@ -72,6 +74,7 @@ export default function Login() {
         <h1>Đăng nhập</h1>
         <p>Đăng nhập để xem giỏ hoa, đơn mua và kênh người bán của bạn.</p>
       </div>
+      {replaced && <p className="authNotice" role="alert">{SESSION_REPLACED_MESSAGE}</p>}
       <SocialLogin disabled={saving} />
       <form className="authForm" onSubmit={submit}>
         <AuthField

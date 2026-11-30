@@ -17,7 +17,10 @@ from sqlalchemy.orm import Session
 from app.academic_limits import limit_identity
 from app.api.onboarding import canonical, current_terms_version, lock_email, owner_signup_permitted
 from app.onboarding_models import Onboarding
-from app.auth import ACADEMIC_SESSION, _session_from_token, create_token, current_user, hash_password, set_academic_session, verify_password
+from app.auth import (
+    ACADEMIC_SESSION, SESSION_CHANGED, SESSION_HEADER, _session_from_token, create_token, current_user,
+    hash_password, new_login_version, session_marker, set_academic_session, verify_password,
+)
 from app.config import settings
 from app.database import get_db
 from app.models import Cart, User
@@ -59,6 +62,9 @@ def load_session(db, request, *, lock=False):
         user_id, version = _session_from_token(cookie)
     except ValueError:
         return None
+    expected = request.headers.get(SESSION_HEADER) if settings.commercial_live else None
+    if expected is not None and expected != session_marker(user_id, version):
+        raise HTTPException(401, SESSION_CHANGED)
     query = select(User).where(User.id == user_id, User.session_version == version, User.status == 'ACTIVE')
     return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
@@ -253,7 +259,11 @@ def resolve(db, provider, config, attempt, profile, request):
             raise Rejected('link_required')
     if not identity:
         db.add(SocialIdentity(provider=provider, subject=profile.subject, client_id=config.client_id, user_id=user.id))
-    if attempt['user_id'] is not None or not user.session_version:
+    if settings.commercial_live and attempt['user_id'] is None:
+        # Existing users were locked in resolve. Signup is still in the
+        # same transaction as the new account and its identity binding.
+        user.session_version = new_login_version()
+    elif attempt['user_id'] is not None or not user.session_version:
         user.session_version = uuid4().hex
     db.flush()
     return user

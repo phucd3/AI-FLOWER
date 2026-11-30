@@ -670,6 +670,100 @@ try {
   await page.goto(repeatLogin.href)
   assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
   console.log('PASS Seller/Driver approval and signed Google fixture: exact callback, Customer only, collision and replay rejected, link retains account ID')
+
+  const replacementNotice = 'Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Vui lòng đăng nhập lại.'
+  const cookieName = '__Host-ai_flower_session'
+  const secondBrowser = await chromium.launch({
+    executablePath: process.env.SECOND_BROWSER_EXECUTABLE || executablePath,
+    args: ['--no-proxy-server', '--host-resolver-rules=MAP pilot.flower.test 127.0.0.1:' + port],
+  })
+  try {
+    // Both tabs share the same cookie. Keep them open through a remote OAuth sign-in.
+    await page.goto(origin + '/profile')
+    const sibling = await page.context().newPage()
+    await sibling.goto(origin + '/profile')
+    checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
+    const savedCart = checked(await request(page, '/cart'))
+    assert(savedCart.items.length > 0, 'fixture must retain a nonempty cart')
+    const oldMarker = await sibling.evaluate(() => fetch('/api/v1/auth/me').then(result => result.headers.get('X-AI-Flower-Session')))
+    assert.match(oldMarker, /^[0-9a-f]{32}$/)
+    const oldAccount = checked(await request(sibling, '/auth/me'))
+    assert.equal(oldAccount.id, existing.id)
+
+    const wsClient = await page.context().newPage()
+    await wsClient.goto(origin + '/frontend-health')
+    await wsClient.evaluate(orderId => new Promise((resolve, reject) => {
+      const socket = new WebSocket('wss://' + location.host + '/api/v1/orders/' + orderId + '/delivery/stream', 'flowerai')
+      window.closedSessionSocket = new Promise(done => socket.addEventListener('close', event => done(event.code), { once: true }))
+      socket.onopen = resolve
+      socket.onerror = reject
+    }), order.id)
+
+    const customerRemote = await secondBrowser.newPage({ ignoreHTTPSErrors: true })
+    await customerRemote.goto(origin + '/login')
+    await customerRemote.goto((await oauthCallback(customerRemote, { action: 'login' }, googleEmail, googleSubject)).href)
+    assert.equal(checked(await request(customerRemote, '/auth/me')).id, existing.id)
+    const staleTab = await request(customerRemote, '/auth/logout', 'POST', undefined, { 'X-AI-Flower-Session': oldMarker })
+    assert.equal(staleTab.status, 401)
+    assert.equal(staleTab.data.detail, 'SESSION_CHANGED')
+    const oldCheckout = await request(page, '/orders/checkout', 'POST', body, { 'Idempotency-Key': randomUUID() })
+    assert.equal(oldCheckout.status, 401)
+    assert.equal(oldCheckout.data.detail, 'SESSION_REPLACED')
+    assert.equal((await request(page, '/orders/' + order.id + '/payments/payos', 'POST')).status, 401)
+    assert.equal((await request(page, '/auth/logout', 'POST')).status, 401)
+    for (const tab of [page, sibling]) await tab.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
+    assert.equal(await wsClient.evaluate(() => window.closedSessionSocket), 4409)
+    assert.deepEqual(checked(await request(customerRemote, '/cart')).items, savedCart.items)
+    assert.equal(checked(await request(customerRemote, '/orders/' + order.id)).id, order.id)
+    await wsClient.close()
+    await sibling.close()
+
+    // Password sign-in also revokes a session issued by Google.
+    await browserLogin(page, forSignup.email, forSignup.password, 'CUSTOMER')
+    assert.equal((await request(customerRemote, '/auth/me')).status, 401)
+    assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
+    const failed = await request(customerRemote, '/auth/login', 'POST',
+      { username: forSignup.email, password: 'incorrect-fixture-password' })
+    assert.equal(failed.status, 401)
+    assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
+    await customerRemote.close()
+
+    for (const [role, endpoint, payload] of [
+      ['SELLER', '/seller/finance/withdrawals', { amount: 50000, bank_account_id: 1 }],
+      ['DRIVER', '/drivers/wallet/withdrawals', { amount: 50000, bank_account_id: 1 }],
+      ['ADMIN', '/admin/delivery-jobs/' + job.id + '/assign', { driver_id: 1 }],
+    ]) {
+      const old = accounts[role]
+      await old.goto(origin + '/' + role.toLowerCase())
+      const remote = await secondBrowser.newPage({ ignoreHTTPSErrors: true })
+      await browserLogin(remote, role.toLowerCase() + '@example.org', passwords[role], role)
+      const denied = await request(old, endpoint, 'POST', payload, { 'Idempotency-Key': randomUUID() })
+      assert.equal(denied.status, 401)
+      assert.equal(denied.data.detail, 'SESSION_REPLACED')
+      assert.equal((await request(old, '/auth/logout', 'POST')).status, 401)
+      await old.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
+      assert.equal(checked(await request(remote, '/auth/me')).role, role)
+      await remote.close()
+    }
+
+    // Concurrent commits must leave one and only one usable cookie.
+    const first = await secondBrowser.newPage({ ignoreHTTPSErrors: true })
+    const second = await browser.newPage({ ignoreHTTPSErrors: true })
+    for (const tab of [first, second]) await tab.goto(origin + '/login')
+    const credentials = { username: 'customer@example.org', password: passwords.CUSTOMER }
+    const raced = await Promise.all([first, second].map(tab => request(tab, '/auth/login', 'POST', credentials)))
+    assert(raced.every(row => row.status === 204))
+    const raceCookies = await Promise.all([first, second].map(async tab =>
+      (await tab.context().cookies(origin)).find(cookie => cookie.name === cookieName)))
+    assert(raceCookies.every(Boolean) && raceCookies[0].value !== raceCookies[1].value)
+    assert.deepEqual((await Promise.all([first, second].map(tab => request(tab, '/auth/me'))))
+      .map(row => row.status).sort(), [200, 401])
+    await first.close()
+    await second.close()
+    console.log('PASS single active session: four roles, two browsers, shared tabs, idle redirect, Google and password replacement, WebSocket, cart, stale logout and concurrent sign-ins')
+  } finally {
+    await secondBrowser.close()
+  }
 } finally {
   await browser.close()
 }

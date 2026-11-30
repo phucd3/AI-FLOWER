@@ -311,7 +311,7 @@ def main(reuse_staging=False):
             port = docker("port", web, "443/tcp").stdout.decode().strip().rsplit(":", 1)[1]
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
-                           input=json.dumps(passwords), text=True, check=True, timeout=190)
+                           input=json.dumps(passwords), text=True, check=True, timeout=260)
         recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source FROM commercial_order_origin;").stdout.splitlines()
         assert recorded == [b"TEST:TEST", b"TEST:TEST"]
         denied = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_api; UPDATE commercial_order_origin SET source='LIVE_CUSTOMER';",

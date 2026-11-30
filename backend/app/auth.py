@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from secrets import token_hex
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
 import jwt
@@ -12,6 +14,10 @@ pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 ACADEMIC_SESSION = "__Host-ai_flower_session"
 PENDING_REVIEW = "PENDING_REVIEW"
+SESSION_REPLACED = "SESSION_REPLACED"
+SESSION_CHANGED = "SESSION_CHANGED"
+SESSION_HEADER = "X-AI-Flower-Session"
+LOGIN_VERSION_PREFIX = "L_"
 
 
 def may_use_session(user: User) -> bool:
@@ -25,11 +31,21 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed: str) -> bool:
     return pwd.verify(password, hashed)
 
-def create_token(user: User) -> str:
+def new_login_version() -> str:
+    # Fits the existing VARCHAR(32), and is distinguishable from revocations
+    # caused by logout or password resets.
+    return LOGIN_VERSION_PREFIX + token_hex(15)
+
+
+def session_marker(user_id: int, version: str | None) -> str:
+    return sha256(f"ai-flower/session:{user_id}:{version or ''}".encode()).hexdigest()[:32]
+
+
+def create_token(user: User, *, version: str | None = None) -> str:
     exp = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
     claims = {"sub": str(user.id), "role": user.role, "exp": exp}
-    if user.session_version:
-        claims["sv"] = user.session_version
+    if version := version or user.session_version:
+        claims["sv"] = version
     return jwt.encode(claims, settings.jwt_secret.get_secret_value(), algorithm="HS256")
 
 
@@ -56,6 +72,14 @@ def request_token(request: Request, bearer: str | None = Depends(oauth2)) -> str
     token = request.cookies.get(ACADEMIC_SESSION) if settings.protected_storefront else bearer
     if not token:
         raise HTTPException(401, "Authentication required")
+    expected = request.headers.get(SESSION_HEADER) if settings.commercial_live else None
+    if expected is not None:
+        try:
+            user_id, version = _session_from_token(token)
+        except ValueError:
+            raise HTTPException(401, "Invalid token") from None
+        if session_marker(user_id, version) != expected:
+            raise HTTPException(401, SESSION_CHANGED)
     return token
 
 
@@ -70,8 +94,11 @@ def session_user(token: str = Depends(request_token), db: Session = Depends(get_
     except ValueError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     user = db.get(User, user_id)
-    if not user or not may_use_session(user) or user.session_version != version:
+    if not user or not may_use_session(user):
         raise HTTPException(status_code=401, detail="User unavailable")
+    if user.session_version != version:
+        replaced = settings.commercial_live and (user.session_version or "").startswith(LOGIN_VERSION_PREFIX)
+        raise HTTPException(401, SESSION_REPLACED if replaced else "User unavailable")
     return user
 
 

@@ -2,7 +2,9 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Callable
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
+
+from app.auth import SESSION_REPLACED
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +46,11 @@ class DeliveryStreamManager:
                 if allowed_ids is not None and delivery_id not in allowed_ids:
                     continue
                 await socket.send_json(payload)
-            except Exception:
+            except Exception as error:
                 stale.append(socket)
                 try:
-                    await socket.close(code=4401)
+                    replaced = isinstance(error, HTTPException) and error.detail == SESSION_REPLACED
+                    await socket.close(code=4409 if replaced else 4401)
                 except (OSError, RuntimeError, WebSocketDisconnect):
                     pass
         for socket in stale:

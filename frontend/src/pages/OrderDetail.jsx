@@ -261,9 +261,12 @@ export default function OrderDetail() {
         const wsUrl = buildWsUrl()
         socket = new WebSocket(wsUrl, COOKIE_SESSION ? ['flowerai'] : ['flowerai', token])
         socket.onopen = () => { if (active) setRealtime('connected') }
-        socket.onclose = () => {
+        socket.onclose = event => {
           if (!active) return
           setRealtime('polling')
+          if (COMMERCIAL_LIVE && (event.code === 4409 || event.code === 4401)) {
+            api.me().catch(() => {})
+          }
           window.clearTimeout(retryTimer)
           retryTimer = window.setTimeout(connect, 5000)
         }
