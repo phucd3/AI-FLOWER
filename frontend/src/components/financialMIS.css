@@ -108,3 +108,12 @@
 .incidentCase { border-block:1px solid #e7d9d5; margin-block:10px; }
 
 .financeMIS [hidden] { display:none !important; }
+
+.incidentWork>header { display:flex; justify-content:space-between; gap:10px; align-items:flex-start; }
+.incidentWork>header :is(h2,p) { margin:0 0 7px; }
+.incidentWorkGrid { display:grid; grid-template-columns:minmax(175px,.8fr) minmax(0,1.6fr); gap:12px; margin-top:12px; }
+.incidentQueueList { display:grid; gap:6px; align-content:start; min-width:0; }
+.incidentQueueList button { display:grid; text-align:left; gap:4px; min-height:56px; padding:9px 10px; background:#fff; border:1px solid #e8dcdf; border-radius:8px; color:#44363b; cursor:pointer; }
+.incidentQueueList button[aria-pressed=true] { background:#f7eef1; border-color:#a15c70; }
+.deliveryIncidentEmbedded { width:auto; max-height:none; margin:0; min-width:0; }
+@media(max-width:760px) { .incidentWorkGrid { grid-template-columns:minmax(0,1fr); } .incidentQueueList { max-height:240px; overflow:auto; } }

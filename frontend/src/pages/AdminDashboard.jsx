@@ -9,6 +9,7 @@ import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, 
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import CommercialMIS from '../components/CommercialMIS'
+import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { vietnamDateTime as dispatchTime } from '../utils/vietnamTime'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
@@ -71,6 +72,7 @@ function FailedReturnRefund({ job, onChange }) {
 
 export default function AdminDashboard() {
   const [tab, setTab] = useState('overview')
+  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE)
   const [incidentParcel, setIncidentParcel] = useState(null)
   const [codTarget, setCodTarget] = useState(null)
   const [dispatchTarget, setDispatchTarget] = useState(null)
@@ -308,10 +310,13 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      <div className={COMMERCIAL_LIVE ? "workDashboard" : undefined}>
       {/* Tab Navigation */}
       <nav className="admin-tabs" aria-label="Điều hướng quản trị">
         {[
           { key: 'overview', label: 'Tổng quan & AI Copilot', icon: <Store size={15} />, count: null },
+          ...(COMMERCIAL_LIVE ? [{ key: 'incidents', label: 'Yêu cầu đơn hàng', icon: <ShieldAlert size={15}/>,
+            count: incidentQueue.rows?.filter(row => row.pending).length ?? null }] : []),
           { key: 'deliveries', label: 'Vận đơn & Tuyến giao', icon: <Truck size={15} />, count: available.jobs ? jobs.length : null },
           { key: 'drivers', label: 'Đội ngũ Tài xế', icon: <Bike size={15} />, count: available.drivers ? drivers.length : null },
           { key: 'wallets', label: 'Ví & Dòng tiền', icon: <Wallet size={15} />, count: available.wallets ? wallets.length : null },
@@ -336,6 +341,7 @@ export default function AdminDashboard() {
         ))}
       </nav>
 
+      <div className="workDashboardMain">
       {/* Notices */}
       <div style={{ padding: '0 24px' }}>
         {error && (
@@ -352,6 +358,11 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
+        {tab === 'incidents' && <IncidentQueue queue={incidentQueue} admin onDispatch={(jobId, assign) => {
+          setDispatchTarget(jobId)
+          if (assign) { setSelectedDriverId(''); setAssignError(''); setAssignReason(''); setAssigningJobId(jobId) }
+          setTab('deliveries')
+        }}/>}
         {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS onIncident={setIncidentParcel} onCOD={id => { setCodTarget(id); setTab('deliveries') }}/></div>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
@@ -455,7 +466,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} admin onChange={loadData}
+        {incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} admin onChange={() => { loadData(); incidentQueue.load() }}
           onClose={() => setIncidentParcel(null)} onDispatch={(jobId, assign) => {
             setIncidentParcel(null)
             setDispatchTarget(jobId)
@@ -991,6 +1002,8 @@ export default function AdminDashboard() {
           </div>
         )}
 
+      </div>
+      </div>
       </div>
     </main>
   )

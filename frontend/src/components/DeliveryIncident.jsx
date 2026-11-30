@@ -8,6 +8,7 @@ import './financialMIS.css'
 const kinds = {
   REPORT: 'Báo sự cố', CHANGE_DRIVER: 'Đề nghị đổi tài xế', RESCHEDULE: 'Đề nghị đổi lịch',
   REDELIVER: 'Đề nghị giao lại', CANCEL_REFUND: 'Yêu cầu hủy hoặc hoàn tiền',
+  COD_ADVANCE: 'Xử lý khoản ứng tài xế', DAMAGED: 'Báo hàng hư hỏng',
 }
 const reasons = {
   ASSIGNMENT_TIMEOUT: 'Tài xế hết thời gian nhận chuyến', RECIPIENT_UNAVAILABLE: 'Khách chưa có mặt',
@@ -16,7 +17,7 @@ const reasons = {
 }
 const states = {
   PENDING: 'Chờ tiếp nhận', IN_PROGRESS: 'Đang xử lý', WAIT_CUSTOMER: 'Chờ khách', WAIT_REVIEW: 'Chờ duyệt',
-  APPROVED: 'Đã duyệt, chờ thực hiện', EXECUTED: 'Đã thực hiện', COMPLETED: 'Hoàn tất', REJECTED: 'Đã từ chối',
+  SUPERSEDED: 'Đã có hồ sơ bổ sung', NEEDS_EVIDENCE: 'Cần bổ sung chứng từ', APPROVED: 'Đã duyệt, chờ thực hiện', EXECUTED: 'Đã thực hiện', COMPLETED: 'Hoàn tất', REJECTED: 'Đã từ chối',
   APPLIED: 'Đã thực hiện', REFUND_APPROVED: 'Đã xác nhận hồ sơ hoàn', REFERRED: 'Đang xử lý',
 }
 const historyLabels = {
@@ -24,7 +25,7 @@ const historyLabels = {
   DELIVERY_RETRY_STARTED: 'Mở lần giao mới', FAILED_DELIVERY_RETURN_STARTED: 'Báo giao thất bại',
   FAILED_DELIVERY_RETURNED: 'Đã trả hàng', FAILED_RETURN_REFUNDED: 'Đã hoàn ví', ADMIN_PREPAID_CANCELLED: 'Hủy trả trước',
   ADMIN_INCIDENT_CANCELLED: 'Hủy COD', ADMIN_DRIVER_RELEASED: 'Trả chuyến về hàng chờ',
-  ADMIN_INCIDENT_DRIVER_ASSIGNED: 'Phân công tài xế',
+  ADMIN_INCIDENT_DRIVER_ASSIGNED: 'Phân công tài xế', INCIDENT_RETURN_INSPECTED: 'Nhà bán kiểm hàng trả',
 }
 
 function ActionForm({ title, action, busy, submit, children, maxLength = 300 }) {
@@ -74,7 +75,7 @@ function PrepaidCases({ cases, busy, run }) {
       ...(item.channel === 'PAYOS' ? { movement_ref: values.get('movement').trim() } : {}) } : {}),
   }), form)
   return cases.map(item => <div className="incidentCase" key={item.id}>
-    <p>{status(item.channel)} · {money(item.amount)} · {states[item.status]} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
+    <p>{status(item.channel)} · {money(item.amount)} ({money(item.goods)} hàng + {money(item.freight)} phí giao) · {states[item.status]} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
     {item.evidence_ref && <small>Chứng từ lập hồ sơ: {item.evidence_ref}</small>}
     {item.can_decide && <>
       <ActionForm title="Đối chiếu hoàn và hủy kiện" action="Xác nhận thực hiện" busy={busy} maxLength={100}
@@ -93,18 +94,18 @@ function PrepaidCases({ cases, busy, run }) {
   </div>)
 }
 
-export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin = false, onChange }) {
+export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin = false, onChange, embedded = false }) {
   const dialog = useRef(null)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     let active = true
-    dialog.current?.showModal()
+    if (!embedded) dialog.current?.showModal()
     api.deliveryIncident(parcelId).then(value => { if (active) setData(value) })
       .catch(err => { if (active) setError(err.message) })
     return () => { active = false }
-  }, [parcelId])
+  }, [parcelId, embedded])
   const run = async (operation, form) => {
     if (busy) return
     setBusy(true); setError('')
@@ -118,24 +119,34 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
   }
   const review = (item, decision, values, form) => run(
     () => api.reviewDeliveryIncident(parcelId,item.id,decision,values.get('reason').trim()), form)
-  return <dialog ref={dialog} className="deliveryIncident" aria-label="Xử lý sự cố giao hàng" onCancel={onClose}>
-    <header><h3>{data?.order_code || 'Sự cố giao hàng'} · kiện #{parcelId}</h3><button type="button" className="secondary" onClick={onClose}>Đóng</button></header>
+  const Container = embedded ? 'article' : 'dialog'
+  return <Container ref={dialog} className={embedded ? 'deliveryIncident deliveryIncidentEmbedded' : 'deliveryIncident'} aria-label="Xử lý sự cố giao hàng" onCancel={onClose}>
+    <header><h3>{data?.order_code || 'Sự cố giao hàng'} · kiện #{parcelId}</h3>{!embedded && <button type="button" className="secondary" onClick={onClose}>Đóng</button>}</header>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Đang tải chuyến giao…</p>}
     {data && <>
       <dl>
         <div><dt>Chuyến</dt><dd>{data.job_id ? '#' + data.job_id + ' · Lần ' + data.attempt_count + ' · ' + status(data.job_status) : 'Chưa có'}</dd></div>
+        <div><dt>Cửa hàng / Khách</dt><dd>{data.shop || '—'} · {data.customer || '—'}</dd></div>
         <div><dt>Tài xế và ETA</dt><dd>{data.driver || 'Chưa phân công'}{data.eta_minutes == null ? '' : ' · ' + data.eta_minutes + ' phút'}</dd></div>
         <div><dt>Hạn giao</dt><dd>{vietnamDateTime(data.sla_end_at)} · {status(data.sla_status)}{data.sla_minutes != null && ' ' + data.sla_minutes + ' phút'}</dd></div>
         <div><dt>Nguyên nhân</dt><dd>{reasons[data.reason_code] || 'Chưa có ghi nhận'} · {data.failed_attempts} lần giao lỗi · {data.assignment_timeouts} lần hết hạn nhận chuyến</dd></div>
         <div><dt>Tiền ảnh hưởng</dt><dd>{money(Number(data.goods_vnd || 0) + Number(data.fee_vnd || 0))} · {status(data.payment_method)} · {status(data.payment_status)}</dd></div>
         {data.refund && <div><dt>Hoàn tiền</dt><dd>{data.refund.status === 'REFUNDED' ? 'Đã hoàn ' + money(data.refund.amount)
-          : data.refund.eligible ? 'Đủ điều kiện ' + money(data.refund.amount) + (data.refund.pending_approval ? ' · Chờ người thứ hai xác nhận' : '') : data.refund.reason || 'Cần đối soát trước khi hoàn'}</dd></div>}
+          : data.refund.eligible ? (data.use_explicit_failed_refund ? 'Trần xem xét ' : 'Đủ điều kiện ') + money(data.refund.amount)
+            + (data.use_explicit_failed_refund ? ' · Tính riêng tiền hàng và phí giao theo hồ sơ' : data.refund.pending_approval ? ' · Chờ người thứ hai xác nhận' : '') : data.refund.reason || 'Cần đối soát trước khi hoàn'}</dd></div>}
       </dl>
       {data.return_evidence?.length > 0 && <details className="incidentAction"><summary>Ảnh trả hàng ({data.return_evidence.length})</summary>
         <div className="incidentProofs">{data.return_evidence.map(photo => <AuthorizedDeliveryPhoto key={photo.id}
           url={photo.url} alt={'Ảnh trả hàng #' + photo.id} className="sellerCodEvidence"/>)}</div>
       </details>}
+      {data.cod && <p>Ứng hoa {money(data.cod.advance_amount)} · {data.cod.return_confirmed ? 'Tài xế đã xác nhận nhận hoàn ứng' : data.cod.return_reported ? 'Chờ tài xế xác nhận' : data.cod.return_due ? 'Còn phải hoàn ứng ' + money(data.cod.return_amount) : 'Chưa đến bước hoàn ứng'} · Thu khách: {status(data.cod.collection_state) || 'Chưa báo'}</p>}
+      {data.return_inspection && <p>Kiểm hàng #{data.return_inspection.id} · {({GOOD:'Đạt',DAMAGED:'Hư hỏng',INCOMPLETE:'Thiếu hàng'})[data.return_inspection.condition]} · {data.return_inspection.reason}</p>}
+      {data.can_inspect_return && <ActionForm title="Xác nhận tình trạng hàng trả" busy={busy} submit={(values,form) =>
+        run(() => api.inspectIncidentReturn(parcelId,{photo_id:Number(values.get('photo')),condition:values.get('condition'),reason:values.get('reason')}),form)}>
+        <label>Ảnh trả hàng<select name="photo">{data.return_evidence.map(item => <option value={item.id} key={item.id}>Ảnh #{item.id}</option>)}</select></label>
+        <label>Tình trạng<select name="condition"><option value="GOOD">Đủ và đạt chất lượng</option><option value="DAMAGED">Hư hỏng</option><option value="INCOMPLETE">Thiếu hàng</option></select></label>
+      </ActionForm>}
       {data.schedule_proposal && <p role="status">Chờ khách xác nhận {data.schedule_proposal.day} · {data.schedule_proposal.slot}.</p>}
       {admin && data.can_assign && onDispatch && <button type="button" className="secondary smallBtn" onClick={() => onDispatch(data.job_id, true)}>Mở phân công tài xế</button>}
       {data.job_id && !['DELIVERED', 'CANCELLED'].includes(data.parcel_status) && <ActionForm title="Tạo yêu cầu" action="Gửi yêu cầu" busy={busy}
@@ -156,11 +167,23 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
         <span>Người gửi #{item.actor_user_id} · {vietnamDateTime(item.created_at)} · {item.reason}</span>
         {item.reviewer_id && <span>Người xét #{item.reviewer_id} · {vietnamDateTime(item.reviewed_at)} · {item.review_reason}</span>}
         <small>{item.next_step}</small>
+        {!admin && item.status === 'NEEDS_EVIDENCE' && <ActionForm title="Gửi thông tin bổ sung" busy={busy}
+          submit={(values,form) => run(() => api.requestDeliveryIncident(parcelId,item.kind,values.get('reason').trim(),item.id),form)}/>}
+
         {admin && ['PENDING','IN_PROGRESS','WAIT_CUSTOMER'].includes(item.status) && <>
           {item.can_review && <ActionForm title="Tiếp nhận" busy={busy} submit={(values,form) => review(item,'REFERRED',values,form)}/>}
+          {item.can_review && <ActionForm title="Yêu cầu bổ sung chứng từ" busy={busy} submit={(values,form) => review(item,'NEEDS_EVIDENCE',values,form)}/>}
           {item.can_reject && <ActionForm title="Từ chối yêu cầu" busy={busy} submit={(values,form) => review(item,'REJECTED',values,form)}/>}
-          {item.kind === 'CANCEL_REFUND' && item.different_reviewer && data.can_finance_review && ['PENDING','IN_PROGRESS'].includes(item.status) && data.refund?.eligible && data.refund.pending_approval && <ActionForm title="Duyệt hoàn ví" busy={busy}
+          {item.kind === 'CANCEL_REFUND' && item.different_reviewer && data.can_finance_review && !data.use_explicit_failed_refund && ['PENDING','IN_PROGRESS'].includes(item.status) && data.refund?.eligible && data.refund.pending_approval && <ActionForm title="Duyệt hoàn ví" busy={busy}
             submit={(values,form) => review(item,'REFUND_APPROVED',values,form)}/>}
+          {item.kind === 'CANCEL_REFUND' && data.can_prepare_failed_refund && <ActionForm title="Lập hồ sơ hoàn sau trả hàng" busy={busy} maxLength={40}
+            submit={(values,form) => run(() => api.submitFailedIncidentRefund(parcelId,{request_id:item.id,
+              goods:values.get('goods'), freight:values.get('freight'), reason:values.get('reason'), evidence:values.get('evidence')}),form)}>
+            <small>Đối chiếu trách nhiệm và chính sách trước khi xác định phần phí giao được hoàn.</small>
+            <label>Tiền hàng hoàn (VND)<input name="goods" type="number" min="0" max={data.goods_vnd} step=".01" required/></label>
+            <label>Phí giao hoàn (VND)<input name="freight" type="number" min="0" max={data.fee_vnd} step=".01" required/></label>
+            <label>Mã chứng từ<input name="evidence" minLength={5} maxLength={100} required/></label>
+          </ActionForm>}
           {item.kind === 'CANCEL_REFUND' && data.can_prepare_prepaid_cancel && <ActionForm title="Lập hồ sơ hủy trả trước" busy={busy} maxLength={40}
             submit={(values,form) => run(() => api.submitPrepaidCancellation(parcelId,item.id,values.get('reason').trim(),values.get('evidence').trim()),form)}>
             <label>Mã chứng từ lập hồ sơ<input name="evidence" minLength={5} maxLength={100} required/></label>
@@ -177,5 +200,5 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
           {event.updated && <small>Hạn mới {vietnamDateTime(event.updated.sla_end)}</small>}
         </li>)}</ol></details>}
     </>}
-  </dialog>
+  </Container>
 }

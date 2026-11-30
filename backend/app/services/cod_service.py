@@ -118,7 +118,7 @@ def job_cod(job):
             e.event_type == "PHOTO_UPLOADED" and (e.metadata_json or {}).get("phase") == "RETURN_TO_SHOP"
             for e in job.events))
     return {"goods_amount": str(goods), "delivery_fee": str(fee), "total": str(goods + fee),
-            "advance_state": advance, "collection_state": collection,
+            "advance_state": advance, "collection_state": collection, "advance_amount": str(advance_amount),
             "return_reported": returned is not None, "return_confirmed": confirmed,
             "return_amount": str(return_amount), "return_due": at_shop and return_amount > 0 and not confirmed,
             "advance_reported": advance in {"PENDING", "APPROVED"} and returned is None,

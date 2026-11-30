@@ -746,3 +746,42 @@ def test_product_mutations_sync_embeddings_and_survive_provider_failure(demo_db,
         db,
     )
     assert survived.id > 0
+
+
+def test_failed_payos_refund_has_explicit_freight_and_customer_channel(demo_db, monkeypatch, tmp_path):
+    from app.models import FinancialCase, WalletTransaction
+    from app.services import financial_reconciliation
+
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "seller_finance_enabled", True)
+    monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
+    monkeypatch.setattr(routes, "_MEDIA_DIR", tmp_path)
+    db = demo_db["db"]
+    order, parcel, job, photo, buyer, seller, admin = _paid_incident_fixture(demo_db, failed=True, method="PAYOS")
+    proof = tmp_path / "return.jpg"
+    proof.write_bytes(b"test proof only")
+    photo.file_path = str(proof)
+    checker = User(id=101, email="refund-checker@example.org", full_name="Checker", password_hash="unused", role="ADMIN", status="ACTIVE")
+    db.add(checker)
+    db.commit()
+    monkeypatch.setattr(settings, "financial_admin_user_ids", {admin.id, checker.id})
+    assert routes.delivery_incident_queue(seller,db)[0]["parcel_id"] == parcel.id
+    with pytest.raises(HTTPException) as denied:
+        routes.cancel_seller_order_delivery(parcel.id,seller,db)
+    assert denied.value.status_code == 403
+    inspected = routes.inspect_incident_return(parcel.id, photo.id, "DAMAGED", "Xác nhận hoa hư hỏng", seller, db)
+    request = routes.request_delivery_incident(parcel.id,"CANCEL_REFUND","Khách từ chối nhận",seller,db)
+    case = routes.submit_failed_incident_refund(parcel.id,request["id"],Decimal(90),Decimal(0),"Xét riêng phí giao",
+                                                "TEST-INVOICE",admin,db)
+    assert routes.delivery_incident(parcel.id,admin,db)["return_inspection"]["id"] == inspected["id"]
+    row = db.get(FinancialCase,case["id"])
+    assert row.details["freight"] == "0.00"
+    with pytest.raises(HTTPException):
+        financial_reconciliation.decide_case(db,case["id"],admin.id,"APPLIED","EVIDENCE_VERIFIED","TEST-CHECK",
+                                             "external-refund-test",Decimal(90))
+    db.rollback()
+    financial_reconciliation.decide_case(db,case["id"],checker.id,"APPLIED","EVIDENCE_VERIFIED","TEST-CHECK",
+                                         "external-refund-test",Decimal(90))
+    db.commit()
+    assert order.payment.status == "PARTIALLY_REFUNDED" and parcel.status == "FAILED"
+    assert not db.scalars(select(WalletTransaction)).all()

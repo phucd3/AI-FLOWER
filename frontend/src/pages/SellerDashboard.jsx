@@ -16,6 +16,7 @@ import { SocialConnections } from '../components/SocialAuth'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
+import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { status as deliveryStatus } from '../components/FinanceMISParts'
 import { vietnamDateTime } from '../utils/vietnamTime'
@@ -60,6 +61,7 @@ const TABS = [
   { key: 'products', label: 'Sản phẩm', icon: <Package size={15} /> },
   { key: 'inventory', label: 'Tồn kho', icon: <Boxes size={15} /> },
   { key: 'orders', label: 'Đơn hàng', icon: <ShoppingBag size={15} /> },
+  ...(COMMERCIAL_LIVE ? [{ key:'incidents', label:'Sự cố đơn hàng', icon:<AlertTriangle size={15}/> }] : []),
   { key: 'finance', label: 'Ví doanh thu', icon: <Wallet size={15} /> },
   { key: 'settings', label: 'Bảo mật', icon: <ShieldCheck size={15} /> },
 ]
@@ -1512,6 +1514,7 @@ export default function SellerDashboard() {
   const { user } = useStore()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = searchParams.get('tab') || 'overview'
+  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && !!user)
   const incidentParcel = Number(searchParams.get('incident')) || null
   const openIncident = id => setSearchParams(id ? {tab:'orders', incident:String(id)} : {tab:'orders'})
   const [shop, setShop] = useState(null)
@@ -1572,9 +1575,11 @@ export default function SellerDashboard() {
         <button type="button" className="ghostLight" onClick={() => { load(); insights.refresh() }}><RefreshCw size={15} /> Làm mới</button>
       </div>
     </div>
+    <div className={COMMERCIAL_LIVE ? "workDashboard" : undefined}>
     <div className="sellerTabBar" role="tablist" aria-label="Quản lý shop">
-      {TABS.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}</button>)}
+      {TABS.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}{item.key === "incidents" && incidentQueue.rows && <small className="admin-tab-count">{incidentQueue.rows.filter(row => row.pending).length}</small>}</button>)}
     </div>
+    <div className="workDashboardMain">
     {error && <div className="formError sellerPageError" role="alert"><span>{error}</span><button type="button" className="secondary smallBtn" onClick={load}>Thử lại</button></div>}
     {needsShop && tab !== 'shop' && tab !== 'settings' && <section className="dataCard"><h2>Tạo cửa hàng để bắt đầu</h2><button type="button" className="primary" onClick={() => setTab('shop')}>Khởi tạo cửa hàng</button></section>}
     {tab === 'overview' && !needsShop && <>
@@ -1617,7 +1622,10 @@ export default function SellerDashboard() {
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
       : loaded && <InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />)}
+    {tab === 'incidents' && !needsShop && <IncidentQueue queue={incidentQueue}/>}
     {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} onIncident={openIncident} />}
-    {tab === 'orders' && incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => openIncident(null)}/>}
+    {tab === 'orders' && incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => openIncident(null)} onChange={incidentQueue.load}/>}
+    </div>
+    </div>
   </main>
 }

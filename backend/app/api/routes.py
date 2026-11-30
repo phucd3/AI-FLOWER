@@ -1461,7 +1461,7 @@ def admin_list_delivery_jobs(user: User = Depends(current_user), db: Session = D
     return output
 
 
-INCIDENT_REQUESTS = {"REPORT", "CHANGE_DRIVER", "RESCHEDULE", "REDELIVER", "CANCEL_REFUND"}
+INCIDENT_REQUESTS = {"REPORT", "CHANGE_DRIVER", "RESCHEDULE", "REDELIVER", "CANCEL_REFUND", "COD_ADVANCE", "DAMAGED"}
 
 
 def _incident_parcel(parcel_id, user, db, *, lock=False):
@@ -1497,10 +1497,13 @@ def _incident_case_views(db, parcel, actor):
     if not finance_reconciliation.enabled():
         return []
     rows = db.scalars(select(FinancialCase).where(FinancialCase.parcel_id == parcel.id,
-        FinancialCase.kind == "REFUND", FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True))
+        FinancialCase.kind == "REFUND",
+        or_(FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True),
+            FinancialCase.details["failed_return"].as_boolean().is_(True)))
         .order_by(FinancialCase.created_at.desc())).all()
     return [{"id": row.id, "request_id": int(row.request_key.split(":")[-1]), "status": row.status,
              "channel": row.details["channel"], "amount": str(Decimal(row.details["goods"]) + Decimal(row.details["freight"])),
+             "goods": row.details["goods"], "freight": row.details["freight"], "failed_return": row.details.get("failed_return", False),
              "maker_id": row.submitted_by, "reviewer_id": row.reviewed_by,
              "evidence_ref": row.evidence_ref if finance_reconciliation.can_review(actor) else None,
              "can_decide": row.status == "PENDING" and actor.id != row.submitted_by
@@ -1509,10 +1512,12 @@ def _incident_case_views(db, parcel, actor):
 
 
 def _incident_requests(job, audit, refund, proposal, cases, user):
-    decisions = {event.metadata_json["request_id"]: event for event in audit
+    decisions = {event.metadata_json["request_id"]: event for event in reversed(audit)
                  if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
     accepted = {event.metadata_json.get("request_id") for event in job.events if event.event_type == attempts.SCHEDULE_ACCEPTED}
     case_by_request = {row["request_id"]: row for row in reversed(cases)}
+    supplements = {event.metadata_json.get("supplement_of"): event.id for event in reversed(audit)
+                   if event.event_type == "INCIDENT_REQUEST" and event.metadata_json.get("supplement_of")}
     result = []
     for event in audit:
         if event.event_type != "INCIDENT_REQUEST":
@@ -1524,7 +1529,7 @@ def _incident_requests(job, audit, refund, proposal, cases, user):
         if decision == "REJECTED" or (case and case["status"] == "REJECTED"):
             state, next_step = "REJECTED", "Xem lý do từ chối trước khi lập yêu cầu mới."
         elif case and case["status"] == "APPLIED":
-            state, next_step = "COMPLETED", "Đã hủy kiện và ghi nhận hoàn tiền."
+            state, next_step = "COMPLETED", "Đã đối soát và ghi nhận hoàn tiền."
         elif case and case["status"] == "PENDING":
             state, next_step = "WAIT_REVIEW", "Người khác đối chiếu số tiền và chứng từ hoàn."
         elif event.id in accepted:
@@ -1535,6 +1540,10 @@ def _incident_requests(job, audit, refund, proposal, cases, user):
         elif decision == "REFUND_APPROVED":
             state = "COMPLETED" if refund and refund["status"] == "REFUNDED" else "APPROVED"
             next_step = "Đối chiếu bút toán hoàn." if state == "COMPLETED" else "Người có quyền thực hiện hoàn ví."
+        elif event.id in supplements:
+            state, next_step = "SUPERSEDED", f"Xem hồ sơ bổ sung #{supplements[event.id]}."
+        elif decision == "NEEDS_EVIDENCE":
+            state, next_step = "NEEDS_EVIDENCE", "Nhà bán xem yêu cầu chứng từ và gửi hồ sơ bổ sung."
         elif decision == "REFERRED":
             state, next_step = "IN_PROGRESS", "Kiểm chứng chứng từ và chọn hành động phù hợp."
         else:
@@ -1549,6 +1558,48 @@ def _incident_requests(job, audit, refund, proposal, cases, user):
                        "can_reject": user.role == "ADMIN" and user.id != event.actor_user_id
                                      and state in {"PENDING", "IN_PROGRESS", "WAIT_CUSTOMER"}})
     return result
+
+
+@router.get("/delivery-incidents")
+def delivery_incident_queue(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.api.commercial_mis import parcel_sla
+
+    if not settings.commercial_live or user.role not in {"ADMIN", "SELLER"}:
+        raise HTTPException(403, "Bạn không có quyền xem hàng đợi")
+    query = (select(SellerOrder, Order, Delivery, DeliveryJob).join(Order, Order.id == SellerOrder.order_id)
+             .join(Delivery, Delivery.seller_order_id == SellerOrder.id).join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+             .options(selectinload(DeliveryJob.events))
+             .order_by(DeliveryJob.updated_at.desc()))
+    if user.role == "SELLER":
+        query = query.where(SellerOrder.seller_id == _seller_for_user(user, db).id)
+    results = []
+    for parcel, order, delivery, job in db.execute(query):
+        events = [event for event in job.events if event.event_type == "INCIDENT_REQUEST"]
+        sla = parcel_sla(delivery, parcel.status, _legacy_utc_now())
+        is_failed = job.status in {"FAILED", "RETURN_PENDING"}
+        cod_state = cod.job_cod(job)
+        if not events and not is_failed and sla["sla_status"] != "OVERDUE" and not (cod_state and cod_state["return_due"]):
+            continue
+        cases = _incident_case_views(db, parcel, user)
+        refund = _admin_refund_preview(db, job)
+        requests = _incident_requests(job, _incident_events(db, job.id), refund, _schedule_proposal(job), cases, user)
+        active = [item for item in requests if item["status"] not in {"COMPLETED", "REJECTED", "SUPERSEDED"}]
+        flags = set(item["status"] for item in requests)
+        if sla["sla_status"] == "OVERDUE":
+            flags.add("OVERDUE")
+        if is_failed:
+            flags.add("FAILED")
+        if (refund and refund["eligible"]) or any(item["status"] == "PENDING" for item in cases):
+            flags.add("WAIT_REFUND")
+        if cod_state and cod_state["return_due"]:
+            flags.add("COD_ADVANCE")
+        flags.update(item["kind"] for item in active)
+        results.append({"parcel_id": parcel.id, "order_code": order.order_code or f"#{order.id}",
+                        "shop": delivery.shop_name, "job_status": job.status, "parcel_status": parcel.status,
+                        "amount_vnd": str(parcel.subtotal + delivery.delivery_fee), "flags": sorted(flags),
+                        "pending": bool(active or "OVERDUE" in flags or "WAIT_REFUND" in flags or "COD_ADVANCE" in flags),
+                        "request_count": len(active)})
+    return results
 
 
 @router.get("/delivery-incidents/{parcel_id}")
@@ -1571,6 +1622,7 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
         refund["pending_approval"] = not approval or approval.metadata_json.get("amount") != refund["amount"]
     proposal = _schedule_proposal(job) if job else None
     cases = _incident_case_views(db, parcel, user)
+    inspection = _incident_return_inspection(job) if job else None
     return_evidence = [{"id": photo.id, "url": f"/api/v1/delivery-photos/{photo.id}/content"}
                        for photo in (job.photos if job else ()) if attempts.current_photo(job, photo)
                        and _photo_phase(photo, job) == "RETURN_TO_SHOP"]
@@ -1578,12 +1630,17 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
         "order_id": order.id, "order_code": order.order_code, "parcel_id": parcel.id, "parcel_status": parcel.status,
         "job_id": job.id if job else None, "job_status": job.status if job else None,
         "driver": job.driver.full_name if job and job.driver else None,
+        "shop": delivery.shop_name if delivery else None,
+        "customer": delivery.recipient_name if delivery else None,
+        "cod": cod.job_cod(job) if job else None,
         "eta_minutes": job.route_eta_minutes if job and job.status in ACTIVE_JOB_STATUSES else None,
         "reason_code": latest_failure or ("ASSIGNMENT_TIMEOUT" if timeouts else None),
         "failed_attempts": failed_attempts, "assignment_timeouts": timeouts,
         "goods_vnd": str(parcel.subtotal), "fee_vnd": str(delivery.delivery_fee) if delivery else None,
         "payment_method": payment.method if payment else None, "payment_status": payment.status if payment else None,
         "refund": refund,
+        "cod_advance_due_vnd": (cod.job_cod(job)["return_amount"] if job and cod.job_cod(job)
+                               and cod.job_cod(job)["return_due"] else "0"),
         "can_finance_review": finance_reconciliation.can_review(user),
         "can_assign": bool(user.role == "ADMIN" and job and job.status in {"CREATED", "SEARCHING_DRIVER"}
                            and not attempts.pending_cancellation(db, job)
@@ -1601,6 +1658,13 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
                                       and attempts.can_cancel_prepaid(parcel),
         "schedule_proposal": proposal.metadata_json if proposal else None,
         "return_evidence": return_evidence, "prepaid_cases": cases,
+        "return_inspection": ({"id": inspection.id, "actor_id": inspection.actor_user_id, "at": inspection.created_at,
+                               **inspection.metadata_json} if inspection else None),
+        "can_inspect_return": user.role == "SELLER" and job is not None and job.status == "FAILED" and bool(return_evidence),
+        "use_explicit_failed_refund": finance_reconciliation.enabled(),
+        "can_prepare_failed_refund": bool(finance_reconciliation.enabled() and finance_reconciliation.can_review(user)
+                                        and inspection and job.status == "FAILED" and payment
+                                        and payment.method in {"WALLET", "PAYOS"} and payment.status in {"PAID", "PARTIALLY_REFUNDED"}),
         "attempt_count": 1 + sum(event.event_type == attempts.RETRY_EVENT for event in job.events) if job else 0,
         "history": [{"id": event.id, "type": event.event_type, "actor_id": event.actor_user_id, "at": event.created_at,
                      "previous": event.metadata_json.get("previous"), "updated": event.metadata_json.get("updated")}
@@ -1608,7 +1672,7 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
                         "INCIDENT_SCHEDULE_PROPOSED", attempts.SCHEDULE_ACCEPTED, attempts.RETRY_EVENT,
                         "FAILED_DELIVERY_RETURN_STARTED", "FAILED_DELIVERY_RETURNED", "FAILED_RETURN_REFUNDED",
                         "ADMIN_PREPAID_CANCELLED", "ADMIN_INCIDENT_CANCELLED", "ADMIN_DRIVER_RELEASED",
-                        "ADMIN_INCIDENT_DRIVER_ASSIGNED"}][:30] if job else [],
+                        "ADMIN_INCIDENT_DRIVER_ASSIGNED", "INCIDENT_RETURN_INSPECTED"}][:30] if job else [],
         "requests": _incident_requests(job, audit, refund, proposal, cases, user) if job else [],
         **parcel_sla(delivery, parcel.status, _legacy_utc_now()),
     }
@@ -1617,15 +1681,24 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
 @router.post("/delivery-incidents/{parcel_id}/request")
 def request_delivery_incident(parcel_id: int, kind: Annotated[str, Body()],
                               reason: Annotated[str, Body(min_length=5, max_length=300)],
-                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+                              user: User = Depends(current_user), db: Session = Depends(get_db), *,
+                              supplement_of: Annotated[int | None, Body()] = None):
     parcel = _incident_parcel(parcel_id, user, db, lock=True)
     job = parcel.delivery.job if parcel.delivery else None
-    if not job or parcel.status in {"DELIVERED", "CANCELLED"}:
+    if (not job or parcel.status == "CANCELLED"
+            or (parcel.status == "DELIVERED" and kind not in {"REPORT", "COD_ADVANCE"})):
         raise HTTPException(409, "Kiện đã kết thúc hoặc chưa có chuyến")
     reason = reason.strip()
     if kind not in INCIDENT_REQUESTS or len(reason) < 5:
         raise HTTPException(422, "Chọn loại yêu cầu và nhập lý do ít nhất 5 ký tự")
     audit = _incident_events(db, job.id)
+    if supplement_of:
+        prior = next((event for event in audit if event.id == supplement_of and event.event_type == "INCIDENT_REQUEST"), None)
+        if (not prior or prior.metadata_json["kind"] != kind
+                or not any(event.event_type == "INCIDENT_REQUEST_REVIEWED" and
+                    event.metadata_json.get("request_id") == supplement_of and
+                    event.metadata_json.get("decision") == "NEEDS_EVIDENCE" for event in audit)):
+            raise HTTPException(409, "Yêu cầu không chờ bổ sung")
     reviewed = {event.metadata_json["request_id"] for event in audit if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
     pending = next((event for event in audit if event.event_type == "INCIDENT_REQUEST"
                     and event.metadata_json["kind"] == kind and event.id not in reviewed), None)
@@ -1633,7 +1706,7 @@ def request_delivery_incident(parcel_id: int, kind: Annotated[str, Body()],
         return {"id": pending.id, "status": "PENDING", "created": False}
     event = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="INCIDENT_REQUEST",
                           actor_user_id=user.id, from_status=job.status, to_status=job.status,
-                          metadata_json={"kind": kind, "reason": reason})
+                          metadata_json={"kind": kind, "reason": reason, "supplement_of": supplement_of})
     db.add(event)
     db.flush()
     result = {"id": event.id, "status": "PENDING", "created": True}
@@ -1642,7 +1715,7 @@ def request_delivery_incident(parcel_id: int, kind: Annotated[str, Body()],
 
 
 @router.post("/delivery-incidents/{parcel_id}/requests/{request_id}/review")
-def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotated[Literal["REFERRED", "REJECTED", "REFUND_APPROVED"], Body()],
+def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotated[Literal["REFERRED", "NEEDS_EVIDENCE", "REJECTED", "REFUND_APPROVED"], Body()],
                              reason: Annotated[str, Body(min_length=5, max_length=300)],
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
@@ -1656,7 +1729,7 @@ def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotate
         raise HTTPException(422, "Nhập lý do ít nhất 5 ký tự")
     prior = next((item for item in _incident_events(db, job.id) if item.event_type == "INCIDENT_REQUEST_REVIEWED"
                   and item.metadata_json["request_id"] == request_id
-                  and not (decision in {"REFUND_APPROVED", "REJECTED"} and item.metadata_json["decision"] == "REFERRED")), None)
+                  and not (decision in {"REFUND_APPROVED", "REJECTED", "NEEDS_EVIDENCE"} and item.metadata_json["decision"] == "REFERRED")), None)
     if prior:
         if prior.metadata_json["decision"] != decision:
             raise HTTPException(409, "Yêu cầu đã được xử lý")
@@ -1668,6 +1741,8 @@ def review_delivery_incident(parcel_id: int, request_id: int, decision: Annotate
         raise HTTPException(409, "Lịch đã được khách xác nhận")
     review_amount = None
     if decision == "REFUND_APPROVED":
+        if finance_reconciliation.enabled():
+            raise HTTPException(409, "Lập hồ sơ hoàn có tiền hàng và phí giao riêng")
         if (event.metadata_json["kind"] != "CANCEL_REFUND" or event.actor_user_id == user.id
                 or not finance_reconciliation.can_review(user)):
             raise HTTPException(403, "Cần người đối soát tài chính khác người gửi yêu cầu")
@@ -1711,6 +1786,79 @@ def cancel_unpaid_incident(parcel_id: int, payload: AdminFailedReturnRefundIn,
     db.commit()
     _publish_delivery_update(job)
     return {"status": "CANCELLED"}
+
+
+def _incident_return_inspection(job):
+    marker = attempts.attempt_marker(job)
+    return next((event for event in reversed(job.events) if event.event_type == "INCIDENT_RETURN_INSPECTED"
+                 and (marker is None or event.id > marker.id)), None)
+
+
+@router.post("/delivery-incidents/{parcel_id}/return-inspection")
+def inspect_incident_return(parcel_id: int, photo_id: Annotated[int, Body()],
+                           condition: Annotated[Literal["GOOD", "DAMAGED", "INCOMPLETE"], Body()],
+                           reason: Annotated[str, Body(min_length=5, max_length=300)],
+                           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "SELLER":
+        raise HTTPException(403, "Nhà bán của kiện xác nhận hàng trả")
+    parcel = _incident_parcel(parcel_id, user, db, lock=True)
+    job = parcel.delivery.job if parcel.delivery else None
+    if not job or job.status != "FAILED":
+        raise HTTPException(409, "Chuyến chưa hoàn tất trả hàng")
+    photo = next((item for item in job.photos if item.id == photo_id and attempts.current_photo(job, item)), None)
+    if not photo or _photo_phase(photo, job) != "RETURN_TO_SHOP":
+        raise HTTPException(422, "Chọn chứng từ trả thuộc lần giao này")
+    path = Path(photo.file_path).resolve()
+    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+        raise HTTPException(409, "Không đọc được ảnh trả hàng")
+    if len(reason.strip()) < 5:
+        raise HTTPException(422, "Nhập ghi chú kiểm hàng")
+    if attempts.pending_cancellation(db, job) or finance_reconciliation.active_cases(db, parcel.id, "REFUND"):
+        raise HTTPException(409, "Kiện đang có hồ sơ tài chính")
+    old = _incident_return_inspection(job)
+    if old and old.metadata_json == {"photo_id": photo_id, "condition": condition, "reason": reason.strip()}:
+        return {"id": old.id}
+    event = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="INCIDENT_RETURN_INSPECTED",
+                          actor_user_id=user.id, from_status=job.status, to_status=job.status,
+                          metadata_json={"photo_id": photo_id, "condition": condition, "reason": reason.strip()})
+    db.add(event)
+    db.flush()
+    result = {"id": event.id}
+    db.commit()
+    return result
+
+
+@router.post("/delivery-incidents/{parcel_id}/failed-refund")
+def submit_failed_incident_refund(parcel_id: int, request_id: Annotated[int, Body()],
+                                  goods: Annotated[Decimal, Body(ge=0, max_digits=14, decimal_places=2)],
+                                  freight: Annotated[Decimal, Body(ge=0, max_digits=14, decimal_places=2)],
+                                  reason: Annotated[str, Body(min_length=5, max_length=40)],
+                                  evidence: Annotated[str, Body(min_length=5, max_length=100)],
+                                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not settings.commercial_live or not finance_reconciliation.enabled() or not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần quyền lập hồ sơ đối soát")
+    _acquire_sqlite_write_lock(db, "Kiện đang được đối soát")
+    order, parcel = finance_reconciliation.lock_parcel(db, parcel_id)
+    job = parcel.delivery.job if parcel.delivery else None
+    request = db.get(DeliveryEvent, request_id)
+    if (not job or not request or request.delivery_job_id != job.id or request.event_type != "INCIDENT_REQUEST"
+            or request.metadata_json["kind"] != "CANCEL_REFUND"):
+        raise HTTPException(404, "Không tìm thấy yêu cầu hoàn của kiện")
+    if any(event.event_type == "INCIDENT_REQUEST_REVIEWED" and event.metadata_json.get("request_id") == request_id
+           and event.metadata_json.get("decision") == "REJECTED" for event in job.events):
+        raise HTTPException(409, "Yêu cầu đã bị từ chối")
+    inspection = _incident_return_inspection(job)
+    if not inspection or not order.payment or _schedule_proposal(job) or _incident_refund_approval(db, job.id):
+        raise HTTPException(409, "Cần kiểm hàng và đóng phương án giao lại hoặc hoàn đang xung đột")
+    if len(reason.strip()) < 5 or len(evidence.strip()) < 5:
+        raise HTTPException(422, "Nhập lý do và mã chứng từ")
+    case = finance_reconciliation.submit_case(db, parcel.id, "REFUND", user.id, f"incident:{request_id}",
+        reason.strip(), evidence.strip(), {"goods": str(goods.quantize(Decimal(".01"))),
+        "freight": str(freight.quantize(Decimal(".01"))), "seller_share": "0", "channel": order.payment.method,
+        "funded_by": "PLATFORM", "failed_return": True, "return_check_id": inspection.id})
+    result = {"id": case.id, "status": case.status}
+    db.commit()
+    return result
 
 
 @router.post("/delivery-incidents/{parcel_id}/prepaid-cancellation")
@@ -1814,6 +1962,9 @@ def propose_incident_schedule(parcel_id: int, day: Annotated[date, Body()], slot
         kind = request.metadata_json["kind"]
     retry = kind == "REDELIVER"
     if retry:
+        inspection = _incident_return_inspection(job)
+        if inspection and (inspection.metadata_json["condition"] != "GOOD" or inspection.metadata_json["photo_id"] != return_photo_id):
+            raise HTTPException(409, "Tình trạng hàng do nhà bán xác nhận không phù hợp để giao lại")
         if not reuse_verified or not return_photo_id:
             raise HTTPException(422, "Xác nhận đủ hàng đạt chất lượng để dùng lại và chọn ảnh trả hàng")
         attempts.check_redelivery(db, parcel, day, return_photo_id)
@@ -1892,6 +2043,10 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
         raise HTTPException(409, "Hồ sơ hoàn tiền đã được xác nhận")
     retry = proposal.metadata_json.get("kind") == "REDELIVER"
     if retry:
+        inspection = _incident_return_inspection(job)
+        if inspection and (inspection.metadata_json["condition"] != "GOOD"
+                           or inspection.metadata_json["photo_id"] != proposal.metadata_json["return_photo_id"]):
+            raise HTTPException(409, "Kết quả kiểm hàng đã thay đổi")
         attempts.check_redelivery(db, parcel, day, proposal.metadata_json["return_photo_id"])
     elif delivery.delivery_type in {"EXPRESS", "FAST"} and order.payment and order.payment.method != "COD":
         attempts.prepaid_balance(db, parcel)
@@ -1905,7 +2060,7 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
                     raise HTTPException(409, "Cần đối soát giữ hàng trước khi đổi ngày")
                 for lot in allocation.get("lots", []):
                     batch = db.scalar(select(InventoryBatch).where(InventoryBatch.id == lot["batch_id"]).with_for_update())
-                    if not batch or batch.variant_id != item.variant_id or batch.status != "ACTIVE" or batch.expires_at < day:
+                    if not batch or batch.variant_id != item.variant_id or batch.status not in {"ACTIVE", "DEPLETED"} or batch.expires_at < day:
                         raise HTTPException(409, "Lô đã giữ không đáp ứng ngày giao mới")
                 old_id = allocation.get("calendar_id")
                 new = reserve_variant_capacity(db, item.variant_id, day, item.quantity)
@@ -7083,6 +7238,10 @@ def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current
 def cancel_seller_order_delivery(seller_order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "SELLER" and user.role != "ADMIN":
         raise HTTPException(403, "Seller or Admin role required")
+    if settings.commercial_live and user.role == "SELLER":
+        raise HTTPException(403, "Nhà bán cần gửi yêu cầu hủy để Admin xét duyệt")
+    if settings.commercial_live:
+        raise HTTPException(409, "Mở yêu cầu đơn hàng để hủy hoặc lập hồ sơ hoàn theo kênh thanh toán")
     seller = _seller_for_user(user, db) if user.role == "SELLER" else None
     so = _locked_parcel(db, seller_order_id, seller)
     order = so.order

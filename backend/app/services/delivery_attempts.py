@@ -93,7 +93,7 @@ def check_redelivery(db, parcel, day, photo_id):
             raise HTTPException(409, "Số hàng theo lô giữ không khớp")
         for lot in reservation.get("lots", []):
             batch = db.get(InventoryBatch, lot["batch_id"])
-            if not batch or batch.variant_id != item.variant_id or batch.status != "ACTIVE" or batch.expires_at < day:
+            if not batch or batch.variant_id != item.variant_id or batch.status not in {"ACTIVE", "DEPLETED"} or batch.expires_at < day:
                 raise HTTPException(409, "Lô đã giữ không còn phù hợp với ngày giao mới")
 
 def pending_cancellation(db, job):

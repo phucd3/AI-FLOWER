@@ -137,8 +137,23 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                 or Decimal(details["freight"]) != parcel.delivery.delivery_fee):
             raise HTTPException(409, "Khoản hủy phải khớp toàn bộ tiền hàng và cước đã thu")
         return paid, ZERO, None
-    if (parcel.status != "DELIVERED" or not parcel.delivery or not parcel.delivery.job
-            or parcel.delivery.job.status != "DELIVERED" or not parcel.delivery.job.delivered_at):
+    job = parcel.delivery.job if parcel.delivery else None
+    if details.get("failed_return"):
+        from app.services.driver_service import count_job_photos
+        from app.models import DeliveryJob
+
+        if job:
+            db.scalar(select(DeliveryJob).where(DeliveryJob.id == job.id).with_for_update()
+                      .execution_options(populate_existing=True))
+        checked = job and next((event for event in job.events if event.id == details.get("return_check_id")
+                                and event.event_type == "INCIDENT_RETURN_INSPECTED"), None)
+        if (parcel.status != "FAILED" or not job or job.status != "FAILED" or not checked
+                or count_job_photos(db, job, "RETURN_TO_SHOP") < 1 or db.get(SellerSettlement, parcel.id)
+                or payment is None or payment.method not in {"WALLET", "PAYOS"}
+                or Decimal(details["seller_share"]) != ZERO or details["funded_by"] != "PLATFORM"):
+            raise HTTPException(409, "Cần kiện trả trước đã trả về, có kiểm hàng và ảnh bàn giao")
+    elif (parcel.status != "DELIVERED" or not job
+            or job.status != "DELIVERED" or not job.delivered_at):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
     if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
         raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
