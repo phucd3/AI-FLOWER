@@ -212,13 +212,10 @@ def prove_driver_wallet():
                     status=status, evidence_ref=None, reason=None, amount=None, beneficiary_last_four=None))
             terms = SimpleNamespace(status="PAID", evidence_ref="fixture-bank-transfer", reason=None,
                                     amount=50000, beneficiary_last_four="4321")
-            rejected(409, lambda: driver_wallet.review(db, withdrawal.id, admin_id, terms))
-            second = User(full_name="Fixture Reviewer", email=f"reviewer-{method.lower()}@example.org",
-                          role="ADMIN", status="ACTIVE", password_hash="unused")
-            db.add(second)
-            db.flush()
-            assert driver_wallet.review(db, withdrawal.id, second.id, terms).status == "PAID"
+            # Commercial TEST runs SINGLE_ADMIN: the only Admin must be able
+            # to confirm the payout with evidence; do not create a fake reviewer.
+            assert driver_wallet.review(db, withdrawal.id, admin_id, terms).status == "PAID"
             data = driver_wallet.summary(db, driver.id)
             assert data["available"] == Decimal(10000) and data["reserved"] == 0 and data["withdrawn"] == Decimal(50000)
             savepoint.rollback()
-    print("PASS Driver wallet: COD excluded, WALLET and payOS credited once, withdrawal floor and independent payout review")
+    print("PASS Driver wallet: COD excluded, WALLET and payOS credited once, withdrawal floor and SINGLE_ADMIN payout confirmation")
