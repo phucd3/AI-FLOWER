@@ -185,7 +185,8 @@ async function checkResponsiveScreens(customer, accounts, productId) {
 }
 
 try {
-  const page = await browser.newPage({ ignoreHTTPSErrors: true })
+  const customerContext = await browser.newContext({ ignoreHTTPSErrors: true })
+  const page = await customerContext.newPage()
   // Caddy was just attached to the internal Docker network. Chromium can
   // receive ERR_NETWORK_CHANGED while the runner settles. Warm up the
   // transport with read-only probes before sending the first registration.
