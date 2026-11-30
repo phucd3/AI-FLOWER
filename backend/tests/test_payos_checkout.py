@@ -542,6 +542,40 @@ def test_pg_timeout_reconcile_late_payment_and_rollback_guard(pilot, monkeypatch
     assert connection.execute('SELECT count(*) FROM external_payment_receipts').fetchone()[0] >= 1
 
 
+def test_pg_verified_unpaid_cancellation_releases_inventory_once(pilot, monkeypatch):
+    sessions, key, (order_id, _, _, _) = pilot
+    link = uuid4().hex
+    _, attempt = _create(pilot, monkeypatch, lambda _method, _path, data, _headers: create_response(key, data, link))
+
+    def transport(method, _path, _data, _headers):
+        assert method == "GET"
+        return signed(key, dict(id=link, orderCode=int(attempt["reference"]), amount=125000,
+                                amountPaid=0, amountRemaining=125000, status="CANCELLED"))
+
+    provider = PayOSCheckout("fixture", "fixture", key, transport=transport)
+    observation = provider.query(payos_orders.intent_of(attempt))
+    barrier = Barrier(2, timeout=10)
+
+    def reconcile(_):
+        with sessions.begin() as db:
+            barrier.wait()
+            order = payos_orders.lock_order(db, order_id)
+            current = payos_attempt(db, order_id, lock=True)
+            payos_orders.apply_observation(db, order, current, observation)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(reconcile, range(2)))
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        assert order.status == order.payment_status == order.payment.status == "CANCELLED"
+        assert order.seller_orders[0].status == "CANCELLED"
+        assert order.items[0].inventory_reservation["released"]
+        assert db.get(ProductVariant, order.items[0].variant_id).stock_quantity == 2
+        assert payos_attempt(db, order_id)["status"] == "CANCELLED"
+        assert db.scalar(select(func.count(WalletTransaction.id)).where(
+            WalletTransaction.reference_id == str(order_id))) == 0
+
+
 def test_pg_expired_webhook_and_admin_replay_only_record_one_review_receipt(pilot, monkeypatch):
     sessions, key, (order_id, buyer_id, _, admin_id) = pilot
     link = 'd' * 32

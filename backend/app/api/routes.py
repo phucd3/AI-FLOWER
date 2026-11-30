@@ -5448,6 +5448,8 @@ def _checkout_line(db, item):
         raise HTTPException(400, f"Invalid product option for {item.product.name}")
     base_unit = item.custom_unit_price if item.custom_unit_price is not None else item.variant.price
     unit = base_unit + sum((option.price for option in options), Decimal("0"))
+    if not base_unit.is_finite() or not unit.is_finite() or base_unit < 0 or unit < 0 or item.quantity < 1:
+        raise HTTPException(409, "Giá hoặc số lượng sản phẩm không hợp lệ. Vui lòng cập nhật giỏ hàng.")
     return item, unit, unit * item.quantity, options
 
 
@@ -6110,8 +6112,10 @@ def delivery_quote(
     voucher = None
     if eligible:
         shop_subtotals = defaultdict(Decimal)
+        line_amounts = {}
         for item in cart_items:
-            shop_subtotals[item.product.shop.id] += _checkout_line(db, item)[2]
+            line_amounts[item.id] = _checkout_line(db, item)[2]
+            shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
         voucher, discount, _ = _checkout_voucher(db, customer_id, voucher_code, shop_subtotals)
         total = subtotal + total_fee - discount
@@ -6124,6 +6128,7 @@ def delivery_quote(
             parcel_distances={row["shop_id"]: row["distance_km"] for row in details},
             subtotal=subtotal, voucher_code=voucher.code if voucher else None, discount=discount,
             packing={row["shop_id"]: row["packing"] for row in details} if pricing else None,
+            line_amounts=line_amounts,
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
@@ -6429,6 +6434,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             parcel_distances=shop_distances, subtotal=subtotal,
             voucher_code=voucher.code if voucher else None, discount=discount,
             packing=packing_by_shop,
+            line_amounts={item.id: amount for rows in shop_groups.values() for item, _, amount, _ in rows},
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -6542,7 +6548,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
         seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
         shop=checkout_shops[shop_id]; seller_id=shop.seller_id
-        sub=gross_sub-seller_discount; seller=db.get(Seller,seller_id); rate=seller.commission_rate if seller else Decimal("5"); commission=sub*rate/Decimal("100")
+        sub = gross_sub - seller_discount
+        seller = db.get(Seller, seller_id)
+        rate = seller.commission_rate if seller else Decimal("5")
+        commission = (sub * rate / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=sub-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
         db.add(so); db.flush()
         distance = shop_distances.get(shop.id)
@@ -6778,7 +6787,7 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
     return order
 
 
-def _cancel_locked_order(db: Session, order: Order, actor_id: int, *, payment_status="CANCELLED"):
+def _cancel_locked_order(db: Session, order: Order, actor_id: int | None, *, payment_status="CANCELLED"):
     previously_cancelled = {so.shop_id for so in order.seller_orders if so.status == "CANCELLED"}
     order.status = "CANCELLED"
     if order.payment:

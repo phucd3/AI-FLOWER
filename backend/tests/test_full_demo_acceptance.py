@@ -157,6 +157,61 @@ def demo_db(monkeypatch):
     session.close()
 
 
+def test_checkout_commission_and_payout_sum_to_parcel_subtotal(demo_db):
+    db, customer = demo_db["db"], demo_db["users"]["customer"]
+    db.get(ProductVariant, 1).price = Decimal("0.10")
+    db.add(CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1))
+    db.commit()
+    order = routes.checkout(CheckoutIn(
+        recipient_name="Alice Customer", recipient_phone="0911223344",
+        shipping_address="123 Test Street", latitude="10.78", longitude="106.70",
+        requested_delivery_date=routes._business_today(), requested_time_slot="10:00-11:00",
+        payment_method="COD",
+    ), Response(), customer, db, "commission-half-cent")
+    parcel, = order.seller_orders
+    assert parcel.subtotal == Decimal("0.10")
+    assert parcel.commission_amount == Decimal("0.01")
+    assert parcel.seller_payout == Decimal("0.09")
+
+
+def test_checkout_rejects_negative_line_before_netting_it_with_other_items(demo_db):
+    db = demo_db["db"]
+    item = CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1,
+                    custom_unit_price=Decimal("-1"))
+    db.add(item)
+    db.flush()
+    with pytest.raises(HTTPException) as error:
+        routes._checkout_line(db, item)
+    assert error.value.status_code == 409
+
+
+def test_checkout_rejects_stale_line_prices_even_when_cart_total_matches(demo_db, monkeypatch):
+    db, customer = demo_db["db"], demo_db["users"]["customer"]
+    monkeypatch.setattr(routes.settings, "delivery_calendar_enabled", True)
+    first = CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1, custom_unit_price=Decimal("80000"))
+    second = CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1, custom_unit_price=Decimal("20000"))
+    db.add_all((first, second))
+    db.commit()
+    payload = CheckoutIn(
+        recipient_name="Alice Customer", recipient_phone="0911223344",
+        shipping_address="123 Test Street", latitude="10.78", longitude="106.70",
+        requested_delivery_date=routes._business_today() + timedelta(days=1), requested_time_slot="10:00-11:00",
+        payment_method="COD",
+    )
+    quote = routes.delivery_quote(delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
+                                  latitude=payload.latitude, longitude=payload.longitude, user=customer, db=db)
+    assert quote["delivery_quote_token"], quote["reason"]
+    first.custom_unit_price += Decimal("5000")
+    second.custom_unit_price -= Decimal("5000")
+    db.commit()
+    payload.expected_total = quote["total_amount"]
+    payload.delivery_quote_token = quote["delivery_quote_token"]
+    with pytest.raises(HTTPException) as error:
+        routes.checkout(payload, Response(), customer, db, "stale-line-prices")
+    assert error.value.detail == "DELIVERY_QUOTE_CHANGED"
+    assert db.query(Order).count() == 0
+
+
 class TestFullDemoAcceptance:
     def test_password_change_and_reset_revoke_other_sessions(self, demo_db, monkeypatch):
         from datetime import datetime, timezone

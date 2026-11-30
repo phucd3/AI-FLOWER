@@ -28,6 +28,8 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 
 ## Phases 2–6 — TEST-first follow-up
 
+- [ ] Apply [the business logic audit](../BUSINESS_LOGIC_AUDIT.md) to each phase. Record the reproduced failure, fix, boundary cases and applicable PostgreSQL concurrency evidence.
+
 - [ ] Finance/COD/withdrawal/refund and delivery-failure workflows: role, evidence, idempotency, ledger and concurrency checks.
 - [ ] E-commerce vouchers, seller trust/sales metrics, search and address validation.
 - [ ] Gemini flower search/vision and data-grounded Admin/Seller Copilot actions.

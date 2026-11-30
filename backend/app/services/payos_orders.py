@@ -150,7 +150,18 @@ def apply_observation(db: Session, order, attempt, observation):
         bind_payos_link(db, attempt, observation.provider_link_id)
     if observation.status != PaymentStatus.PAID:
         if attempt['status'] in ('PENDING', 'UNKNOWN'):
-            record_observation(db, attempt['id'], observation)
+            terminal_unpaid = observation.status in {PaymentStatus.CANCELLED, PaymentStatus.EXPIRED, PaymentStatus.FAILED}
+            if terminal_unpaid and payos_review_required(db, attempt['id']):
+                return
+            changed = record_observation(db, attempt['id'], observation)
+            if (changed and terminal_unpaid and order.status == 'PENDING_PAYMENT'
+                    and order.payment and order.payment.method == 'PAYOS' and order.payment.status == 'PENDING'):
+                # The provider query verifies zero captured funds. Use the same
+                # reservation release as a cancellation, under the locked parent order.
+                from app.api.routes import _cancel_locked_order
+
+                status = "FAILED" if observation.status == PaymentStatus.FAILED else "CANCELLED"
+                _cancel_locked_order(db, order, None, payment_status=status)
         return
 
     # The caller has locked the parent order, then the attempt. The receipt and all
