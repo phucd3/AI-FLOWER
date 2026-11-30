@@ -54,7 +54,7 @@ export default function CommercialMIS() {
   }
   const sourceText = filters.source || report?.data_mode || '—'
   return <section className="admin-card commercial-mis financeMIS" aria-label="MIS tài chính Admin" aria-busy={busy}>
-    <header className="financeMISHead"><div className="financeMISTitle"><span><BarChart3 size={21}/></span><div><h2>MIS tài chính</h2><p>Doanh số, quyết toán và lãi gộp theo dữ liệu thương mại hiện có.</p></div></div>
+    <header className="financeMISHead"><div className="financeMISTitle"><span><BarChart3 size={21}/></span><div><h2 id="commercial-mis-title">MIS tài chính</h2><p>Doanh số, quyết toán và lãi gộp theo dữ liệu thương mại hiện có.</p></div></div>
       <button type="button" className="admin-btn admin-btn-secondary mis-action" onClick={exportCSV} disabled={!report || exporting || busy}><Download size={16}/>{exporting ? 'Đang xuất…' : 'Xuất CSV đã lọc'}</button>
     </header>
     <form className="financeMISFilters" onSubmit={apply}>
