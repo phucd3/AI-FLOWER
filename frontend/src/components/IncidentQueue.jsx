@@ -24,6 +24,7 @@ export function useIncidentQueue(enabled) {
 export default function IncidentQueue({ queue, admin = false, onDispatch }) {
   const [filter, setFilter] = useState('ALL')
   const [selected, select] = useState(null)
+  useEffect(() => { queue.load() }, [])
   const rows = queue.rows?.filter(row => filter === 'ALL' || row.flags.includes(filter)) || []
   const current = rows.find(row => row.parcel_id === selected) || rows[0]
   return <section className="financeMISCard incidentWork" aria-label="Yêu cầu đơn hàng">
