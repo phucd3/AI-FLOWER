@@ -800,6 +800,9 @@ try {
     await browserLogin(page, forSignup.email, forSignup.password, 'CUSTOMER')
     assert.equal((await request(customerRemote, '/auth/me')).status, 401)
     assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
+    // The stale browser detects replacement asynchronously. Let it reach its
+    // login screen before sending the next request from that page.
+    await customerRemote.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
     const failed = await request(customerRemote, '/auth/login', 'POST',
       { username: forSignup.email, password: 'incorrect-fixture-password' })
     assert.equal(failed.status, 401)
@@ -818,8 +821,8 @@ try {
       const denied = await request(old, endpoint, 'POST', payload, { 'Idempotency-Key': randomUUID() })
       assert.equal(denied.status, 401)
       assert.equal(denied.data.detail, 'SESSION_REPLACED')
-      assert.equal((await request(old, '/auth/logout', 'POST')).status, 401)
       await old.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
+      assert.equal((await request(old, '/auth/logout', 'POST')).status, 401)
       assert.equal(checked(await request(remote, '/auth/me')).role, role)
       await remote.close()
     }
