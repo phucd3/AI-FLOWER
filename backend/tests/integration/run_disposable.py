@@ -305,6 +305,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--restore-check", action="store_true", help="Validate a logical restore into a second disposable database")
     parser.add_argument("--payos-check", action="store_true", help="Run mock payOS tests against a separate disposable database")
+    parser.add_argument("--payos-only", action="store_true", help="Run only the disposable PostgreSQL payOS and checkout concurrency suite")
     parser.add_argument("--admin-browser-check", action="store_true", help="Run the Admin Playwright E2E against isolated PostgreSQL")
     parser.add_argument("--admin-browser-only", action="store_true", help="Run only the isolated PostgreSQL Admin Playwright E2E")
     parser.add_argument("--target", type=str, default=None, help="Specific test file to run in integration")
@@ -316,6 +317,8 @@ def main() -> int:
     parser.add_argument("--gemini-requests", type=int, choices=range(1, 81), default=2)
     parser.add_argument("--gemini-pacing-seconds", type=float, default=6)
     args = parser.parse_args()
+    if args.payos_only and (args.restore_check or args.target or args.admin_browser_only or args.admin_browser_check):
+        parser.error("--payos-only runs only the payOS and checkout concurrency suite")
     if args.phase3_cache_replay and (args.target != "test_ai_phase3_catalog_live.py" or args.gemini_free_tier_confirmed):
         parser.error("Cache replay requires the Phase 3 catalog target and excludes live mode")
     live_gemini_key = os.environ.get("AI_EMBEDDING_API_KEY") if args.gemini_free_tier_confirmed else None
@@ -355,10 +358,10 @@ def main() -> int:
                 if args.target == "test_ai_phase3_catalog_live.py":
                     env.update(AI_PHASE3_EMBEDDING_APPROVED="1", AI_PHASE3_REQUESTS=str(args.gemini_requests),
                                AI_PHASE3_PACING_SECONDS=str(args.gemini_pacing_seconds))
-            status = 0 if args.admin_browser_only else run_suite(work, env, target=args.target)
+            status = 0 if args.admin_browser_only or args.payos_only else run_suite(work, env, target=args.target)
             if status == 0 and args.restore_check:
                 verify_restore(docker, container, database, Path(work) / "media", env)
-            if args.payos_check:
+            if args.payos_check or args.payos_only:
                 payment_status = run_payos_suite(docker, container, port, work, env)
                 status = status or payment_status
             if (args.admin_browser_check or args.admin_browser_only) and status == 0:

@@ -163,3 +163,8 @@ jobs:
         env:
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
         run: python backend/tests/integration/run_commercial_release.py --reuse-staging
+
+      - name: PostgreSQL 16 payOS and voucher concurrency
+        run: |
+          python -m pip install -r backend/requirements-dev.txt
+          python backend/tests/integration/run_disposable.py --payos-only
