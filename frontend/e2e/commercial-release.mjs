@@ -286,8 +286,13 @@ try {
   await saved.getByRole('button', { name: 'Sửa', exact: true }).click()
   assert.equal(await addressForm.getByLabel('Địa chỉ chi tiết').inputValue(), '48 Ngọc Trục')
   await addressForm.getByLabel('Địa chỉ chi tiết').fill('48 Ngọc Trục, ngách 3')
-  await addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click()
-  await page.getByText('48 Ngọc Trục, ngách 3, phường Đại Mỗ, Hà Nội', { exact: true }).waitFor()
+  const [addressUpdate] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      new URL(response.url()).pathname === '/api/v1/customer/addresses/' + address.id),
+    addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click(),
+  ])
+  assert.equal(addressUpdate.status(), 200)
+  await page.locator('.settingsAddressList').getByText('48 Ngọc Trục, ngách 3, phường Đại Mỗ, Hà Nội', { exact: true }).waitFor()
   assert(checked(await request(page, '/customer/addresses')).some(row => row.id === address.id && row.address === '48 Ngọc Trục, ngách 3, phường Đại Mỗ'))
   console.log('PASS commercial address result, map pin, edit stored row, reload and permissioned GPS')
   const adminRouting = accounts.ADMIN
