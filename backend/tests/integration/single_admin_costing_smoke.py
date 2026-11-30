@@ -257,18 +257,25 @@ def run():
             budget_vnd=10000, funded_by="PLATFORM"), user=admin, db=db)
         reject(403, lambda: commercial_mis.preview_crm_campaign(draft["id"], user=seller_user, db=db))
         preview = commercial_mis.preview_crm_campaign(draft["id"], user=admin, db=db)
-        assert preview["audience_count"] == 1 and preview["consented_by_channel"]["EMAIL"] == 0
+        expected_ids = set(db.scalars(select(Order.customer_id).join(SellerOrder).join(Payment).where(
+            SellerOrder.shop_id == shop.id, SellerOrder.status == "DELIVERED",
+            Order.status == "DELIVERED", Payment.status.in_(("PAID", "PARTIALLY_REFUNDED")),
+            Payment.paid_at.is_not(None),
+        ).distinct()))
+        assert buyer.id in expected_ids and preview["audience_count"] == len(expected_ids)
+        consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
+        repeated_consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
+            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
+        assert consent == repeated_consent
+        updated_preview = commercial_mis.preview_crm_campaign(draft["id"], user=admin, db=db)
+        assert updated_preview["consented_by_channel"]["EMAIL"] == preview["consented_by_channel"]["EMAIL"] + 1
         assert commercial_mis.approve_crm_campaign(draft["id"], user=admin, db=db)["status"] == "APPROVED"
         assert commercial_mis.pause_crm_campaign(draft["id"], user=admin, db=db)["status"] == "PAUSED"
         campaign = db.get(commercial_mis.CRMCampaign, draft["id"])
         assert campaign.approved_by == admin.id and campaign.approved_at <= campaign.paused_at
         report = commercial_mis.report_crm_campaign(campaign.id, user=admin, db=db)
         assert report["budget_vnd"] == "10000.00" and report["redemptions"] is None
-        consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
-            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
-        repeated_consent = commercial_mis.set_crm_customer_consent(CRMConsentIn(channel="EMAIL", decision="GRANTED"),
-            idempotency_key="pg-crm-consent-1", user=buyer, db=db)
-        assert consent == repeated_consent
         ticket = commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="Hỗ trợ TEST",
             description="Kiểm tra lưu yêu cầu hỗ trợ CRM."), user=buyer, db=db)
         assert ticket["status"] == "OPEN" and ticket["sla_status"] == "NOT_CONFIGURED"
