@@ -5411,6 +5411,50 @@ def _voucher_view(db, voucher):
         details["is_active"] = terms["enabled"]
     return VoucherOut.model_validate(voucher).model_copy(update=details)
 
+
+class VoucherFundingDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    funded_by: Literal["SELLER", "PLATFORM", "CO_FUNDED"]
+    platform_bps: Annotated[int, Field(strict=True, ge=0, le=10000)]
+    commission_basis: Literal["CUSTOMER_GOODS", "SELLER_GOODS_BEFORE_COMMISSION"]
+    refund_budget: Literal["RETAIN", "PRORATE_VERIFIED_LINES"]
+
+
+def _voucher_funding_admin(db, user, voucher_id):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Cần quyền Admin để quản lý chính sách tài trợ")
+    if not commercial_vouchers.available(db) or not db.get(Voucher, voucher_id):
+        raise HTTPException(404, "Không tìm thấy voucher Commercial")
+
+
+@router.post("/admin/vouchers/{voucher_id}/funding-drafts", status_code=201)
+def create_voucher_funding_draft(voucher_id: int, payload: VoucherFundingDraftIn,
+                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _voucher_funding_admin(db, user, voucher_id)
+    bounds = {"SELLER": (0, 0), "PLATFORM": (10000, 10000), "CO_FUNDED": (1, 9999)}
+    low, high = bounds[payload.funded_by]
+    if not low <= payload.platform_bps <= high:
+        raise HTTPException(422, "Tỷ lệ không khớp với nguồn tài trợ")
+    draft = db.execute(text("""
+        INSERT INTO public.commercial_voucher_funding_drafts
+            (voucher_id, funded_by, platform_bps, commission_basis, refund_budget, created_by)
+        VALUES (:voucher_id, :funded_by, :platform_bps, :commission_basis, :refund_budget, :actor)
+        RETURNING id, status, funded_by, platform_bps, commission_basis, refund_budget
+    """), {**payload.model_dump(), "voucher_id": voucher_id, "actor": user.id}).mappings().one()
+    db.commit()
+    return dict(draft)
+
+
+@router.get("/admin/vouchers/{voucher_id}/funding-drafts")
+def list_voucher_funding_drafts(voucher_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _voucher_funding_admin(db, user, voucher_id)
+    drafts = db.execute(text("""
+        SELECT id, status, funded_by, platform_bps, commission_basis, refund_budget, created_by, created_at
+        FROM public.commercial_voucher_funding_drafts
+        WHERE voucher_id = :voucher_id ORDER BY id DESC LIMIT 50
+    """), {"voucher_id": voucher_id}).mappings()
+    return {"drafts": [dict(row) for row in drafts]}
+
 @router.post("/vouchers", response_model=VoucherOut, status_code=201)
 def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role not in {"ADMIN", "SELLER"}:
@@ -6623,6 +6667,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         order.confirmed_at, payload.delivery_type, commercial_live=settings.commercial_live,
         delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
     )
+    funded_items = []
     for shop_id,rows in shop_groups.items():
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
         seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
@@ -6651,10 +6696,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
             net_line = line - line_discount
-            db.add(OrderItem(order_id=order.id, seller_id=seller_id, shop_id=shop.id, product_id=ci.product_id,
+            order_item = OrderItem(order_id=order.id, seller_id=seller_id, shop_id=shop.id, product_id=ci.product_id,
                              variant_id=ci.variant_id, product_name=ci.product.name, variant_name=ci.variant.name,
                              option_summary=", ".join(o.name for o in opts) or None, quantity=ci.quantity,
-                             unit_price=net_line/ci.quantity, line_total=net_line, inventory_reservation=reservations[ci.id]))
+                             unit_price=net_line/ci.quantity, line_total=net_line, inventory_reservation=reservations[ci.id])
+            db.add(order_item)
+            if line_discount:
+                funded_items.append((order_item, line, line_discount, rate))
+    if voucher:
+        commercial_vouchers.snapshot_funding(db, voucher, funded_items)
     # Only the purchased lines leave the cart; everything the customer did
     # not select is kept for a future order.
     for ci in list(checkout_items): db.delete(ci)

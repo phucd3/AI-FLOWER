@@ -65,6 +65,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Voucher term validation and rounding property checks, and a positive payable total guard before creating any order/payment, stock reservation or voucher redemption.
 - [x] New Commercial orders use whole VND and record the policy version. Checkout and refund/finance paths preserve pre-policy amounts.
 - [x] Seller-funded Shop vouchers accept product, SKU and RFM targeting with a budget, reserved under the Voucher row lock. Legacy Backend cannot redeem these codes.
+- [x] Checkout stores append-only Seller voucher funding, commission rate and terms for each discounted OrderItem. Admin can save SELLER, PLATFORM and CO_FUNDED proposals with a commission basis and refund budget rule as DRAFT.
 - [ ] Platform-funded or shared voucher settlement, release of budget after partial refunds, full voucher management UI and conversion MIS remain incomplete. Campaign budgets are estimates until tied to voucher accounting.
 - [ ] Owner approval remains required before activating RFM/Support policies and for consent purpose/retention. Do not apply policy drafts to LIVE.
 - [ ] Expand CRM MIS to repeat/retention cohorts, campaign conversion/cost, satisfaction score and data-qualified CLV; add Gemini-backed CRM product/voucher suggestions with evidence-backed data sources.

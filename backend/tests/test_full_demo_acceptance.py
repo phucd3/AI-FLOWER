@@ -289,6 +289,23 @@ def test_commercial_voucher_budget_and_sku_require_explicit_funding():
         VoucherCreateIn(**base, budget_vnd=10000, funded_by="SELLER", variant_ids=[3, 3])
 
 
+def test_voucher_funding_preserves_each_item_and_the_order_sum():
+    from itertools import product
+    from decimal import ROUND_HALF_UP
+    from app.services.commercial_vouchers import allocate_funding
+
+    for totals, ratio in product(product(range(4), repeat=3), (0, 1, 3333, 5000, 9999, 10000)):
+        if not sum(totals):
+            continue
+        discounts = {index: Decimal(value) for index, value in enumerate(totals)}
+        shares = allocate_funding(discounts, ratio)
+        assert all(seller >= 0 and platform >= 0 and seller + platform == discounts[key]
+                   for key, (seller, platform) in shares.items())
+        assert sum(platform for _, platform in shares.values()) == (
+            Decimal(sum(totals) * ratio) / 10000).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        assert shares == allocate_funding(dict(reversed(list(discounts.items()))), ratio)
+
+
 def test_voucher_cannot_reserve_quota_for_a_discount_rounded_to_zero(demo_db):
     db = demo_db["db"]
     voucher = Voucher(code="NO-BENEFIT", name="Điều khoản TEST", discount_type="PERCENTAGE",

@@ -35,6 +35,7 @@ def probe_loyalty(db, buyer, admin, source):
     from app.models import FinancialCase
 
     now = commercial_loyalty.utcnow()
+    wallet_entries = db.scalar(text("SELECT count(*) FROM wallet_transactions"))
     terms = {"earn_vnd": 10, "earn_points": 1, "redeem_vnd": 1, "expiry_days": 1, "max_redeem_percent": 10}
     policy = CRMPolicyVersion(policy_type="LOYALTY", version=1, status="APPROVED",
         policy_json=terms, created_by=admin.id, approved_by=admin.id, approved_at=now)
@@ -107,6 +108,19 @@ def probe_loyalty(db, buyer, admin, source):
     assert sum(row["entry_type"] == "EARN" for row in grant_rows) == 1
     assert sum(row["entry_type"] == "REDEEM" for row in grant_rows) == 1
     assert sum(row["entry_type"] == "REVERSAL" for row in grant_rows) == 3
+    next_order = new_order()
+    next_order.status = "DELIVERED"
+    next_order.payment_status = "PAID"
+    next_order.payment = Payment(method="WALLET", amount=100, status="PAID", paid_at=end)
+    db.add(SellerOrder(order_id=next_order.id, seller_id=source.seller_id, shop_id=source.shop_id,
+                      subtotal=100, status="DELIVERED"))
+    db.flush()
+    commercial_loyalty.sync_order_award(db, next_order, now=end)
+    account = commercial_loyalty.Ledger(db, buyer.id, end).account
+    assert account.available == 6 and account.debt == 0
+    assert commercial_loyalty.Ledger(db, buyer.id, end + timedelta(days=1)).account.debt == 0
+    assert db.scalar(text("SELECT count(*) FROM wallet_transactions")) == wallet_entries
+    db.commit()
 
 
 def run():
@@ -356,6 +370,15 @@ def run():
             user=seller_user, db=db)
         assert voucher.is_active and voucher.budget_vnd == 75 and voucher.variant_ids == [variant.id]
         assert not db.get(Voucher, voucher.id).is_active
+        funding = routes.VoucherFundingDraftIn(funded_by="CO_FUNDED", platform_bps=4500,
+            commission_basis="SELLER_GOODS_BEFORE_COMMISSION", refund_budget="PRORATE_VERIFIED_LINES")
+        reject(403, lambda: routes.create_voucher_funding_draft(voucher.id, funding, user=seller_user, db=db))
+        reject(422, lambda: routes.create_voucher_funding_draft(
+            voucher.id, funding.model_copy(update={"platform_bps": 0}), user=admin, db=db))
+        draft_funding = routes.create_voucher_funding_draft(voucher.id, funding, user=admin, db=db)
+        assert draft_funding["status"] == "DRAFT" and draft_funding["platform_bps"] == 4500
+        assert routes.list_voucher_funding_drafts(voucher.id, user=admin, db=db)["drafts"][0]["id"] == draft_funding["id"]
+        assert routes.commercial_vouchers.get_terms(db, voucher.id)["funded_by"] == "SELLER"
         product = SimpleNamespace(shop_id=shop.id)
         eligible_line = SimpleNamespace(id=1, product=product, product_id=variant.product_id, variant_id=variant.id)
         other_line = SimpleNamespace(id=2, product=product, product_id=variant.product_id, variant_id=fresh.id)

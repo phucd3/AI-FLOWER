@@ -258,7 +258,7 @@ def main(reuse_staging=False, costing_only=False):
         p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
               "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history",
               "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms",
-              "20261204_commercial_loyalty_lots")
+              "20261204_commercial_loyalty_lots", "20261204_commercial_voucher_funding")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -321,6 +321,9 @@ def main(reuse_staging=False, costing_only=False):
             loyalty_rollback = (ROOT / "backend/migrations/20261204_commercial_loyalty_lots.down.sql").read_bytes()
             guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + loyalty_rollback, check=False)
             assert guarded.returncode and b"Cannot remove Commercial loyalty ledger history" in guarded.stderr
+            funding_rollback = (ROOT / "backend/migrations/20261204_commercial_voucher_funding.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + funding_rollback, check=False)
+            assert guarded.returncode and b"Cannot remove Commercial voucher funding history" in guarded.stderr
             print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
 
         if costing_only:
@@ -378,6 +381,17 @@ def main(reuse_staging=False, costing_only=False):
               );
         """).stdout.strip()
         assert money == b"2"
+        voucher_funding = docker(*psql, "-d", DB, data=b"""
+            SELECT count(*) FROM commercial_voucher_item_funding AS f
+            JOIN order_items AS i ON i.id = f.order_item_id
+            JOIN orders AS o ON o.id = i.order_id
+            WHERE o.status = 'CANCELLED' AND f.discount_vnd = o.discount_amount
+              AND f.gross_vnd - f.discount_vnd = i.line_total
+              AND f.seller_vnd = f.discount_vnd AND f.platform_vnd = 0
+              AND f.terms ->> 'code' = 'TEST-EXPRESS-WHOLE'
+              AND NOT EXISTS (SELECT FROM voucher_redemptions AS v WHERE v.order_id = o.id);
+        """).stdout.strip()
+        assert voucher_funding == b"1"
         denied = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_api; UPDATE commercial_order_origin SET source='LIVE_CUSTOMER';",
                          check=False)
         assert denied.returncode and b"permission denied" in denied.stderr
