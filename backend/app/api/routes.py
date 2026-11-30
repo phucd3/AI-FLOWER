@@ -6190,12 +6190,15 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
     monetary_metrics = calculate_monetary_metrics([], expected_currency_code=None)
     if settings.commercial_live:
         # Commercial checkout, payment and ledger amounts are denominated in VND.
-        paid_sales = db.execute(select(Order.id, Order.total_amount).join(Payment)
-                                .where(Order.status == COMPLETED_ORDER_STATUS, verified_paid_pair,
-                                       Payment.method.in_(("COD", "PAYOS", "WALLET"))))
+        goods_by_order = db.execute(select(
+            SellerOrder.order_id, func.sum(func.coalesce(SellerSettlement.goods, SellerOrder.subtotal)),
+        ).join(Payment, Payment.order_id == SellerOrder.order_id)
+         .outerjoin(SellerSettlement, SellerSettlement.seller_order_id == SellerOrder.id)
+         .where(Payment.method.in_(("COD", "PAYOS", "WALLET")))
+         .group_by(SellerOrder.order_id))
         monetary_metrics = calculate_monetary_metrics(
             [{"order_id": order_id, "amount": amount, "currency_code": "VND"}
-             for order_id, amount in paid_sales], expected_currency_code="VND",
+             for order_id, amount in goods_by_order], expected_currency_code="VND",
         )
     delivered = db.scalar(
         select(func.count(Order.id)).where(Order.status == "DELIVERED")

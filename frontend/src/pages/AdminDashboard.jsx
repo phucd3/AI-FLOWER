@@ -16,7 +16,7 @@ import '../premium-admin.css'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { maskEmail, maskPhone } from '../utils/privacy'
 
-const money = n => n == null ? '—' : `${Number(n).toLocaleString('vi-VN')}đ`
+const money = n => n == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 2 }).format(Number(n))
 const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
 const DRIVER_STATUS_LABELS = { AVAILABLE: 'Sẵn sàng', BUSY: 'Đang giao', OFFLINE: 'Ngoại tuyến', SUSPENDED: 'Đã đình chỉ' }
 const dispatchTime = value => new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`)
@@ -257,9 +257,9 @@ export default function AdminDashboard() {
               <span className="badge badge-info">Tổng GMV</span>
             </div>
             <div className="admin-kpi-value">{money(summary.gmv)}</div>
-            <div className="admin-kpi-label">Tổng giá trị giao dịch</div>
+            <div className="admin-kpi-label">Tổng giá trị tiền hàng</div>
             <div className="admin-kpi-sub">
-              {summary.monetary_metrics_unavailable_reason ? 'Chưa cấu hình tiền tệ' : 'Cohort đơn đã giao & đã thanh toán'}
+              {summary.monetary_metrics_unavailable_reason ? 'Chưa cấu hình tiền tệ' : 'Tiền hàng của các đơn thương mại, mọi trạng thái'}
             </div>
           </div>
 
@@ -369,7 +369,7 @@ export default function AdminDashboard() {
                     <strong style={{ color: '#C0392B' }}>{percent(summary.cancelled_orders, summary.total_orders)}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: 10, borderBottom: '1px solid var(--c-border)' }}>
-                    <span style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Giá trị đơn trung bình (AOV)</span>
+                    <span style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Tiền hàng bình quân mỗi đơn (AOV)</span>
                     <strong style={{ color: 'var(--c-admin)' }}>{money(summary.average_order_value)}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>

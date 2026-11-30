@@ -185,10 +185,12 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
                   product_name="Fixture roses", quantity=1, unit_price=50000, line_total=50000),
         Delivery(seller_order_id=parcel.id, shop_id=1, recipient_name="Fixture", recipient_phone="000",
                  address="Fixture", delivery_date=date(2026, 11, 29), time_slot="10:00-11:00",
-                 delivery_fee=10000, status="DELIVERED"),
+                 delivery_fee=10000, status="DELIVERED", delivery_type="STANDARD",
+                 sla_delivered_at=datetime(2026, 11, 29, 3, 30)),
         Delivery(seller_order_id=second_parcel.id, shop_id=second_shop.id, recipient_name="Fixture", recipient_phone="000",
                  address="Fixture", delivery_date=date(2026, 11, 29), time_slot="10:00-11:00",
-                 delivery_fee=5000, status="DELIVERED"),
+                 delivery_fee=5000, status="DELIVERED", delivery_type="EXPRESS",
+                 sla_delivered_at=datetime(2026, 11, 29, 3, 30), sla_deadline_at=datetime(2026, 11, 29, 3, 0)),
         SellerSettlement(seller_order_id=parcel.id, goods=100000, commission=5000, shipping_charge=10000,
                          shipping_cost=7000, seller_net=95000, credit=95000, custody="PLATFORM",
                          evidence_ref="mis-fixture-settlement", reviewed_by=99, created_at=settled_at),
@@ -212,8 +214,12 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
                                                 date_basis="settled", user=admin, db=db)
     assert settled["summary"]["parcels"] == 1
     assert Decimal(settled["summary"]["commission_settled_vnd"]) == 5000
+    overview = routes.admin_summary(user=admin, db=db)
+    assert Decimal(overview["gmv"]) == Decimal(report["summary"]["gmv_vnd"])
+    assert Decimal(overview["average_order_value"]) == Decimal(report["summary"]["aov_vnd"])
     assert report["summary"]["parcels"] == 2
     assert Decimal(report["summary"]["gmv_vnd"]) == 150000
+    assert report["summary"]["sla_on_time_pct"] == 50
     assert Decimal(report["summary"]["collected_vnd"]) == 163500
     assert Decimal(report["summary"]["sales_after_refunds_vnd"]) == 138500
     assert Decimal(report["summary"]["gross_platform_profit_verified_vnd"]) == 8000
@@ -235,6 +241,10 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
         commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                           user=demo_db["users"]["customer"], db=db)
     assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as denied_shop:
+        commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
+                                          shop_id=987654, user=seller, db=db, format="csv")
+    assert denied_shop.value.status_code == 404
     csv_response = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                                      format="csv", user=admin, db=db)
     assert b"Bloom House" in csv_response.body and b"Second Shop" in csv_response.body and b"mis-fixture" not in csv_response.body

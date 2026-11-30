@@ -14,6 +14,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Order, OrderItem, Payment, Review, Seller, SellerOrder, SellerSettlement, SellerWithdrawal, Shop, User, Wallet, WalletTransaction
 from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
+from app.services.delivery_service import DeliveryValidationError, delivery_window
 from app.services.driver_service import standard_sla_window
 
 router = APIRouter()
@@ -307,7 +308,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         elif parcel.status != "DELIVERED":
             stage = "NOT_DELIVERED"
         elif not eligible_payment:
-            stage = "NOT_PAID"
+            stage = "RECONCILIATION" if pending_cod or approved_cod else "NOT_PAID"
         elif (owner.status != "ACTIVE" or not (payment.paid_at and payment.transaction_code and delivery and delivery.status == "DELIVERED"
                    and delivery.job and delivery.job.status == "DELIVERED" and delivery.job.delivered_at)
               or (payment.method == "COD" and approved_cod != goods + shipping_charge)
@@ -315,8 +316,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             stage = "RECONCILIATION"
         else:
             stage = "ELIGIBLE"
-        _, deadline = standard_sla_window(delivery) if delivery else (None, None)
-        delivered_at = (delivery.sla_delivered_at or (delivery.job.delivered_at if delivery.job else None)) if delivery else None
+        on_time = _parcel_on_time(delivery) if parcel.status == "DELIVERED" and delivery else None
         ledger = db.get(WalletTransaction, settlement.ledger_id) if settlement and settlement.ledger_id else None
         ledger_status = None
         if settlement:
@@ -342,7 +342,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "shipping_estimated_vnd": str(shipping_estimate),
             "external_receipts_vnd": str(approved_cod if payment.method == "COD" else collected if payment.method == "PAYOS" else 0),
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
-            "sla_on_time": delivered_at <= deadline if parcel.status == "DELIVERED" and delivered_at and deadline else None,
+            "sla_on_time": on_time,
             "order_status": order.status, "parcel_status": parcel.status,
             "payment_status": payment.status, "payment_method": payment.method, "source": source,
             "goods_vnd": str(goods), "commission_vnd": str(commission),
@@ -357,6 +357,22 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "settlement_custody": settlement.custody if settlement else None,
         })
     return results
+
+
+def _parcel_on_time(delivery):
+    delivered_at = delivery.sla_delivered_at or (delivery.job.delivered_at if delivery.job else None)
+    if not delivered_at:
+        return None
+    if delivery.delivery_type in {"STANDARD", "SCHEDULED"}:
+        if not delivery.delivery_date or not delivery.time_slot:
+            return None
+        try:
+            start, end = delivery_window(delivery.delivery_date, delivery.time_slot)
+        except DeliveryValidationError:
+            return None
+        return start.replace(tzinfo=None) <= delivered_at <= end.replace(tzinfo=None)
+    _, deadline = standard_sla_window(delivery)
+    return delivered_at <= deadline if deadline else None
 
 
 def _cod_evidence(db, parcel_ids, *, include_handoffs=False):

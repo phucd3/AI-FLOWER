@@ -11,7 +11,7 @@ export const status = value => ({
   REFUNDED: 'Đã hoàn', PARTIALLY_REFUNDED: 'Hoàn một phần', WALLET: 'Ví', PAYOS: 'payOS',
   SETTLED: 'Đã quyết toán', NOT_DELIVERED: 'Chưa giao', NOT_PAID: 'Chưa thu đủ tiền',
   RECONCILIATION: 'Đã giao, cần đối soát', ELIGIBLE: 'Đủ điều kiện nghiệp vụ', EXCLUDED: 'Ngoài phạm vi quyết toán',
-  APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối', MATCHED: 'Khớp sổ ví', NO_CREDIT: 'Không phát sinh ghi có',
+  PLATFORM: 'Nền tảng giữ', DIRECT: 'Thu trực tiếp', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối', MATCHED: 'Khớp sổ ví', NO_CREDIT: 'Không phát sinh ghi có',
   REVIEW: 'Cần kiểm tra bút toán',
 }[value] || value)
 
@@ -76,9 +76,11 @@ export function ParcelTable({ rows, admin = false }) {
       <td><b>{row.order_code}</b><small>Kiện #{row.seller_order_id} · {status(row.parcel_status)}</small>
         <small>Tạo {row.created_at?.slice(0, 10)}</small>
         {row.paid_at && <small>Thanh toán {row.paid_at.slice(0, 10)}</small>}</td>
-      <td><b>{status(row.revenue_stage)}</b>{row.settled_at && <small>{row.settled_at.slice(0, 10)} · {status(row.ledger_status)}</small>}
+      <td><b>{status(row.revenue_stage)}</b>{row.settled_at && <small>{row.settled_at.slice(0, 10)} · {status(row.ledger_status)} · {status(row.settlement_custody)}</small>}
         {row.ledger_id && <small>Bút toán #{row.ledger_id} · {money(row.wallet_credit_vnd)}</small>}</td>
-      <td>{row.shop_name}</td><td>{status(row.payment_method)}<small>{status(row.payment_status)}</small></td>
+      <td>{row.shop_name}</td><td>{status(row.payment_method)}<small>{status(row.payment_status)}</small>
+        {Number(row.cod_unconfirmed_vnd) > 0 && <small>{money(row.cod_unconfirmed_vnd)} COD chưa xác nhận</small>}
+        {Number(row.cod_pending_vnd) > 0 && <small>{money(row.cod_pending_vnd)} báo thu chờ duyệt</small>}</td>
       <td>{money(row.goods_vnd)}</td>
       <td>{money(row.commission_vnd)} hoa hồng<small>{money(row.shipping_charge_vnd)} phí giao</small>
         {row.shipping_cost_vnd != null && <small>{money(row.shipping_cost_vnd)} chi phí giao</small>}</td>
