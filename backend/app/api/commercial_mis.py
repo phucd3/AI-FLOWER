@@ -1537,6 +1537,11 @@ def admin_crm_ticket_action(ticket_id: int, body: CRMTicketAction,
     return _ticket_json(db, ticket)
 
 
+def _lock_crm_policy_changes(db: Session):
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(414914080, 1)"))
+
+
 @router.post("/admin/crm/policies/drafts")
 def create_crm_policy_draft(body: CRMPolicyDraftIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
@@ -1579,6 +1584,7 @@ def create_crm_policy_draft(body: CRMPolicyDraftIn, user: User = Depends(current
                     raise ValueError
             except (KeyError, TypeError, ValueError):
                 raise HTTPException(422, "Lịch làm việc cần ngày và giờ mở/đóng hợp lệ") from None
+    _lock_crm_policy_changes(db)
     max_version = db.scalar(select(func.max(CRMPolicyVersion.version)).where(CRMPolicyVersion.policy_type == body.policy_type)) or 0
     policy = CRMPolicyVersion(policy_type=body.policy_type, version=max_version + 1,
         status="DRAFT", policy_json=body.policy_json, created_by=user.id)
@@ -1635,6 +1641,7 @@ def preview_crm_policy(policy_id: int, user: User = Depends(current_user), db: S
 def confirm_crm_policy(policy_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
+    _lock_crm_policy_changes(db)
     policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.id == policy_id).with_for_update())
     if not policy:
         raise HTTPException(404, "Không tìm thấy phiên bản chính sách")
@@ -1645,6 +1652,7 @@ def confirm_crm_policy(policy_id: int, user: User = Depends(current_user), db: S
     for old in db.scalars(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == policy.policy_type,
             CRMPolicyVersion.status == "APPROVED").with_for_update()):
         old.status = "RETIRED"
+    db.flush()
     policy.status, policy.approved_by = "APPROVED", user.id
     policy.approved_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()

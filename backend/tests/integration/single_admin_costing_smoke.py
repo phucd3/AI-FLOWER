@@ -223,7 +223,35 @@ def run():
         assert Decimal(seller_customer["seller_refund_share_vnd"]) == 20
         assert Decimal(seller_customer["net_purchase_vnd"]) == 50
         assert seller_customer["customer_name"] == f"Khách hàng #{buyer.id}"
-        from app.api.commercial_mis import CRMCampaignDraftIn, CRMConsentIn, CRMTicketCreate
+        from app.api.commercial_mis import CRMCampaignDraftIn, CRMConsentIn, CRMPolicyDraftIn, CRMTicketCreate
+        rfm = CRMPolicyDraftIn(policy_type="RFM", policy_json={
+            "new_order_count": 1, "returning_order_count_min": 2, "loyal_order_count_min": 5,
+            "loyal_window_days": 180, "vip_spend_min_vnd": 5000000, "vip_window_days": 365,
+            "at_risk_days": 90, "inactive_days": 180,
+        })
+        first_policy = commercial_mis.create_crm_policy_draft(rfm, user=admin, db=db)
+        next_policy = commercial_mis.create_crm_policy_draft(rfm, user=admin, db=db)
+        commercial_mis.confirm_crm_policy(first_policy["id"], user=admin, db=db)
+        commercial_mis.confirm_crm_policy(next_policy["id"], user=admin, db=db)
+        retired = db.get(commercial_mis.CRMPolicyVersion, first_policy["id"])
+        assert retired.status == "RETIRED" and retired.approved_by == admin.id and retired.approved_at
+        drafts = [commercial_mis.create_crm_policy_draft(rfm, user=admin, db=db)["id"] for _ in range(2)]
+        policy_gate = Barrier(2, timeout=5)
+        admin_id = admin.id
+
+        def confirm_draft(policy_id):
+            with SessionLocal() as worker:
+                operator = worker.get(User, admin_id)
+                policy_gate.wait()
+                commercial_mis.confirm_crm_policy(policy_id, user=operator, db=worker)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(confirm_draft, drafts))
+        db.expire_all()
+        policies = db.scalars(select(commercial_mis.CRMPolicyVersion).where(
+            commercial_mis.CRMPolicyVersion.policy_type == "RFM")).all()
+        assert sum(policy.status == "APPROVED" for policy in policies) == 1
+        assert all(policy.approved_by == admin_id and policy.approved_at for policy in policies)
         draft = commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(
             name="Chăm sóc khách TEST", scope="SHOP", shop_id=shop.id,
             budget_vnd=10000, funded_by="PLATFORM"), user=admin, db=db)

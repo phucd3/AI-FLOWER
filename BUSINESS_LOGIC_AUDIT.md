@@ -47,6 +47,12 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Báo giá và checkout dùng chung kiểm tra giới hạn tổng tiền. Đơn phải có tổng dương và giá trị phù hợp với snapshot; giảm giá không được trừ vào phí giao.
 - TEST test_zero_payable_order_does_not_hold_stock_or_voucher thất bại trước bản sửa và đạt sau bản sửa, đồng thời kiểm tra Order, VoucherRedemption và tồn kho.
 
+### BL-008 · P1 · Không thể thay phiên bản chính sách CRM trong PostgreSQL
+
+- Lưu hai bản nháp RFM, duyệt bản đầu rồi duyệt bản thứ hai. Trước bản sửa, PostgreSQL từ chối RETIRED có người và thời điểm duyệt.
+- Schema giữ lịch sử duyệt. Khóa transaction tuần tự hóa việc tạo và duyệt phiên bản; unique index bảo đảm chỉ một bản APPROVED cho mỗi loại chính sách.
+- Smoke PostgreSQL tái hiện lỗi constraint trước bản sửa, sau đó kiểm tra hai lượt Admin duyệt đồng thời, lịch sử người duyệt và rollback từ chối khi schema cũ không thể giữ lịch sử.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

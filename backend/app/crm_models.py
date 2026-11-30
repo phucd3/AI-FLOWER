@@ -3,7 +3,7 @@ remain in their existing tables; these models hold CRM-only preferences/audits.
 """
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, JSON, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -41,6 +41,14 @@ class CRMPolicyVersion(Base):
         UniqueConstraint("policy_type", "version", name="uq_crm_policy_version"),
         CheckConstraint("policy_type IN ('RFM','LOYALTY','SUPPORT')", name="ck_crm_policy_type"),
         CheckConstraint("status IN ('DRAFT','APPROVED','RETIRED')", name="ck_crm_policy_status"),
+        CheckConstraint(
+            "(status = 'DRAFT' AND approved_by IS NULL AND approved_at IS NULL) "
+            "OR (status IN ('APPROVED', 'RETIRED') AND approved_by IS NOT NULL AND approved_at IS NOT NULL) "
+            "OR (status = 'RETIRED' AND approved_by IS NULL AND approved_at IS NULL)",
+            name="ck_crm_policy_approval",
+        ),
+        Index("uq_crm_policy_one_active", "policy_type", unique=True,
+              postgresql_where=text("status = 'APPROVED'"), sqlite_where=text("status = 'APPROVED'")),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     policy_type: Mapped[str] = mapped_column(String(16), index=True)

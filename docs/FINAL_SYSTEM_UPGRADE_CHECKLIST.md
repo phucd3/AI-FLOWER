@@ -56,6 +56,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Admin/Seller CRM workspaces, refund-aware KPIs, full-result frequency counts, paginated search/filter/CSV, 360° order/review/conversation/ticket views; Admin support queue; Customer profile, consent and ticket UI.
 - [x] Browser E2E covers Admin, Seller, Customer consent/ticket flow and responsive widths 360/390/768/1024/1366/1440/1920; PostgreSQL 16 TEST runs CRM migration up/down/up, endpoint scope, consent idempotency, ticket persistence and append-only ACL.
 - [x] Admin CRM policy screen saves versioned RFM/Loyalty/Support DRAFTs; RFM count/sample preview and explicit Admin confirmation for RFM/Support; business-hours weekdays/timezone editable for Support SLA.
+- [x] PostgreSQL policy replacement preserves approval history. Concurrent confirmations retain one active version per policy type, and rollback refuses to remove history.
 - [x] Windows storage symlink test now uses a directory junction fallback when symlink privilege is unavailable; test asserts the resolved target and storage denial rather than skipping.
 - [x] Follow-up verification: 42 backend MIS/runtime tests; PostgreSQL 16 migration/rollback and P2 integration gate; Admin/Seller/Customer browser E2E at 360/390/768/1024/1366/1440/1920; production Vite build.
 - [ ] Loyalty earning, redemption, expiry and full/partial refund reversals are not connected to commercial transactions. Backend rejects policy activation; keep Loyalty as DRAFT.

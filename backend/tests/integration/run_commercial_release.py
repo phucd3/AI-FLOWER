@@ -256,7 +256,7 @@ def main(reuse_staging=False, costing_only=False):
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
         p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
-              "20261201_crm_core", "20261202_crm_campaign_pause")
+              "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -307,6 +307,9 @@ def main(reuse_staging=False, costing_only=False):
             campaign_rollback = (ROOT / "backend/migrations/20261202_crm_campaign_pause.down.sql").read_bytes()
             guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + campaign_rollback, check=False)
             assert guarded.returncode and b"crm_campaigns_check" in guarded.stderr
+            policy_rollback = (ROOT / "backend/migrations/20261202_crm_policy_history.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + policy_rollback, check=False)
+            assert guarded.returncode and b"crm_policy_versions_check" in guarded.stderr
             print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
 
         if costing_only:
