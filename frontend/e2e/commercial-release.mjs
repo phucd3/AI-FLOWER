@@ -47,7 +47,9 @@ function evidence(page, path, field, data) {
 }
 
 async function browserLogin(page, email, password, role) {
-  await page.goto(origin + '/login')
+  // A revoked session has already redirected here. Preserve that completed
+  // transition instead of reloading while two stale tabs are synchronizing.
+  if (!page.url().startsWith(origin + '/login?session=replaced')) await page.goto(origin + '/login')
   await page.locator('input[type=email]').fill(email)
   await page.locator('input[type=password]').fill(password)
   const [login] = await Promise.all([
