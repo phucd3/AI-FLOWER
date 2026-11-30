@@ -3104,9 +3104,16 @@ def seller_variant_batches(variant_id: int, user: User = Depends(current_user), 
 @router.post("/seller/variants/{variant_id}/batches", response_model=InventoryBatchOut, status_code=201)
 def create_inventory_batch(variant_id: int, payload: InventoryBatchIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
-    variant = db.scalar(select(ProductVariant).join(Product).join(Shop).where(ProductVariant.id == variant_id, Shop.seller_id == seller.id))
+    variant = db.scalar(select(ProductVariant).join(Product).join(Shop).where(ProductVariant.id == variant_id, Shop.seller_id == seller.id).with_for_update(of=ProductVariant))
     if not variant:
         raise HTTPException(404, "Không tìm thấy biến thể thuộc shop của bạn")
+    if settings.commercial_live:
+        from app.api.inventory_costing import _enabled
+
+        if _enabled(db) and db.scalar(text("""SELECT b.id FROM inventory_batches b
+            JOIN inventory_lot_details d ON d.batch_id=b.id WHERE b.variant_id=:variant LIMIT 1"""),
+            {"variant":variant_id}):
+            raise HTTPException(409, "SKU đã dùng phiếu nhập có giá vốn")
     if payload.expires_at < date.today():
         raise HTTPException(400, "Lô hàng đã hết hạn")
     if db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id, InventoryBatch.batch_code == payload.batch_code)):
@@ -3121,6 +3128,11 @@ def waste_inventory_batch(batch_id: int, user: User = Depends(current_user), db:
     batch = db.scalar(select(InventoryBatch).join(ProductVariant).join(Product).join(Shop).where(InventoryBatch.id == batch_id, Shop.seller_id == seller.id).with_for_update())
     if not batch:
         raise HTTPException(404, "Không tìm thấy lô hàng thuộc shop của bạn")
+    if settings.commercial_live:
+        from app.api.inventory_costing import _enabled
+
+        if _enabled(db) and db.scalar(text("SELECT batch_id FROM inventory_lot_details WHERE batch_id=:batch"), {"batch":batch.id}):
+            raise HTTPException(409, "Ghi chứng từ hao hụt trong kho giá vốn")
     batch.wasted_quantity += batch.available_quantity
     batch.available_quantity = 0
     batch.status = "WASTED"

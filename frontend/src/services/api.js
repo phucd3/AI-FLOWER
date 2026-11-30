@@ -301,6 +301,7 @@ export const api = {
   adminCreateDriver: body => request('/admin/drivers', {method:'POST', body:JSON.stringify(body)}),
   submitPrepaidCancellation: (id, request_id, reason, evidence) => request(`/delivery-incidents/${id}/prepaid-cancellation`, {method:'POST',body:JSON.stringify({request_id,reason,evidence})}),
   cancelUnpaidIncident: (id, reason) => request(`/delivery-incidents/${id}/cancel-unpaid`, {method:"POST",body:JSON.stringify({reason})}),
+  sellerCosting: (shop, path, options) => request(`/seller/inventory-costing/${shop}/${path}`, options),
   deliveryIncidentQueue: () => request('/delivery-incidents'),
   inspectIncidentReturn: (id, body) => request(`/delivery-incidents/${id}/return-inspection`, {method:'POST',body:JSON.stringify(body)}),
   submitFailedIncidentRefund: (id, body) => request(`/delivery-incidents/${id}/failed-refund`, {method:'POST',body:JSON.stringify(body)}),
