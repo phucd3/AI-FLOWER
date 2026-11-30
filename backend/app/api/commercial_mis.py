@@ -4,6 +4,7 @@ import csv
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from io import StringIO
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session, aliased, selectinload
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
-from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Wallet, WalletTransaction
+from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, VoucherRedemption, Wallet, WalletTransaction
 from app.crm_models import CRMCustomerProfile, CRMMarketingConsentEvent, CRMLoyaltyLedger, CRMPolicyVersion, CRMSupportTicket, CRMSupportTicketEvent, CRMCampaign
 from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
@@ -962,6 +963,8 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
             item["last_paid_at"] = tx["paid_at"]
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cutoff_180 = now - timedelta(days=180)
+    cutoff_365 = now - timedelta(days=365)
     result = []
     for item in grouped.values():
         txs = list(item["orders"].values())
@@ -970,6 +973,11 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
         seller_share = sum((tx["seller_share"] for tx in txs), Decimal(0))
         refund_known = all(tx["refund_known"] for tx in txs)
         share_known = all(tx["seller_share_known"] for tx in txs)
+        recent_180 = [tx for tx in txs if tx["paid_at"] and tx["paid_at"] >= cutoff_180]
+        recent_365 = [tx for tx in txs if tx["paid_at"] and tx["paid_at"] >= cutoff_365]
+        recent_365_known = all(tx["refund_known"] for tx in recent_365)
+        recent_365_spend = sum((max(Decimal(0), tx["gross"] - tx["customer_refund"])
+                               for tx in recent_365), Decimal(0))
         last = item["last_paid_at"]
         result.append({"customer_id": item["customer_id"],
             "customer_name": item["customer_name"] if seller_id is None else f"Khách hàng #{item['customer_id']}",
@@ -979,6 +987,12 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
             "customer_refunded_vnd": str(customer_refund) if refund_known else None,
             "seller_refund_share_vnd": str(seller_share) if share_known else None,
             "net_purchase_vnd": str(max(Decimal(0), gross - customer_refund)) if refund_known else None,
+            "orders_180d": len(recent_180),
+            "spend_365d_vnd": str(recent_365_spend) if recent_365_known else None,
+            "_paid_at_dates": [tx["paid_at"].isoformat() for tx in txs if tx["paid_at"]],
+            "_order_spend_dates": [{"paid_at": tx["paid_at"].isoformat(),
+                "net_vnd": str(max(Decimal(0), tx["gross"] - tx["customer_refund"])) if tx["refund_known"] else None}
+                for tx in txs if tx["paid_at"]],
             "rfm_status": "MEASURED" if refund_known else "CUSTOMER_REFUND_UNKNOWN"})
     return sorted(result, key=lambda row: (row["last_purchase_at"] or "", row["customer_id"]), reverse=True)
 
@@ -989,7 +1003,7 @@ def _crm_csv(rows, response, filename):
     fields = (("Mã khách hàng", "customer_id"), ("Khách hàng", "customer_name"),
               ("Số giao dịch hợp lệ", "transaction_count"), ("Lần mua gần nhất (VN)", "last_purchase_at"),
               ("Số ngày từ lần mua gần nhất", "recency_days"), ("Tổng mua trước hoàn (VND)", "gross_purchase_vnd"),
-              ("Tổng mua sau hoàn (VND)", "net_purchase_vnd"), ("Trạng thái RFM", "rfm_status"))
+              ("Tổng mua sau hoàn (VND)", "net_purchase_vnd"), ("Phân nhóm", "segment"), ("Trạng thái RFM", "rfm_status"))
     writer.writerow([label for label, _ in fields])
     for row in rows:
         values = [row[key] for _, key in fields]
@@ -1001,9 +1015,12 @@ def _crm_csv(rows, response, filename):
 
 
 def _crm_list_snapshot(db, *, admin: bool, seller_id: int | None, start: date | None, end: date | None,
-                       search: str | None, offset: int, limit: int):
+                       search: str | None, segment: str, offset: int, limit: int):
     def build(reader):
         rows = _crm_customer_rows(reader, seller_id=seller_id, start=start, end=end)
+        active_policy = reader.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
+            CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
+        alltime = {row["customer_id"]: row for row in _crm_customer_rows(reader, seller_id=seller_id)} if active_policy else {}
         if admin:
             observed = {row["customer_id"] for row in rows}
             for customer in reader.scalars(select(User).where(User.role == "CUSTOMER").order_by(User.id)):
@@ -1012,11 +1029,25 @@ def _crm_list_snapshot(db, *, admin: bool, seller_id: int | None, start: date | 
                         "transaction_count": 0, "last_purchase_at": None, "recency_days": None,
                         "gross_purchase_vnd": "0", "customer_refunded_vnd": "0",
                         "seller_refund_share_vnd": "0", "net_purchase_vnd": "0",
+                        "orders_180d": 0, "spend_365d_vnd": "0",
                         "rfm_status": "NO_QUALIFYING_TRANSACTIONS"})
+        if active_policy:
+            for row in rows:
+                row["segment"] = _crm_rfm_segment(alltime.get(row["customer_id"]), active_policy.policy_json)
+        else:
+            for row in rows:
+                row["segment"] = "UNCONFIGURED"
+        for row in rows:
+            row.pop("_paid_at_dates", None)
+            row.pop("_order_spend_dates", None)
         if search:
             needle = search.casefold()
             rows = [row for row in rows if (row["customer_id"] == int(needle) if needle.isdecimal() else
                     needle in (row["customer_name"] or "").casefold())]
+        if segment != "ALL":
+            if not active_policy:
+                raise HTTPException(409, "Chưa có chính sách RFM được Admin xác nhận")
+            rows = [row for row in rows if row["segment"] == segment]
         count = len(rows)
         summary = {"customers": count, "qualifying_transactions": sum(row["transaction_count"] for row in rows),
             "repeat_customers": sum(row["transaction_count"] >= 2 for row in rows),
@@ -1027,8 +1058,10 @@ def _crm_list_snapshot(db, *, admin: bool, seller_id: int | None, start: date | 
             "customer_refunded_vnd": str(sum((Decimal(row["customer_refunded_vnd"] or 0) for row in rows), Decimal(0))),
             "net_purchase_vnd": str(sum((Decimal(row["net_purchase_vnd"] or 0) for row in rows), Decimal(0))),
             "measured_net_customers": sum(row["net_purchase_vnd"] is not None and row["transaction_count"] > 0 for row in rows),
-            "unknown_refund_allocations": sum(row["net_purchase_vnd"] is None for row in rows)}
-        return rows[offset:offset + limit], count, summary
+            "unknown_refund_allocations": sum(row["net_purchase_vnd"] is None for row in rows),
+            "segment_counts": {value: sum(row["segment"] == value for row in rows)
+                for value in ("NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL", "UNCONFIGURED")}}
+        return rows[offset:offset + limit], count, summary, active_policy
 
     if db.get_bind().dialect.name == "postgresql":
         with db.get_bind().connect().execution_options(isolation_level="REPEATABLE READ") as connection:
@@ -1043,8 +1076,33 @@ def _validate_crm_query(format: str, offset: int, limit: int, segment: str):
         raise HTTPException(422, "Kiểu xuất dữ liệu không hợp lệ")
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Phân trang không hợp lệ; giới hạn mỗi trang tối đa 200")
-    if segment != "ALL":
-        raise HTTPException(409, "Chính sách phân nhóm chưa được Admin phê duyệt")
+    if segment not in {"ALL", "NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL"}:
+        raise HTTPException(422, "Nhóm RFM không hợp lệ")
+
+
+def _crm_rfm_segment(row: dict | None, policy: dict) -> str:
+    if not row or row["transaction_count"] == 0:
+        return "POTENTIAL"
+    recency = row.get("recency_days")
+    if recency is None:
+        return "UNCONFIGURED"
+    if recency >= policy["inactive_days"]:
+        return "INACTIVE"
+    if recency >= policy["at_risk_days"]:
+        return "AT_RISK"
+    vip_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=policy["vip_window_days"])
+    vip_facts = [fact for fact in row.get("_order_spend_dates", []) if datetime.fromisoformat(fact["paid_at"]) >= vip_cutoff]
+    vip_spend_known = all(fact["net_vnd"] is not None for fact in vip_facts)
+    vip_spend = sum((Decimal(fact["net_vnd"]) for fact in vip_facts if fact["net_vnd"] is not None), Decimal(0))
+    if vip_spend_known and vip_spend >= Decimal(str(policy["vip_spend_min_vnd"])):
+        return "VIP"
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=policy["loyal_window_days"])
+    orders_in_window = sum(datetime.fromisoformat(value) >= cutoff for value in row.get("_paid_at_dates", []))
+    if orders_in_window >= policy["loyal_order_count_min"]:
+        return "LOYAL"
+    if row["transaction_count"] >= policy["returning_order_count_min"]:
+        return "RETURNING"
+    return "NEW"
 
 
 def _validate_crm_search(search: str | None):
@@ -1061,8 +1119,8 @@ def admin_crm_customers(response: Response, format: str = "json", start: date | 
         raise HTTPException(403, "Admin role required")
     _validate_crm_query(format, offset, limit, segment)
     _validate_crm_search(search)
-    rows, total, summary = _crm_list_snapshot(db, admin=True, seller_id=None, start=start, end=end,
-                                               search=search, offset=offset, limit=limit)
+    rows, total, summary, policy = _crm_list_snapshot(db, admin=True, seller_id=None, start=start, end=end,
+                                               search=search, segment=segment, offset=offset, limit=limit)
     response.headers["Cache-Control"] = "no-store"
     if format == "csv":
         return _crm_csv(rows, response, "admin-crm-customers.csv")
@@ -1070,8 +1128,8 @@ def admin_crm_customers(response: Response, format: str = "json", start: date | 
             "to_exclusive": end.isoformat() if end else None, "timezone": "Asia/Ho_Chi_Minh",
             "offset": offset, "limit": limit, "total": total, "summary": summary, "transaction_definition":
             "Đơn đã giao và có thanh toán được ghi nhận; loại trừ đơn hủy, giao lỗi và chưa thanh toán.",
-            "segmentation_status": "UNCONFIGURED", "segmentation_note":
-            "Ngưỡng khách mới, thường xuyên, VIP và lâu chưa mua cần được cấu hình theo chính sách doanh nghiệp.",
+            "segmentation_status": "ACTIVE" if policy else "UNCONFIGURED", "segmentation_version": policy.version if policy else None,
+            "segmentation_note": "Phân nhóm dùng phiên bản đã Admin xác nhận; kỳ doanh thu vẫn lọc theo ngày thanh toán.",
             "rfm_available": any(row["transaction_count"] > 0 for row in rows), "customers": rows}
 
 
@@ -1087,8 +1145,8 @@ def seller_crm_customers(response: Response, format: str = "json", start: date |
         raise HTTPException(403, "Seller profile required")
     _validate_crm_query(format, offset, limit, segment)
     _validate_crm_search(search)
-    rows, total, summary = _crm_list_snapshot(db, admin=False, seller_id=seller.id, start=start, end=end,
-                                               search=search, offset=offset, limit=limit)
+    rows, total, summary, policy = _crm_list_snapshot(db, admin=False, seller_id=seller.id, start=start, end=end,
+                                               search=search, segment=segment, offset=offset, limit=limit)
     response.headers["Cache-Control"] = "no-store"
     if format == "csv":
         return _crm_csv(rows, response, "seller-crm-customers.csv")
@@ -1096,8 +1154,8 @@ def seller_crm_customers(response: Response, format: str = "json", start: date |
             "from": start.isoformat() if start else None, "to_exclusive": end.isoformat() if end else None,
             "timezone": "Asia/Ho_Chi_Minh", "offset": offset, "limit": limit, "total": total, "summary": summary,
             "transaction_definition": "Kiện đã giao thuộc shop của nhà bán và có thanh toán ghi nhận.",
-            "segmentation_status": "UNCONFIGURED", "segmentation_note":
-            "Ngưỡng khách mới, quay lại, thân thiết và lâu chưa mua cần được cấu hình theo chính sách doanh nghiệp.",
+            "segmentation_status": "ACTIVE" if policy else "UNCONFIGURED", "segmentation_version": policy.version if policy else None,
+            "segmentation_note": "Phân nhóm dùng phiên bản CRM đã Admin xác nhận.",
             "pii_policy": "Ẩn email, số điện thoại và địa chỉ; mỗi khách hàng chỉ hiện trong phạm vi nhà bán.",
             "rfm_available": any(row["transaction_count"] > 0 for row in rows), "customers": rows}
 
@@ -1244,6 +1302,7 @@ class CRMTicketCreate(BaseModel):
 class CRMTicketAction(BaseModel):
     status: str = Field(pattern="^(IN_PROGRESS|WAITING_CUSTOMER|RESOLVED|CLOSED)$")
     message: str = Field(min_length=2, max_length=5000)
+    priority: str | None = Field(default=None, pattern="^(URGENT|HIGH|NORMAL|LOW)$")
 
 
 class CRMPolicyDraftIn(BaseModel):
@@ -1363,9 +1422,36 @@ def _ticket_json(db: Session, ticket: CRMSupportTicket):
         "shop_id": parcel.shop_id if parcel else None, "created_at": _vn_timestamp(ticket.created_at),
         "sla_due_at": _vn_timestamp(ticket.sla_due_at), "first_response_at": _vn_timestamp(ticket.first_response_at),
         "resolved_at": _vn_timestamp(ticket.resolved_at),
-        "sla_status": "NOT_CONFIGURED" if ticket.sla_due_at is None else ("MET" if ticket.first_response_at and ticket.first_response_at <= ticket.sla_due_at else "OPEN" if not ticket.first_response_at else "BREACHED"),
+        "sla_status": "NOT_CONFIGURED" if ticket.sla_due_at is None else ("MET" if ticket.first_response_at and ticket.first_response_at <= ticket.sla_due_at else "OVERDUE" if not ticket.first_response_at and ticket.sla_due_at < datetime.now(timezone.utc).replace(tzinfo=None) else "OPEN" if not ticket.first_response_at else "BREACHED"),
         "history": [{"actor_id": event.actor_id, "type": event.event_type, "status": event.status,
             "message": event.message, "evidence_ref": event.evidence_ref, "created_at": _vn_timestamp(event.created_at)} for event in events]}
+
+
+def _crm_sla_due(start_utc: datetime, minutes: int, business_hours: dict) -> datetime:
+    if not business_hours.get("enabled", False):
+        return start_utc + timedelta(minutes=minutes)
+    zone = ZoneInfo("Asia/Ho_Chi_Minh")
+    weekdays = set(business_hours["weekdays"])
+    opening = time.fromisoformat(business_hours["start"])
+    closing = time.fromisoformat(business_hours["end"])
+    cursor = start_utc.replace(tzinfo=timezone.utc).astimezone(zone)
+    remaining = timedelta(minutes=minutes)
+    for _ in range(370):
+        if cursor.weekday() not in weekdays:
+            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            continue
+        open_at = cursor.replace(hour=opening.hour, minute=opening.minute, second=0, microsecond=0)
+        close_at = cursor.replace(hour=closing.hour, minute=closing.minute, second=0, microsecond=0)
+        cursor = max(cursor, open_at)
+        if cursor >= close_at:
+            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            continue
+        available = close_at - cursor
+        if remaining <= available:
+            return (cursor + remaining).astimezone(timezone.utc).replace(tzinfo=None)
+        remaining -= available
+        cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    raise HTTPException(422, "Không tính được hạn SLA từ lịch làm việc")
 
 
 @router.post("/customer/crm/tickets")
@@ -1383,9 +1469,17 @@ def create_crm_ticket(body: CRMTicketCreate, user: User = Depends(current_user),
             raise HTTPException(404, "Kiện hàng không thuộc tài khoản này")
     if not order and body.category not in {"GENERAL", "ACCOUNT", "PRIVACY"}:
         raise HTTPException(422, "Yêu cầu cần gắn với đơn hàng hoặc kiện hàng")
+    support_policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "SUPPORT",
+        CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
+    sla_due_at = None
+    if support_policy:
+        minutes = support_policy.policy_json["response_minutes"]["NORMAL"]
+        sla_due_at = _crm_sla_due(datetime.now(timezone.utc).replace(tzinfo=None), minutes,
+                                   support_policy.policy_json["business_hours"])
     ticket = CRMSupportTicket(customer_id=user.id, order_id=order.id if order else None,
         parcel_id=parcel.id if parcel else None, category=body.category.strip().upper(),
-        subject=body.subject.strip(), description=body.description.strip(), priority="NORMAL", status="OPEN")
+        subject=body.subject.strip(), description=body.description.strip(), priority="NORMAL", status="OPEN",
+        sla_due_at=sla_due_at)
     db.add(ticket)
     db.flush()
     db.add(CRMSupportTicketEvent(ticket_id=ticket.id, actor_id=user.id, event_type="CREATED",
@@ -1408,7 +1502,7 @@ def admin_crm_tickets(user: User = Depends(current_user), db: Session = Depends(
         raise HTTPException(403, "Admin role required")
     return {"tickets": [_ticket_json(db, ticket) for ticket in db.scalars(select(CRMSupportTicket)
         .where(CRMSupportTicket.status.notin_(("RESOLVED", "CLOSED")))
-        .order_by(CRMSupportTicket.priority.desc(), CRMSupportTicket.created_at).limit(200))]}
+        .order_by(CRMSupportTicket.sla_due_at, CRMSupportTicket.created_at).limit(200))]}
 
 
 @router.post("/admin/crm/tickets/{ticket_id}/actions")
@@ -1423,6 +1517,13 @@ def admin_crm_ticket_action(ticket_id: int, body: CRMTicketAction,
         raise HTTPException(409, "Yêu cầu đã kết thúc")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     ticket.status = body.status
+    if body.priority:
+        ticket.priority = body.priority
+        support_policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "SUPPORT",
+            CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
+        if support_policy:
+            minutes = int(support_policy.policy_json["response_minutes"][body.priority])
+            ticket.sla_due_at = _crm_sla_due(now, minutes, support_policy.policy_json["business_hours"])
     ticket.first_response_at = ticket.first_response_at or now
     ticket.resolved_at = now if body.status in {"RESOLVED", "CLOSED"} else None
     db.add(CRMSupportTicketEvent(ticket_id=ticket.id, actor_id=user.id, event_type="ADMIN_ACTION",
@@ -1437,19 +1538,114 @@ def create_crm_policy_draft(body: CRMPolicyDraftIn, user: User = Depends(current
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
     if body.policy_type == "RFM":
-        segments = body.policy_json.get("segments")
-        allowed = {"POTENTIAL", "NEW", "RETURNING", "LOYAL", "VIP", "DORMANT"}
-        if not isinstance(segments, dict) or not segments or not set(segments).issubset(allowed):
-            raise HTTPException(422, "Ngưỡng RFM cần cấu hình theo nhóm khách hợp lệ")
-        if any(not isinstance(rules, dict) for rules in segments.values()):
-            raise HTTPException(422, "Điều kiện từng nhóm khách không hợp lệ")
+        required = {"new_order_count", "returning_order_count_min", "loyal_order_count_min", "loyal_window_days",
+                    "vip_spend_min_vnd", "vip_window_days", "at_risk_days", "inactive_days"}
+        if set(body.policy_json) != required:
+            raise HTTPException(422, "Thiếu ngưỡng RFM hoặc có trường không hỗ trợ")
+        for key in required - {"vip_spend_min_vnd"}:
+            if not isinstance(body.policy_json[key], int) or body.policy_json[key] <= 0:
+                raise HTTPException(422, f"Ngưỡng {key} phải là số nguyên dương")
+        vip_spend = body.policy_json["vip_spend_min_vnd"]
+        if not isinstance(vip_spend, (int, float)) or isinstance(vip_spend, bool) or vip_spend <= 0:
+            raise HTTPException(422, "Ngưỡng chi tiêu VIP phải là số dương")
+        if body.policy_json["new_order_count"] != 1 or body.policy_json["returning_order_count_min"] < 2:
+            raise HTTPException(422, "Ngưỡng doanh thu hoặc số đơn không hợp lệ")
+        if body.policy_json["inactive_days"] <= body.policy_json["at_risk_days"]:
+            raise HTTPException(422, "Ngưỡng không hoạt động phải lớn hơn nguy cơ rời bỏ")
+    elif body.policy_type == "LOYALTY":
+        required = {"earn_vnd", "earn_points", "redeem_vnd", "expiry_days", "max_redeem_percent"}
+        if set(body.policy_json) != required or any(not isinstance(body.policy_json[key], int) or body.policy_json[key] <= 0 for key in required):
+            raise HTTPException(422, "Cấu hình điểm thưởng không hợp lệ")
+        if not 1 <= body.policy_json["max_redeem_percent"] <= 10:
+            raise HTTPException(422, "Tỷ lệ đổi điểm tối đa phải từ 1% đến 10%")
+    elif body.policy_type == "SUPPORT":
+        expected = {"URGENT": 30, "HIGH": 120, "NORMAL": 1440, "LOW": 2880}
+        if body.policy_json.get("response_minutes") != expected or body.policy_json.get("business_hours") is None:
+            raise HTTPException(422, "Cấu hình SLA phải đủ thời hạn phản hồi và giờ làm việc")
+        business = body.policy_json["business_hours"]
+        if not isinstance(business, dict) or business.get("timezone") != "Asia/Ho_Chi_Minh":
+            raise HTTPException(422, "Giờ làm việc cần múi giờ Việt Nam")
+        if not isinstance(business.get("enabled"), bool):
+            raise HTTPException(422, "Cần xác định có áp dụng giờ làm việc hay không")
+        if business["enabled"]:
+            try:
+                days = business["weekdays"]
+                opens, closes = time.fromisoformat(business["start"]), time.fromisoformat(business["end"])
+                if not days or any(not isinstance(day, int) or not 0 <= day <= 6 for day in days) or opens >= closes:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(422, "Lịch làm việc cần ngày và giờ mở/đóng hợp lệ") from None
     max_version = db.scalar(select(func.max(CRMPolicyVersion.version)).where(CRMPolicyVersion.policy_type == body.policy_type)) or 0
     policy = CRMPolicyVersion(policy_type=body.policy_type, version=max_version + 1,
         status="DRAFT", policy_json=body.policy_json, created_by=user.id)
     db.add(policy)
     db.commit()
     return {"id": policy.id, "policy_type": policy.policy_type, "version": policy.version,
-        "status": "DRAFT", "activation_status": "WAITING_APPROVAL", "policy_json": policy.policy_json}
+        "status": "DRAFT", "activation_status": "ADMIN_CONFIRMATION_REQUIRED", "policy_json": policy.policy_json}
+
+
+@router.get("/admin/crm/policies")
+def list_crm_policies(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    rows = db.scalars(select(CRMPolicyVersion).order_by(CRMPolicyVersion.policy_type, CRMPolicyVersion.version.desc())).all()
+    return {"policies": [{"id": row.id, "policy_type": row.policy_type, "version": row.version,
+        "status": row.status, "policy_json": row.policy_json, "created_at": _vn_timestamp(row.created_at),
+        "approved_at": _vn_timestamp(row.approved_at)} for row in rows]}
+
+
+@router.get("/admin/crm/policies/{policy_id}/preview")
+def preview_crm_policy(policy_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    policy = db.get(CRMPolicyVersion, policy_id)
+    if not policy or policy.status != "DRAFT" or policy.policy_type != "RFM":
+        raise HTTPException(404, "Chỉ có thể xem trước chính sách RFM DRAFT")
+    def build(reader):
+        rows = _crm_customer_rows(reader)
+        seen = {row["customer_id"] for row in rows}
+        for customer in reader.scalars(select(User).where(User.role == "CUSTOMER")):
+            if customer.id not in seen:
+                rows.append({"customer_id": customer.id, "customer_name": customer.full_name,
+                    "transaction_count": 0, "last_purchase_at": None, "recency_days": None,
+                    "gross_purchase_vnd": "0", "customer_refunded_vnd": "0", "seller_refund_share_vnd": "0",
+                    "net_purchase_vnd": "0", "orders_180d": 0, "spend_365d_vnd": "0", "_paid_at_dates": [], "_order_spend_dates": []})
+        for row in rows:
+            row["segment"] = _crm_rfm_segment(row, policy.policy_json)
+        return {key: sum(row["segment"] == key for row in rows)
+            for key in ("NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL")}, rows[:100]
+    if db.get_bind().dialect.name == "postgresql":
+        with db.get_bind().connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+            with Session(bind=connection) as reader:
+                reader.execute(text("SET TRANSACTION READ ONLY"))
+                counts, sample = build(reader)
+    else:
+        counts, sample = build(db)
+    return {"status": "DRAFT_PREVIEW", "policy_id": policy.id, "version": policy.version,
+        "counts": counts, "sample": [{"customer_id": row["customer_id"], "customer_name": row["customer_name"],
+            "segment": row["segment"], "orders": row["transaction_count"], "last_purchase_at": row["last_purchase_at"]}
+            for row in sample]}
+
+
+@router.post("/admin/crm/policies/{policy_id}/confirm")
+def confirm_crm_policy(policy_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.id == policy_id).with_for_update())
+    if not policy:
+        raise HTTPException(404, "Không tìm thấy phiên bản chính sách")
+    if policy.status != "DRAFT":
+        raise HTTPException(409, "Chỉ chính sách DRAFT mới được xác nhận")
+    if policy.policy_type == "LOYALTY":
+        raise HTTPException(409, "Chính sách điểm vẫn là DRAFT: tích, đổi và đảo điểm chưa được nối đầy đủ với giao dịch thương mại")
+    for old in db.scalars(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == policy.policy_type,
+            CRMPolicyVersion.status == "APPROVED").with_for_update()):
+        old.status = "RETIRED"
+    policy.status, policy.approved_by = "APPROVED", user.id
+    policy.approved_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    return {"id": policy.id, "policy_type": policy.policy_type, "version": policy.version,
+        "status": "APPROVED", "approved_by": user.id, "approved_at": _vn_timestamp(policy.approved_at)}
 
 
 @router.post("/admin/crm/campaigns/drafts")
@@ -1469,6 +1665,89 @@ def create_crm_campaign_draft(body: CRMCampaignDraftIn, user: User = Depends(cur
     db.add(campaign)
     db.commit()
     return {"id": campaign.id, "status": campaign.status, "message": "Đã lưu bản nháp; chưa gửi chiến dịch hoặc chi ngân sách."}
+
+
+@router.get("/admin/crm/campaigns")
+def list_crm_campaigns(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    return {"campaigns": [{"id": row.id, "name": row.name, "scope": row.scope, "shop_id": row.shop_id,
+        "target_segment": row.target_segment, "budget_vnd": str(row.budget_vnd), "funded_by": row.funded_by,
+        "status": row.status, "voucher_id": row.voucher_id, "created_at": _vn_timestamp(row.created_at)}
+        for row in db.scalars(select(CRMCampaign).order_by(CRMCampaign.created_at.desc(), CRMCampaign.id.desc()).limit(200))]}
+
+
+@router.get("/admin/crm/campaigns/{campaign_id}/preview")
+def preview_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    campaign = db.get(CRMCampaign, campaign_id)
+    if not campaign or campaign.status != "DRAFT":
+        raise HTTPException(404, "Chỉ xem trước chiến dịch DRAFT")
+    if campaign.target_segment != "ALL" and not db.scalar(select(CRMPolicyVersion.id).where(
+        CRMPolicyVersion.policy_type == "RFM", CRMPolicyVersion.status == "APPROVED")):
+        raise HTTPException(409, "Chính sách RFM chưa được xác nhận")
+    customers = _crm_customer_rows(db)
+    policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
+        CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
+    matched = [row for row in customers if campaign.target_segment == "ALL" or
+        (policy and _crm_rfm_segment(row, policy.policy_json) == campaign.target_segment)]
+    ids = [row["customer_id"] for row in matched]
+    latest = {}
+    if ids:
+        for event in db.scalars(select(CRMMarketingConsentEvent).where(CRMMarketingConsentEvent.customer_id.in_(ids))
+                                .order_by(CRMMarketingConsentEvent.created_at.desc(), CRMMarketingConsentEvent.id.desc())):
+            latest.setdefault((event.customer_id, event.channel), event.decision)
+    consented = {channel: sum(latest.get((customer_id, channel)) == "GRANTED" for customer_id in ids)
+        for channel in ("EMAIL", "SMS", "PUSH")}
+    return {"status": "DRAFT_PREVIEW", "campaign_id": campaign.id, "audience_count": len(matched),
+        "consented_by_channel": consented, "budget_vnd": str(campaign.budget_vnd),
+        "message": "Xem trước không gửi marketing; khi gửi phải lọc lại consent hiện hành."}
+
+
+@router.post("/admin/crm/campaigns/{campaign_id}/approve")
+def approve_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    campaign = db.scalar(select(CRMCampaign).where(CRMCampaign.id == campaign_id).with_for_update())
+    if not campaign or campaign.status != "DRAFT":
+        raise HTTPException(409, "Chỉ bản nháp mới được phê duyệt")
+    if campaign.target_segment != "ALL" and not db.scalar(select(CRMPolicyVersion.id).where(
+        CRMPolicyVersion.policy_type == "RFM", CRMPolicyVersion.status == "APPROVED")):
+        raise HTTPException(409, "Chính sách RFM chưa được xác nhận")
+    campaign.status = "APPROVED"
+    campaign.approved_by = user.id
+    campaign.approved_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    return {"id": campaign.id, "status": campaign.status, "message": "Đã phê duyệt cấu hình; không gửi chiến dịch."}
+
+
+@router.post("/admin/crm/campaigns/{campaign_id}/pause")
+def pause_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    campaign = db.scalar(select(CRMCampaign).where(CRMCampaign.id == campaign_id).with_for_update())
+    if not campaign or campaign.status != "APPROVED":
+        raise HTTPException(409, "Chỉ chiến dịch đã phê duyệt mới tạm dừng được")
+    campaign.status = "PAUSED"
+    db.commit()
+    return {"id": campaign.id, "status": campaign.status}
+
+
+@router.get("/admin/crm/campaigns/{campaign_id}/report")
+def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "ADMIN":
+        raise HTTPException(403, "Admin role required")
+    campaign = db.get(CRMCampaign, campaign_id)
+    if not campaign:
+        raise HTTPException(404, "Không tìm thấy chiến dịch")
+    if not campaign.voucher_id:
+        return {"campaign_id": campaign.id, "status": "INSUFFICIENT_DATA", "redemptions": None,
+            "discount_cost_vnd": None, "note": "Chiến dịch chưa liên kết voucher; không suy đoán chuyển đổi hoặc chi phí."}
+    rows = db.execute(select(func.count(VoucherRedemption.id), func.coalesce(func.sum(VoucherRedemption.discount_amount), 0))
+        .where(VoucherRedemption.voucher_id == campaign.voucher_id)).one()
+    return {"campaign_id": campaign.id, "status": "MEASURED", "redemptions": rows[0],
+        "discount_cost_vnd": str(rows[1])}
 
 
 @router.get("/admin/mis/overview")

@@ -53,5 +53,10 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [x] Keep loyalty and segment-targeted campaigns inactive until a policy is explicitly approved; configured policy drafts remain labeled as waiting approval. No send endpoint exists.
 - [x] Admin/Seller CRM workspaces, refund-aware KPIs, full-result frequency counts, paginated search/filter/CSV, 360° order/review/conversation/ticket views; Admin support queue; Customer profile, consent and ticket UI.
 - [x] Browser E2E covers Admin, Seller, Customer consent/ticket flow and responsive widths 360/390/768/1024/1366/1440/1920; PostgreSQL 16 TEST runs CRM migration up/down/up, endpoint scope, consent idempotency, ticket persistence and append-only ACL.
-- [ ] Owner approval of RFM boundaries/VIP criteria, loyalty earning/redemption, consent purpose/retention, and support SLA; voucher product/customer targeting, budgets/funding, refund accounting and conversion MIS remain incomplete.
+- [x] Admin CRM policy screen saves versioned RFM/Loyalty/Support DRAFTs; RFM count/sample preview and explicit Admin confirmation for RFM/Support; business-hours weekdays/timezone editable for Support SLA.
+- [x] Windows storage symlink test now uses a directory junction fallback when symlink privilege is unavailable; test asserts the resolved target and storage denial rather than skipping.
+- [x] Follow-up verification: 42 backend MIS/runtime tests; PostgreSQL 16 migration/rollback and P2 integration gate; Admin/Seller/Customer browser E2E at 360/390/768/1024/1366/1440/1920; production Vite build.
+- [ ] Loyalty earning, redemption, expiry and full/partial refund reversals are not connected to commercial transactions. Backend rejects policy activation; keep Loyalty as DRAFT.
+- [ ] Admin UI and complete lifecycle for campaign/voucher targeting, budget/funding allocation, redemption concurrency, refund accounting and conversion MIS remain incomplete. Campaign draft/preview/approve/pause/report endpoints do not send marketing.
+- [ ] Owner approval remains required before activating RFM/Support policies and for consent purpose/retention. Do not apply policy drafts to LIVE.
 - [ ] Expand CRM MIS to repeat/retention cohorts, campaign conversion/cost, satisfaction score and data-qualified CLV; add Gemini-backed CRM product/voucher suggestions with evidence-backed data sources.

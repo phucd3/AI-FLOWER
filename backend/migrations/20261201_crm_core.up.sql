@@ -98,7 +98,10 @@ CREATE TABLE public.crm_campaigns (
     funded_by varchar(16) NOT NULL CHECK (funded_by IN ('PLATFORM','SELLER','SHARED')),
     status varchar(12) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','APPROVED','PAUSED','CANCELLED')),
     created_by integer NOT NULL REFERENCES public.users(id),
+    approved_by integer REFERENCES public.users(id),
     created_at timestamp NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+    approved_at timestamp,
+    CHECK ((status = 'APPROVED') = (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
     CHECK ((scope = 'PLATFORM' AND shop_id IS NULL) OR (scope = 'SHOP' AND shop_id IS NOT NULL))
 );
 

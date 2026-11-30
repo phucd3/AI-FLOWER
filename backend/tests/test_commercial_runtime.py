@@ -1,4 +1,6 @@
 from decimal import Decimal
+import os
+import subprocess
 from secrets import token_hex
 from types import SimpleNamespace
 from uuid import uuid4
@@ -93,9 +95,22 @@ def test_reused_media_requires_real_subdirectory_on_original_mount(monkeypatch, 
     media.rmdir()
     sibling = tmp_path / "old-media"
     sibling.mkdir()
-    media.symlink_to(sibling, target_is_directory=True)
+    try:
+        media.symlink_to(sibling, target_is_directory=True)
+    except OSError:
+        # Windows commonly disables symbolic links for non-elevated test users.
+        # A directory junction exercises the same reparse-point escape path.
+        assert os.name == "nt", "symlink creation failed outside Windows"
+        result = subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(media), str(sibling)],
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == 0, f"could not create Windows directory junction: {result.stderr or result.stdout}"
+    assert media.resolve() == sibling.resolve()
     with pytest.raises(RuntimeError, match="real directory"):
         commercial_runtime.verify_storage(reuse_staging=True)
+    if os.name == "nt":
+        os.rmdir(media)
+    else:
+        media.unlink()
 
 
 def test_checkout_and_registration_reject_before_accessing_database(monkeypatch):

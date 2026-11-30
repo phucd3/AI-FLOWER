@@ -10,6 +10,7 @@ const customers = [
   { customer_id:22, customer_name:'Khách TEST 22', transaction_count:0, last_purchase_at:null, recency_days:null, gross_purchase_vnd:'0', customer_refunded_vnd:'0', seller_refund_share_vnd:'0', net_purchase_vnd:'0', rfm_status:'NO_QUALIFYING_TRANSACTIONS' },
 ]
 let role = 'ADMIN'
+let policies=[]
 try {
   const page = await browser.newPage({ viewport:{ width:1440, height:1000 } })
   page.on('pageerror', error => { console.error('CRM-PAGE-ERROR', error.message) })
@@ -28,6 +29,10 @@ try {
     if (path === '/customer/crm/loyalty') return reply({ balance_points:0,policy_status:'NOT_ACTIVATED',entries:[] })
     if (path.startsWith('/customer/crm/')) return reply({})
     if (path.startsWith('/admin/') || path.startsWith('/seller/')) {
+      if (path === '/admin/crm/policies') return reply({policies})
+      if (path === '/admin/crm/policies/drafts') { const policy={id:1,version:1,policy_type:'RFM',status:'DRAFT',policy_json:JSON.parse(route.request().postData()).policy_json}; policies=[policy,...policies]; return reply(policy) }
+      if (path === '/admin/crm/policies/1/preview') return reply({status:'DRAFT_PREVIEW',policy_id:1,version:1,counts:{NEW:4,RETURNING:3,LOYAL:2,VIP:1,AT_RISK:1,INACTIVE:0,POTENTIAL:5},sample:[]})
+      if (path === '/admin/crm/policies/1/confirm') { policies=policies.map(row=>({...row,status:'APPROVED'})); return reply({id:1,status:'APPROVED'}) }
       if (path === '/admin/crm/tickets') return reply({tickets:[{id:7,customer_id:21,order_id:200,category:'REFUND',priority:'HIGH',status:'OPEN',subject:'Đề nghị hỗ trợ hoàn tiền',description:'Khách cần kiểm tra yêu cầu hoàn tiền.',created_at:'2026-11-30T08:00:00+07:00'}]})
       if (path === '/admin/crm/tickets/7/actions') return reply({status:'IN_PROGRESS'})
       if (path.endsWith('/crm/customers')) return reply({ updated_at:'2026-11-30T10:00:00+07:00', total:2, offset:0, limit:25,
@@ -48,7 +53,18 @@ try {
     await page.setViewportSize({ width:1440,height:960 })
     await page.goto(origin + path)
     await page.getByRole('heading',{name:as==='ADMIN'?'Trung tâm khách hàng':'Khách hàng của shop'}).waitFor()
-    if(as==='ADMIN') await page.getByText('Đề nghị hỗ trợ hoàn tiền').waitFor()
+    if(as==='ADMIN') {
+      await page.getByText('Đề nghị hỗ trợ hoàn tiền').waitFor()
+      await page.getByRole('heading',{name:'Chính sách và phiên bản'}).waitFor()
+      await page.getByLabel('Khách mới').waitFor().catch(async()=>page.getByLabel('Đơn để xếp khách mới').waitFor())
+      await page.getByRole('button',{name:'Lưu phiên bản DRAFT'}).first().click()
+      await page.getByRole('button',{name:'Xem trước nhóm'}).waitFor()
+      await page.getByRole('button',{name:'Xem trước nhóm'}).click()
+      await page.getByText('Xem trước v1 · chưa kích hoạt').waitFor()
+      page.once('dialog', dialog=>dialog.accept())
+      await page.getByRole('button',{name:'Xác nhận kích hoạt'}).click()
+      await page.getByText('Đã xác nhận Phân nhóm khách hàng (RFM) v1.').waitFor()
+    }
     await page.getByText('Khách TEST 21').waitFor()
     await page.getByText('110.000 ₫').waitFor().catch(async()=>page.getByText(/110.000/).first().waitFor())
     await page.getByRole('button',{name:'Khách TEST 21'}).click()
@@ -58,7 +74,8 @@ try {
     await page.getByRole('button',{name:'Đóng hồ sơ'}).click()
     for (const width of [360,390,768,1024,1366,1440,1920]) {
       await page.setViewportSize({ width,height:960 })
-      const dimensions = await page.evaluate(() => ({ scroll:document.documentElement.scrollWidth, width:innerWidth }))
+      const dimensions = await page.evaluate(() => ({ scroll:document.documentElement.scrollWidth, width:innerWidth,
+        overflow:[...document.querySelectorAll('body *')].map(node=>({tag:node.tagName,cls:typeof node.className==='string'?node.className:'',text:(node.innerText||'').slice(0,50),right:Math.round(node.getBoundingClientRect().right)})).filter(row=>row.right>innerWidth+2).slice(0,10) }))
       assert.ok(dimensions.scroll <= dimensions.width + 1, `${as} CRM overflow at ${width}px: ${JSON.stringify(dimensions)}`)
     }
   }

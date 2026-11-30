@@ -129,6 +129,10 @@ export const api = {
   adminCRMCustomers: params => request(`/admin/crm/customers?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
   adminCRMTickets: () => request('/admin/crm/tickets'),
   adminCRMTicketAction: (id, body) => request(`/admin/crm/tickets/${id}/actions`, { method:'POST', body:JSON.stringify(body) }),
+  adminCRMPolicies: () => request('/admin/crm/policies'),
+  createAdminCRMPolicyDraft: body => request('/admin/crm/policies/drafts', { method:'POST', body:JSON.stringify(body) }),
+  previewAdminCRMPolicy: id => request(`/admin/crm/policies/${id}/preview`),
+  confirmAdminCRMPolicy: id => request(`/admin/crm/policies/${id}/confirm`, { method:'POST' }),
   adminCRMCustomer: id => request(`/admin/crm/customers/${id}`),
   adminCRMCustomersCSV: async params => { const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format:'csv' }); const response = await fetch(`${API_BASE}/admin/crm/customers?${query}`, { headers:authHeaders(), cache:'no-store' }); if (!response.ok) throw new Error('Không tải được CSV CRM.'); return response.blob() },
   adminFinanceMISCSV: async params => {

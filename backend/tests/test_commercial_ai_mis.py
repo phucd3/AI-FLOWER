@@ -877,7 +877,7 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
     assert b"customer@example.com" not in csv_response.body
     injected = commercial_mis._crm_csv([{"customer_id": 999, "customer_name": "=HYPERLINK(\"https://bad\")",
         "transaction_count": 1, "last_purchase_at": None, "recency_days": 0, "gross_purchase_vnd": "1",
-        "net_purchase_vnd": "1", "rfm_status": "MEASURED"}], Response(), "test.csv")
+        "net_purchase_vnd": "1", "segment":"NEW", "rfm_status": "MEASURED"}], Response(), "test.csv")
     assert b"'=HYPERLINK" in injected.body
 
     with pytest.raises(HTTPException) as denied:
@@ -942,17 +942,42 @@ def test_crm_customer_preferences_consent_ticket_and_unapproved_policy_are_contr
 
     with pytest.raises(HTTPException) as seller_policy:
         commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="RFM",
-            policy_json={"segments": {"VIP": {"minimum_orders": 4}}}), user=seller, db=db)
+            policy_json={"new_order_count":1,"returning_order_count_min":2,"loyal_order_count_min":5,
+                "loyal_window_days":180,"vip_spend_min_vnd":5000000,"vip_window_days":365,
+                "at_risk_days":90,"inactive_days":180}), user=seller, db=db)
     assert seller_policy.value.status_code == 403
     policy = commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="RFM",
-        policy_json={"segments": {"VIP": {"minimum_orders": 4}}}), user=admin, db=db)
-    assert policy["status"] == "DRAFT" and policy["activation_status"] == "WAITING_APPROVAL"
+        policy_json={"new_order_count":1,"returning_order_count_min":2,"loyal_order_count_min":5,
+            "loyal_window_days":180,"vip_spend_min_vnd":5000000,"vip_window_days":365,
+            "at_risk_days":90,"inactive_days":180}), user=admin, db=db)
+    assert policy["status"] == "DRAFT" and policy["activation_status"] == "ADMIN_CONFIRMATION_REQUIRED"
     with pytest.raises(HTTPException) as unapproved_segment:
         commercial_mis.admin_crm_customers(Response(), segment="VIP", user=admin, db=db)
     assert unapproved_segment.value.status_code == 409
-    with pytest.raises(HTTPException) as unapproved_campaign:
-        commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(name="VIP chăm sóc", scope="PLATFORM",
-            target_segment="VIP", budget_vnd=100000, funded_by="PLATFORM"), user=admin, db=db)
-    assert unapproved_campaign.value.status_code == 409
+    preview = commercial_mis.preview_crm_policy(policy["id"], user=admin, db=db)
+    assert preview["status"] == "DRAFT_PREVIEW" and "VIP" in preview["counts"]
+    assert commercial_mis.confirm_crm_policy(policy["id"], user=admin, db=db)["status"] == "APPROVED"
+    assert commercial_mis.admin_crm_customers(Response(), segment="VIP", user=admin, db=db)["total"] == 0
+    campaign = commercial_mis.create_crm_campaign_draft(CRMCampaignDraftIn(name="VIP chăm sóc", scope="PLATFORM",
+        target_segment="VIP", budget_vnd=100000, funded_by="PLATFORM"), user=admin, db=db)
+    assert campaign["status"] == "DRAFT" and "chưa gửi" in campaign["message"]
+    support_policy = commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="SUPPORT", policy_json={
+        "response_minutes":{"URGENT":30,"HIGH":120,"NORMAL":1440,"LOW":2880},
+        "business_hours":{"enabled":True,"weekdays":[0,1,2,3,4],"start":"09:00","end":"18:00","timezone":"Asia/Ho_Chi_Minh"}}),
+        user=admin, db=db)
+    assert support_policy["status"] == "DRAFT"
+    commercial_mis.confirm_crm_policy(support_policy["id"], user=admin, db=db)
+    due = commercial_mis._crm_sla_due(datetime(2026,11,30,7,30), 120,
+        {"enabled":True,"weekdays":[0,1,2,3,4],"start":"09:00","end":"18:00"})
+    assert due == datetime(2026,11,30,9,30)
+    sla_ticket = commercial_mis.create_crm_ticket(CRMTicketCreate(category="GENERAL", subject="SLA test",
+        description="Ticket có hạn phản hồi theo chính sách."), user=customer, db=db)
+    assert sla_ticket["sla_due_at"] and sla_ticket["sla_status"] == "OPEN"
     loyalty = commercial_mis.crm_customer_loyalty(user=customer, db=db)
     assert loyalty["balance_points"] == 0 and loyalty["policy_status"] == "NOT_ACTIVATED"
+    loyalty_policy = commercial_mis.create_crm_policy_draft(CRMPolicyDraftIn(policy_type="LOYALTY", policy_json={
+        "earn_vnd":10000,"earn_points":1,"redeem_vnd":100,"expiry_days":365,"max_redeem_percent":10}),
+        user=admin, db=db)
+    with pytest.raises(HTTPException) as unavailable_loyalty:
+        commercial_mis.confirm_crm_policy(loyalty_policy["id"], user=admin, db=db)
+    assert unavailable_loyalty.value.status_code == 409

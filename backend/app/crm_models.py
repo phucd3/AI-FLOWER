@@ -124,4 +124,6 @@ class CRMCampaign(Base):
     funded_by: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(12), default="DRAFT", index=True)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
