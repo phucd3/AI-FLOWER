@@ -2,6 +2,7 @@ import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import AdminCatalogCategories from '../components/AdminCatalogCategories'
+import AdminCODReviewPanel from '../components/AdminCODReviewPanel'
 import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
@@ -35,64 +36,6 @@ const JOB_STATUS_LABELS = {
   CANCELLED: 'Đã hủy',
   FAILED: 'Thất bại',
   EXPIRED: 'Hết hạn',
-}
-
-function AdminCODReviewPanel() {
-  const kinds = { DRIVER_ADVANCE: 'Tài xế ứng tiền hoa cho shop', SELLER_ADVANCE_RECEIPT: 'Shop báo nhận tiền ứng', DRIVER_COLLECTION: 'Tài xế thu tiền khách', LEGACY_COLLECTION: 'Chứng từ thu hộ cũ' }
-  const [reports, setReports] = useState([])
-  const [reasons, setReasons] = useState({})
-  const [loading, setLoading] = useState(true)
-  const [loadFailed, setLoadFailed] = useState(false)
-  const [busyId, setBusyId] = useState(null)
-  const [invalidReasonId, setInvalidReasonId] = useState(null)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const load = async () => {
-    setLoading(true); setError('')
-    try { setReports(await api.adminCODCollectionReports()); setLoadFailed(false) }
-    catch { setError('Chưa tải được báo cáo COD. Chọn Làm mới để thử lại.'); setLoadFailed(true) }
-    finally { setLoading(false) }
-  }
-  useEffect(() => { load() }, [])
-
-  const review = async (reportId, approved) => {
-    const reason = (reasons[reportId] || '').trim()
-    if (busyId !== null || loading || loadFailed) return
-    if (reason.length < 5) {
-      setInvalidReasonId(reportId)
-      document.getElementById(`cod-review-reason-${reportId}`)?.focus()
-      return
-    }
-    setInvalidReasonId(null)
-    setBusyId(reportId); setError(''); setNotice('')
-    try {
-      await api.adminReviewCODCollection(reportId, { approved, reason })
-      setNotice(approved ? 'Đã duyệt báo cáo COD.' : 'Đã từ chối báo cáo COD.')
-      await load()
-    } catch { setError('Chưa lưu được quyết định đối soát. Vui lòng thử lại.') }
-    finally { setBusyId(null) }
-  }
-
-  return <section className="admin-card" style={{ marginBottom: 18 }}>
-    <div className="admin-card-header"><div><h3 className="admin-card-title">Đối soát COD</h3><div className="admin-card-sub">Đối chiếu tiền ứng tại shop và khoản tài xế thu từ khách với chứng từ của từng bên.</div></div><button className="admin-btn admin-btn-secondary" onClick={load} disabled={loading}><RefreshCw size={14} /> Làm mới</button></div>
-    <div className="admin-card-body">
-      {error && <div className="formError" role="alert">{error}</div>}{notice && <div className="formSuccess" role="status">{notice}</div>}
-      {loading && !reports.length ? <p role="status">Đang tải báo cáo…</p> : reports.length === 0 ? (loadFailed ? null : <p>Chưa có báo cáo COD.</p>) : <div style={{ display: 'grid', gap: 12 }}>
-        {reports.map(report => <article key={report.report_id} style={{ border: '1px solid var(--c-border)', borderRadius: 12, padding: 14 }}>
-          <div style={{ display: 'flex', gap: 12, justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <div><b>Báo cáo #{report.report_id} · SellerOrder #{report.seller_order_id}</b><div>{kinds[report.kind] || 'Chứng từ chưa phân loại'}</div><div>Trạng thái: {report.status === 'PENDING' ? 'Chờ duyệt' : report.status === 'APPROVED' ? 'Đã duyệt' : 'Bị từ chối'}</div><div>Số tiền báo cáo: {money(report.amount)} / Cần đối chiếu: {money(report.expected_amount)}</div><div>Kết quả: {report.outcome} · Lý do: {report.reason_code}</div>{report.review_reason && <div>Lý do quyết định trước: {report.review_reason}</div>}</div>
-            <AuthorizedDeliveryPhoto url={report.evidence_url} alt={`Bằng chứng COD #${report.report_id}`} style={{ width: 132, height: 132, objectFit: 'cover', borderRadius: 8 }} />
-          </div>
-          {report.status === 'PENDING' && <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
-            <label htmlFor={`cod-review-reason-${report.report_id}`}>Lý do quyết định</label>
-            <textarea id={`cod-review-reason-${report.report_id}`} aria-label={`Lý do duyệt báo cáo ${report.report_id}`} required minLength={5} maxLength={500} aria-invalid={invalidReasonId === report.report_id || undefined} aria-describedby={invalidReasonId === report.report_id ? `cod-review-error-${report.report_id}` : undefined} value={reasons[report.report_id] || ''} onChange={event => { if (invalidReasonId === report.report_id) setInvalidReasonId(null); setReasons(value => ({ ...value, [report.report_id]: event.target.value })) }} placeholder="Nhập ít nhất 5 ký tự" />
-            {invalidReasonId === report.report_id && <small id={`cod-review-error-${report.report_id}`} role="alert">Nhập lý do ít nhất 5 ký tự cho quyết định.</small>}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><button className="admin-btn admin-btn-primary" disabled={loading || loadFailed || busyId !== null} onClick={() => review(report.report_id, true)}>{busyId === report.report_id ? 'Đang xử lý…' : 'Duyệt'}</button><button className="admin-btn admin-btn-secondary" disabled={loading || loadFailed || busyId !== null} onClick={() => review(report.report_id, false)}>Từ chối</button></div>
-          </div>}
-        </article>)}
-      </div>}
-    </div>
-  </section>
 }
 
 function FailedReturnRefund({ job, onChange }) {

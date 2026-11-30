@@ -1,0 +1,110 @@
+.adminWorkflow :is(button, textarea, input) { font-family: var(--font-body, system-ui, sans-serif); }
+.adminWorkflow .admin-card-title { display: flex; align-items: center; gap: 9px; }
+.adminWorkflow .admin-card-title svg { color: var(--c-primary); flex-shrink: 0; }
+.adminWorkflow :is(h4, p, dl) { margin: 0; overflow-wrap: anywhere; }
+.adminWorkflow .workflowActions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.adminWorkflow .workflowButton {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; padding: 8px 13px; border: 1px solid transparent; border-radius: 10px;
+  font-size: .86rem; font-weight: 650; line-height: 1.3; white-space: nowrap; box-shadow: none;
+}
+.adminWorkflow .workflowButton.secondary { background: var(--c-surface); border-color: var(--c-border); color: var(--c-text); }
+.adminWorkflow .workflowButton.secondary:enabled:hover { background: var(--c-canvas); border-color: var(--c-primary); }
+.adminWorkflow .workflowButton:disabled { opacity: .55; cursor: not-allowed; }
+.adminWorkflow .workflowButton svg { flex: 0 0 auto; }
+.adminWorkflow .workflowEmpty {
+  padding: 20px 16px; border: 1px dashed var(--c-border); border-radius: 12px;
+  color: var(--admin-muted, var(--c-muted)); background: var(--c-canvas);
+}
+.workflowSrOnly {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+
+.codReview { margin-bottom: 18px; }
+.codReviewBody { display: grid; gap: 14px; min-width: 0; }
+.codFilters { display: flex; flex-wrap: wrap; gap: 7px; }
+.codFilters button {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 40px;
+  padding: 5px 11px; border-radius: 999px; border: 1px solid var(--c-border);
+  background: var(--c-surface); color: var(--c-text); font-size: .84rem; font-weight: 650;
+}
+.codFilters span { padding: 1px 6px; border-radius: 999px; background: var(--c-canvas); color: var(--c-text); }
+.codFilters [aria-pressed="true"] { color: var(--c-primary); border-color: var(--c-primary); background: var(--c-primary-light); }
+.codReport { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--c-border); border-radius: 14px; min-width: 0; }
+.codReportMain { display: grid; grid-template-columns: minmax(0, 1fr) minmax(135px, 170px); gap: 14px; }
+.codReportHead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.codReportId, .codOutcome, .codHistory small { color: var(--admin-muted, var(--c-muted)); font-size: .84rem; }
+.codReportContent h4 { margin: 6px 0 12px; color: var(--c-text); font-size: 1rem; }
+.codStatus { border-radius: 999px; padding: 3px 9px; font-size: .76rem; font-weight: 700; background: #edf1f6; color: #344663; }
+.codStatus-PENDING { color: #754800; background: #fff1d8; }
+.codStatus-APPROVED { color: #1e5f48; background: #e5f4eb; }
+.codStatus-REJECTED { color: #8a2d33; background: #fbe9eb; }
+.codAmounts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  padding: 11px 12px; border-radius: 11px; background: var(--c-canvas);
+}
+.codAmounts dt { font-size: .78rem; color: var(--admin-muted, var(--c-muted)); overflow-wrap: anywhere; }
+.codAmounts dd { margin: 3px 0 0; font-weight: 750; color: var(--c-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.codAmounts [data-difference] dd { color: #925415; }
+.codOutcome { padding-top: 8px; }
+.codEvidence { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.codEvidenceThumb {
+  width: 100%; height: 104px; object-fit: contain; background: var(--c-canvas);
+  border-radius: 9px; border: 1px solid var(--c-border);
+}
+.codEvidence .workflowButton { width: 100%; font-size: .8rem; white-space: normal; }
+.codDecision, .codHistory {
+  display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--c-border);
+}
+.codDecision label { font-size: .87rem; font-weight: 700; }
+.codDecision textarea {
+  width: 100%; min-height: 66px; min-width: 0; border: 1px solid var(--c-border); border-radius: 10px;
+  padding: 9px 11px; background: var(--c-surface); color: var(--c-text); box-sizing: border-box; resize: vertical;
+}
+.codDecision [aria-invalid="true"] { border-color: #a54850; }
+.codDecision small[role="alert"] { color: #8a2d33; }
+.codDecision .workflowActions, .catalogEditor .workflowActions { justify-content: flex-end; }
+.codHistory strong { display: block; font-size: .85rem; }
+.codEvidenceDialog {
+  position: fixed; inset: 0; margin: auto; width: min(740px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px); padding: 14px; border: 1px solid var(--c-border);
+  border-radius: 16px; background: var(--c-surface); color: var(--c-text);
+}
+.codEvidenceDialog::backdrop { background: rgb(24 22 24 / 65%); }
+.codDialogHead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.codDialogHead h3 { margin: 0; font-size: 1rem; }
+.codEvidenceFull { display: block; width: 100%; max-height: calc(100dvh - 125px); object-fit: contain; border-radius: 8px; }
+
+.catalogEditor { width: min(100%, 720px); box-sizing: border-box; }
+.catalogEditorHead, .catalogListToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.catalogEditor :is(input, textarea) { font-size: .94rem; font-weight: 400; }
+.catalogEditorHead .workflowButton { min-width: 44px; padding: 6px; }
+.catalogListToolbar small { color: var(--admin-muted, var(--c-muted)); }
+.catalogSearch {
+  width: min(100%, 320px); display: flex; align-items: center; gap: 8px; padding-inline: 11px;
+  border: 1px solid var(--c-border); border-radius: 10px; color: var(--admin-muted, var(--c-muted));
+}
+.catalogSearch svg { flex-shrink: 0; }
+.catalogSearch input { min-width: 0; width: 100%; min-height: 43px; background: transparent; border: 0; }
+.catalogSearch:focus-within { outline: 2px solid var(--c-primary); outline-offset: 1px; }
+.catalogSearch input:focus-visible { outline: none !important; }
+.catalog-admin .catalogList { border: 1px solid var(--c-border); border-radius: 12px; padding: 0 12px; }
+.catalog-admin .catalogList li { flex-wrap: nowrap; min-width: 0; gap: 10px; }
+.catalogList li:last-child { border-bottom: 0; }
+.catalogList > li > .workflowButton { flex: 0 0 auto; }
+.catalogListName { display: flex; gap: 10px; align-items: flex-start; }
+.catalogListName p { font-size: .86rem; }
+.catalogFolder {
+  display: grid; place-items: center; flex: 0 0 34px; height: 34px;
+  border-radius: 9px; color: var(--c-primary); background: var(--c-primary-light);
+}
+
+@media (max-width: 600px) {
+  .codReportMain { grid-template-columns: minmax(0, 1fr); }
+  .codEvidence { grid-template-columns: 88px minmax(0, 1fr); align-items: center; }
+  .codEvidenceThumb { height: 65px; }
+  .codEvidence .workflowButton { width: fit-content; }
+  .codAmounts { gap: 7px; padding: 8px; font-size: .84rem; }
+  .catalog-admin .catalogList { padding: 0 8px; }
+}
