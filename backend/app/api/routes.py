@@ -5976,23 +5976,25 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
             missing_images.append(product.name)
         if not (product.description or "").strip():
             missing_description += 1
-    sales_status = (SellerOrder.status == "DELIVERED" if settings.commercial_live
-                    else SellerOrder.status != "CANCELLED")
-    sales = db.execute(
-        select(OrderItem.product_id, OrderItem.product_name, func.sum(OrderItem.quantity), func.sum(OrderItem.line_total))
-        .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id,
-                                SellerOrder.seller_id == OrderItem.seller_id,
-                                SellerOrder.shop_id == OrderItem.shop_id))
-        .where(OrderItem.seller_id == seller.id, sales_status)
-        .group_by(OrderItem.product_id, OrderItem.product_name)
-        .order_by(func.sum(OrderItem.quantity).desc())
-        .limit(5)
-    ).all()
-    top_products = [
-        {"product_id": pid, "product_name": name, "quantity_sold": int(quantity or 0), "revenue": str(rev or 0)}
-        for pid, name, quantity, rev in sales
-    ]
-    sold_ids = {row[0] for row in (sales or []) if row and row[0] is not None}
+    if settings.commercial_live:
+        from app.api.commercial_mis import sold_products
+
+        products_sold = sold_products(db, SellerOrder.seller_id == seller.id)[:5]
+        top_products = [{"product_id": row["product_id"], "product_name": row["product_name"],
+                         "quantity_sold": row["units"], "revenue": row["sales_vnd"]} for row in products_sold]
+    else:
+        sales = db.execute(
+            select(OrderItem.product_id, OrderItem.product_name, func.sum(OrderItem.quantity), func.sum(OrderItem.line_total))
+            .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id,
+                                    SellerOrder.seller_id == OrderItem.seller_id,
+                                    SellerOrder.shop_id == OrderItem.shop_id))
+            .where(OrderItem.seller_id == seller.id, SellerOrder.status != "CANCELLED")
+            .group_by(OrderItem.product_id, OrderItem.product_name)
+            .order_by(func.sum(OrderItem.quantity).desc()).limit(5)
+        )
+        top_products = [{"product_id": pid, "product_name": name, "quantity_sold": int(quantity or 0),
+                         "revenue": str(rev or 0)} for pid, name, quantity, rev in sales]
+    sold_ids = {item["product_id"] for item in top_products if item["product_id"] is not None}
     unread = db.scalar(
         select(func.count(Message.id)).join(Conversation, Conversation.id == Message.conversation_id)
         .join(Shop, Shop.id == Conversation.shop_id)
@@ -6185,8 +6187,16 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         select(func.count(Order.id)).join(Payment, Payment.order_id == Order.id)
         .where(Order.status != COMPLETED_ORDER_STATUS, verified_paid_pair)
     ) or 0
-    # There is no currency field or approved currency contract, so no amount is aggregated.
     monetary_metrics = calculate_monetary_metrics([], expected_currency_code=None)
+    if settings.commercial_live:
+        # Commercial checkout, payment and ledger amounts are denominated in VND.
+        paid_sales = db.execute(select(Order.id, Order.total_amount).join(Payment)
+                                .where(Order.status == COMPLETED_ORDER_STATUS, verified_paid_pair,
+                                       Payment.method.in_(("COD", "PAYOS", "WALLET"))))
+        monetary_metrics = calculate_monetary_metrics(
+            [{"order_id": order_id, "amount": amount, "currency_code": "VND"}
+             for order_id, amount in paid_sales], expected_currency_code="VND",
+        )
     delivered = db.scalar(
         select(func.count(Order.id)).where(Order.status == "DELIVERED")
     ) or 0
@@ -6215,6 +6225,11 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
         ],
         None,
     )
+    if settings.commercial_live:
+        from app.api.commercial_mis import sold_products
+
+        top_products = [{"product_id": row["product_id"], "product_name": row["product_name"],
+                         "quantity": row["units"]} for row in sold_products(db)[:5]]
     now_utc = _legacy_utc_now()
     sla_risk_deliveries = db.scalar(
         select(func.count(Delivery.id)).where(
@@ -6228,7 +6243,7 @@ def admin_summary(user: User = Depends(current_user), db: Session = Depends(get_
     ) or 0
     logistics_alerts = []
     if sla_risk_deliveries:
-        logistics_alerts.append(("sla_breach_risk", f"Có {sla_risk_deliveries} chuyến giao đã chạm hoặc quá hạn SLA 120 phút cần điều phối ngay."))
+        logistics_alerts.append(("sla_breach_risk", f"Có {sla_risk_deliveries} chuyến giao đã chạm hoặc quá hạn giao cần điều phối ngay. Express tính 120 phút từ xác nhận; Standard tính theo hạn khung giờ đã đặt."))
     if routing_review_deliveries:
         logistics_alerts.append(("routing_review", f"Có {routing_review_deliveries} kiện hàng cần Admin rà soát lại tọa độ giao nhận."))
     if pending_orders:

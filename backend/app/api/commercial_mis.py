@@ -13,7 +13,8 @@ from app.auth import current_user
 from app.config import settings
 from app.database import get_db
 from app.models import Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Order, OrderItem, Payment, Review, Seller, SellerOrder, SellerSettlement, SellerWithdrawal, Shop, User, Wallet, WalletTransaction
-from app.services import seller_finance_service
+from app.services import cod_service as cod, financial_reconciliation as reconciliation, seller_finance_service
+from app.services.driver_service import standard_sla_window
 
 router = APIRouter()
 EXTERNAL_METHODS = ("COD", "PAYOS")
@@ -135,11 +136,7 @@ def report(db: Session, start: date, end: date):
     sellers = db.execute(select(SellerOrder.seller_id, seller_parcels).join(orders, orders.c.id == SellerOrder.order_id)
                          .group_by(SellerOrder.seller_id).order_by(seller_parcels.desc(), SellerOrder.seller_id)
                          .limit(BREAKDOWN_LIMIT))
-    sold_units = func.sum(OrderItem.quantity)
-    products = db.execute(select(OrderItem.product_id, sold_units).join(orders, orders.c.id == OrderItem.order_id)
-                          .where(orders.c.status == "DELIVERED", orders.c.payment_status == "PAID")
-                          .group_by(OrderItem.product_id).order_by(sold_units.desc(), OrderItem.product_id)
-                          .limit(BREAKDOWN_LIMIT))
+    products = sold_products(db, window(Order.created_at))[:BREAKDOWN_LIMIT]
     driver_deliveries = func.count(DeliveryJob.id)
     drivers = db.execute(select(DeliveryJob.driver_id, driver_deliveries).where(
         DeliveryJob.driver_id.is_not(None), DeliveryJob.status == "DELIVERED", window(DeliveryJob.delivered_at),
@@ -170,15 +167,27 @@ def report(db: Session, start: date, end: date):
         "order_status_counts": by_status, "orders_by_day": by_day,
         "orders_by_source": source_breakdown(db, since, until) if is_postgres else [],
         "seller_parcels": [{"seller_id": key, "parcels": value} for key, value in sellers],
-        "top_products": [{"product_id": key, "units": value} for key, value in products],
+        "top_products": [{"product_id": row["product_id"], "units": row["units"]} for row in products],
         "driver_deliveries": [{"driver_id": key, "deliveries": value} for key, value in drivers],
     }
 
 
-def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_method=None, seller_id=None):
+def _vn_timestamp(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone(VN_OFFSET)).isoformat()
+
+
+def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_status=None, payment_method=None, seller_id=None):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(422, "Khoảng thời gian phải từ 1 đến 366 ngày (ngày kết thúc không gồm).")
     since, until = (datetime.combine(day, time.min) - VN_OFFSET for day in (start, end))
+    dates = {"created": Order.created_at, "paid": Payment.paid_at, "settled": SellerSettlement.created_at}
+    if date_basis not in dates:
+        raise HTTPException(422, "Mốc ngày không hợp lệ")
+    stamp = dates[date_basis]
     query = (select(SellerOrder, Order, Payment, Shop, Seller, User, SellerSettlement, Delivery)
              .join(Order, Order.id == SellerOrder.order_id)
              .join(Payment, Payment.order_id == Order.id)
@@ -187,7 +196,7 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
              .join(User, User.id == Seller.user_id)
              .outerjoin(SellerSettlement, SellerSettlement.seller_order_id == SellerOrder.id)
              .outerjoin(Delivery, Delivery.seller_order_id == SellerOrder.id)
-             .where(Order.created_at >= since, Order.created_at < until))
+             .where(stamp >= since, stamp < until, Payment.method.in_((*EXTERNAL_METHODS, "WALLET"))))
     if shop_id is not None:
         query = query.where(SellerOrder.shop_id == shop_id)
     if parcel_status:
@@ -196,7 +205,7 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
         query = query.where(Payment.method == payment_method)
     if seller_id is not None:
         query = query.where(SellerOrder.seller_id == seller_id)
-    found = db.execute(query.order_by(Order.created_at.desc(), SellerOrder.id.desc())).all()
+    found = db.execute(query.order_by(stamp.desc(), SellerOrder.id.desc())).all()
     ids = list({row[1].id for row in found})
     sources = {}
     if ids and db.get_bind().dialect.name == "postgresql":
@@ -222,6 +231,7 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
                 refund["total"] += goods + freight
             except Exception:
                 continue
+    cod_by_parcel = _cod_evidence(db, parcel_ids)
     parcel_due_by_id = {}
     due_by_order = {}
     orders_by_id = {row[1].id: row[1] for row in found}
@@ -233,14 +243,20 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
             .where(SellerOrder.order_id.in_(orders_by_id))).all()
     else:
         allocation_rows = []
+    parcel_goods = {}
+    for parcel, _, _ in allocation_rows:
+        parcel_goods[parcel.order_id] = parcel_goods.get(parcel.order_id, Decimal(0)) + Decimal(parcel.subtotal or 0)
+    residual_discounts = {}
     for parcel, delivery, settlement in allocation_rows:
         order = orders_by_id[parcel.order_id]
         subtotal = Decimal(parcel.subtotal or 0)
-        discount_share = Decimal(order.discount_amount or 0) * (
-            subtotal / Decimal(order.subtotal or 0) if Decimal(order.subtotal or 0) > 0 else Decimal("0")
-        )
+        # Current checkout stores net parcel subtotals. Legacy rows can store gross.
+        residual = min(Decimal(order.discount_amount or 0),
+                       max(Decimal(0), parcel_goods[order.id] - (Decimal(order.subtotal or 0) - Decimal(order.discount_amount or 0))))
+        discount_share = residual * subtotal / parcel_goods[order.id] if parcel_goods[order.id] else Decimal(0)
+        residual_discounts[parcel.id] = discount_share
         shipping = Decimal(settlement.shipping_charge if settlement else delivery.delivery_fee if delivery else 0)
-        due = max(Decimal("0"), subtotal - discount_share + shipping)
+        due = max(Decimal("0"), subtotal - discount_share + shipping) if parcel.status not in {"CANCELLED", "FAILED"} else Decimal(0)
         parcel_due_by_id[parcel.id] = due
         due_by_order[order.id] = due_by_order.get(order.id, Decimal("0")) + due
     allocation_by_order = {}
@@ -252,7 +268,7 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
         amount = Decimal(payment.amount or 0) if payment.status in CAPTURED_STATUSES else Decimal("0")
         total_due = due_by_order[order_id]
         remaining = amount
-        ordered_ids = sorted(parcel_ids)
+        ordered_ids = sorted(parcel_ids, key=lambda pid: (parcel_due_by_id[pid] > 0, pid))
         for index, parcel_id in enumerate(ordered_ids):
             if index == len(ordered_ids) - 1:
                 allocated = remaining
@@ -269,21 +285,64 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
         source = sources.get(order.id, "TEST" if mode == "TEST" else "LIVE_UNATTRIBUTED")
         if source == "TEST" and mode == "LIVE":
             source = "LIVE_UNATTRIBUTED"
-        divisor = Decimal(order.subtotal or 0)
-        share = Decimal(parcel.subtotal or 0) / divisor if divisor > 0 else Decimal("0")
-        discount = Decimal(order.discount_amount or 0) * share
+        discount = residual_discounts[parcel.id]
         collected = collected_by_parcel.get(parcel.id, Decimal("0"))
         goods = Decimal(settlement.goods if settlement else parcel.subtotal or 0)
         commission = Decimal(settlement.commission if settlement else parcel.commission_amount or 0)
-        shipping_charge = Decimal(settlement.shipping_charge if settlement else delivery.delivery_fee if delivery else 0)
+        shipping_estimate = Decimal(delivery.delivery_fee if delivery else 0)
+        shipping_charge = Decimal(settlement.shipping_charge) if settlement else shipping_estimate
         shipping_cost = Decimal(settlement.shipping_cost) if settlement else None
         seller_net = Decimal(settlement.seller_net if settlement else parcel.seller_payout or 0)
         refund = refunds.get(parcel.id, {"goods": Decimal("0"), "total": Decimal("0")})
+        evidence = cod_by_parcel.get(parcel.id, [])
+        approved_cod = sum((Decimal(item["amount_vnd"]) for item in evidence if item["status"] == "APPROVED"), Decimal(0))
+        pending_cod = sum((Decimal(item["amount_vnd"]) for item in evidence if item["status"] == "PENDING"), Decimal(0))
+        cod_unconfirmed = max(Decimal(0), parcel_due_by_id[parcel.id] - approved_cod) if (
+            payment.method == "COD" and payment.status not in CAPTURED_STATUSES) else Decimal(0)
+        eligible_payment = payment.status in {"PAID", "PARTIALLY_REFUNDED"} and order.payment_status == payment.status
+        if settlement:
+            stage = "SETTLED"
+        elif parcel.status in {"CANCELLED", "FAILED"} or order.status == "CANCELLED" or payment.status == "REFUNDED":
+            stage = "EXCLUDED"
+        elif parcel.status != "DELIVERED":
+            stage = "NOT_DELIVERED"
+        elif not eligible_payment:
+            stage = "NOT_PAID"
+        elif (owner.status != "ACTIVE" or not (payment.paid_at and payment.transaction_code and delivery and delivery.status == "DELIVERED"
+                   and delivery.job and delivery.job.status == "DELIVERED" and delivery.job.delivered_at)
+              or (payment.method == "COD" and approved_cod != goods + shipping_charge)
+              or (payment.method != "COD" and payment.amount != order.total_amount)):
+            stage = "RECONCILIATION"
+        else:
+            stage = "ELIGIBLE"
+        _, deadline = standard_sla_window(delivery) if delivery else (None, None)
+        delivered_at = (delivery.sla_delivered_at or (delivery.job.delivered_at if delivery.job else None)) if delivery else None
+        ledger = db.get(WalletTransaction, settlement.ledger_id) if settlement and settlement.ledger_id else None
+        ledger_status = None
+        if settlement:
+            if settlement.credit == 0 and not settlement.ledger_id:
+                ledger_status = "NO_CREDIT"
+            elif (ledger and ledger.status == "COMPLETED" and ledger.tx_type == seller_finance_service.CREDIT
+                  and ledger.amount == settlement.credit and ledger.reference_id == str(parcel.id)
+                  and ledger.wallet.user_id == owner.id):
+                ledger_status = "MATCHED"
+            else:
+                ledger_status = "REVIEW"
         results.append({
             "order_id": order.id, "order_code": order.order_code or f"ORD-{order.id}",
             "seller_order_id": parcel.id, "shop_id": shop.id, "shop_name": shop.name,
             "seller_id": seller.id, "seller_name": owner.full_name,
-            "created_at": order.created_at.isoformat() if order.created_at else None,
+            "created_at": _vn_timestamp(order.created_at), "paid_at": _vn_timestamp(payment.paid_at),
+            "settled_at": _vn_timestamp(settlement.created_at if settlement else None),
+            "report_at": _vn_timestamp({"created": order.created_at, "paid": payment.paid_at,
+                                         "settled": settlement.created_at if settlement else None}[date_basis]),
+            "revenue_stage": stage, "ledger_status": ledger_status,
+            "ledger_id": settlement.ledger_id if settlement else None,
+            "wallet_credit_vnd": str(settlement.credit) if settlement else None,
+            "shipping_estimated_vnd": str(shipping_estimate),
+            "external_receipts_vnd": str(approved_cod if payment.method == "COD" else collected if payment.method == "PAYOS" else 0),
+            "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
+            "sla_on_time": delivered_at <= deadline if parcel.status == "DELIVERED" and delivered_at and deadline else None,
             "order_status": order.status, "parcel_status": parcel.status,
             "payment_status": payment.status, "payment_method": payment.method, "source": source,
             "goods_vnd": str(goods), "commission_vnd": str(commission),
@@ -300,16 +359,71 @@ def _finance_rows(db, start, end, *, shop_id=None, parcel_status=None, payment_m
     return results
 
 
+def _cod_evidence(db, parcel_ids, *, include_handoffs=False):
+    if not parcel_ids:
+        return {}
+    report_types = cod.REPORT_TYPES if include_handoffs else (cod.COLLECTION,)
+    evidence = db.execute(select(DeliveryEvent, Delivery.seller_order_id)
+        .join(Delivery, Delivery.id == DeliveryEvent.delivery_id)
+        .where(Delivery.seller_order_id.in_(parcel_ids), DeliveryEvent.event_type.in_((*report_types, cod.REVIEW)))
+        .order_by(DeliveryEvent.id)).all()
+    reviews = {(event.delivery_job_id, str(event.metadata_json.get("report_event_id"))): event
+               for event, _ in evidence if event.event_type == cod.REVIEW}
+    grouped = {}
+    for event, parcel_id in evidence:
+        info = event.metadata_json
+        if event.event_type not in report_types or info.get("outcome") != "COLLECTED":
+            continue
+        try:
+            amount = cod.collection_amount(info)
+        except HTTPException:
+            continue
+        review = reviews.get((event.delivery_job_id, str(event.id)))
+        status = "PENDING" if review is None else "APPROVED" if review.metadata_json.get("approved") is True else "REJECTED"
+        reports = grouped.setdefault(parcel_id, [])
+        if status == "PENDING":
+            # Surface only the latest unresolved report per job.
+            reports[:] = [row for row in reports if row["job_id"] != event.delivery_job_id or row["status"] != "PENDING" or row["event_type"] != event.event_type]
+        reports.append({"report_id": event.id, "seller_order_id": parcel_id, "job_id": event.delivery_job_id,
+                        "reported_by": event.actor_user_id, "kind": cod.report_kind(event), "status": status,
+                        "event_type": event.event_type,
+                        "custody_hint": "DRIVER_REPORTED" if cod.report_kind(event) == "DRIVER_COLLECTION" and status == "PENDING" else None,
+                        "amount_vnd": str(amount), "reported_at": _vn_timestamp(event.created_at),
+                        "has_evidence": bool(info.get("evidence_file_path")),
+                        "evidence_url": f"/api/v1/admin/cod-collection/reports/{event.id}/evidence"})
+    return grouped
+
+
 def _finance_summary(rows):
     dec = lambda key: sum((Decimal(row[key] or "0") for row in rows), Decimal("0"))
     settled = [row for row in rows if row["settlement_status"] == "SETTLED"]
     recognized = [row for row in rows if row["payment_status"] in CAPTURED_STATUSES
                   and row["parcel_status"] not in {"CANCELLED", "FAILED"}]
-    pending = [row for row in rows if row["settlement_status"] == "PENDING"
-               and row["parcel_status"] not in {"CANCELLED", "FAILED"}]
+    pending = [row for row in rows if row["revenue_stage"] not in {"SETTLED", "EXCLUDED"}]
+    orders = len({row["order_id"] for row in rows})
+    gmv = dec("goods_vnd")
+    delivered = sum(row["parcel_status"] == "DELIVERED" for row in rows)
+    delivery_outcomes = sum(row["parcel_status"] in {"DELIVERED", "FAILED", "EXPIRED", "RETURNED"} for row in rows)
+    evaluated = [row["sla_on_time"] for row in rows if row["sla_on_time"] is not None]
+    completed = len({row["order_id"] for row in rows if row["order_status"] == "DELIVERED"})
+    revenue_stages = {stage: str(sum((Decimal(row["seller_revenue_vnd"]) for row in rows
+                                    if row["revenue_stage"] == stage), Decimal(0)))
+                      for stage in ("NOT_DELIVERED", "NOT_PAID", "RECONCILIATION", "ELIGIBLE", "SETTLED")}
     return {
-        "orders": len({row["order_id"] for row in rows}), "parcels": len(rows),
-        "gmv_vnd": str(dec("goods_vnd")), "collected_vnd": str(dec("collected_allocated_vnd")),
+        "orders": orders, "parcels": len(rows), "gmv_vnd": str(gmv),
+        "aov_vnd": str(gmv / orders) if orders else None,
+        "order_completion_pct": round(100 * completed / orders, 2) if orders else None,
+        "delivery_success_pct": round(100 * delivered / delivery_outcomes, 2) if delivery_outcomes else None,
+        "sla_on_time_pct": round(100 * sum(evaluated) / len(evaluated), 2) if evaluated else None,
+        "sla_evaluated": len(evaluated), "revenue_stages": revenue_stages,
+        "commission_expected_vnd": str(sum((Decimal(row["commission_vnd"]) for row in pending), Decimal(0))),
+        "commission_settled_vnd": str(sum((Decimal(row["commission_vnd"]) for row in settled), Decimal(0))),
+        "shipping_estimated_vnd": str(dec("shipping_estimated_vnd")),
+        "shipping_settled_vnd": str(sum((Decimal(row["shipping_charge_vnd"]) for row in settled), Decimal(0))),
+        "external_receipts_vnd": str(dec("external_receipts_vnd")),
+        "cod_unconfirmed_vnd": str(dec("cod_unconfirmed_vnd")),
+        "cod_pending_vnd": str(dec("cod_pending_vnd")),
+        "wallet_credit_vnd": str(dec("wallet_credit_vnd")), "collected_vnd": str(dec("collected_allocated_vnd")),
         "sales_after_refunds_vnd": str(sum((Decimal(row["goods_vnd"]) - Decimal(row["discount_vnd"])
                                              - Decimal(row["refund_goods_vnd"])
                                              for row in recognized), Decimal("0"))),
@@ -325,21 +439,76 @@ def _finance_summary(rows):
     }
 
 
-def _finance_csv(rows, summary, response, filename):
+def sold_products(db, *filters):
+    """Rank delivered, fully paid parcels whose sold quantities are known."""
+    goods_refunded = select(FinancialCase.id).where(
+        FinancialCase.parcel_id == SellerOrder.id, FinancialCase.kind == "REFUND",
+        FinancialCase.status == "APPLIED", FinancialCase.details["goods"].as_string().cast(Numeric) > 0,
+    ).exists()
+    units = func.sum(OrderItem.quantity)
+    result = db.execute(select(OrderItem.product_id, func.min(OrderItem.product_name), units, func.sum(OrderItem.line_total))
+        .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id, SellerOrder.shop_id == OrderItem.shop_id,
+                                SellerOrder.seller_id == OrderItem.seller_id))
+        .join(Order, Order.id == SellerOrder.order_id)
+        .join(Payment, Payment.order_id == Order.id)
+        .where(SellerOrder.status == "DELIVERED", Order.status.notin_(("CANCELLED", "FAILED")),
+               Payment.method.in_((*EXTERNAL_METHODS, "WALLET")), Payment.status == "PAID",
+               Order.payment_status == Payment.status, ~goods_refunded, *filters)
+        .group_by(OrderItem.product_id).order_by(units.desc(), OrderItem.product_id))
+    return [{"product_id": pid, "product_name": name, "units": int(quantity), "sales_vnd": str(amount)}
+            for pid, name, quantity, amount in result]
+
+
+def _sold_products(db, rows):
+    ids = [row["seller_order_id"] for row in rows]
+    return sold_products(db, SellerOrder.id.in_(ids)) if ids else []
+
+
+def _trends(rows, start, end, bucket):
+    def key(day):
+        if bucket == "week":
+            day -= timedelta(days=day.weekday())
+        elif bucket == "month":
+            day = day.replace(day=1)
+        return day.isoformat()
+
+    groups = {key(start + timedelta(days=offset)): [] for offset in range((end - start).days)}
+    for row in rows:
+        groups[key(date.fromisoformat(row["report_at"][:10]))].append(row)
+    return [{"date": stamp, "gmv_vnd": result["gmv_vnd"], "commission_vnd": result["commission_settled_vnd"],
+             "shipping_revenue_vnd": result["shipping_settled_vnd"],
+             "gross_profit_verified_vnd": result["gross_platform_profit_verified_vnd"],
+             "seller_net_vnd": result["seller_revenue_settled_vnd"]}
+            for stamp, selected in groups.items() for result in [_finance_summary(selected)]]
+
+
+def _finance_csv(rows, response, filename, date_basis):
     output = StringIO()
     writer = csv.writer(output)
-    writer.writerow(("Mã đơn", "Mã kiện", "Cửa hàng", "Seller", "Ngày", "Nguồn", "Trạng thái đơn", "Trạng thái kiện",
-                     "Thanh toán", "Phương thức", "Tiền hàng VND", "Hoa hồng VND", "Phí ship VND", "Chi phí giao VND",
-                     "Giảm giá VND", "Hoàn tiền VND", "Doanh thu Seller VND", "Đã thu phân bổ VND",
-                     "Lãi gộp nền tảng đã quyết toán VND", "Trạng thái quyết toán"))
+    columns = (
+        ("Mã đơn", "order_code"), ("Mã kiện", "seller_order_id"), ("Cửa hàng", "shop_name"), ("Nhà bán", "seller_name"),
+        ("Ngày tạo", "created_at"), ("Ngày thanh toán", "paid_at"), ("Ngày quyết toán", "settled_at"),
+        ("Ngày lọc (Việt Nam)", "report_at"), ("Nguồn", "source"), ("Trạng thái kiện", "parcel_status"),
+        ("Thanh toán", "payment_status"), ("Phương thức", "payment_method"), ("GMV VND", "goods_vnd"),
+        ("Hoa hồng VND", "commission_vnd"), ("Phí giao dự kiến VND", "shipping_estimated_vnd"),
+        ("Phí giao ghi nhận VND", "shipping_charge_vnd"), ("Chi phí giao xác minh VND", "shipping_cost_vnd"),
+        ("Giảm giá chưa trừ VND", "discount_vnd"), ("Hoàn tiền VND", "refund_vnd"),
+        ("Doanh thu nhà bán VND", "seller_revenue_vnd"), ("Thanh toán ghi nhận VND", "collected_allocated_vnd"),
+        ("Thu ngoài ví VND", "external_receipts_vnd"), ("COD chưa xác nhận VND", "cod_unconfirmed_vnd"),
+        ("COD báo thu chờ đối soát VND", "cod_pending_vnd"), ("Lãi gộp VND", "gross_platform_profit_vnd"),
+        ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),
+        ("Bút toán ví", "ledger_id"), ("Ghi có ví VND", "wallet_credit_vnd"), ("Giao đúng hạn", "sla_on_time"),
+    )
+    writer.writerow([label for label, _ in columns] + ["Mốc lọc"])
     for row in rows:
-        writer.writerow((row["order_code"], row["seller_order_id"], row["shop_name"], row["seller_name"], row["created_at"],
-                         row["source"], row["order_status"], row["parcel_status"], row["payment_status"], row["payment_method"],
-                         row["goods_vnd"], row["commission_vnd"], row["shipping_charge_vnd"], row["shipping_cost_vnd"] or "",
-                         row["discount_vnd"], row["refund_vnd"], row["seller_revenue_vnd"], row["collected_allocated_vnd"],
-                         row["gross_platform_profit_vnd"] or "", row["settlement_status"]))
-    response.headers["Cache-Control"] = "no-store"
-    return Response(content=output.getvalue(), media_type="text/csv; charset=utf-8", headers={
+        values = []
+        for _, key in columns:
+            value = row[key]
+            if key in {"order_code", "shop_name", "seller_name"} and value.lstrip().startswith(("=", "+", "-", "@")):
+                value = "'" + value
+            values.append(value)
+        writer.writerow([*values, date_basis])
+    return Response(content="\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8", headers={
         "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"',
     })
 
@@ -348,7 +517,7 @@ def _finance_csv(rows, summary, response, filename):
 def admin_finance_mis(start: date, end: date, response: Response,
                       shop_id: int | None = None, parcel_status: str | None = None, settlement_status: str | None = None,
                       payment_method: str | None = None, source: str | None = None,
-                      bucket: str = "day", format: str = "json",
+                      bucket: str = "day", format: str = "json", date_basis: str = "created",
                       user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not settings.commercial_live:
         raise HTTPException(404, "Commercial reporting is unavailable")
@@ -362,68 +531,41 @@ def admin_finance_mis(start: date, end: date, response: Response,
         raise HTTPException(422, "Nguồn dữ liệu không hợp lệ")
     if bucket not in {"day", "week", "month"} or format not in {"json", "csv"}:
         raise HTTPException(422, "Kiểu tổng hợp hoặc xuất dữ liệu không hợp lệ")
-    rows = _finance_rows(db, start, end, shop_id=shop_id, parcel_status=parcel_status, payment_method=payment_method)
-    if settlement_status:
-        if settlement_status not in {"SETTLED", "PENDING"}:
-            raise HTTPException(422, "Trạng thái quyết toán không hợp lệ")
-        rows = [row for row in rows if row["settlement_status"] == settlement_status]
-    if source:
-        rows = [row for row in rows if (row["source"] == "TEST") == (source == "TEST")]
+    if settlement_status and settlement_status not in {"SETTLED", "PENDING"}:
+        raise HTTPException(422, "Trạng thái quyết toán không hợp lệ")
+
+    def period_rows(first, last):
+        selected = _finance_rows(db, first, last, date_basis=date_basis, shop_id=shop_id,
+                                 parcel_status=parcel_status, payment_method=payment_method)
+        return [row for row in selected if
+                (not settlement_status or row["settlement_status"] == settlement_status)
+                and (not source or (row["source"] == "TEST") == (source == "TEST"))]
+
+    rows = period_rows(start, end)
     summary = _finance_summary(rows)
     if format == "csv":
-        return _finance_csv(rows, summary, response, "admin-finance-mis.csv")
-    trends = {}
-    for row in rows:
-        stamp = date.fromisoformat(row["created_at"][:10]) if row["created_at"] else start
-        key = stamp.isoformat() if bucket == "day" else (stamp - timedelta(days=stamp.weekday())).isoformat() if bucket == "week" else stamp.replace(day=1).isoformat()
-        trend = trends.setdefault(key, {"date": key, "gmv_vnd": Decimal("0"), "commission_vnd": Decimal("0"),
-                                        "shipping_revenue_vnd": Decimal("0"), "shipping_cost_verified_vnd": Decimal("0"),
-                                        "gross_profit_verified_vnd": Decimal("0")})
-        trend["gmv_vnd"] += Decimal(row["goods_vnd"])
-        trend["commission_vnd"] += Decimal(row["commission_vnd"])
-        trend["shipping_revenue_vnd"] += Decimal(row["shipping_charge_vnd"])
-        if row["settlement_status"] == "SETTLED":
-            trend["shipping_cost_verified_vnd"] += Decimal(row["shipping_cost_vnd"] or "0")
-            trend["gross_profit_verified_vnd"] += Decimal(row["gross_platform_profit_vnd"] or "0")
+        return _finance_csv(rows, response, "admin-finance-mis.csv", date_basis)
+    previous = period_rows(start - (end - start), start)
     shops = {}
     methods = {}
     for row in rows:
-        shops.setdefault(row["shop_id"], {"shop_id": row["shop_id"], "shop_name": row["shop_name"], "gmv_vnd": Decimal(0), "parcels": 0})
-        shops[row["shop_id"]]["gmv_vnd"] += Decimal(row["goods_vnd"])
-        shops[row["shop_id"]]["parcels"] += 1
-        methods.setdefault(row["payment_method"], {"method": row["payment_method"], "orders": set(), "collected_vnd": Decimal(0)})
-        methods[row["payment_method"]]["orders"].add(row["order_id"])
-        methods[row["payment_method"]]["collected_vnd"] += Decimal(row["collected_allocated_vnd"])
-    role_balances = db.execute(select(User.role, func.coalesce(func.sum(Wallet.balance), 0))
-                               .join(Wallet, Wallet.user_id == User.id).where(User.role == "SELLER")
-                               .group_by(User.role)).all()
-    balances = {role: str(amount) for role, amount in role_balances}
+        shops.setdefault(row["shop_id"], []).append(row)
+        method = methods.setdefault(row["payment_method"], {"orders": set(), "collected_vnd": Decimal(0)})
+        method["orders"].add(row["order_id"])
+        method["collected_vnd"] += Decimal(row["collected_allocated_vnd"])
+    shop_reports = [{"shop_id": sid, "shop_name": items[0]["shop_name"], **_finance_summary(items)}
+                    for sid, items in shops.items()]
+    products = _sold_products(db, rows)
+    summary["products_sold"] = sum(row["units"] for row in products)
+    seller_wallets = select(Wallet.id.label("wallet_id")).join(User, User.id == Wallet.user_id).where(User.role == "SELLER").subquery()
+    available = seller_finance_service.available_amount(seller_wallets.c.wallet_id).correlate(seller_wallets)
+    seller_available = db.scalar(select(func.coalesce(func.sum(available), 0)).select_from(seller_wallets))
     seller_paid = db.scalar(select(func.coalesce(func.sum(SellerWithdrawal.amount), 0)).join(Wallet)
                             .join(User, User.id == Wallet.user_id).where(User.role == "SELLER", SellerWithdrawal.status == "PAID"))
     seller_reserved = db.scalar(select(func.coalesce(func.sum(SellerWithdrawal.amount), 0)).join(Wallet)
                                 .join(User, User.id == Wallet.user_id).where(User.role == "SELLER", SellerWithdrawal.status.in_(("PENDING", "APPROVED", "PROCESSING"))))
-    pending_settlement = sum((Decimal(row["seller_revenue_vnd"]) for row in rows if row["settlement_status"] == "PENDING"), Decimal("0"))
-    cod_pending = Decimal("0")
+    evidence = _cod_evidence(db, [row["seller_order_id"] for row in rows if row["payment_method"] == "COD"], include_handoffs=True)
     driver_wallet_snapshot = None
-    if rows:
-        parcel_ids = [row["seller_order_id"] for row in rows]
-        collection_events = db.scalars(select(DeliveryEvent).join(DeliveryJob, DeliveryJob.id == DeliveryEvent.delivery_job_id)
-            .join(Delivery, Delivery.id == DeliveryJob.delivery_id).where(
-                Delivery.seller_order_id.in_(parcel_ids), DeliveryEvent.event_type == "COD_COLLECTION_REPORTED")).all()
-        reports = {event.id: event for event in collection_events
-                   if (event.metadata_json or {}).get("outcome") == "COLLECTED"}
-        if reports:
-            reviews = db.scalars(select(DeliveryEvent).where(
-                DeliveryEvent.event_type == "COD_COLLECTION_REVIEWED",
-                DeliveryEvent.metadata_json["report_event_id"].as_string().in_([str(report_id) for report_id in reports]),
-            )).all()
-            reviewed_ids = {str((event.metadata_json or {}).get("report_event_id")) for event in reviews}
-            for report_id, event in reports.items():
-                if str(report_id) not in reviewed_ids:
-                    try:
-                        cod_pending += Decimal(str((event.metadata_json or {}).get("amount", 0)))
-                    except Exception:
-                        continue
     if db.get_bind().dialect.name == "postgresql" and db.scalar(text(
             "SELECT to_regclass('public.driver_wallet_credits') IS NOT NULL AND to_regclass('public.driver_withdrawals') IS NOT NULL")):
         driver_wallet_snapshot = db.execute(text("""
@@ -433,17 +575,22 @@ def admin_finance_mis(start: date, end: date, response: Response,
         """)).mappings().one()
     response.headers["Cache-Control"] = "no-store"
     response_body = {"data_mode": settings.commercial_data_mode, "timezone": "Asia/Ho_Chi_Minh",
-        "from": start.isoformat(), "to_exclusive": end.isoformat(), "bucket": bucket,
+        "from": start.isoformat(), "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis,
+        "updated_at": _vn_timestamp(datetime.now(timezone.utc)),
         "filters": {"shop_id": shop_id, "parcel_status": parcel_status, "settlement_status": settlement_status, "payment_method": payment_method, "source": source},
         "summary": summary, "rows": rows,
         "shops": [{"shop_id": shop_id, "shop_name": shop_name} for shop_id, shop_name in db.execute(select(Shop.id, Shop.name).order_by(Shop.name))],
-        "trends": [{key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()} for row in sorted(trends.values(), key=lambda item: item["date"])],
-        "top_shops": [{**{key: str(value) if isinstance(value, Decimal) else value for key, value in item.items()}} for item in sorted(shops.values(), key=lambda item: item["gmv_vnd"], reverse=True)],
-        "payment_methods": [{"method": item["method"], "orders": len(item["orders"]), "collected_vnd": str(item["collected_vnd"])} for item in methods.values()],
-        "balances": {"seller_wallet_current_vnd": balances.get("SELLER", "0"),
+        "trends": _trends(rows, start, end, bucket),
+        "previous_summary": _finance_summary(previous),
+        "top_shops": sorted(shop_reports, key=lambda item: Decimal(item["gmv_vnd"]), reverse=True),
+        "top_products": products[:20],
+        "cod_evidence": [item for reports in evidence.values() for item in reports],
+        "payment_methods": [{"method": key, "orders": len(item["orders"]), "collected_vnd": str(item["collected_vnd"])}
+                            for key, item in methods.items()],
+        "balances": {"seller_wallet_current_vnd": str(seller_available),
                      "seller_withdrawal_reserved_vnd": str(seller_reserved or 0), "seller_paid_vnd": str(seller_paid or 0),
-                     "pending_settlement_estimate_vnd": str(pending_settlement),
-                     "cod_reported_waiting_reconciliation_vnd": str(cod_pending),
+                     "pending_settlement_estimate_vnd": summary["seller_revenue_pending_estimate_vnd"],
+                     "cod_reported_waiting_reconciliation_vnd": summary["cod_pending_vnd"],
                      "driver_wallet_credited_vnd": str(driver_wallet_snapshot["credited"]) if driver_wallet_snapshot else None,
                      "driver_withdrawal_reserved_vnd": str(driver_wallet_snapshot["reserved"]) if driver_wallet_snapshot else None,
                      "driver_paid_vnd": str(driver_wallet_snapshot["withdrawn"]) if driver_wallet_snapshot else None,
@@ -455,7 +602,7 @@ def admin_finance_mis(start: date, end: date, response: Response,
 
 @router.get("/seller/finance/mis")
 def seller_finance_mis(start: date, end: date, response: Response, shop_id: int | None = None,
-                       bucket: str = "day", format: str = "json",
+                       bucket: str = "day", format: str = "json", date_basis: str = "created",
                        user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "SELLER":
         raise HTTPException(403, "Seller role required")
@@ -466,51 +613,31 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
         raise HTTPException(404, "Shop not found")
     if bucket not in {"day", "week", "month"} or format not in {"json", "csv"}:
         raise HTTPException(422, "Kiểu tổng hợp hoặc xuất dữ liệu không hợp lệ")
-    rows = _finance_rows(db, start, end, shop_id=shop_id, seller_id=seller.id)
+    rows = _finance_rows(db, start, end, date_basis=date_basis, shop_id=shop_id, seller_id=seller.id)
     summary = _finance_summary(rows)
     if format == "csv":
-        return _finance_csv(rows, summary, response, "seller-finance-mis.csv")
+        return _finance_csv(rows, response, "seller-finance-mis.csv", date_basis)
     since, until = (datetime.combine(day, time.min) - VN_OFFSET for day in (start, end))
     history = db.scalar(select(func.coalesce(func.sum(WalletTransaction.amount), 0)).join(Wallet)
                         .where(Wallet.user_id == user.id, WalletTransaction.tx_type == "SELLER_PAYOS_TOPUP",
                                WalletTransaction.status == "COMPLETED", WalletTransaction.created_at >= since,
                                WalletTransaction.created_at < until))
-    trends = {}
-    for row in rows:
-        stamp = date.fromisoformat(row["created_at"][:10]) if row["created_at"] else start
-        key = stamp.isoformat() if bucket == "day" else (stamp - timedelta(days=stamp.weekday())).isoformat() if bucket == "week" else stamp.replace(day=1).isoformat()
-        trend = trends.setdefault(key, {"date": key, "gmv_vnd": Decimal("0"), "seller_net_vnd": Decimal("0"), "commission_vnd": Decimal("0")})
-        trend["gmv_vnd"] += Decimal(row["goods_vnd"])
-        trend["seller_net_vnd"] += Decimal(row["seller_revenue_vnd"])
-        trend["commission_vnd"] += Decimal(row["commission_vnd"])
-    product_filters = (OrderItem.seller_id == seller.id, Order.created_at >= since,
-                       Order.created_at < until, SellerOrder.status.notin_(("CANCELLED", "FAILED")),
-                       Order.status.notin_(("CANCELLED", "FAILED", "PENDING_PAYMENT")),
-                       Payment.status.in_(CAPTURED_STATUSES),
-                       OrderItem.shop_id == shop_id if shop_id is not None else True)
-    product_join = (select(func.coalesce(func.sum(OrderItem.quantity), 0))
-        .join(Order, Order.id == OrderItem.order_id)
-        .join(SellerOrder, (SellerOrder.order_id == OrderItem.order_id) & (SellerOrder.seller_id == OrderItem.seller_id)
-              & (SellerOrder.shop_id == OrderItem.shop_id))
-        .join(Payment, Payment.order_id == Order.id)
-        .where(*product_filters))
-    products_sold = db.scalar(product_join)
-    products = db.execute(select(OrderItem.product_id, OrderItem.product_name,
-                                 func.sum(OrderItem.quantity), func.sum(OrderItem.line_total))
-        .join(Order, Order.id == OrderItem.order_id)
-        .join(SellerOrder, (SellerOrder.order_id == OrderItem.order_id) & (SellerOrder.seller_id == OrderItem.seller_id)
-              & (SellerOrder.shop_id == OrderItem.shop_id))
-        .join(Payment, Payment.order_id == Order.id)
-        .where(*product_filters)
-        .group_by(OrderItem.product_id, OrderItem.product_name).order_by(func.sum(OrderItem.line_total).desc()).limit(20)).all()
+    products = _sold_products(db, rows)
+    previous = _finance_rows(db, start - (end - start), start, date_basis=date_basis,
+                             shop_id=shop_id, seller_id=seller.id)
     all_time = seller_finance_service.seller_summary(db, seller)
+    if settings.financial_reconciliation_enabled:
+        all_time.update(refund_debt=str(reconciliation.seller_obligation(db, seller.id, "REFUND")),
+                        commission_debt=str(reconciliation.seller_obligation(db, seller.id, "COMMISSION")))
     response.headers["Cache-Control"] = "no-store"
     return {"data_mode": settings.commercial_data_mode, "timezone": "Asia/Ho_Chi_Minh", "from": start.isoformat(),
-        "to_exclusive": end.isoformat(), "bucket": bucket, "shop_id": shop_id,
-        "summary": {**summary, "products_sold": int(products_sold or 0)},
+        "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis,
+        "updated_at": _vn_timestamp(datetime.now(timezone.utc)), "shop_id": shop_id,
+        "summary": {**summary, "products_sold": sum(row["units"] for row in products)},
         "wallet": {**all_time, "funding_excluded_from_revenue_vnd": str(history or 0)},
-        "trends": [{key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()} for row in sorted(trends.values(), key=lambda item: item["date"])],
-        "top_products": [{"product_id": pid, "product_name": name, "units": int(units), "sales_vnd": str(amount)} for pid, name, units, amount in products],
+        "trends": _trends(rows, start, end, bucket),
+        "previous_summary": _finance_summary(previous),
+        "top_products": products[:20],
         "shops": [{"shop_id": sid, "shop_name": name} for sid, name in db.execute(select(Shop.id, Shop.name).where(Shop.seller_id == seller.id).order_by(Shop.name))],
         "rows": rows}
 

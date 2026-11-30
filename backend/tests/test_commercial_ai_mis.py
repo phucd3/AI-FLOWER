@@ -112,13 +112,13 @@ def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):
         for method, price, day, hour in [("COD", 90, 25, 17), ("PAYOS", 80, 27, 0), ("WALLET", 70, 27, 1),
                                          ("DEMO", 900, 27, 0), ("COD", 1, 27, 17)]:
             when = datetime(2026, 11, day, hour)
-            order = Order(customer_id=user.id, total_amount=price, status="DELIVERED", created_at=when,
+            order = Order(customer_id=user.id, total_amount=price, status="DELIVERED", payment_status="PAID", created_at=when,
                           shipping_address="Private", recipient_name="Private", recipient_phone="Private",
                           requested_delivery_date=when.date(), payment=Payment(method=method, amount=price,
                                                                                status="PAID", paid_at=when))
             db.add(order)
             db.flush()
-            db.add(SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=price))
+            db.add(SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=price, status="DELIVERED"))
             db.add(OrderItem(order_id=order.id, seller_id=1, shop_id=1, product_id=1, variant_id=1,
                              product_name="Fixture", quantity=1, unit_price=price, line_total=price))
         db.flush()
@@ -157,12 +157,14 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
 
     monkeypatch.setattr(settings, "app_env", "commercial_live")
     db = demo_db["db"]
-    created = datetime(2026, 11, 29, 8, 0)
+    created = datetime(2026, 11, 28, 18, 0)
+    paid_at = datetime(2026, 11, 29, 18, 0)
+    settled_at = datetime(2026, 11, 30, 18, 0)
     order = Order(customer_id=1, total_amount=163500, subtotal=150000, discount_amount=1500,
                   delivery_fee=15000, status="DELIVERED", payment_status="PAID", shipping_address="Fixture",
                   recipient_name="Fixture", recipient_phone="000", requested_delivery_date=date(2026, 11, 29),
                   created_at=created, payment=Payment(method="PAYOS", amount=163500, status="PAID",
-                                                      paid_at=created, transaction_code="MIS-FIXTURE-PAYOS"))
+                                                      paid_at=paid_at, transaction_code="MIS-FIXTURE-PAYOS"))
     db.add(order)
     db.flush()
     parcel = SellerOrder(order_id=order.id, seller_id=1, shop_id=1, subtotal=100000,
@@ -189,7 +191,7 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
                  delivery_fee=5000, status="DELIVERED"),
         SellerSettlement(seller_order_id=parcel.id, goods=100000, commission=5000, shipping_charge=10000,
                          shipping_cost=7000, seller_net=95000, credit=95000, custody="PLATFORM",
-                         evidence_ref="mis-fixture-settlement", reviewed_by=99, created_at=created),
+                         evidence_ref="mis-fixture-settlement", reviewed_by=99, created_at=settled_at),
         FinancialCase(id="misfixturecase0000000000000001", parcel_id=parcel.id, kind="REFUND", status="APPLIED",
                       request_key="mis-fixture-refund", submitted_by=99, reason_code="GOODWILL",
                       evidence_ref="mis-fixture-refund-proof", details={"goods": "10000", "freight": "2000", "channel": "WALLET"},
@@ -200,6 +202,16 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
     seller = demo_db["users"]["seller"]
     report = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                               user=admin, db=db)
+    assert report["trends"][28]["gmv_vnd"] == "150000.00"
+    assert report["rows"][0]["created_at"] == "2026-11-29T01:00:00+07:00"
+    selected = commercial_mis.admin_finance_mis(date(2026, 11, 30), date(2026, 12, 1), Response(),
+                                                 date_basis="paid", user=admin, db=db)
+    assert selected["summary"]["parcels"] == 2
+    assert selected["trends"][0]["date"] == "2026-11-30"
+    settled = commercial_mis.admin_finance_mis(date(2026, 12, 1), date(2026, 12, 2), Response(),
+                                                date_basis="settled", user=admin, db=db)
+    assert settled["summary"]["parcels"] == 1
+    assert Decimal(settled["summary"]["commission_settled_vnd"]) == 5000
     assert report["summary"]["parcels"] == 2
     assert Decimal(report["summary"]["gmv_vnd"]) == 150000
     assert Decimal(report["summary"]["collected_vnd"]) == 163500
@@ -216,8 +228,9 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
     seller_report = commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                                        shop_id=1, user=seller, db=db)
     assert seller_report["summary"]["parcels"] == 1
-    assert seller_report["summary"]["products_sold"] == 2
-    assert seller_report["top_products"][0]["units"] == 2
+    assert seller_report["summary"]["products_sold"] == 0
+    assert seller_report["top_products"] == []
+    assert report["summary"]["products_sold"] == 1
     with pytest.raises(HTTPException) as denied:
         commercial_mis.seller_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                           user=demo_db["users"]["customer"], db=db)

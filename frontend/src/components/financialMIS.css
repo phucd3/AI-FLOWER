@@ -23,26 +23,20 @@
 .financeMISLegend span::before { content:""; display:inline-block; width:8px; height:8px; margin-right:5px; border-radius:50%; background:#853c51; }
 .financeMISLegend span:nth-child(2)::before { background:#31846d; }
 .financeMISLegend span:nth-child(3)::before { background:#d1a743; }
-.financeMISTrend { display:flex; align-items:flex-end; gap:8px; min-height:150px; max-width:100%; overflow-x:auto; padding:10px 2px 0; }
-.financeMISDay { display:grid; flex:1 0 30px; grid-template-rows:1fr auto; height:150px; min-width:30px; text-align:center; }
-.financeMISBars { display:flex; align-items:flex-end; justify-content:center; gap:2px; min-height:0; border-bottom:1px solid #eadfe1; }
-.financeMISBars i { display:block; width:7px; min-height:2px; border-radius:4px 4px 0 0; background:#853c51; }
-.financeMISBars i:nth-child(2) { background:#31846d; }.financeMISBars i:nth-child(3) { background:#d1a743; }
-.financeMISDay small { overflow:hidden; padding-top:4px; color:#897d78; font-size:.62rem; text-overflow:ellipsis; }
 .financeMIRanking { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
 .financeMIRanking li,.financeMISBalances p { display:flex; justify-content:space-between; gap:12px; margin:0; padding:8px 0; border-bottom:1px solid #f0e9ea; font-size:.82rem; }
 .financeMIRanking li span,.financeMISBalances p span { min-width:0; color:#756964; overflow-wrap:anywhere; }
 .financeMIRanking li b,.financeMISBalances p b { color:#283c32; font-variant-numeric:tabular-nums; text-align:right; }
 .financeMISCard>small { display:block; margin-top:8px; color:#877a75; font-size:.72rem; }
-.financeMISDetail { padding:0; overflow:hidden; scroll-margin-top:16px; }
+.financeMISDetail { padding:0; overflow:hidden; scroll-margin-top:110px; }
 .financeMISDetailHead { padding:16px; flex-wrap:wrap; }
 .financeMISDetailHead h3,.financeMISDetailHead p { margin:0; }.financeMISDetailHead p { margin-top:3px; color:#847873; font-size:.78rem; }
 .financeMISDrill { display:flex; flex-wrap:wrap; gap:6px; }
 .financeMISDrill button { min-height:36px; padding:6px 10px; border:1px solid #e7d9dc; border-radius:999px; background:#fff; color:#6c3545; cursor:pointer; }
 .financeMISDrill button:hover { background:#fbf0f3; }
 .financeMITable,.sellerFinanceMISTable { max-width:100%; overflow:auto; overscroll-behavior-inline:contain; }
-.financeMITable table,.sellerFinanceMISTable table { width:100%; min-width:1120px; border-collapse:collapse; }
-.financeMITable th,.financeMITable td,.sellerFinanceMISTable th,.sellerFinanceMISTable td { padding:10px 11px; border-top:1px solid #efe8e9; text-align:left; vertical-align:top; font-size:.75rem; white-space:nowrap; }
+.financeMITable table,.sellerFinanceMISTable table { width:100%; min-width:680px; border-collapse:collapse; }
+.financeMITable th,.financeMITable td,.sellerFinanceMISTable th,.sellerFinanceMISTable td { padding:10px 11px; border-top:1px solid #efe8e9; text-align:left; vertical-align:top; font-size:.75rem; overflow-wrap:anywhere; }
 .financeMITable th,.sellerFinanceMISTable th { position:sticky; top:0; background:#f9f5f5; color:#655953; font-weight:700; }
 .financeMITable td small,.sellerFinanceMISTable td small { display:block; margin-top:3px; color:#938681; white-space:normal; }
 .financeMISStatus { display:inline-block; padding:4px 8px; border-radius:999px; background:#fff5e5; color:#805500; font-size:.7rem; }
@@ -57,13 +51,19 @@
 .sellerFinanceMISGrid small,.sellerFinanceMISGrid span { color:#877b76; font-size:.73rem; }.sellerFinanceMISGrid strong { color:#254334; font-size:1.04rem; overflow-wrap:anywhere; }
 .sellerFinanceMISCard { min-width:0; padding:14px; border:1px solid #eee4e5; border-radius:12px; background:#fff; }
 .sellerFinanceMISCard h4 { margin:0 0 10px; color:#254334; font-size:.92rem; }
-.sellerFinanceMISChart { display:flex; align-items:flex-end; gap:6px; height:130px; overflow:auto; border-bottom:1px solid #eadfe1; }
-.sellerFinanceMISChart>div { position:relative; display:flex; flex:1 0 32px; align-items:flex-end; justify-content:center; gap:3px; height:100%; min-width:32px; padding-bottom:18px; text-align:center; }
-.sellerFinanceMISChart>div>span { align-self:flex-end; width:36%; min-height:2px; border-radius:5px 5px 0 0; background:#31846d; }
-.sellerFinanceMISChart>div>span.net { background:#853c51; }
-.sellerFinanceMISChart>div>small { position:absolute; inset-inline:0; bottom:0; }
-.sellerFinanceMISChart small { overflow:hidden; padding:4px 0; color:#897d78; font-size:.62rem; text-overflow:ellipsis; }
 .sellerFinanceMISActions { display:flex; flex-wrap:wrap; gap:8px; }.sellerFinanceMISActions a { display:inline-flex; align-items:center; min-height:40px; padding:0 13px; border:1px solid #e5d7da; border-radius:999px; color:#853c51; font-weight:650; text-decoration:none; }
 .sellerFinanceMISError { margin:0; padding:10px; border-radius:9px; background:#fff1f1; color:#a12727; }
 @media(max-width:760px) { .financeMISSections { grid-template-columns:1fr; }.financeMISHead { align-items:flex-start; flex-wrap:wrap; }.financeMISProvenance { align-items:flex-start; }.financeMISMetric { padding:12px; }.financeMISFilters,.sellerFinanceMISFilters { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:480px) { .financeMISFilters,.sellerFinanceMISFilters { grid-template-columns:1fr; }.financeMISHead>.mis-action { width:100%; }.sellerFinanceMISGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }.financeMISDetailHead { align-items:flex-start; }.financeMISDrill { width:100%; } }
+
+.financeMIS,.sellerFinanceMIS { min-width:0; grid-template-columns:minmax(0,1fr); }
+.financeMISMetric:not(button) { cursor:default; }
+.financeMISMetric small,.financeMISCard>small,.sellerFinanceMISGrid small,.sellerFinanceMISGrid span,
+.financeMITable td small,.sellerFinanceMISTable td small,.financeMISHint { color:#645651; }
+.financeMISDrill { align-items:center; }
+.financeMISChartScroll { overflow:auto; max-width:100%; }
+.financeMISChartScroll text { fill:#645651; font-size:10px; }
+.financeMISChartScroll rect { outline-offset:1px; }
+.financeMISChartScroll .misSeries0 { fill:#853c51; }
+.financeMISChartScroll .misSeries1 { fill:#31846d; }
+.financeMISChartScroll .misSeries2 { fill:#a98126; }
