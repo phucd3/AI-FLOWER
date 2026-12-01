@@ -125,6 +125,10 @@ def legacy_parcel_refs(order, parcel):
             f"order:{order.id}:delivery:{parcel.delivery.job.id}"]
 
 
+def funding_only(details):
+    return bool(details.get("refund_lines")) and Decimal(details["goods"]) == ZERO and Decimal(details["freight"]) == ZERO
+
+
 def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
@@ -159,7 +163,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
     if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
         raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
-    if (payment.status not in {"PAID", "PARTIALLY_REFUNDED"}
+    adjustment = funding_only(details) and commercial_vouchers.available(db)
+    if (payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if adjustment else {"PAID", "PARTIALLY_REFUNDED"})
             or payment.status != order.payment_status):
         raise HTTPException(409, "Thanh toán chưa được xác minh hoặc đã hoàn hết")
     if details["channel"] != payment.method:
@@ -209,9 +214,12 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     reserved = sum_detail(other_pending, "goods") + sum_detail(other_pending, "freight")
     goods, freight, share = (Decimal(details[key]) for key in ("goods", "freight", "seller_share"))
     share_cap = parcel.subtotal - parcel.commission_amount
+    returned_budget = ZERO
     if commercial_vouchers.available(db):
         funding = commercial_subsidies.for_parcels(db, [parcel.id]).get(parcel.id, commercial_subsidies.Funding())
-        voucher_reversal = commercial_vouchers.preview_refund(db, parcel, details, excluding=excluding)
+        voucher_reversal, seller_budget = commercial_vouchers.preview_refund(db, parcel, details, excluding=excluding)
+        returned_budget = voucher_reversal + seller_budget
+        finance_approval.enforce_limit(returned_budget)
         if funding.platform and parcel.status == "DELIVERED":
             if any(case.status == "PENDING" for case in same):
                 raise HTTPException(409, "Cần xử lý hồ sơ hoàn đang giữ phân bổ ưu đãi của kiện")
@@ -220,7 +228,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                                    for case in same), ZERO)
             relief = commercial_subsidies.refund_commission(db, parcel, same, voucher_reversal, points_reversal)
             share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
-    if (min(goods, freight, share) < ZERO or goods + freight <= ZERO or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
+    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and returned_budget > ZERO))
+            or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
             or freight + sum_detail(same, "freight") > parcel.delivery.delivery_fee
             or share + sum_detail(same, "seller_share") > share_cap
             or goods + freight + sum_detail(same, "goods") + sum_detail(same, "freight") > parcel_paid
@@ -285,7 +294,7 @@ def apply_refund(db, order, parcel, row, actor):
         subsidy_relief = commercial_subsidies.refund_commission(db, parcel, prior_cases, subsidy_reversed, points_reversed)
         subsidy_reversed += points_reversed
     buyer_entry_id = None
-    if order.payment.method == "WALLET":
+    if order.payment.method == "WALLET" and amount:
         wallet = get_or_create_wallet(db, order.customer_id, lock=True)
         wallet.balance += amount
         buyer_entry = WalletTransaction(wallet_id=wallet.id, tx_type="REFUND", amount=amount,
@@ -319,8 +328,8 @@ def apply_refund(db, order, parcel, row, actor):
         if settled.custody == "DIRECT":
             commission_reduced = min(Decimal(details["goods"]) - share, obligation(db, parcel.id, "COMMISSION"))
             post_obligation(db, parcel.id, "COMMISSION", -commission_reduced, row.id, actor)
-    status = "REFUNDED" if prior + amount == paid else "PARTIALLY_REFUNDED"
-    order.payment.status = order.payment_status = status
+    if amount:
+        order.payment.status = order.payment_status = "REFUNDED" if prior + amount == paid else "PARTIALLY_REFUNDED"
     if details.get("cancel_unfulfilled"):
         from app.api.routes import _cancel_parcel
 
@@ -357,7 +366,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
         if movement_ref or verified_amount is not None:
             raise HTTPException(422, "Từ chối hồ sơ chưa thực hiện không được kèm giao dịch đã chi")
     elif row.kind == "REFUND":
-        external = row.details["channel"] != "WALLET"
+        external = row.details["channel"] != "WALLET" and not funding_only(row.details)
         gross = Decimal(row.details["goods"]) + Decimal(row.details["freight"])
         finance_approval.enforce_limit(gross)
         if verified_amount != gross or bool(movement_ref) != external:
@@ -419,7 +428,9 @@ def audit_seller_ledger(db, seller):
         if recovered:
             expected[(finance.REFUND_RECOVERY, row.id)] = (recovered, None)
         buyer_id = row.outcome["buyer_ledger_id"]
-        if row.details["channel"] == "WALLET":
+        if funding_only(row.details) and buyer_id is not None:
+            errors.append({"code": "UNEXPECTED_BUYER_REFUND_LINK", "reference": row.id})
+        elif row.details["channel"] == "WALLET" and not funding_only(row.details):
             order_id, buyer = db.execute(select(Order.id, Order.customer_id).join(SellerOrder)
                                          .where(SellerOrder.id == row.parcel_id)).one()
             entry = db.get(WalletTransaction, buyer_id) if buyer_id else None

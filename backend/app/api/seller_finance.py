@@ -765,6 +765,12 @@ def case_view(row, seller_id, order_id, shop_id, db=None):
     approved = _approved_finance_case(db, row.id) if db is not None else None
     parcel = db.get(SellerOrder, row.parcel_id) if db is not None else None
     customer = db.get(User, parcel.order.customer_id) if parcel else None
+    funding_return = None
+    if parcel and row.kind == "REFUND" and reconciliation.funding_only(row.details):
+        selected = {line["item_id"] for line in row.details["refund_lines"]}
+        lines = [line for line in commercial_vouchers.refund_lines(db, parcel) if line["id"] in selected]
+        funding_return = {"seller_vnd": sum(line["seller_vnd"] or 0 for line in lines),
+                          "platform_vnd": sum(line["platform_vnd"] or 0 for line in lines)}
     return dict(id=row.id, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
                 shop_id=shop_id, shop_name=parcel.shop.name if parcel else None,
                 customer_name=customer.full_name if customer else None,
@@ -772,7 +778,7 @@ def case_view(row, seller_id, order_id, shop_id, db=None):
                 transfer_evidence_url=(f"/api/v1/admin/finance/reconciliation/{row.id}/evidence"
                                        if (row.outcome or {}).get("proof_sha256") else None),
                 kind=row.kind, status=row.status, reason=row.reason_code, evidence_ref=row.evidence_ref,
-                details=row.details, outcome=row.outcome, movement_ref=row.movement_ref,
+                details=row.details, outcome=row.outcome, funding_return=funding_return, movement_ref=row.movement_ref,
                 submitted_by=row.submitted_by, reviewed_by=row.reviewed_by, created_at=row.created_at,
                 reviewed_at=row.reviewed_at)
 
@@ -894,7 +900,8 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         finance.event(db, actor, "RECONCILE", case.id, "NEEDS_EVIDENCE",
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
-    manual_payos = case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
+    manual_payos = (case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
+                    and not reconciliation.funding_only(case.details))
     if payload.status == "APPROVED":
         if not finance_approval.single_admin() or not manual_payos or case.status != "PENDING":
             raise HTTPException(409, "Hồ sơ chưa thể duyệt chuyển khoản thủ công")

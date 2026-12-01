@@ -493,10 +493,12 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const [preview, setPreview] = useState(null)
   const data = row.details || {}
   const refund = row.kind === 'REFUND'
-  const stagedPayos = refund && data.channel === 'PAYOS' && (policy.single_admin || row.approved_at)
   const amount = refund ? Math.round((Number(data.goods) + Number(data.freight)) * 100) / 100 : Number(data.amount ?? data.actual)
+  const fundingOnly = refund && amount === 0 && Boolean(data.refund_lines?.length)
+  const budget = row.funding_return
+  const stagedPayos = refund && !fundingOnly && data.channel === 'PAYOS' && (policy.single_admin || row.approved_at)
   const approval = stagedPayos && !row.approved_at
-  const external = refund && data.channel !== 'WALLET' || row.kind.endsWith('_DEBT')
+  const external = refund && !fundingOnly && data.channel !== 'WALLET' || row.kind.endsWith('_DEBT')
   const positive = decision === 'APPLIED' || decision === 'APPROVED'
   const execution = decision === 'APPLIED' && external
   const closeEnough = !execution || (reported !== '' && Math.round(Number(reported) * 100) === Math.round(amount * 100))
@@ -505,11 +507,14 @@ function ReconciliationCase({ row, policy, state, refresh }) {
     <h4>{caseNames[row.kind]} · {row.shop_name || `Cửa hàng #${row.shop_id}`}</h4>
     <p>Đơn #{row.order_id} · Kiện #{row.parcel_id}{row.customer_name && ' · ' + row.customer_name}</p>
     <p><strong>{row.approved_at && row.status === 'PENDING' ? 'Đã duyệt · Chờ xác nhận đã chi'
+      : fundingOnly && row.status === 'APPLIED' ? 'Đã đối soát ngân sách ưu đãi'
       : refund && row.status === 'APPLIED' ? 'Đã hoàn tiền' : labels[row.status]}</strong>
       {' · '}{caseReasons[row.reason] || 'Xử lý ngoại lệ'} · Chứng từ {row.evidence_ref}</p>
     <dl className="financeMetrics">
       {refund && <><div><dt>Tiền hàng</dt><dd>{money(data.goods)}</dd></div><div><dt>Phí giao</dt><dd>{money(data.freight)}</dd></div></>}
       <div><dt>{refund ? 'Tổng hoàn' : 'Số tiền đối soát'}</dt><dd>{money(amount)}</dd></div>
+      {budget && <><div><dt>Hoàn ngân sách nhà bán</dt><dd>{money(budget.seller_vnd)}</dd></div>
+        <div><dt>Hoàn ngân sách nền tảng</dt><dd>{money(budget.platform_vnd)}</dd></div></>}
       {data.seller_share != null && <div><dt>Phần nhà bán chịu</dt><dd>{money(data.seller_share)}</dd></div>}
       {data.channel && <div><dt>Kênh hoàn</dt><dd>{channels[data.channel]}</dd></div>}
       {data.funded_by && <div><dt>Bên chịu khoản chi</dt><dd>{funders[data.funded_by]}</dd></div>}
@@ -532,7 +537,9 @@ function ReconciliationCase({ row, policy, state, refresh }) {
         evidence_ref: fields.evidence_ref, movement_ref: execution ? fields.movement_ref : undefined,
         verified_amount: positive && row.kind !== 'SHIPPING' ? (execution ? Number(reported) : amount) : undefined,
         transfer_image: execution && stagedPayos ? await encodedEvidence(fields.transfer_image) : undefined,
-      }, { title: caseNames[row.kind] + ' · Đơn #' + row.order_id, recipient: refund ? row.customer_name : row.shop_name, amount })
+      }, { title: (fundingOnly ? 'Hoàn ngân sách ưu đãi' : caseNames[row.kind]) + ' · Đơn #' + row.order_id,
+        recipient: refund && !fundingOnly ? row.customer_name : row.shop_name,
+        amount: budget ? Number(budget.seller_vnd) + Number(budget.platform_vnd) : amount })
       setDecision('')
       setReported('')
       setPreview(null)

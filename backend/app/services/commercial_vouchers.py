@@ -249,7 +249,9 @@ def _refund_plan(db, parcel, details, excluding):
 
 
 def preview_refund(db, parcel, details, excluding=None):
-    return sum((part["platform"] for part in _refund_plan(db, parcel, details, excluding)), Decimal(0))
+    parts = _refund_plan(db, parcel, details, excluding)
+    return (sum((part["platform"] for part in parts), Decimal(0)),
+            sum((part["seller"] for part in parts), Decimal(0)))
 
 
 def record_refund(db, parcel, row):

@@ -110,6 +110,10 @@ PostgreSQL trả về hai cờ hoạt động `(false, true)` sau phê duyệt, 
 
 Một kiện COD giao xong và có trạng thái thanh toán toàn đơn PARTIALLY_REFUNDED được tích 5 điểm dù chưa có chứng từ thu được duyệt. Probe PostgreSQL kiểm tra trước và sau phê duyệt chứng từ đúng kiện và số tiền. Backend đối chiếu theo kiện trước khi tính quyền lợi.
 
+### BL-021 · P1 · Thu hồi ưu đãi vượt quyền lợi Seller hoặc buộc hoàn tiền mặt
+
+Với dòng hàng được tài trợ 200đ, sàn chịu 90đ, hoa hồng tính trên phần sàn là 5đ. Seller nhận 85đ. Quy tắc thu hồi toàn bộ 90đ từ Seller làm vượt quyền lợi đã quyết toán. Kiểm tra tiếp trên PostgreSQL cho thấy hồ sơ trả riêng dòng này bị từ chối khi tiền khách cần hoàn là 0đ. Bản sửa dùng snapshot cơ sở hoa hồng, kiểm tra chứng từ từng dòng và hạn mức ngân sách. Probe kiểm cả hai trường hợp hoàn riêng ngân sách và hoàn kèm 10đ phí giao. Điều chỉnh riêng ngân sách giữ nguyên số dư ví khách và trạng thái thanh toán.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

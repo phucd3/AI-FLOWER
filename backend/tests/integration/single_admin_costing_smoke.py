@@ -456,6 +456,18 @@ def run():
         draft_funding = routes.create_voucher_funding_draft(voucher.id, funding, user=admin, db=db)
         assert draft_funding["status"] == "DRAFT" and draft_funding["platform_bps"] == 4500
         assert routes.list_voucher_funding_drafts(voucher.id, user=admin, db=db)["drafts"][0]["id"] == draft_funding["id"]
+        # Seed using the previous release's INSERT contract. No runtime UPDATE privilege.
+        legacy_code = Voucher(code="TEST-OLD-TERMS", name="Old terms fixture", scope="SHOP", shop_id=shop.id,
+                              discount_type="FIXED", discount_value=1, is_active=False)
+        db.add(legacy_code)
+        db.flush()
+        db.execute(text("""INSERT INTO commercial_voucher_terms
+            (voucher_id,budget_vnd,funded_by,product_ids,variant_ids,enabled)
+            VALUES (:id,100,'SELLER','[]','[]',true)"""), {"id":legacy_code.id})
+        legacy_draft = routes.create_voucher_funding_draft(legacy_code.id, funding, user=admin, db=db)
+        routes.approve_voucher_funding(legacy_code.id, legacy_draft["id"], user=admin, db=db)
+        assert db.execute(text("SELECT enabled,policy_enabled FROM commercial_voucher_terms WHERE voucher_id=:id"),
+                          {"id":legacy_code.id}).one() == (False, True)
         assert routes.commercial_vouchers.get_terms(db, voucher.id)["funded_by"] == "SELLER"
         product = SimpleNamespace(shop_id=shop.id)
         eligible_line = SimpleNamespace(id=1, product=product, product_id=variant.product_id, variant_id=variant.id)
@@ -638,6 +650,21 @@ def run():
         assert seller_finance.refund_lines(parcel.id, user=admin, db=db)[0]["fully_funded"]
         details = {"goods":"0","freight":"10","seller_share":"0","funded_by":"PLATFORM","channel":"WALLET",
                    "refund_lines":[{"item_id":item.id,"goods_vnd":0}]}
+        with db.begin_nested() as separate:
+            funding_only = dict(details, freight="0")
+            previous_balance = wallet_service.get_or_create_wallet(db, buyer.id).balance
+            case = recon.submit_case(db, parcel.id, "REFUND", admin.id, "return-free-only", "CUSTOMER_RETURN",
+                                     "free-line-proof", funding_only)
+            case = recon.decide_case(db, case.id, admin.id, "APPLIED", "VERIFIED", "free-line-proof", None, Decimal(0))
+            db.flush()
+            assert order.payment.status == "PAID" and case.outcome["buyer_ledger_id"] is None
+            assert seller_finance.case_view(case, parcel.seller_id, order.id, parcel.shop_id, db=db)["funding_return"] == {
+                "seller_vnd": 110, "platform_vnd": 90}
+            assert previous_balance == wallet_service.get_or_create_wallet(db, buyer.id).balance
+            assert Decimal(case.outcome["recovered_from_wallet"]) == 85
+            reject(422, lambda: recon.submit_case(db, parcel.id, "REFUND", admin.id, "dup-free-line",
+                                                  "CUSTOMER_RETURN", "duplicate-proof", funding_only))
+            separate.rollback()
         case = recon.submit_case(db, parcel.id, "REFUND", admin.id, "return-free", "TEST_RETURN", "free-line-proof", details)
         case = recon.decide_case(db, case.id, admin.id, "APPLIED", "VERIFIED", "free-line-proof", None, Decimal(10))
         db.flush()
