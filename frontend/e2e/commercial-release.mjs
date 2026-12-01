@@ -875,11 +875,12 @@ try {
     const staleTab = await request(customerRemote, '/auth/logout', 'POST', undefined, { 'X-AI-Flower-Session': oldMarker })
     assert.equal(staleTab.status, 401)
     assert.equal(staleTab.data.detail, 'SESSION_CHANGED')
-    const oldCheckout = await request(page, '/orders/checkout', 'POST', body, { 'Idempotency-Key': randomUUID() })
+    // This static tab shares the revoked cookie and stays loaded while the app redirects.
+    const oldCheckout = await request(wsClient, '/orders/checkout', 'POST', body, { 'Idempotency-Key': randomUUID() })
     assert.equal(oldCheckout.status, 401)
     assert.equal(oldCheckout.data.detail, 'SESSION_REPLACED')
-    assert.equal((await request(page, '/orders/' + order.id + '/payments/payos', 'POST')).status, 401)
-    assert.equal((await request(page, '/auth/logout', 'POST')).status, 401)
+    assert.equal((await request(wsClient, '/orders/' + order.id + '/payments/payos', 'POST')).status, 401)
+    assert.equal((await request(wsClient, '/auth/logout', 'POST')).status, 401)
     for (const tab of [page, sibling]) await tab.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
     assert.equal(await wsClient.evaluate(() => window.closedSessionSocket), 4409)
     assert.deepEqual(checked(await request(customerRemote, '/cart')).items, savedCart.items)
@@ -889,11 +890,11 @@ try {
 
     // Password sign-in also revokes a session issued by Google.
     await browserLogin(page, forSignup.email, forSignup.password, 'CUSTOMER')
-    assert.equal((await request(customerRemote, '/auth/me')).status, 401)
     assert.equal(checked(await request(page, '/auth/me')).id, existing.id)
     // The stale browser detects replacement asynchronously. Let it reach its
     // login screen before sending the next request from that page.
     await customerRemote.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
+    assert.equal((await request(customerRemote, '/auth/me')).status, 401)
     const failed = await request(customerRemote, '/auth/login', 'POST',
       { username: forSignup.email, password: 'incorrect-fixture-password' })
     assert.equal(failed.status, 401)
@@ -907,14 +908,17 @@ try {
     ]) {
       const old = accounts[role]
       await old.goto(origin + '/' + role.toLowerCase())
+      const revoked = await old.context().newPage()
+      await revoked.goto(origin + '/frontend-health')
       const remote = await secondBrowser.newPage({ ignoreHTTPSErrors: true })
       await browserLogin(remote, role.toLowerCase() + '@example.org', passwords[role], role)
-      const denied = await request(old, endpoint, 'POST', payload, { 'Idempotency-Key': randomUUID() })
+      const denied = await request(revoked, endpoint, 'POST', payload, { 'Idempotency-Key': randomUUID() })
       assert.equal(denied.status, 401)
       assert.equal(denied.data.detail, 'SESSION_REPLACED')
       await old.getByText(replacementNotice, { exact: true }).waitFor({ timeout: 16000 })
-      assert.equal((await request(old, '/auth/logout', 'POST')).status, 401)
+      assert.equal((await request(revoked, '/auth/logout', 'POST')).status, 401)
       assert.equal(checked(await request(remote, '/auth/me')).role, role)
+      await revoked.close()
       await remote.close()
     }
 
