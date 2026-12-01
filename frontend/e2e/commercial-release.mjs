@@ -606,6 +606,8 @@ try {
   expressParams.set('loyalty_points', '2')
   const staleQuote = checked(await request(page, '/delivery-quote?' + expressParams))
   const draftURL = `/admin/vouchers/${expressVoucher.id}/funding-drafts`
+  // Give this UI workflow a full fixed-minute Admin budget after the dashboard tour.
+  await delay(60_000 - Date.now() % 60_000 + 250)
   await admin.goto(origin + '/admin?tab=crm')
   const fundingPanel = admin.locator('details').filter({has: admin.locator('summary', {hasText:'Chính sách tài trợ voucher'})})
   await fundingPanel.locator('summary').click()
@@ -614,10 +616,17 @@ try {
   await fundingPanel.getByLabel('Tỷ lệ nền tảng').fill('45')
   await fundingPanel.getByLabel('Cơ sở tính hoa hồng').selectOption('SELLER_GOODS_BEFORE_COMMISSION')
   await fundingPanel.getByLabel('Khi hoàn hàng').selectOption('PRORATE_VERIFIED_LINES')
-  const [proposal] = await Promise.all([
+  const submitProposal = async () => (await Promise.all([
     admin.waitForResponse(r => r.url().endsWith(draftURL) && r.request().method() === 'POST'),
     fundingPanel.getByRole('button', {name:'Lưu đề xuất tài trợ'}).click(),
-  ])
+  ]))[0]
+  let proposal = await submitProposal()
+  if (proposal.status() === 429) {
+    const seconds = Number(await proposal.headerValue('retry-after'))
+    assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 60)
+    await delay(seconds * 1000 + 250)
+    proposal = await submitProposal()
+  }
   const funding = checked({status:proposal.status(), data:await proposal.json()}, 201)
   await checkWidths(admin, 'Chính sách tài trợ voucher')
   await fundingPanel.getByRole('button', {name:'Duyệt tài trợ trên TEST'}).click()
