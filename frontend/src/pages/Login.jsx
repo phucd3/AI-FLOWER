@@ -95,6 +95,7 @@ export default function Login() {
           value={email}
           onChange={event => setEmail(event.target.value)}
           required
+          disabled={saving}
           autoComplete="email"
         />
         <PasswordField
@@ -103,12 +104,13 @@ export default function Login() {
           value={password}
           onChange={event => setPassword(event.target.value)}
           required
+          disabled={saving}
           autoComplete="current-password"
         />
         {error && <div className="authNotice" role="alert">{error}</div>}
         <div className="authMeta">
           <label className="authRemember">
-            <input type="checkbox" checked={remember} onChange={event => {
+            <input type="checkbox" disabled={saving} checked={remember} onChange={event => {
               setRemember(event.target.checked)
               if (COMMERCIAL_LIVE && !event.target.checked) {
                 try { localStorage.removeItem('flowerai_remember_email') } catch { /* Bộ nhớ có thể bị chặn. */ }
