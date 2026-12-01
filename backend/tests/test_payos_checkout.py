@@ -125,7 +125,10 @@ def test_commercial_payos_confirmed_express_starts_sla_even_during_routing_revie
     monkeypatch.setattr(payos_orders, 'ensure_delivery_job', lambda *_, **__: None)
     payment = SimpleNamespace(method='PAYOS', status='PENDING', amount=Decimal('125000'))
     delivery = SimpleNamespace(delivery_type='EXPRESS')
-    parcel = SimpleNamespace(status='PENDING', delivery=delivery)
+    parcel = SimpleNamespace(id=38, status='PENDING', delivery=delivery)
+    captures = []
+    monkeypatch.setattr(payos_orders.loyalty_checkout, 'close_parcel',
+                        lambda db, order, parcel_id, *, capture: captures.append((order.id, parcel_id, capture)))
     order = SimpleNamespace(id=1, customer_id=1, payment=payment, seller_orders=[parcel], status='PENDING_PAYMENT',
                             total_amount=payment.amount, requested_delivery_date=date.today() + timedelta(days=2),
                             requested_time_slot='17:00-18:00')
@@ -134,6 +137,7 @@ def test_commercial_payos_confirmed_express_starts_sla_even_during_routing_revie
 
     payos_orders.apply_observation(None, order, attempt, PaymentObservation(PaymentStatus.PAID, 'transfer-1'))
 
+    assert captures == [(order.id, parcel.id, True)]
     assert order.status == 'CONFIRMED'
     assert delivery.status == ('WAITING_FOR_DRIVER' if verified_route else 'ROUTING_REVIEW')
     assert delivery.sla_started_at == order.confirmed_at

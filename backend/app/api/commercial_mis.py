@@ -17,8 +17,9 @@ from app.config import settings
 from app.database import get_db
 from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Voucher, VoucherRedemption, Wallet, WalletTransaction
 from app.crm_models import CRMCustomerProfile, CRMMarketingConsentEvent, CRMLoyaltyLedger, CRMPolicyVersion, CRMSupportTicket, CRMSupportTicketEvent, CRMCampaign
-from app.services import cod_service as cod, commercial_loyalty, financial_reconciliation as reconciliation, seller_finance_service
+from app.services import cod_service as cod, commercial_loyalty, commercial_subsidies, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
+from app.services import finance_approval
 from app.services.delivery_attempts import RETRY_EVENT, SCHEDULE_ACCEPTED
 from app.services.driver_service import ACTIVE_JOB_STATUSES
 from app.services.inventory_service import sellable_stock
@@ -243,6 +244,9 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             if decision == "PENDING" or (decision == "REFERRED" and event.metadata_json["kind"] == "REDELIVER"):
                 incident_by_parcel.setdefault(parcel_id, []).append({"id": event.id, "kind": event.metadata_json["kind"],
                     "reason": event.metadata_json["reason"], "state": decision})
+    funding_by_parcel = commercial_subsidies.for_parcels(db, parcel_ids)
+    subsidy_returns = {}
+    subsidy_commission_relief = {}
     refunds = {}
     missing_refund_allocation = set()
     if parcel_ids:
@@ -250,6 +254,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
                 FinancialCase.parcel_id.in_(parcel_ids), FinancialCase.kind == "REFUND",
                 FinancialCase.status == "APPLIED")):
             details = case_row.details or {}
+            subsidy_returns[case_row.parcel_id] = (subsidy_returns.get(case_row.parcel_id, Decimal(0))
+                                                   + commercial_subsidies.recovered(case_row))
+            subsidy_commission_relief[case_row.parcel_id] = (subsidy_commission_relief.get(case_row.parcel_id, Decimal(0))
+                                                            + commercial_subsidies.commission_relief(case_row))
             refund = refunds.setdefault(case_row.parcel_id, {"goods": Decimal("0"), "total": Decimal("0"), "margin_adjustment": Decimal("0"), "seller_share": Decimal("0")})
             try:
                 goods = Decimal(str(details.get("goods", 0)))
@@ -318,6 +326,9 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         source = sources.get(order.id, "TEST" if mode == "TEST" else "LIVE_UNATTRIBUTED")
         if source == "TEST" and mode == "LIVE":
             source = "LIVE_UNATTRIBUTED"
+        funding = funding_by_parcel.get(parcel.id, commercial_subsidies.Funding())
+        marketing_net = funding.platform - subsidy_returns.get(parcel.id, 0)
+        commission_relief = subsidy_commission_relief.get(parcel.id, 0)
         discount = residual_discounts[parcel.id]
         collected = collected_by_parcel.get(parcel.id, Decimal("0"))
         goods = Decimal(settlement.goods if settlement else parcel.subtotal or 0)
@@ -412,7 +423,11 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
             **sla,
             "sla_on_time": sla["sla_status"] == "ON_TIME" if sla["sla_status"] in SLA_COMPLETED else None,
-            "gross_profit_after_refunds_vnd": str(commission + shipping_charge - shipping_cost - refund["margin_adjustment"]) if settlement and has_refund_allocation else None,
+            "gross_profit_after_refunds_vnd": str(commission - commission_relief + shipping_charge - shipping_cost - refund["margin_adjustment"] - marketing_net) if settlement and has_refund_allocation else None,
+            "platform_marketing_cost_vnd": str(marketing_net) if settlement else None,
+            "platform_voucher_vnd": str(funding.voucher_platform),
+            "seller_voucher_vnd": str(funding.voucher_seller),
+            "platform_loyalty_vnd": str(funding.points_platform),
             "order_status": order.status, "parcel_status": parcel.status,
             "payment_status": payment.status, "payment_stage": payment_stage, "payment_method": payment.method, "source": source,
             "goods_vnd": str(goods), "commission_vnd": str(commission),
@@ -420,10 +435,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "shipping_cost_vnd": str(shipping_cost) if shipping_cost is not None else None,
             "discount_vnd": str(discount), "refund_vnd": str(refund["total"]),
             "refund_goods_vnd": str(refund["goods"]),
-            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods - commission - refund["seller_share"])) if settlement and has_refund_allocation else None,
+            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"])) if settlement and has_refund_allocation else None,
             "seller_revenue_vnd": str(seller_net), "seller_revenue_estimated": settlement is None,
             "collected_allocated_vnd": str(collected),
-            "gross_platform_profit_vnd": str(commission + shipping_charge - shipping_cost) if settlement else None,
+            "gross_platform_profit_vnd": str(commission + shipping_charge - shipping_cost - funding.platform) if settlement else None,
             "settlement_status": "SETTLED" if settlement else "PENDING",
             "settlement_custody": settlement.custody if settlement else None,
         })
@@ -595,6 +610,7 @@ def _finance_summary(rows):
         "shipping_cost_verified_vnd": str(sum((Decimal(row["shipping_cost_vnd"] or "0") for row in settled), Decimal("0"))),
         "gross_platform_profit_verified_vnd": str(sum((Decimal(row["gross_platform_profit_vnd"] or "0") for row in settled), Decimal("0"))),
         "gross_profit_after_refunds_vnd": str(dec("gross_profit_after_refunds_vnd")) if profit_known else None,
+        "platform_marketing_cost_vnd": str(sum((Decimal(row.get("platform_marketing_cost_vnd") or 0) for row in settled), Decimal(0))),
         "platform_revenue_vnd": str(sum((Decimal(row["commission_vnd"]) + Decimal(row["shipping_charge_vnd"])
                                         for row in settled), Decimal(0))),
         "gross_platform_profit_scope": "Đã quyết toán; chưa trừ hoàn tiền và chi phí vận hành khác",
@@ -669,6 +685,9 @@ def _finance_csv(rows, response, filename, date_basis):
         ("COD báo thu chờ đối soát VND", "cod_pending_vnd"), ("Lãi gộp VND", "gross_platform_profit_vnd"),
         ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),
         ("Lãi gộp sau điều chỉnh VND", "gross_profit_after_refunds_vnd"),
+        ("Chi ưu đãi sàn sau hoàn VND", "platform_marketing_cost_vnd"),
+        ("Voucher do shop tài trợ VND", "seller_voucher_vnd"), ("Voucher do sàn tài trợ VND", "platform_voucher_vnd"),
+        ("Điểm do sàn tài trợ VND", "platform_loyalty_vnd"),
         ("Xử lý thanh toán giao lỗi", "failed_payment_state"), ("Còn phải xử lý VND", "failed_payment_due_vnd"),
         ("Số lần giao", "delivery_attempt_count"), ("Số lần lỗi", "failed_attempt_count"),
         ("SLA cũ đã vi phạm", "prior_sla_breaches"), ("Trạng thái SLA", "sla_status"), ("Chênh lệch SLA (phút)", "sla_minutes"), ("Hạn giao VN", "sla_end_at"),
@@ -1628,7 +1647,8 @@ def list_crm_policies(user: User = Depends(current_user), db: Session = Depends(
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
     rows = db.scalars(select(CRMPolicyVersion).order_by(CRMPolicyVersion.policy_type, CRMPolicyVersion.version.desc())).all()
-    return {"policies": [{"id": row.id, "policy_type": row.policy_type, "version": row.version,
+    return {"loyalty_test_approval": commercial_loyalty.enabled(db) and settings.commercial_data_mode == "TEST",
+        "policies": [{"id": row.id, "policy_type": row.policy_type, "version": row.version,
         "status": row.status, "policy_json": row.policy_json, "created_at": _vn_timestamp(row.created_at),
         "approved_at": _vn_timestamp(row.approved_at)} for row in rows]}
 
@@ -1668,6 +1688,17 @@ def preview_crm_policy(policy_id: int, user: User = Depends(current_user), db: S
 
 @router.post("/admin/crm/policies/{policy_id}/confirm")
 def confirm_crm_policy(policy_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _approve_policy(db, user, policy_id, loyalty=False)
+
+
+@router.post("/admin/crm/policies/{policy_id}/confirm-loyalty", dependencies=[Depends(finance_approval.confirm_sensitive)])
+def confirm_loyalty(policy_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not commercial_loyalty.enabled(db) or settings.commercial_data_mode != "TEST":
+        raise HTTPException(409, "Chương trình điểm chưa mở phê duyệt trong môi trường này")
+    return _approve_policy(db, user, policy_id, loyalty=True)
+
+
+def _approve_policy(db, user, policy_id, *, loyalty):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
     _lock_crm_policy_changes(db)
@@ -1676,8 +1707,10 @@ def confirm_crm_policy(policy_id: int, user: User = Depends(current_user), db: S
         raise HTTPException(404, "Không tìm thấy phiên bản chính sách")
     if policy.status != "DRAFT":
         raise HTTPException(409, "Chỉ chính sách DRAFT mới được xác nhận")
-    if policy.policy_type == "LOYALTY":
-        raise HTTPException(409, "Chính sách điểm vẫn là DRAFT: tích, đổi và đảo điểm chưa được nối đầy đủ với giao dịch thương mại")
+    if (policy.policy_type == "LOYALTY") != loyalty:
+        raise HTTPException(409, "Dùng quy trình phê duyệt tương ứng với loại chính sách")
+    if loyalty and (not reconciliation.can_review(user) or finance_approval.requires_distinct(user.id, policy.created_by)):
+        raise HTTPException(403, "Cần người duyệt tài chính phù hợp với chế độ phê duyệt")
     for old in db.scalars(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == policy.policy_type,
             CRMPolicyVersion.status == "APPROVED").with_for_update()):
         old.status = "RETIRED"

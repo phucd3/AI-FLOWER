@@ -143,9 +143,17 @@ def verify_order_provenance(engine):
                            WHERE attrelid = 'public.commercial_order_origin'::regclass
                              AND attname = 'money_version' AND NOT attisdropped),
                    to_regclass('public.commercial_voucher_terms') IS NOT NULL,
-                   to_regclass('public.crm_loyalty_order_policy') IS NOT NULL,
+                   to_regclass('public.crm_loyalty_order_policy') IS NOT NULL
+                   AND to_regclass('public.commercial_loyalty_checkout') IS NOT NULL
+                   AND to_regclass('public.commercial_loyalty_parcel_discount') IS NOT NULL
+                   AND to_regclass('public.commercial_loyalty_item_discount') IS NOT NULL
+                   AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.crm_loyalty_ledger')
+                               AND attname='parcel_id' AND NOT attisdropped),
                    to_regclass('public.commercial_voucher_item_funding') IS NOT NULL
                    AND to_regclass('public.commercial_voucher_funding_drafts') IS NOT NULL
+                   AND to_regclass('public.commercial_voucher_funding_approvals') IS NOT NULL
+                   AND to_regclass('public.commercial_parcel_subsidy_commission') IS NOT NULL
+                   AND to_regclass('public.commercial_voucher_funding_refunds') IS NOT NULL
         """)).one()
     if not select_ok or not insert_ok or can_rewrite:
         raise RuntimeError("Commercial runtime requires append-only order provenance")

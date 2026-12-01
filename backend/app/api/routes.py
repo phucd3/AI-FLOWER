@@ -41,6 +41,7 @@ from app.services import cod_failed_advance, commercial_loyalty, commercial_mone
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
+from app.services import commercial_subsidies, loyalty_checkout
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -112,7 +113,7 @@ from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
 )
 from app.commercial_runtime import order_origin
-from app.services.payment_attempts import record_payos_routing_quote
+from app.services.payment_attempts import payos_attempt, record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
 router = APIRouter()
@@ -1454,6 +1455,8 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
     db.add(review)
     if confirms_buyer_cash:
         cod.update_payment(order, approved_total + amount, payable)
+        if approved_for_seller_order + amount == allocated_amount:
+            loyalty_checkout.close_parcel(db, order, seller_order.id, capture=True)
         commercial_loyalty.sync_order_award(db, order)
     db.commit()
     return {"report_id": report.id, "approved": payload.approved,
@@ -5408,7 +5411,9 @@ def _voucher_view(db, voucher):
     terms = commercial_vouchers.get_terms(db, voucher.id)
     details = {field: terms[field] for field in commercial_vouchers.FIELDS} if terms else {}
     if terms:
-        details["is_active"] = terms["enabled"]
+        policy = commercial_vouchers.funding_policy(db, voucher)
+        details["funded_by"] = policy["funded_by"] if policy else terms["funded_by"]
+        details["is_active"] = terms["enabled"] and (bool(policy) or terms["funded_by"] == "SELLER")
     return VoucherOut.model_validate(voucher).model_copy(update=details)
 
 
@@ -5449,11 +5454,27 @@ def create_voucher_funding_draft(voucher_id: int, payload: VoucherFundingDraftIn
 def list_voucher_funding_drafts(voucher_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _voucher_funding_admin(db, user, voucher_id)
     drafts = db.execute(text("""
-        SELECT id, status, funded_by, platform_bps, commission_basis, refund_budget, created_by, created_at
-        FROM public.commercial_voucher_funding_drafts
-        WHERE voucher_id = :voucher_id ORDER BY id DESC LIMIT 50
+        SELECT d.id, CASE WHEN a.id IS NULL THEN d.status
+                WHEN a.id=MAX(a.id) OVER () THEN 'APPROVED' ELSE 'RETIRED' END AS status,
+            d.funded_by, d.platform_bps, d.commission_basis, d.refund_budget, d.created_by, d.created_at,
+            a.approved_by, a.approved_at
+        FROM public.commercial_voucher_funding_drafts d
+        LEFT JOIN public.commercial_voucher_funding_approvals a ON a.draft_id=d.id
+        WHERE d.voucher_id = :voucher_id ORDER BY d.id DESC LIMIT 50
     """), {"voucher_id": voucher_id}).mappings()
     return {"drafts": [dict(row) for row in drafts]}
+
+
+@router.post("/admin/vouchers/{voucher_id}/funding-drafts/{draft_id}/approve",
+             dependencies=[Depends(finance_approval.confirm_sensitive)])
+def approve_voucher_funding(voucher_id: int, draft_id: int, user: User = Depends(current_user),
+                            db: Session = Depends(get_db)):
+    _voucher_funding_admin(db, user, voucher_id)
+    if settings.commercial_data_mode != "TEST" or not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần Admin tài chính trên môi trường TEST để duyệt nguồn tài trợ")
+    policy = commercial_vouchers.approve_funding(db, voucher_id, draft_id, user.id)
+    db.commit()
+    return policy
 
 @router.post("/vouchers", response_model=VoucherOut, status_code=201)
 def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -5465,6 +5486,8 @@ def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user),
     seller_id = None
     if user.role == "SELLER":
         seller = _seller_for_user(user, db); seller_id = seller.id
+        if payload.funded_by in {"CO_FUNDED", "PLATFORM"}:
+            raise HTTPException(403, "Cần quyền Admin để đề xuất ngân sách của sàn")
         if payload.scope != "SHOP":
             raise HTTPException(403, "Seller chỉ được tạo voucher theo shop")
         shop = db.scalar(select(Shop).where(Shop.id == payload.shop_id, Shop.seller_id == seller.id))
@@ -5518,19 +5541,20 @@ def validate_voucher(
     db: Session = Depends(get_db), delivery_type: str = "STANDARD", delivery_date: date | None = None,
     time_slot: str = "17:00-18:00", shipping_city: str | None = None, shipping_district: str | None = None,
     address_id: int | None = None, latitude: Decimal | None = None, longitude: Decimal | None = None,
+    loyalty_points: int = 0,
 ):
     if address_id is None and (latitude is None or longitude is None):
         raise HTTPException(503, DELIVERY_TOTAL_UNAVAILABLE)
     quote = delivery_quote(delivery_type=delivery_type, delivery_date=delivery_date, time_slot=time_slot,
                            shipping_city=shipping_city, shipping_district=shipping_district, address_id=address_id,
                            latitude=latitude, longitude=longitude, cart_item_ids=cart_item_ids, user=user, db=db,
-                           voucher_code=code)
+                           voucher_code=code, loyalty_points=loyalty_points)
     if quote["reason"] == "CART_EMPTY":
         raise HTTPException(400, "Vui lòng chọn lại sản phẩm trong giỏ hàng")
     if not quote["eligible"] or quote["total_fee"] is None:
         raise HTTPException(503, DELIVERY_TOTAL_UNAVAILABLE)
     return {"code": quote["voucher_code"], "subtotal": quote["subtotal"],
-            "discount_amount": quote["discount_amount"], "total": quote["total_amount"],
+            "discount_amount": quote["voucher_discount_vnd"], "total": quote["total_amount"],
             "delivery_quote": quote}
 
 
@@ -5567,6 +5591,8 @@ def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=F
     discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db,
                                  active=terms["enabled"] if terms else None)
     if terms:
+        if terms["funded_by"] != "SELLER" and not commercial_vouchers.funding_policy(db, voucher):
+            raise HTTPException(409, "Nguồn tài trợ voucher đang chờ phê duyệt")
         commercial_vouchers.require_segment(db, voucher, terms, customer_id)
         commercial_vouchers.validate_budget(db, voucher.id, discount, terms["budget_vnd"])
     return voucher, discount, eligible_subtotal, set(eligible)
@@ -5585,6 +5611,17 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> D
     if freight < 0 or not 0 <= discount <= subtotal <= maximum or not 0 < total <= maximum:
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
     return total
+
+
+def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, voucher_discount, *, lock=False):
+    line_discounts = {}
+    if voucher_discount:
+        eligible = {line: amounts[line] for line in voucher_lines}
+        line_discounts = commercial_money.allocate_discount(
+            eligible.items(), sum(eligible.values()), voucher_discount, commercial_money.quantum())
+    remaining = {item.id: (item.product.shop.id, amounts[item.id] - line_discounts.get(item.id, 0))
+                 for item in items}
+    return line_discounts, loyalty_checkout.price(db, customer_id, points, remaining, lock=lock)
 
 
 def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=False):
@@ -6071,6 +6108,7 @@ def delivery_quote(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     voucher_code: str | None = None,
+    loyalty_points: int = 0,
 ):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
@@ -6233,6 +6271,7 @@ def delivery_quote(
     total_fee = sum(fee_values) if eligible else None
     subtotal = discount = total = None
     voucher = None
+    redemption = loyalty_checkout.Redemption()
     if eligible:
         shop_subtotals = defaultdict(Decimal)
         line_amounts = {}
@@ -6242,10 +6281,13 @@ def delivery_quote(
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
         voucher, discount, _, voucher_line_ids = _checkout_voucher(
             db, customer_id, voucher_code, shop_subtotals, lines=((item, line_amounts[item.id]) for item in cart_items))
-        total = _checkout_total(subtotal, total_fee, discount)
+        _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, line_amounts,
+                                           voucher_line_ids, discount)
+        total = _checkout_total(subtotal, total_fee, discount + redemption.discount)
     quote_token = quote_id = quote_expires_at = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing):
-        loyalty_policy = commercial_loyalty.active_policy(db) if commercial_loyalty.enabled(db) else None
+        voucher_policy = commercial_vouchers.funding_policy(db, voucher)
+        loyalty_policy = redemption.policy
         digest = delivery_quote_digest(
             customer_id, address_id, (latitude, longitude), requested_type, delivery_date, time_slot,
             cart_items, {row["shop_id"]: row["fee"] for row in details},
@@ -6255,7 +6297,9 @@ def delivery_quote(
             packing={row["shop_id"]: row["packing"] for row in details} if pricing else None,
             line_amounts=line_amounts,
             voucher_line_ids=voucher_line_ids,
+            voucher_funding_id=voucher_policy["id"] if voucher_policy else None,
             loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
+            loyalty_points=redemption.points, loyalty_rate=redemption.rate,
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
@@ -6281,7 +6325,11 @@ def delivery_quote(
             "fee": total_fee,
             "total_fee": total_fee,
             "subtotal": subtotal,
-            "discount_amount": discount,
+            "discount_amount": discount + redemption.discount if discount is not None else None,
+            "voucher_discount_vnd": discount,
+            "loyalty_discount_vnd": redemption.discount,
+            "loyalty_limit_points": redemption.limit,
+            "loyalty_rate_vnd": redemption.rate,
             "total_amount": total,
             "voucher_code": voucher.code if voucher else None,
             "delivery_quote_token": quote_token,
@@ -6330,8 +6378,11 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         idempotency_key = None
     if settings.commercial_live and idempotency_key is None:
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
+    hash_exclusions = {"delivery_quote_token", "expected_total"}
+    if not payload.loyalty_points:
+        hash_exclusions.add("loyalty_points")  # Keep pre-redemption idempotency keys replayable.
     request_hash = hashlib.sha256(json.dumps(
-        payload.model_dump(mode="json", exclude={"delivery_quote_token", "expected_total"}), sort_keys=True, separators=(",", ":")
+        payload.model_dump(mode="json", exclude=hash_exclusions), sort_keys=True, separators=(",", ":")
     ).encode("utf-8")).hexdigest()
 
     customer_id = user.id
@@ -6552,8 +6603,14 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
         lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows)
     )
-    total = _checkout_total(subtotal, total_delivery_fee, discount)
-    loyalty_policy = commercial_loyalty.active_policy(db) if commercial_loyalty.enabled(db) else None
+    line_discounts, redemption = _checkout_discounts(
+        db, customer_id, payload.loyalty_points, checkout_items,
+        {item.id: gross for rows in shop_groups.values() for item, _, gross, _ in rows},
+        voucher_line_ids, discount, lock=True)
+    loyalty_discount = redemption.discount
+    total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount)
+    loyalty_policy = redemption.policy
+    voucher_policy = commercial_vouchers.funding_policy(db, voucher)
     quote_id = None
     if live_routing or settings.delivery_calendar_enabled or pricing:
         digest = delivery_quote_digest(
@@ -6565,7 +6622,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             packing=packing_by_shop,
             line_amounts={item.id: amount for rows in shop_groups.values() for item, _, amount, _ in rows},
             voucher_line_ids=voucher_line_ids,
+            voucher_funding_id=voucher_policy["id"] if voucher_policy else None,
             loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
+            loyalty_points=redemption.points, loyalty_rate=redemption.rate,
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -6638,7 +6697,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     known_distances = list(shop_distances.values())
     initial_order_status = "CONFIRMED" if (is_cod or is_wallet) else "PENDING_PAYMENT"
     initial_payment_status = "PAID" if is_wallet else "UNPAID"
-    order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
+    order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount+loyalty_discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
     if settings.commercial_live:
         source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
@@ -6656,30 +6715,33 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     else:
         db.add(Payment(order_id=order.id, method=payload.payment_method, amount=total, status="PENDING"))
 
-    # Round cumulative shares so that all lines add up to the order discount.
-    line_discounts = {}
-    if discount and eligible_subtotal:
-        eligible_lines = ((item.id, line) for shop_id, rows in shop_groups.items()
-                          for item, _, line, _ in rows if item.id in voucher_line_ids)
-        line_discounts = commercial_money.allocate_discount(
-            eligible_lines, eligible_subtotal, discount, commercial_money.quantum())
     sla_start, sla_deadline = delivery_sla_window(
         order.confirmed_at, payload.delivery_type, commercial_live=settings.commercial_live,
         delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
     )
+    voucher_shares = commercial_vouchers.allocate_funding(line_discounts, voucher_policy["platform_bps"]) if voucher_policy else {}
     funded_items = []
+    loyalty_parcels, loyalty_items = {}, {}
     for shop_id,rows in shop_groups.items():
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
         seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
         shop=checkout_shops[shop_id]; seller_id=shop.seller_id
-        sub = gross_sub - seller_discount
+        loyalty_shop_discount = redemption.plan.parcel_points.get(shop_id, 0) * redemption.rate
+        sub = gross_sub - seller_discount - loyalty_shop_discount
         seller = db.get(Seller, seller_id)
         rate = seller.commission_rate if seller else Decimal("5")
         if settings.commercial_live and (not rate.is_finite() or not 0 <= rate <= 100):
             raise HTTPException(409, "Tỷ lệ hoa hồng của cửa hàng cần được kiểm tra")
-        commission = commercial_money.round_amount(sub * rate / Decimal("100"), commercial_money.quantum())
-        so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=sub-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
+        voucher_credit = sum((voucher_shares.get(row[0].id, (0, 0))[1] for row in rows), Decimal(0))
+        seller_goods = sub + loyalty_shop_discount + voucher_credit
+        commission_basis = commercial_money.commission_base(sub, voucher_credit,
+            {row[0].id: redemption.plan.item_vnd.get(row[0].id, 0) for row in rows}, voucher_line_ids, voucher_policy)
+        commission = commercial_money.round_amount(commission_basis * rate / Decimal("100"), commercial_money.quantum())
+        so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=seller_goods-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
         db.add(so); db.flush()
+        if commission_basis > sub:
+            commercial_subsidies.snapshot_commission(db, so.id, rate, voucher_credit, commission_basis - sub - voucher_credit)
+        loyalty_parcels[shop_id] = so
         distance = shop_distances.get(shop.id)
         delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
         delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_deadline,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
@@ -6695,16 +6757,18 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                                 destination_revision=destination_revision)
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
-            net_line = line - line_discount
+            net_line = line - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
             order_item = OrderItem(order_id=order.id, seller_id=seller_id, shop_id=shop.id, product_id=ci.product_id,
                              variant_id=ci.variant_id, product_name=ci.product.name, variant_name=ci.variant.name,
                              option_summary=", ".join(o.name for o in opts) or None, quantity=ci.quantity,
                              unit_price=net_line/ci.quantity, line_total=net_line, inventory_reservation=reservations[ci.id])
             db.add(order_item)
+            loyalty_items[ci.id] = order_item
             if line_discount:
-                funded_items.append((order_item, line, line_discount, rate))
+                funded_items.append((order_item, line, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
     if voucher:
-        commercial_vouchers.snapshot_funding(db, voucher, funded_items)
+        commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
+    loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
     # Only the purchased lines leave the cart; everything the customer did
     # not select is kept for a future order.
     for ci in list(checkout_items): db.delete(ci)
@@ -6912,6 +6976,9 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
         if _cancellation_after_pickup(so):
             raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
 
+    if (order.payment and order.payment.method == "PAYOS" and loyalty_checkout.has_redemption(db, order.id)
+            and payos_attempt(db, order.id, lock=True)):
+        raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")
     _cancel_locked_order(db, order, user.id)
     db.commit()
     db.refresh(order)
@@ -6952,6 +7019,11 @@ def _cancel_locked_order(db: Session, order: Order, actor_id: int | None, *, pay
     release_order_reservations(db, order, previously_cancelled)
 
     _release_cancelled_voucher(db, order)
+    if loyalty_checkout.has_redemption(db, order.id):
+        if order.payment and order.payment.status == "REFUNDED":
+            commercial_loyalty.sync_spent_refunds(db, order)
+        else:
+            commercial_loyalty.Ledger(db, order.customer_id).finish_hold(order, capture=False)
 
 
 def _demo_payment_order(db: Session, order_id: int, user: User, *, lock: bool = False) -> Order:
@@ -7682,6 +7754,12 @@ def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | N
     payment = order.payment
     if payment and payment.method == "PAYOS" and not refund_already_recorded:
         raise HTTPException(409, "PAYOS_REFUND_RECONCILIATION_REQUIRED")
+    if payment and payment.method == "COD" and loyalty_checkout.has_redemption(db, order.id):
+        collected = cod.confirmed_collections(db, order.id).get(so.id, 0)
+        if collected and not refund_already_recorded:
+            raise HTTPException(409, "Cần đối soát tiền COD của kiện trước khi hủy")
+        if not collected or collected < so.subtotal + so.delivery.delivery_fee:
+            loyalty_checkout.close_parcel(db, order, so.id, capture=False)
     if payment and payment.method == "DEMO" and payment.status != "PAID":
         raise HTTPException(409, "DEMO_PAYMENT_REQUIRED")
     if payment and payment.method == "WALLET" and not refund_already_recorded:

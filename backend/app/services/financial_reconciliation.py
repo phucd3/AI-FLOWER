@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
-from app.services import cod_service as cod, commercial_loyalty, commercial_money, finance_approval, cod_failed_advance
+from app.services import (cod_service as cod, commercial_loyalty, commercial_money, commercial_subsidies,
+                          commercial_vouchers, finance_approval, cod_failed_advance)
 from app.services.wallet_service import get_or_create_wallet, total_refunded
 
 ZERO = Decimal("0.00")
@@ -64,8 +65,7 @@ def pre_settlement_refunds(db, order, parcel):
             raise HTTPException(409, "Kiện có refund cũ chưa xác minh được phân bổ")
         if not (wallet_id and total_refunded(db, wallet_id, order.id)) and not external_refunded(db, order.id):
             raise HTTPException(409, "Thiếu chứng từ của trạng thái đã hoàn một phần")
-    refunds = approved_refunds(db, parcel.id)
-    return sum_detail(refunds, "seller_share"), sum_detail(refunds, "goods")
+    return approved_refunds(db, parcel.id)
 
 
 def sum_detail(cases, name):
@@ -208,9 +208,21 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     prior += external_refunded(db, order.id)
     reserved = sum_detail(other_pending, "goods") + sum_detail(other_pending, "freight")
     goods, freight, share = (Decimal(details[key]) for key in ("goods", "freight", "seller_share"))
-    if (goods + freight <= ZERO or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
+    share_cap = parcel.subtotal - parcel.commission_amount
+    if commercial_vouchers.available(db):
+        funding = commercial_subsidies.for_parcels(db, [parcel.id]).get(parcel.id, commercial_subsidies.Funding())
+        voucher_reversal = commercial_vouchers.preview_refund(db, parcel, details, excluding=excluding)
+        if funding.platform and parcel.status == "DELIVERED":
+            if any(case.status == "PENDING" for case in same):
+                raise HTTPException(409, "Cần xử lý hồ sơ hoàn đang giữ phân bổ ưu đãi của kiện")
+            points_reversal = commercial_loyalty.refund_subsidy_vnd(db, parcel, details)
+            prior_reversals = sum((commercial_subsidies.recovered(case) - commercial_subsidies.commission_relief(case)
+                                   for case in same), ZERO)
+            relief = commercial_subsidies.refund_commission(db, parcel, same, voucher_reversal, points_reversal)
+            share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
+    if (min(goods, freight, share) < ZERO or goods + freight <= ZERO or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
             or freight + sum_detail(same, "freight") > parcel.delivery.delivery_fee
-            or share + sum_detail(same, "seller_share") > parcel.subtotal - parcel.commission_amount
+            or share + sum_detail(same, "seller_share") > share_cap
             or goods + freight + sum_detail(same, "goods") + sum_detail(same, "freight") > parcel_paid
             or prior + reserved + goods + freight > ledger_paid):
         raise HTTPException(409, "Khoản hoàn hoặc phân bổ vượt số tiền đã thu/còn có thể hoàn")
@@ -265,6 +277,13 @@ def apply_refund(db, order, parcel, row, actor):
     paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
     share = Decimal(details["seller_share"])
+    subsidy_reversed = points_reversed = subsidy_relief = ZERO
+    if commercial_vouchers.available(db):
+        subsidy_reversed = commercial_vouchers.record_refund(db, parcel, row)
+        points_reversed = commercial_loyalty.refund_subsidy_vnd(db, parcel, details)
+        prior_cases = approved_refunds(db, parcel.id)
+        subsidy_relief = commercial_subsidies.refund_commission(db, parcel, prior_cases, subsidy_reversed, points_reversed)
+        subsidy_reversed += points_reversed
     buyer_entry_id = None
     if order.payment.method == "WALLET":
         wallet = get_or_create_wallet(db, order.customer_id, lock=True)
@@ -278,17 +297,24 @@ def apply_refund(db, order, parcel, row, actor):
         buyer_entry_id = buyer_entry.id
     withheld = debt = commission_reduced = ZERO
     if settled:
-        if share and details["funded_by"] == "PLATFORM":
+        # Direct Seller refunds already cover their cash share outside the wallet.
+        # Recalling a platform subsidy is separate from the buyer's cash refund.
+        recoverable_share = share if details["funded_by"] == "PLATFORM" else ZERO
+        seller_subsidy_recovery = subsidy_reversed - subsidy_relief
+        recovery = recoverable_share + seller_subsidy_recovery
+        if recovery:
+            finance_approval.enforce_limit(recovery)
             seller = db.get(Seller, parcel.seller_id)
             wallet = get_or_create_wallet(db, seller.user_id, lock=True)
-            if settled.custody == "PLATFORM":
+            wallet_recovery = recovery if settled.custody == "PLATFORM" else seller_subsidy_recovery
+            if wallet_recovery:
                 balance = finance.available(db, wallet.id)
-                withheld = min(max(balance, ZERO), share)
+                withheld = min(max(balance, ZERO), wallet_recovery)
                 if not commercial_money.is_whole(withheld) and commercial_money.uses_whole_vnd(db, order.id):
                     withheld = withheld.quantize(commercial_money.VND, rounding=ROUND_DOWN)
                 if withheld:
                     finance.movement(db, wallet, finance.REFUND_RECOVERY, row.id, withheld, balance - withheld)
-            debt = share - withheld
+            debt = recovery - withheld
             post_obligation(db, parcel.id, "REFUND", debt, row.id, actor)
         if settled.custody == "DIRECT":
             commission_reduced = min(Decimal(details["goods"]) - share, obligation(db, parcel.id, "COMMISSION"))
@@ -301,13 +327,15 @@ def apply_refund(db, order, parcel, row, actor):
         _cancel_parcel(db, order, parcel, actor, "ADMIN_PREPAID_CANCELLED", reason="Đã đối soát hoàn toàn bộ",
                        refund_already_recorded=True)
     return {"amount": str(amount), "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
+            "platform_subsidy_reversed_vnd": str(subsidy_reversed),
+            "points_subsidy_reversed_vnd": str(points_reversed), "subsidy_commission_relief_vnd": str(subsidy_relief),
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
             "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,
             "commission_review": bool(settled and settled.custody == "DIRECT"
                                       and Decimal(details["goods"]) - share > commission_reduced)}
 
 
-def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, verified_amount):
+def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, verified_amount, *, transfer_proof=None):
     from app.services import seller_finance_service as finance
 
     parcel_id = db.scalar(select(FinancialCase.parcel_id).where(FinancialCase.id == case_id))
@@ -324,7 +352,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     if finance_approval.requires_distinct(actor, row.submitted_by):
         raise HTTPException(409, "Người duyệt phải khác người lập hồ sơ")
     cod_failed_advance.exclude_duplicate_reference(db, movement_ref, row.id)
-    outcome = {"decision": decision}
+    outcome = {"decision": decision, **(transfer_proof or {})}
     if target == "REJECTED":
         if movement_ref or verified_amount is not None:
             raise HTTPException(422, "Từ chối hồ sơ chưa thực hiện không được kèm giao dịch đã chi")
@@ -352,6 +380,11 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
         if movement_ref or verified_amount is not None:
             raise HTTPException(409, "Duyệt cước chỉ ghi nhận chênh lệch, không ghi giao dịch")
         outcome.update(action="RECORD_ONLY")
+    if actor == row.submitted_by and commercial_vouchers.available(db):
+        if not finance_approval.single_admin() or actor not in settings.financial_admin_user_ids:
+            raise HTTPException(403, "Cần Admin tài chính được cấu hình để xử lý hồ sơ")
+        finance.event(db, actor, "RECONCILE", row.id, "SINGLE_ADMIN_REVIEW", evidence=evidence, reason=target)
+        db.flush()
     row.status, row.reviewed_by, row.reviewed_at = target, actor, finance.utc_now()
     row.movement_ref, row.outcome = movement_ref, outcome
     finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)

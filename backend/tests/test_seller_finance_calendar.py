@@ -14,6 +14,37 @@ from app.services.seller_finance_service import CREDIT, HOLD, PAYOUT, RELEASE, u
 from test_cod_handoffs import cash, demo_db  # noqa: F401
 
 
+def test_direct_cod_approved_refund_before_settlement_preserves_commission_adjustment(cash, monkeypatch):
+    from app.models import DeliveryEvent
+    from app.services import cod_service as cod, financial_reconciliation as reconcile, seller_finance_service as finance
+
+    db = cash.db
+    monkeypatch.setattr(routes.settings, "seller_finance_enabled", True)
+    monkeypatch.setattr(routes.settings, "financial_reconciliation_enabled", True)
+    cash.order([(1, 90000, 10000, "DELIVERED")])
+    parcel = db.get(SellerOrder, 1)
+    parcel.commission_amount, parcel.seller_payout = Decimal(5000), Decimal(85000)
+    job = db.get(DeliveryJob, 1)
+    job.delivered_at = utc_now()
+    db.add(DeliveryEvent(delivery_id=1, delivery_job_id=1, event_type=cod.DRIVER_ADVANCE,
+                         to_status="DELIVERED", metadata_json={"outcome": "COLLECTED", "amount": "90000"}))
+    db.commit()
+    collection = cash.handoff("collection", 100000)
+    assert collection.status_code == 201
+    assert cash.review(collection.json()["report_id"]).status_code == 200
+    db.expire_all()
+    monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
+    monkeypatch.setattr(routes.settings, "commercial_finance_approval_mode", "SINGLE_ADMIN")
+    case = reconcile.submit_case(db, parcel.id, "REFUND", 99, "test-direct-refund", "CUSTOMER_RETURN",
+        "receipt-for-return", {"goods": "4000", "freight": "0", "seller_share": "3000",
+                               "channel": "COD", "funded_by": "SELLER"})
+    reconcile.decide_case(db, case.id, 99, "APPLIED", "EVIDENCE_VERIFIED",
+                          "receipt-for-return", "test-pay-ref", Decimal(4000))
+    row = finance.reconcile_parcel(db, parcel.id, 99, "DIRECT", "test-direct-cash", Decimal(10000), Decimal(100000))
+    assert row.seller_net == 82000
+    assert reconcile.obligation(db, parcel.id, "COMMISSION") == 4000
+
+
 def test_cod_evidence_seller_credit_and_manual_withdrawal(cash, monkeypatch):
     monkeypatch.setattr(routes.settings, "seller_finance_enabled", True)
     monkeypatch.setattr(routes.settings, "seller_bank_encryption_key",

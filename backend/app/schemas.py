@@ -379,6 +379,7 @@ class CartItemQuantityIn(BaseModel):
     quantity: int = Field(gt=0)
 
 class CheckoutIn(BaseModel):
+    loyalty_points: int = Field(default=0, strict=True, ge=0, le=9_999_999_999)
     address_id: int|None = None
     recipient_name: str = Field(min_length=2)
     recipient_phone: str = Field(min_length=8, max_length=30)
@@ -440,7 +441,7 @@ class VoucherCreateIn(BaseModel):
     shop_id: int|None = Field(default=None, gt=0)
     is_active: bool = True
     budget_vnd: int | None = Field(default=None, strict=True, gt=0, le=999_999_999_999)
-    funded_by: Literal["SELLER"] | None = None
+    funded_by: Literal["SELLER", "PLATFORM", "CO_FUNDED"] | None = None
     product_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
     variant_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
     target_segment: Literal["NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL"] | None = None
@@ -486,7 +487,7 @@ class VoucherCreateIn(BaseModel):
             raise ValueError("Voucher có ngân sách hoặc đối tượng phải khai báo nguồn tài trợ và ngân sách")
         if self.funded_by is not None and self.budget_vnd is None:
             raise ValueError("Voucher tài trợ cần ngân sách")
-        if self.funded_by == "SELLER" and self.scope != "SHOP":
+        if self.funded_by in {"SELLER", "CO_FUNDED"} and self.scope != "SHOP":
             raise ValueError("Voucher do Seller tài trợ phải thuộc một cửa hàng")
         if len(set(self.product_ids)) != len(self.product_ids) or len(set(self.variant_ids)) != len(self.variant_ids):
             raise ValueError("Sản phẩm hoặc SKU bị lặp")

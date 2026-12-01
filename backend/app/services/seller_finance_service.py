@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.services import commercial_money, finance_approval
+from app.services import commercial_money, commercial_subsidies, finance_approval
 from app.models import (
     Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
@@ -112,16 +112,23 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
     if not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
         raise HTTPException(409, "Tài khoản Seller không khả dụng")
     goods, commission, shipping_charge = parcel.subtotal, parcel.commission_amount, delivery.delivery_fee
-    if not (goods >= commission >= ZERO and shipping_charge >= ZERO
+    funding = commercial_subsidies.for_parcels(db, [parcel_id]).get(parcel_id, commercial_subsidies.Funding())
+    if not (goods + funding.platform >= commission >= ZERO and shipping_charge >= ZERO
             and reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost)):
         raise HTTPException(409, "Chi phí giao thực tế hoặc phân bổ phí cần được đối soát riêng")
-    seller_net = goods - commission
-    if abs(seller_net - parcel.seller_payout) > CENT:
+    seller_net = goods + funding.platform - commission
+    if abs(seller_net - parcel.seller_payout) > (ZERO if funding.platform else CENT):
         raise HTTPException(409, "Số tiền Seller không khớp với phân bổ lúc checkout")
-    goods_refunded = ZERO
+    retained_subsidy = funding.platform
+    refunds = []
     if hardening:
-        seller_refunded, goods_refunded = reconciliation.pre_settlement_refunds(db, order, parcel)
-        seller_net -= seller_refunded
+        refunds = reconciliation.pre_settlement_refunds(db, order, parcel)
+        reversed_subsidy = sum((commercial_subsidies.recovered(case) - commercial_subsidies.commission_relief(case)
+                                for case in refunds), ZERO)
+        retained_subsidy -= reversed_subsidy
+        seller_net -= reconciliation.sum_detail(refunds, "seller_share") + reversed_subsidy
+        if retained_subsidy < ZERO or seller_net < ZERO:
+            raise HTTPException(409, "Phân bổ hoàn tiền vượt quyền lợi Seller đã xác minh")
     if payment.method == "COD":
         if cod.confirmed_collections(db, order.id).get(parcel_id, ZERO) != goods + shipping_charge:
             raise HTTPException(409, "Kiện hàng chưa có đủ chứng từ thu tiền COD đã duyệt")
@@ -135,15 +142,18 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             raise HTTPException(503, "Đối soát COD thu trực tiếp yêu cầu hệ thống đối soát tài chính sẵn sàng")
         if confirmed_amount != goods + shipping_charge:
             raise HTTPException(409, "Chứng từ COD trực tiếp phải khớp tổng tiền khách đã giao")
-        platform_refunds = [case for case in reconciliation.approved_refunds(db, parcel_id)
-                            if case.details["funded_by"] == "PLATFORM"]
-        platform_funded_goods_refund = (reconciliation.sum_detail(platform_refunds, "goods")
-                                         - reconciliation.sum_detail(platform_refunds, "seller_share"))
-        commission_debt = max(ZERO, commission - platform_funded_goods_refund)
+        if not settings.commercial_live:
+            refunds = [case for case in refunds if case.details["funded_by"] == "PLATFORM"]
+        commission_relief = reconciliation.sum_detail(refunds, "goods") - reconciliation.sum_detail(refunds, "seller_share")
+        commission_debt = max(ZERO, commission - commission_relief)
     elif confirmed_amount != expected_receipt(goods, shipping_charge, seller_net, custody):
         raise HTTPException(409, "Số tiền trên chứng từ không khớp phân bổ")
     finance_approval.enforce_limit(confirmed_amount)
-    credit = seller_net if custody == "PLATFORM" else ZERO
+    # For direct COD the Seller already collected buyer goods outside the wallet.
+    # Only the remaining subsidy is payable by the platform.
+    credit = seller_net if custody == "PLATFORM" else retained_subsidy
+    if credit:
+        finance_approval.enforce_limit(credit)
     ledger = None
     if credit > ZERO:
         wallet = locked_wallet(db, seller.user_id)

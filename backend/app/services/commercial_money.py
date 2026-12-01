@@ -41,6 +41,13 @@ def is_whole(amount: Decimal) -> bool:
     return amount.is_finite() and amount == amount.to_integral_value()
 
 
+def commission_base(customer_goods, platform_voucher, loyalty_by_line, eligible_voucher_lines, policy):
+    if policy and policy["commission_basis"] == "SELLER_GOODS_BEFORE_COMMISSION":
+        return customer_goods + platform_voucher + sum(amount for line, amount in loyalty_by_line.items()
+                                                       if line in eligible_voucher_lines)
+    return customer_goods
+
+
 def uses_whole_vnd(db, order_id):
     if not settings.commercial_live or db.get_bind().dialect.name != "postgresql":
         return False

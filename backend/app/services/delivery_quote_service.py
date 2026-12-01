@@ -71,7 +71,10 @@ def delivery_quote_digest(
     packing: dict[int, dict] | None = None,
     line_amounts: dict[int, Decimal] | None = None,
     voucher_line_ids: set[int] | None = None,
+    voucher_funding_id: int | None = None,
     loyalty_policy_id: int | None = None,
+    loyalty_points: int = 0,
+    loyalty_rate: int = 0,
 ) -> str:
     def coordinate(value: Decimal | None) -> str | None:
         return str(value.normalize()) if value is not None else None
@@ -95,8 +98,12 @@ def delivery_quote_digest(
         binding.append(sorted((item_id, coordinate(amount)) for item_id, amount in line_amounts.items()))
     if voucher_line_ids:
         binding.append(sorted(voucher_line_ids))
+    if voucher_funding_id is not None:
+        binding.append(["voucher_funding", voucher_funding_id])
     if loyalty_policy_id is not None:
         binding.append(["loyalty_policy", loyalty_policy_id])
+    if loyalty_points:
+        binding.append(["loyalty_redemption", loyalty_points, loyalty_rate])
     return hashlib.sha256(json.dumps(binding, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 

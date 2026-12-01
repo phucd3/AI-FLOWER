@@ -12,6 +12,7 @@ from app import commercial_runtime
 from app.models import Order
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
+from app.services import loyalty_checkout
 from app.services.delivery_service import delivery_sla_window
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
@@ -184,6 +185,7 @@ def apply_observation(db: Session, order, attempt, observation):
     record_observation(db, attempt['id'], observation)
     confirmed_at = now.replace(tzinfo=None)
     payment.status = order.payment_status = 'PAID'
+    loyalty_checkout.close_parcel(db, order, parcels[0].id, capture=True)
     payment.paid_at = order.confirmed_at = confirmed_at
     payment.transaction_code = f'PAYOS-{attempt["reference"]}'
     order.status = parcels[0].status = 'CONFIRMED'

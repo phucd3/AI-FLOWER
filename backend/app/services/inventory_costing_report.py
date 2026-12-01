@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select, text
 
 from app.models import FinancialCase, SellerOrder, SellerSettlement
+from app.services import commercial_subsidies
 
 VN = timezone(timedelta(hours=7))
 ZERO = Decimal(0)
@@ -65,8 +66,9 @@ def build(db, shop_id, start, end):
     day_unknown = set()
     lines = {}
     cogs = revenue = seller_refund = ZERO
-    for settlement, _ in sales:
-        base = settlement.goods - settlement.commission
+    funding = commercial_subsidies.for_parcels(db, [parcel.id for _, parcel in sales])
+    for settlement, parcel in sales:
+        base = settlement.goods - settlement.commission + funding.get(parcel.id, commercial_subsidies.Funding()).platform
         revenue += base
         days[_business_day(settlement.created_at)]["revenue"] += base
     for row in entries:
@@ -117,7 +119,7 @@ def build(db, shop_id, start, end):
             revenue_unknown = True
             day_unknown.add(day)
             continue
-        amount = Decimal(case.details["seller_share"])
+        amount = Decimal(case.details["seller_share"]) + commercial_subsidies.recovered(case) - commercial_subsidies.commission_relief(case)
         seller_refund += amount
         days[day]["revenue"] -= amount
     revenue -= seller_refund

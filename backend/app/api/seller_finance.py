@@ -25,7 +25,7 @@ from app.models import (
     Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerBankAccount, SellerFinanceEvent,
     SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
 )
-from app.services import financial_reconciliation as reconciliation
+from app.services import commercial_vouchers, financial_reconciliation as reconciliation
 from app.services import cod_failed_advance, cod_service as cod, driver_wallet, finance_approval
 from app.services import seller_finance_service as finance
 from app.services.payos import PayOSUnavailable, PayOSPayout, PaymentProtocolError
@@ -77,11 +77,17 @@ class ShippingCaseIn(CaseBase):
     actual: Money
 
 
+class RefundLineIn(BaseModel):
+    item_id: Annotated[int, Field(gt=0, strict=True)]
+    goods_vnd: Annotated[int, Field(ge=0, le=9_999_999_999, strict=True)]
+
+
 class RefundCaseIn(CaseBase):
     kind: Literal["REFUND"]
     goods: Money
     freight: Money
     seller_share: Money
+    refund_lines: list[RefundLineIn] = Field(default_factory=list, max_length=500)
     channel: Literal["WALLET", "COD", "PAYOS"]
     funded_by: Literal["PLATFORM", "SELLER"]
 
@@ -691,6 +697,20 @@ def seller_payout_beneficiary(withdrawal_id: str, response: Response,
     return result
 
 
+@router.get("/admin/finance/parcels/{parcel_id}/refund-lines")
+def refund_lines(parcel_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    parcel = db.get(SellerOrder, parcel_id)
+    if not parcel:
+        raise HTTPException(404, "Không tìm thấy kiện hàng")
+    lines = commercial_vouchers.refund_lines(db, parcel)
+    if not any(row["policy"] == "PRORATE_VERIFIED_LINES" for row in lines):
+        return []
+    return [{"id": row["id"], "name": row["product_name"], "variant": row["variant_name"],
+             "fully_funded": row["cash"] == 0 and row["policy"] == "PRORATE_VERIFIED_LINES" and not row["funding_reversed"],
+             "remaining_vnd": row["cash"] - row["prior"]} for row in lines]
+
+
 @router.get("/admin/finance/settlements")
 def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user),
                           db: Session = Depends(get_db)):
@@ -837,6 +857,8 @@ def submit_reconciliation(parcel_id: int, payload: CaseIn,
     write_lock(db)
     values = {name: str(value.quantize(finance.CENT)) if isinstance(value, Decimal) else value
               for name, value in payload.model_dump(exclude={"kind", "reason", "evidence_ref"}).items()}
+    if not values.get("refund_lines"):
+        values.pop("refund_lines", None)
     row = commit_conflict_safe(db, lambda: reconciliation.submit_case(
         db, parcel_id, payload.kind, user.id, key, payload.reason, payload.evidence_ref, values))
     parcel = db.get(SellerOrder, row.parcel_id)
@@ -902,11 +924,11 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         if case.status == "APPLIED" and digest != (case.outcome or {}).get("proof_sha256"):
             raise HTTPException(409, "Ảnh không khớp chứng từ đã xác nhận")
         path = _MEDIA_DIR / f"finance_refund_{case.id}_{digest}{extension}"
+        proof = {"proof_sha256": digest, "proof_type": media_type, "proof_extension": extension}
         record = reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
-                                            payload.evidence_ref, payload.movement_ref, amount)
+                                            payload.evidence_ref, payload.movement_ref, amount, transfer_proof=proof)
         if not path.exists():
             path.write_bytes(data)
-        record.outcome = {**record.outcome, "proof_sha256": digest, "proof_type": media_type, "proof_extension": extension}
         return record
     if payload.transfer_image:
         raise HTTPException(422, "Ảnh này chỉ dùng cho xác nhận hoàn payOS thủ công")
