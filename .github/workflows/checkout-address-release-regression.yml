@@ -164,6 +164,13 @@ jobs:
             --file frontend/Dockerfile frontend
           git archive 61c96d1698435e4eebf9abda924da9837139f02f:backend |
             docker build --tag ai-flower-commercial-api:rollback -
+          git archive a52312807d97a6578834ed420f06f7ac581498e5:backend |
+            docker build --tag ai-flower-commercial-api:history -
+
+      - name: Commercial migration from populated baseline and encrypted restore
+        env:
+          COMMERCIAL_TEST_HISTORY_API_IMAGE: ai-flower-commercial-api:history
+        run: python backend/tests/integration/run_commercial_release.py --reuse-staging --rehearsal
 
       - name: PostgreSQL 16 and browser commercial integration
         env:

@@ -1,0 +1,20 @@
+{
+  "baseline": "a52312807d97a6578834ed420f06f7ac581498e5",
+  "schema_revision": "6a2c62b5a288d0840e9aedc5ab2b94bb478e05cb",
+  "steps": [
+    "20261130_cod_failed_advance",
+    "20261130_inventory_costing_test",
+    "20261130_inventory_verified_issue",
+    "20261201_crm_core",
+    "20261202_crm_campaign_pause",
+    "20261202_crm_policy_history",
+    "20261203_commercial_whole_vnd",
+    "20261203_commercial_voucher_terms",
+    "20261204_commercial_loyalty_lots",
+    "20261204_commercial_voucher_funding",
+    "20261205_commercial_loyalty_refunds",
+    "20261205_commercial_loyalty_checkout",
+    "20261205_commercial_voucher_approvals",
+    "20261205_commercial_single_admin_decision"
+  ]
+}

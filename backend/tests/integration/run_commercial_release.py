@@ -15,6 +15,9 @@ from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[3]
+MIGRATION_DIR = ROOT / "backend/migrations"
+P2_MANIFEST = json.loads((MIGRATION_DIR / "commercial_p2_manifest.json").read_text(encoding="utf-8"))
+PG_IMAGE = "pgvector/pgvector:0.8.7-pg16-trixie"
 ORIGIN = "https://pilot.flower.test"
 DB = "ai_flower_commercial"
 MEMBERS = ("CUSTOMER", "SELLER", "DRIVER", "ADMIN")
@@ -122,7 +125,7 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False):
+def main(reuse_staging=False, costing_only=False, rehearsal=False):
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -130,6 +133,9 @@ def main(reuse_staging=False, costing_only=False):
     passwords["ADMIN"] = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(48))
     api_image = os.getenv("COMMERCIAL_TEST_API_IMAGE", "ai-flower-commercial-api:blockers")
     rollback_image = os.getenv("COMMERCIAL_TEST_ROLLBACK_API_IMAGE")
+    baseline_image = os.getenv("COMMERCIAL_TEST_HISTORY_API_IMAGE")
+    if rehearsal and (not reuse_staging or not baseline_image):
+        raise SystemExit("Rehearsal needs --reuse-staging and the a523128 fixture Backend image")
     web_image = os.getenv("COMMERCIAL_TEST_WEB_IMAGE", "ai-flower-commercial-web:blockers")
 
     def docker(*args, values=None, data=None, check=True):
@@ -142,11 +148,11 @@ def main(reuse_staging=False, costing_only=False):
             raise RuntimeError(f"Docker {args[0]} failed")
         return result
 
-    def container(name, image, *command, values=None, flags=(), network_name=network, check=True):
+    def container(name, image, *command, values=None, flags=(), network_name=network, check=True, data=None):
         values = values or {}
         environment = [flag for key in values for flag in ("--env", key)]
         return docker("run", "--rm", "--pull", "never", "--network", network_name, "--name", name,
-                      *environment, *flags, image, *command, values=values, check=check)
+                      *environment, *flags, image, *command, values=values, check=check, data=data)
 
     host = "pgvector.railway.internal" if reuse_staging else "db.railway.internal"
     mount_path = "/srv/ai-flower-media" if reuse_staging else "/srv/ai-flower-commercial-media"
@@ -192,12 +198,13 @@ def main(reuse_staging=False, costing_only=False):
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
     media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
+    clone, clone_media = f"{pg}-restored", f"{media}-restored"
 
     docker("network", "create", "--internal", network)
     try:
         docker("network", "create", edge)
         docker("volume", "create", media)
-        container(pg, "pgvector/pgvector:0.8.7-pg16-trixie", flags=(
+        container(pg, PG_IMAGE, flags=(
             "-d", "--network-alias", host, "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid",
         ), values={"POSTGRES_PASSWORD": secrets.token_hex(24)})
         for _ in range(40):
@@ -241,6 +248,11 @@ def main(reuse_staging=False, costing_only=False):
         preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
         assert b"Commercial migration preflight verified" in preflight.stdout
         assert docker(*psql, "-d", DB, data=b"SELECT count(*) FROM pg_tables WHERE schemaname='public';").stdout.strip() == b"0"
+        if rehearsal:
+            from commercial_checkpoint_rehearsal import rehearse
+            rehearse(docker, container, psql, pg, clone, network, host, mount_path, media_mount, clone_media,
+                     fixture, env, jobs, migrator, runtime, passwords["ADMIN"], baseline_image, api_image)
+            return
         if rollback_image:
             old_bootstrap = container(f"{pg}-rollback-baseline", rollback_image, "python", "-m",
                                       "app.railway_commercial", "bootstrap", values=jobs)
@@ -255,12 +267,7 @@ def main(reuse_staging=False, costing_only=False):
                                     "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "false"}, check=False)
         assert relabel.returncode and b"cannot be relabeled" in relabel.stderr
         print("PASS PostgreSQL 16 commercial migrations twice and TEST provenance", flush=True)
-        p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
-              "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history",
-              "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms",
-              "20261204_commercial_loyalty_lots", "20261204_commercial_voucher_funding",
-              "20261205_commercial_loyalty_refunds", "20261205_commercial_loyalty_checkout",
-              "20261205_commercial_voucher_approvals", "20261205_commercial_single_admin_decision")
+        p2 = P2_MANIFEST["steps"]
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -430,6 +437,9 @@ def main(reuse_staging=False, costing_only=False):
                           values=env, flags=fixture)
         print(proof.stdout.decode().strip())
     finally:
+        if rehearsal:
+            docker("stop", "-t", "2", clone, check=False)
+            docker("volume", "rm", clone_media, check=False)
         for name in (web, api, pg):
             docker("stop", "-t", "2", name, check=False)
         docker("network", "rm", network, check=False)
@@ -441,5 +451,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reuse-staging", action="store_true")
     parser.add_argument('--costing-only', action='store_true')
+    parser.add_argument("--rehearsal", action="store_true")
     arguments = parser.parse_args()
-    main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only)
+    main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal)
