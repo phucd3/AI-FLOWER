@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy import select, text
 
 from app.api import commercial_mis, inventory_costing, routes
-from app.commercial_runtime import verify_provenance
+from app.commercial_runtime import verify_ledger, verify_provenance
 from app.config import settings
 from app.database import engine, SessionLocal
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, InventoryBatch, Order, OrderItem,
@@ -556,7 +556,9 @@ def run():
             evidence="finance-fixture"), "finance-receipt", seller_user, db)
         batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "TEST-FINANCE"))
         from app.services import commercial_vouchers as vouchers, financial_reconciliation as recon
-        from app.services import seller_finance_service as finance, wallet_service
+        from app.services import seller_finance_service as finance, wallet_funding, wallet_service
+        from app.services.payment_providers import PaymentObservation, PaymentStatus
+        from uuid import uuid4
         for method in ("WALLET", "PAYOS", "COD"):
             parcel, item, job = parcel_fixture()
             order = parcel.order
@@ -584,7 +586,10 @@ def run():
             db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=buyer.id, order_id=order.id,
                                      code=voucher.code, discount_amount=20))
             if method == "WALLET":
-                wallet_service.topup_wallet(db, buyer.id, Decimal(110), idempotency_key="TEST-promo-seed")
+                topup, created = wallet_funding.reserve(db, buyer.id, str(uuid4()), wallet_funding.MIN_AMOUNT)
+                assert created
+                wallet_funding.apply_observation(db, topup, PaymentObservation(
+                    PaymentStatus.PAID, f"TEST-funding-{order.id}", uuid4().hex))
                 wallet_service.pay_with_wallet(db, buyer.id, Decimal(110), order.id)
             if method == "COD":
                 report = write_event(job, cod.COLLECTION, driver, {"outcome":"COLLECTED","amount":"110","seller_order_id":parcel.id})
@@ -641,7 +646,6 @@ def run():
         parcel.seller_payout, parcel.commission_amount = 85, 5
         vouchers.snapshot_funding(db, voucher, [(item, Decimal(200), Decimal(200), 5, Decimal(90))], active)
         commercial_subsidies.snapshot_commission(db, parcel.id, 5, 90, 0)
-        wallet_service.topup_wallet(db, buyer.id, Decimal(10), idempotency_key="test-free-line-seed")
         wallet_service.pay_with_wallet(db, buyer.id, Decimal(10), order.id)
         db.flush()
         assert finance.reconcile_parcel(db, parcel.id, admin.id, "PLATFORM", "test-free-line", Decimal(10), Decimal(10)).credit == 85
@@ -674,9 +678,8 @@ def run():
         assert not seller_finance.refund_lines(parcel.id, user=admin, db=db)[0]["fully_funded"]
         db.commit()
         print("PASS returned zero-cash SKU: refund freight 10, restore subsidy 90, recover seller credit 85, release commission 5")
-        from uuid import uuid4
+        verify_ledger(engine)
         from app.services import loyalty_checkout, payos_orders
-        from app.services.payment_providers import PaymentObservation, PaymentStatus
         policy = commercial_loyalty.active_policy(db)
         for late in (True, False):
             parcel, item, job = parcel_fixture()
