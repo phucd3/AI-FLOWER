@@ -46,6 +46,72 @@ def seed():
                                    expires_at=datetime.now(timezone.utc).date().replace(year=2099))])
 
 
+def prove_password_recovery():
+    from secrets import token_urlsafe
+    from threading import Lock
+
+    from fastapi import HTTPException, Response
+    from sqlalchemy import select
+
+    from app.api import routes
+    from app.models import EmailOtp
+    from app.schemas import ResetPasswordIn
+
+    guard()
+    address = "qa02-recovery@example.org"
+    previous, next_password = token_urlsafe(24), token_urlsafe(24)
+    sent = []
+    guard_mail = Lock()
+
+    def send(email, code, purpose):
+        assert email == address and purpose == "RESET_PASSWORD"
+        with guard_mail:
+            sent.append(code)
+
+    routes.send_otp_email = send
+    with SessionLocal.begin() as db:
+        db.add(User(email=address, full_name="Fixture Recovery", role="CUSTOMER", status="ACTIVE",
+                    password_hash=hash_password(previous), session_version="before"))
+
+    def concurrently(operation):
+        barrier = Barrier(2)
+
+        def synchronized():
+            barrier.wait(timeout=5)
+            with SessionLocal() as db:
+                return operation(db)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = [executor.submit(synchronized) for _ in range(2)]
+            return [result.result(timeout=10) for result in results]
+
+    def send_request(db):
+        response = Response()
+        result = routes.forgot_password(address, response, db)
+        return response.status_code, response.headers["Retry-After"], result
+
+    first, second = concurrently(send_request)
+    assert first == second and len(sent) == 1 and first[0] == 200
+
+    payload = ResetPasswordIn(email=address, code=sent[0], new_password=next_password,
+                              confirm_password=next_password)
+
+    def verify_request(db):
+        try:
+            routes.reset_password(payload, db)
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    assert sorted(concurrently(verify_request)) == [200, 400]
+    with SessionLocal() as db:
+        records = db.scalars(select(EmailOtp).where(EmailOtp.email == address)).all()
+        assert len(records) == 1 and records[0].attempts == 1 and records[0].consumed_at
+        user = db.scalar(select(User).where(User.email == address))
+        assert user.session_version != "before"
+    print("PASS QA-02 PostgreSQL concurrent recovery sends one OTP and consumes it once")
+
+
 def install():
     from app.api import address_search
     from app.api import routes

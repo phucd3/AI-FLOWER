@@ -99,6 +99,7 @@ from app.services.delivery_geofence import (
     haversine_distance_meters, require_minimum_distance, require_recipient_proximity,
 )
 from app.config import settings
+from app.password_policy import new_password_error
 from app.services.location_service import (calculate_distance_km,
     estimate_eta_with_provider as estimate_eta, express_eligibility, should_record_location_event)
 from app.services.realtime_service import delivery_streams
@@ -2824,11 +2825,14 @@ def _issue_email_otp(db: Session, email: str, purpose: str) -> None:
     now = _legacy_utc_now()
     latest = db.scalar(select(EmailOtp).where(
         EmailOtp.email == email, EmailOtp.purpose == purpose
-    ).order_by(EmailOtp.created_at.desc()))
+    ).order_by(EmailOtp.created_at.desc(), EmailOtp.id.desc()).limit(1))
     if latest and latest.created_at and (now - latest.created_at).total_seconds() < settings.otp_resend_seconds:
         raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.")
     limit_otp_delivery(email)
     code = f"{secrets.randbelow(1000000):06d}"
+    if settings.commercial_live and purpose == "RESET_PASSWORD" and latest:
+        while secrets.compare_digest(latest.code_hash, _otp_hash(code)):
+            code = f"{secrets.randbelow(1000000):06d}"
     otp = EmailOtp(
         email=email,
         purpose=purpose,
@@ -2958,24 +2962,47 @@ def resend_verification(email: Annotated[EmailStr, Body(embed=True)],
 
 
 @router.post("/auth/forgot-password")
-def forgot_password(email: Annotated[EmailStr, Body(embed=True)], db: Session = Depends(get_db)):
+def forgot_password(email: Annotated[EmailStr, Body(embed=True)], response: Response,
+                    db: Session = Depends(get_db)):
     limit_identity("forgot-password", str(email), 3, 900)
     _require_academic_mailbox(str(email))
+    if settings.onboarding_available:
+        # Resend and verification use the same per-email transaction lock.
+        onboarding.lock_email(db, onboarding.canonical(email))
     match = func.lower(User.email) == str(email).lower() if settings.onboarding_available else User.email == str(email)
     user = db.scalar(select(User).where(match))
+    if not settings.commercial_live:
+        if user and user.status != "LOCKED":
+            _issue_email_otp(db, user.email, "RESET_PASSWORD")
+        return {"message": "Nếu email tồn tại, mã khôi phục sẽ được gửi tới email."}
+
     if user and user.status != "LOCKED":
-        if settings.onboarding_available:
-            onboarding.lock_email(db, onboarding.canonical(email))
-        _issue_email_otp(db, user.email, "RESET_PASSWORD")
-    return {"message": "Nếu email tồn tại, mã khôi phục sẽ được gửi tới email."}
+        try:
+            _issue_email_otp(db, user.email, "RESET_PASSWORD")
+        except HTTPException as exc:
+            # Delivery-only throttles and failures are private. Identity and
+            # network limits still apply uniformly before this lookup.
+            if exc.status_code not in (429, 503):
+                raise
+            db.rollback()
+            if exc.status_code == 503:
+                logger.warning("Password recovery OTP delivery unavailable.")
+
+    response.headers["Retry-After"] = str(settings.otp_resend_seconds)
+    return {
+        "message": "Nếu tài khoản đủ điều kiện, bạn sẽ nhận được mã khôi phục qua email.",
+        "resend_after_seconds": settings.otp_resend_seconds,
+    }
 
 
 @router.post("/auth/reset-password")
 def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
     limit_identity("reset-password", str(payload.email), 5, 900)
-    if len(payload.new_password) < 6:
-        raise HTTPException(422, "Mật khẩu phải có ít nhất 6 ký tự.")
-    if len(payload.new_password.encode("utf-8")) > 72:
+    if settings.commercial_live:
+        policy_error = new_password_error(payload.new_password, payload.confirm_password)
+        if policy_error:
+            raise HTTPException(422, policy_error)
+    elif len(payload.new_password.encode("utf-8")) > 72:
         raise HTTPException(422, "Mật khẩu vượt quá 72 byte.")
     match = func.lower(User.email) == str(payload.email).lower() if settings.onboarding_available else User.email == str(payload.email)
     if settings.onboarding_available:
@@ -3066,12 +3093,17 @@ def update_profile(payload: ProfileUpdateIn, user: User = Depends(current_user),
 @router.post("/auth/change-password")
 def change_password(payload: ChangePasswordIn, user: User = Depends(current_user),
                     db: Session = Depends(get_db), response: Response = None):
+    if settings.commercial_live:
+        policy_error = new_password_error(payload.new_password, payload.confirm_password)
+        if policy_error:
+            raise HTTPException(422, policy_error)
     version = user.session_version
     _acquire_sqlite_write_lock(db, "Một yêu cầu đổi mật khẩu đang được xử lý.")
     user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
     if not user or user.status != "ACTIVE" or user.session_version != version:
         raise HTTPException(401, "Phiên đã hết hiệu lực.")
-    if not verify_password(payload.current_password, user.password_hash):
+    matches = (onboarding.password_matches if settings.commercial_live else verify_password)
+    if not matches(payload.current_password, user.password_hash):
         raise HTTPException(400, "Mật khẩu hiện tại không chính xác.")
     if payload.current_password == payload.new_password:
         raise HTTPException(400, "Mật khẩu mới cần khác mật khẩu hiện tại.")

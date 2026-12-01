@@ -77,6 +77,11 @@ async function request(path, options = {}) {
       : (typeof data.detail === 'string' ? data.detail : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
     const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
+    const retryAfter = res.headers.get('Retry-After')
+    if (retryAfter) {
+      const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000
+      if (Number.isFinite(seconds) && seconds > 0) error.retryAfterSeconds = Math.ceil(seconds)
+    }
     throw error
   }
   if (probe && browserSessionMarker() === marker && getToken() === token) {

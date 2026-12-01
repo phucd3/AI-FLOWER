@@ -136,6 +136,20 @@ Checkout thay tên/số từ payload bằng địa chỉ lưu sau kiểm tra sch
 
 `test_contact_validation.py` và ca ASGI `test_contact_writes_via_asgi_preserve_legacy_reads_and_checkout_state` kiểm dữ liệu cũ, HTTP 422 khi gửi lặp, profile đã chuẩn hóa và ledger/OTP/voucher/tồn vẫn nguyên. Browser Commercial disposable kiểm form Register, Profile, Settings, Checkout và Admin tạo Driver ở 390/1440. Academic giữ policy cũ. Phạm vi tự rà soát gồm input ghi và các API đọc dữ liệu lịch sử.
 
+### BL-026 · P1 · Chính sách mật khẩu mới thiếu nhất quán
+
+Rà source RC `fceaba7` thấy đăng ký Commercial yêu cầu 12 ký tự nhưng reset và đổi mật khẩu dùng ngưỡng 6. Đổi mật khẩu thiếu kiểm byte bcrypt và hai API thiếu xác nhận. Dùng chung policy trên Backend và Frontend, kiểm trước khi dùng OTP, giữ nguyên chuỗi đầu vào. Đăng nhập cũ vẫn xác minh theo hash đã lưu. Các ca trong `backend/tests/test_password_policy.py` kiểm ngưỡng Unicode/UTF-8, xác nhận, OTP giữ nguyên khi bị từ chối và mật khẩu cũ sau đổi/reset.
+
+### BL-027 · P1 · Phản hồi khôi phục Commercial phụ thuộc kết quả gửi OTP
+
+Rà source RC và hợp đồng resend cũ thấy lỗi cooldown hoặc lỗi gửi có thể đi thẳng vào HTTP response. Commercial dùng phản hồi và thời gian chờ công khai thống nhất, giới hạn theo IP/tài khoản và ngân sách gửi vẫn áp dụng. Log gửi chỉ ghi kết quả vận hành. Probe PostgreSQL kiểm gửi đồng thời một mã và tiêu thụ một lần. Provider hiện gửi đồng bộ nên độ trễ vẫn có thể khác, chưa đo phân bố độ trễ.
+
+### BL-028 · P2 · Màn hình khôi phục bỏ qua xác nhận và đồng hồ Backend
+
+Baseline dùng 60 giây cố định, chưa có trường xác nhận và chưa chặn mọi lần gửi liên tiếp. UI nhận thời gian từ Backend và Retry-After, tính theo mốc tuyệt đối, khóa thao tác đang xử lý và xóa dữ liệu nhạy cảm khi đổi email hoặc hoàn tất. Browser QA-02 kiểm 390/1440 px, paste/focus OTP, hiện/ẩn, ghi nhớ email mặc định và kiểm tra kích thước các biểu mẫu.
+
+Admin tạo Driver còn dùng chính sách mật khẩu cấp riêng trong `DriverCreateIn`. Quy trình Google tạo mật khẩu ngẫu nhiên nội bộ và giữ liên kết tài khoản hiện có. Phạm vi review QA-02 là tự rà soát source và kiểm tra phòng thủ trên fixture TEST.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

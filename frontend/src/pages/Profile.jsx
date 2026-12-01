@@ -1,6 +1,6 @@
 import ReviewManagement from '../components/ReviewManagement'
 import ProductReviewForm from '../components/ProductReviewForm'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, Mail, MessageCircle, Package, Pencil, Save, ShieldCheck, Star, Truck, UserRound, XCircle } from 'lucide-react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
@@ -8,6 +8,7 @@ import ContactFieldError, { contactError } from '../components/ContactFieldError
 import CustomerCRM from '../components/CustomerCRM'
 import { useStore } from '../context/StoreContext'
 import { loadProfileData } from '../utils/profileData'
+import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { maskEmail } from '../utils/privacy'
 
 const money = value => `${Number(value || 0).toLocaleString('vi-VN')}đ`
@@ -69,6 +70,10 @@ export default function Profile() {
   const [passwordMessage, setPasswordMessage] = useState('')
   const [passwordError, setPasswordError] = useState('')
   const [showPasswords, setShowPasswords] = useState(false)
+  const passwordPending = useRef(false)
+  const [passwordSaving, setPasswordSaving] = useState(false)
+  const nextPasswordError = changedPasswordError(passwordForm.current_password, passwordForm.new_password, COMMERCIAL_LIVE)
+  const confirmPasswordError = confirmationError(passwordForm.new_password, passwordForm.confirm_password)
 
   useEffect(() => {
     let active = true
@@ -142,15 +147,20 @@ export default function Profile() {
 
   const savePassword = async event => {
     event.preventDefault(); setPasswordError(''); setPasswordMessage('')
-    if (passwordForm.new_password !== passwordForm.confirm_password) {
-      setPasswordError('Mật khẩu xác nhận chưa khớp.')
+    if (passwordPending.current) return
+    if (nextPasswordError || confirmPasswordError) {
+      if (!COMMERCIAL_LIVE) setPasswordError(nextPasswordError || confirmPasswordError)
       return
     }
+    passwordPending.current = true
+    setPasswordSaving(true)
     try {
-      await changePassword({ current_password: passwordForm.current_password, new_password: passwordForm.new_password })
+      await changePassword(passwordForm)
+      setShowPasswords(false)
       setPasswordForm({ current_password: '', new_password: '', confirm_password: '' })
       setPasswordMessage('Mật khẩu mới đã được lưu thành công.')
     } catch (error) { setPasswordError(error.message) }
+    finally { passwordPending.current = false; setPasswordSaving(false) }
   }
 
   const updatePasswordField = event => setPasswordForm(current => ({ ...current, [event.target.name]: event.target.value }))
@@ -266,26 +276,28 @@ export default function Profile() {
               </div>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--c-text)' }}>Đổi mật khẩu</h3>
-                <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>Tối thiểu 6 ký tự</small>
+                <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }} id="profile-password-hint">{COMMERCIAL_LIVE ? PASSWORD_POLICY_HINT : "Tối thiểu 6 ký tự"}</small>
               </div>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Mật khẩu hiện tại</label>
-                <input name="current_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.current_password} onChange={updatePasswordField} required
+                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }} htmlFor="profile-current-password">Mật khẩu hiện tại</label>
+                <input id="profile-current-password" autoComplete="current-password" disabled={passwordSaving} name="current_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.current_password} onChange={updatePasswordField} required
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Mật khẩu mới</label>
-                  <input name="new_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.new_password} onChange={updatePasswordField} required
+                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }} htmlFor="profile-new-password">Mật khẩu mới</label>
+                  <input id="profile-new-password" autoComplete="new-password" disabled={passwordSaving} aria-describedby="profile-password-hint" aria-invalid={Boolean(COMMERCIAL_LIVE && passwordForm.new_password && nextPasswordError)} name="new_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.new_password} onChange={updatePasswordField} required
                     style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                  {COMMERCIAL_LIVE && passwordForm.new_password && nextPasswordError && <small className="formError" role="alert">{nextPasswordError}</small>}
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Xác nhận</label>
-                  <input name="confirm_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.confirm_password} onChange={updatePasswordField} required
+                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }} htmlFor="profile-confirm-password">Xác nhận mật khẩu</label>
+                  <input id="profile-confirm-password" autoComplete="new-password" disabled={passwordSaving} aria-invalid={Boolean(COMMERCIAL_LIVE && passwordForm.confirm_password && confirmPasswordError)} name="confirm_password" type={showPasswords ? 'text' : 'password'} value={passwordForm.confirm_password} onChange={updatePasswordField} required
                     style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                  {COMMERCIAL_LIVE && passwordForm.confirm_password && confirmPasswordError && <small className="formError" role="alert">{confirmPasswordError}</small>}
                 </div>
               </div>
 
@@ -293,12 +305,12 @@ export default function Profile() {
               {passwordMessage && <small style={{ color: '#276749', fontSize: '0.82rem' }}>✓ {passwordMessage}</small>}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-                <button type="button" onClick={() => setShowPasswords(!showPasswords)}
+                <button type="button" onClick={() => setShowPasswords(!showPasswords)} aria-label={showPasswords ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                   style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.78rem', color: 'var(--c-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   {showPasswords ? <EyeOff size={13} /> : <Eye size={13} />} {showPasswords ? 'Ẩn' : 'Hiện'}
                 </button>
-                <button type="submit" className="primary" style={{ padding: '8px 16px', borderRadius: 8, fontSize: '0.85rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <LockKeyhole size={13} /> Đổi mật khẩu
+                <button type="submit" className="primary" disabled={passwordSaving} style={{ padding: '8px 16px', borderRadius: 8, fontSize: '0.85rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <LockKeyhole size={13} /> {passwordSaving ? "Đang cập nhật…" : "Đổi mật khẩu"}
                 </button>
               </div>
             </div>

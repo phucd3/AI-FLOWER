@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import secrets
+from math import ceil
 from typing import Literal
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Cart, DriverProfile, EmailOtp, Seller, Shop, User
 from app.onboarding_models import Onboarding, OnboardingDecision, PendingRegistration
+from app.password_policy import bcrypt_input_supported, new_password_error
 from app.schemas import RegisterIn
 from app.services.email_service import EmailDeliveryError, send_otp_email
 
@@ -77,7 +79,7 @@ def duplicate_email(db, email):
 
 
 def password_matches(raw, hashed):
-    return bool(raw and len(raw.encode("utf-8")) <= 72 and verify_password(raw, hashed))
+    return bool(raw and bcrypt_input_supported(raw) and verify_password(raw, hashed))
 
 
 def checked_details(payload: RegisterIn):
@@ -87,12 +89,9 @@ def checked_details(payload: RegisterIn):
         "DRIVER": ("phone", "vehicle_type", "vehicle_number", "service_area"),
     }[payload.role]
     values = {field: (getattr(payload, field) or "").strip() for field in fields}
-    password = payload.password
-    if (len(password) < 12 or len(password.encode("utf-8")) > 72
-            or not any(char.isalpha() for char in password)
-            or not any(not char.isalpha() and not char.isspace() for char in password)
-            or password != payload.confirm_password):
-        raise HTTPException(422, "Mật khẩu phải khớp, có ít nhất 12 ký tự gồm chữ và ký tự khác, tối đa 72 byte.")
+    password_error = new_password_error(payload.password, payload.confirm_password)
+    if password_error:
+        raise HTTPException(422, password_error)
     if (len(payload.full_name.strip()) < 2 or not payload.accept_terms
             or payload.terms_version != current_terms_version() or any(len(value) < 2 for value in values.values())):
         raise HTTPException(422, "Vui lòng điền đầy đủ hồ sơ và đồng ý điều khoản hiện hành.")
@@ -120,7 +119,11 @@ def digest(email, code):
 def issue_otp(db, pending, current):
     last = latest_otp(db, pending.email)
     if last and (current - last.created_at).total_seconds() < settings.otp_resend_seconds:
-        raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.")
+        headers = None
+        if settings.commercial_live:
+            remaining = settings.otp_resend_seconds - (current - last.created_at).total_seconds()
+            headers = {"Retry-After": str(ceil(remaining))}
+        raise HTTPException(429, "Vui lòng chờ trước khi yêu cầu mã OTP mới.", headers=headers)
     limit_otp_delivery(pending.email, True)
     code = f"{secrets.randbelow(1_000_000):06d}"
     while last and hmac.compare_digest(last.code_hash, digest(pending.email, code)):

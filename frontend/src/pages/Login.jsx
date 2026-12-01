@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, Check, HeartHandshake, Loader2, Mail, ShieldCheck, Sparkles, Truck } from 'lucide-react'
 import AuthShell from '../components/AuthShell'
@@ -28,9 +28,14 @@ export default function Login() {
   const navigate = useNavigate()
   const location = useLocation()
   const replaced = COMMERCIAL_LIVE && new URLSearchParams(location.search).get('session') === 'replaced'
-  const [email, setEmail] = useState(() => localStorage.getItem('flowerai_remember_email') || DEMO_ACCOUNTS[0]?.email || '')
+  const [savedEmail] = useState(() => {
+    try { return localStorage.getItem('flowerai_remember_email') || '' }
+    catch { return '' }
+  })
+  const [email, setEmail] = useState(savedEmail || DEMO_ACCOUNTS[0]?.email || '')
   const [password, setPassword] = useState(DEMO_ACCOUNTS[0]?.password || '')
-  const [remember, setRemember] = useState(true)
+  const [remember, setRemember] = useState(!COMMERCIAL_LIVE || Boolean(savedEmail))
+  const pending = useRef(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [shaking, setShaking] = useState(false)
@@ -47,15 +52,21 @@ export default function Login() {
 
   const submit = async event => {
     event.preventDefault()
+    if (pending.current) return
+    pending.current = true
     setError('')
     setSaving(true)
     try {
       await login(email.trim(), password)
-      if (remember) localStorage.setItem('flowerai_remember_email', email.trim())
-      else localStorage.removeItem('flowerai_remember_email')
+      setPassword('')
+      try {
+        if (remember) localStorage.setItem('flowerai_remember_email', email.trim())
+        else localStorage.removeItem('flowerai_remember_email')
+      } catch { /* Ghi nhớ email là tùy chọn. */ }
     } catch (loginError) {
       fail(authMessage(loginError))
     } finally {
+      pending.current = false
       setSaving(false)
     }
   }
@@ -70,7 +81,7 @@ export default function Login() {
   >
     <div className={`authCard${shaking ? ' isShaking' : ''}`}>
       <div className="authHead">
-        <span className="eyebrow">AI FLOWER ACCOUNT</span>
+        <span className="eyebrow">TÀI KHOẢN AI FLOWER</span>
         <h1>Đăng nhập</h1>
         <p>Đăng nhập để xem giỏ hoa, đơn mua và kênh người bán của bạn.</p>
       </div>
@@ -97,7 +108,12 @@ export default function Login() {
         {error && <div className="authNotice" role="alert">{error}</div>}
         <div className="authMeta">
           <label className="authRemember">
-            <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+            <input type="checkbox" checked={remember} onChange={event => {
+              setRemember(event.target.checked)
+              if (COMMERCIAL_LIVE && !event.target.checked) {
+                try { localStorage.removeItem('flowerai_remember_email') } catch { /* Bộ nhớ có thể bị chặn. */ }
+              }
+            }} />
             <span className="authTick" aria-hidden="true"><Check size={12} /></span>
             Ghi nhớ email
           </label>

@@ -57,7 +57,7 @@ export function StoreProvider({children}){
  const logout = () => {
    const finish = () => {
      clearToken()
-     localStorage.removeItem('flowerai_remember_email')
+     if (!COMMERCIAL_LIVE) localStorage.removeItem('flowerai_remember_email')
      resetSession()
    }
    if (COMMERCIAL_LIVE) {

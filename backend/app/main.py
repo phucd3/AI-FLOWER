@@ -198,7 +198,9 @@ async def validation_error(request, error: RequestValidationError):
         return JSONResponse(status_code=422, content={"detail": "Thông tin tài chính không hợp lệ"})
     if request.url.path.rstrip('/') in {"/api/v1/auth/register", "/api/v1/auth/verify-email",
                                         "/api/v1/auth/resend-verification", "/api/v1/auth/login",
-                                        "/api/v1/auth/reset-password"}:
+                                        "/api/v1/auth/reset-password", "/api/v1/auth/forgot-password"} or (
+        settings.commercial_live and request.url.path.rstrip("/") == "/api/v1/auth/change-password"
+    ):
         details = [{key: item[key] for key in ("type", "loc", "msg")} for item in error.errors()]
         return JSONResponse(status_code=422, content={"detail": details})
     return await request_validation_exception_handler(request, error)
@@ -271,6 +273,7 @@ api_app.middleware_stack = CORSMiddleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 if settings.protected_storefront:
     api_app.middleware_stack = TrustedHostMiddleware(

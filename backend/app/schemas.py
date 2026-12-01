@@ -39,6 +39,7 @@ class ResetPasswordIn(BaseModel):
     email: EmailStr
     code: str = Field(min_length=6, max_length=6)
     new_password: str = Field(min_length=6)
+    confirm_password: str | None = Field(default=None, max_length=72)
 
 class ProfileUpdateIn(BaseModel):
     full_name: PersonalName = Field(min_length=2, max_length=120)
@@ -46,6 +47,7 @@ class ProfileUpdateIn(BaseModel):
 class ChangePasswordIn(BaseModel):
     current_password: str = Field(min_length=6)
     new_password: str = Field(min_length=6)
+    confirm_password: str | None = Field(default=None, max_length=72)
 
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { Eye, EyeOff, Lock } from 'lucide-react'
+import { Eye, EyeOff } from 'lucide-react'
 
 export const STRENGTH_LABELS = ['Rất yếu', 'Yếu', 'Trung bình', 'Mạnh', 'Rất mạnh']
 
@@ -15,7 +15,7 @@ export function scorePassword(value = '') {
 }
 
 /* Password input with show/hide toggle and an animated strength meter. */
-export default function PasswordField({ label, value, onChange, showStrength = false, icon, hint, ...inputProps }) {
+export default function PasswordField({ label, value, onChange, showStrength = false, icon, hint, error, ...inputProps }) {
   const inputId = useId()
   const [focused, setFocused] = useState(false)
   const [visible, setVisible] = useState(false)
@@ -33,6 +33,8 @@ export default function PasswordField({ label, value, onChange, showStrength = f
       <input
         {...inputProps}
         id={inputId}
+        aria-invalid={error ? true : inputProps['aria-invalid']}
+        aria-describedby={[hint && (inputId + '-hint'), error && (inputId + '-error'), inputProps['aria-describedby']].filter(Boolean).join(' ') || undefined}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={onChange}
@@ -52,6 +54,7 @@ export default function PasswordField({ label, value, onChange, showStrength = f
       </span>
       <small>Độ mạnh mật khẩu: {STRENGTH_LABELS[level]}</small>
     </div>}
-    {hint && <small className="authFieldHint">{hint}</small>}
+    {hint && <small id={inputId + '-hint'} className="authFieldHint">{hint}</small>}
+    {error && <div id={inputId + '-error'} className="authMatch isBad" role="alert">{error}</div>}
   </div>
 }

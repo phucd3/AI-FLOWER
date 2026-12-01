@@ -4,6 +4,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
+import { verifyAuthForms } from './auth-qa02.mjs'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -315,6 +316,9 @@ try {
     if (stableChecks < 3) await delay(2500)
   }
   assert.equal(stableChecks, 3, 'the disposable browser network must serve three consecutive /ready checks')
+  await verifyAuthForms(browser, origin,
+    account => browserLogin(account, 'customer@example.org', passwords.CUSTOMER, 'CUSTOMER'))
+
   page.on('requestfailed', request => {
     const target = new URL(request.url())
     if (target.origin === origin && target.pathname === '/api/v1/auth/register') {

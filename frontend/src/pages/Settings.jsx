@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { KeyRound, LogOut, MapPin, Save, ShieldCheck, UserRound, Plus, Pencil, Trash2, X } from 'lucide-react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { useStore } from '../context/StoreContext'
+import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { cities } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
 import { SocialConnections } from '../components/SocialAuth'
@@ -25,6 +26,9 @@ export default function Settings() {
   const [passwordMessage, setPasswordMessage] = useState('')
   const [passwordError, setPasswordError] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const passwordPending = useRef(false)
+  const nextPasswordError = changedPasswordError(password.current_password, password.new_password, COMMERCIAL_LIVE)
+  const confirmPasswordError = confirmationError(password.new_password, password.confirm_password)
   const [addresses, setAddresses] = useState([])
   const [address, setAddress] = useState(null)
   const [addressesLoading, setAddressesLoading] = useState(true)
@@ -73,15 +77,20 @@ export default function Settings() {
   const savePassword = async event => {
     event.preventDefault()
     setPasswordError(''); setPasswordMessage('')
-    if (password.new_password.length < 6) { setPasswordError('Mật khẩu mới cần có ít nhất 6 ký tự.'); return }
-    if (password.new_password !== password.confirm_password) { setPasswordError('Mật khẩu xác nhận chưa khớp.'); return }
+    if (passwordPending.current) return
+    if (nextPasswordError || confirmPasswordError) {
+      if (!COMMERCIAL_LIVE) setPasswordError(nextPasswordError || confirmPasswordError)
+      return
+    }
+    passwordPending.current = true
     setPasswordSaving(true)
     try {
-      await changePassword({ current_password: password.current_password, new_password: password.new_password })
+      await changePassword(password)
       setPassword(blankPassword())
+      setShowPassword(false)
       setPasswordMessage('Mật khẩu đã được cập nhật.')
     } catch (error) { setPasswordError(error.message || 'Không thể cập nhật mật khẩu.') }
-    finally { setPasswordSaving(false) }
+    finally { passwordPending.current = false; setPasswordSaving(false) }
   }
 
   const saveAddress = async event => {
@@ -157,11 +166,18 @@ export default function Settings() {
     </section>
 
     <section id="security" className="settingsSection dataCard">
-      <div className="settingsSectionHeading"><span className="settingsSectionIcon"><KeyRound size={18}/></span><div><h2>Mật khẩu & bảo mật</h2><p>Đổi mật khẩu bằng phiên đăng nhập hiện tại. Mật khẩu được xác minh và băm ở backend.</p></div></div>
+      <div className="settingsSectionHeading"><span className="settingsSectionIcon"><KeyRound size={18}/></span><div><h2>Mật khẩu & bảo mật</h2><p>Đổi mật khẩu bằng cách xác nhận mật khẩu hiện tại.</p></div></div>
       <form className="settingsForm settingsPasswordForm" onSubmit={savePassword}>
-        <label>Mật khẩu hiện tại<input type={showPassword ? 'text' : 'password'} autoComplete="current-password" minLength={6} required value={password.current_password} onChange={event => setPassword(current => ({ ...current, current_password: event.target.value }))}/></label>
-        <label>Mật khẩu mới<input type={showPassword ? 'text' : 'password'} autoComplete="new-password" minLength={6} maxLength={128} required value={password.new_password} onChange={event => setPassword(current => ({ ...current, new_password: event.target.value }))}/><small>Ít nhất 6 ký tự.</small></label>
-        <label>Xác nhận mật khẩu<input type={showPassword ? 'text' : 'password'} autoComplete="new-password" minLength={6} required value={password.confirm_password} onChange={event => setPassword(current => ({ ...current, confirm_password: event.target.value }))}/></label>
+        <label>Mật khẩu hiện tại<input type={showPassword ? 'text' : 'password'} autoComplete="current-password" minLength={6} required disabled={passwordSaving} value={password.current_password} onChange={event => setPassword(current => ({ ...current, current_password: event.target.value }))}/></label>
+        <label>Mật khẩu mới<input type={showPassword ? 'text' : 'password'} autoComplete="new-password" minLength={COMMERCIAL_LIVE ? undefined : 6} required disabled={passwordSaving} value={password.new_password} onChange={event => setPassword(current => ({ ...current, new_password: event.target.value }))}
+          aria-describedby="settings-password-hint" aria-invalid={Boolean(COMMERCIAL_LIVE && password.new_password && nextPasswordError)}/>
+          <small id="settings-password-hint">{COMMERCIAL_LIVE ? PASSWORD_POLICY_HINT : 'Ít nhất 6 ký tự.'}</small>
+          {COMMERCIAL_LIVE && password.new_password && nextPasswordError && <small className="formError" role="alert">{nextPasswordError}</small>}
+        </label>
+        <label>Xác nhận mật khẩu<input type={showPassword ? 'text' : 'password'} autoComplete="new-password" required disabled={passwordSaving} value={password.confirm_password} onChange={event => setPassword(current => ({ ...current, confirm_password: event.target.value }))}
+          aria-invalid={Boolean(COMMERCIAL_LIVE && password.confirm_password && confirmPasswordError)}/>
+          {COMMERCIAL_LIVE && password.confirm_password && confirmPasswordError && <small className="formError" role="alert">{confirmPasswordError}</small>}
+        </label>
         <label className="settingsCheck"><input type="checkbox" checked={showPassword} onChange={event => setShowPassword(event.target.checked)}/> Hiện mật khẩu khi nhập</label>
         {passwordError && <div className="formError" role="alert">{passwordError}</div>}{passwordMessage && <div className="settingsSuccess" role="status"><ShieldCheck size={15}/>{passwordMessage}</div>}
         <div className="settingsActions"><button className="primary" disabled={passwordSaving || !password.current_password || !password.new_password || !password.confirm_password}>{passwordSaving ? 'Đang cập nhật…' : <><KeyRound size={15}/> Đổi mật khẩu</>}</button></div>

@@ -10,6 +10,7 @@ import { ACADEMIC_DEMO, COMMERCIAL_LIVE, COOKIE_SESSION, api } from '../services
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
+import { newPasswordError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { authMessage } from '../utils/authMessages'
 import { canShowPublicEmailSignup, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
 
@@ -56,6 +57,8 @@ export default function Register() {
   const needsTerms = publicEmail || Boolean(options?.google_public)
   const cooldown = options?.otp_resend_seconds || RESEND_SECONDS
   const minimumPassword = publicEmail ? 12 : 6
+  const strictPassword = COMMERCIAL_LIVE && publicEmail
+  const passwordError = strictPassword ? newPasswordError(form.password) : ''
   const roles = publicEmail ? [...ROLES, DRIVER] : ROLES
   useEffect(() => {
     if (!COOKIE_SESSION) return
@@ -87,9 +90,9 @@ export default function Register() {
     return () => window.clearInterval(timer)
   }, [resendDeadline])
 
-  const startResendCooldown = () => {
-    setResendDeadline(Date.now() + cooldown * 1000)
-    setResendSeconds(cooldown)
+  const startResendCooldown = (seconds = cooldown) => {
+    setResendDeadline(Date.now() + seconds * 1000)
+    setResendSeconds(seconds)
   }
 
   const fail = message => {
@@ -126,8 +129,9 @@ export default function Register() {
     setInfo('')
     const invalidContact = contactError('name', form.full_name)
       || (publicEmail && form.role !== 'CUSTOMER' && contactError('phone', form.phone))
-    if (invalidContact) return
+    if (invalidContact || passwordError) return
     if (form.password !== form.confirm_password) {
+      if (strictPassword) return
       fail('Mật khẩu xác nhận không khớp.')
       return
     }
@@ -193,6 +197,8 @@ export default function Register() {
         return
       }
       const signedIn = await login(form.email.trim(), form.password)
+      setForm(current => ({ ...current, password: '', confirm_password: '' }))
+      setOtp('')
       navigate(roleHome(signedIn.role), { replace: true })
     } catch {
       navigate('/login', { replace: true })
@@ -214,7 +220,7 @@ export default function Register() {
       startResendCooldown()
       setInfo(result.message)
     } catch (resendError) {
-      if (resendError.status === 429) startResendCooldown()
+      if (resendError.status === 429) startResendCooldown(resendError.retryAfterSeconds)
       fail(authMessage(resendError))
     } finally {
       requestInProgress.current = false
@@ -325,13 +331,15 @@ export default function Register() {
             icon={<Lock size={16} />}
             value={form.password}
             onChange={event => set('password', event.target.value)}
-            minLength={minimumPassword}
-            maxLength={72}
+            minLength={strictPassword ? undefined : minimumPassword}
+            maxLength={strictPassword ? undefined : 72}
+            hint={strictPassword ? PASSWORD_POLICY_HINT : undefined}
+            error={form.password ? passwordError : undefined}
             required
             autoComplete="new-password"
             showStrength
           />
-          <ul className="authRules">
+          {!strictPassword && <ul className="authRules">
             {(publicEmail ? [
               { key: 'length', label: 'Ít nhất 12 ký tự, tối đa 72 byte', test: value => value.length >= 12 && new TextEncoder().encode(value).length <= 72 },
               { key: 'mix', label: 'Có chữ và số hoặc ký hiệu', test: value => /\p{L}/u.test(value) && /[^\p{L}\s]/u.test(value) },
@@ -339,15 +347,15 @@ export default function Register() {
               <Check size={12} />
               {rule.label}
             </li>)}
-          </ul>
+          </ul>}
           <div className="authBlock">
             <PasswordField
               label="Xác nhận mật khẩu"
               icon={<ShieldCheck size={16} />}
               value={form.confirm_password}
               onChange={event => set('confirm_password', event.target.value)}
-              minLength={minimumPassword}
-              maxLength={72}
+              minLength={strictPassword ? undefined : minimumPassword}
+              maxLength={strictPassword ? undefined : 72}
               required
               autoComplete="new-password"
             />
