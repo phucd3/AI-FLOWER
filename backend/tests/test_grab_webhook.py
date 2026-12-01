@@ -65,7 +65,7 @@ def checkout(demo_db, method, booking="fixture-booking"):
         routes.topup_my_wallet(WalletTopupIn(amount=1000000), buyer, db)
     routes.add_cart(CartItemIn(product_id=1, variant_id=1, quantity=1), buyer, db)
     order = routes.checkout(CheckoutIn(
-        recipient_name="Fixture", recipient_phone="0000000000", shipping_address="Synthetic address",
+        recipient_name="Fixture", recipient_phone="0900000000", shipping_address="Synthetic address",
         shipping_city="Hồ Chí Minh", shipping_district="Quận 1", latitude=10.776, longitude=106.7,
         requested_delivery_date=routes._business_today(), requested_time_slot="10:00-11:00",
         payment_method=method, delivery_type="EXPRESS",

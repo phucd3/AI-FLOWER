@@ -266,7 +266,12 @@ def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, m
         assert len(db.scalars(select(User).where(User.email == email)).all()) == 1
 
 
-def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_duplicates(commercial, monkeypatch):
+@pytest.mark.parametrize(("provider_name", "display_name"), [
+    ("  Anne-Marie  O’Connor  ", "Anne-Marie O’Connor"),
+    ("Public Buyer 42 🌹", "Khách hàng AI FLOWER"),
+])
+def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_duplicates(
+        commercial, monkeypatch, provider_name, display_name):
     from types import SimpleNamespace
     _, sessions, _ = commercial
     monkeypatch.setattr(settings, "commercial_data_mode", "LIVE")
@@ -282,7 +287,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
         email="PublicBuyer@gmail.com",
         email_verified=True,
         hosted_domain="",
-        name="Public Google Buyer",
+        name=provider_name,
     )
     with sessions() as db:
         with pytest.raises(social_auth.Rejected) as missing_terms:
@@ -293,6 +298,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
         db.commit()
         assert created.role == "CUSTOMER" and created.status == "ACTIVE"
         assert created.email == "publicbuyer@gmail.com"
+        assert created.full_name == display_name
         assert db.scalar(select(Cart.id).where(Cart.user_id == created.id)) is not None
         assert db.get(Onboarding, created.id).status == "APPROVED"
 

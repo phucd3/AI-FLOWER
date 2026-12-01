@@ -337,6 +337,16 @@ try {
   assert.equal(options.data.google_public, true)
   const forSignup = { full_name: 'Fixture Browser', email: 'browser-pilot@example.org', password: passwords.CUSTOMER,
     confirm_password: passwords.CUSTOMER, role: 'CUSTOMER', accept_terms: true, terms_version: options.data.terms_version }
+  await page.getByLabel('Họ và tên').fill('Fixture 123')
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.getByText(/Họ tên phải có từ 2 đến 120 ký tự/).waitFor()
+    await assertFits(page, 'registration name validation')
+  }
+  await page.getByRole('radio', { name: /Tài xế/ }).check()
+  await page.getByLabel('Số điện thoại').fill('abcdefgh')
+  await page.getByText(/Số điện thoại cần là số Việt Nam/).waitFor()
+  assert.equal((await request(page, '/auth/register', 'POST', { ...forSignup, full_name: 'Fixture 123' })).status, 422)
   assert.equal((await request(page, '/auth/register', 'POST', forSignup)).status, 202)
   const otp = execFileSync('docker', ['exec', apiContainer, 'cat', '/tmp/fixture-commercial-otp'], { encoding: 'utf8' }).trim()
   assert.match(otp, /^\d{6}$/)
@@ -349,6 +359,19 @@ try {
     const account = await accountContext.newPage()
     await browserLogin(account, `${role.toLowerCase()}@example.org`, passwords[role], role)
     accounts[role] = account
+  }
+  const driverCreator = accounts.ADMIN
+  assert.equal((await request(driverCreator, '/admin/drivers', 'POST', {
+    full_name: 'Fixture Driver', phone: 'abcdefgh', email: 'invalid-driver@example.org', password: passwords.DRIVER,
+  })).status, 422)
+  await driverCreator.goto(origin + '/admin')
+  await driverCreator.locator('.admin-tabs').getByRole('button', { name: /Đội ngũ Tài xế/ }).click()
+  await driverCreator.getByRole('button', { name: 'Thêm tài xế mới' }).click()
+  await driverCreator.getByPlaceholder('0901234567').fill('abcdefgh')
+  for (const width of [390, 1440]) {
+    await driverCreator.setViewportSize({ width, height: 900 })
+    await driverCreator.getByText(/Số điện thoại cần là số Việt Nam/).waitFor()
+    await assertFits(driverCreator, 'admin driver phone validation')
   }
   console.log('PASS Browser/Caddy commercial registration with mock email, four roles, secure cookies and admin MIS marked TEST')
   const product = checked(await request(page, '/products'))[0]
@@ -446,10 +469,37 @@ try {
     location_verification_confirmed: true,
   }), 201)
   assert.equal(providerAddress.routing_verified, true, 'an exact backend-signed Place result may auto-verify')
+  assert.equal((await request(page, '/auth/me', 'PUT', { full_name: 'Fixture 123' })).status, 422)
+  await page.goto(origin + '/profile')
+  await page.getByRole('button', { name: 'Sửa', exact: true }).first().click()
+  await page.locator('#profile-full-name').fill('Fixture 🌹')
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.getByText(/Họ tên phải có từ 2 đến 120 ký tự/).waitFor()
+    await assertFits(page, 'profile name validation')
+  }
+  await page.goto(origin + '/settings')
+  await page.getByRole('button', { name: 'Thêm địa chỉ', exact: true }).first().click()
+  const contactEditor = page.locator('.settingsAddressEditor')
+  await contactEditor.locator('input[type=tel]').fill('abcdefgh')
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await contactEditor.getByText(/Số điện thoại cần là số Việt Nam/).waitFor()
+    await assertFits(page, 'address phone validation')
+  }
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
   await checkResponsiveScreens(page, accounts, product.id)
   await page.goto(origin + '/checkout')
   const addressBook = page.getByLabel('Sổ địa chỉ đã lưu')
+  await addressBook.selectOption('')
+  await page.locator('#checkout-recipient').fill('Fixture 123')
+  await page.locator('#checkout-phone').fill('abcdefgh')
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.getByText(/Họ tên phải có từ 2 đến 120 ký tự/).waitFor()
+    await page.getByText(/Số điện thoại cần là số Việt Nam/).waitFor()
+    await assertFits(page, 'checkout recipient validation')
+  }
   await addressBook.selectOption(String(providerAddress.id))
   const estimate = checked(await request(page, `/delivery-estimate?address_id=${providerAddress.id}`))
   assert.equal(estimate.destination_verified, true)

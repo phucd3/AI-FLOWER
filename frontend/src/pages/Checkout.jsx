@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, ShieldCheck, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
 import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from '../services/api'
+import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
@@ -59,6 +60,7 @@ export default function Checkout() {
   const checkoutSubtotal = useMemo(() => checkoutCart.reduce((s, x) => s + (x.lineTotal ?? (x.price * x.quantity)), 0), [checkoutCart])
 
   const [name, setName] = useState(user?.full_name || '')
+  const [contactAttempted, setContactAttempted] = useState(false)
   const [phone, setPhone] = useState('')
   const [addresses, setAddresses] = useState([])
   const [addressId, setAddressId] = useState('')
@@ -379,6 +381,8 @@ export default function Checkout() {
 
   const saveCommercialAddress = async () => {
     if (savingAddress || refreshingAddress || (addressId && !editingAddress) || !hasLocationPin(latitude, longitude)) return
+    setContactAttempted(true)
+    if (contactError('name', name) || contactError('phone', phone)) return
     if (locationVerificationToken && !locationVerificationConfirmed) {
       setAddressSaveError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
       return
@@ -429,12 +433,17 @@ export default function Checkout() {
 
   const placeOrder = async () => {
     if (submitting.current || !checkoutAllowed) return
+    setContactAttempted(true)
     if (!slotAvailable || (method === 'PAYOS' && !payosAvailable)) {
       setMessage('Vui lòng chọn khung giờ và phương thức thanh toán đang khả dụng.')
       return
     }
     if (!name || !phone || !address) {
       setMessage('Vui lòng nhập đủ họ tên, số điện thoại và địa chỉ.')
+      return
+    }
+    if (contactError('name', name) || contactError('phone', phone)) {
+      setMessage(addressId ? 'Hãy sửa thông tin người nhận trong sổ địa chỉ.' : 'Hãy kiểm tra thông tin người nhận.')
       return
     }
     if (deliveryDate < minDate) {
@@ -596,11 +605,13 @@ export default function Checkout() {
                   <label htmlFor="checkout-recipient" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
                   <input id="checkout-recipient" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                  <ContactFieldError value={name} showEmpty={contactAttempted}/>
                 </div>
                 <div>
                   <label htmlFor="checkout-phone" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
                   <input id="checkout-phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
+                  <ContactFieldError kind="phone" value={phone} showEmpty={contactAttempted}/>
                 </div>
 
                 {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}

@@ -124,6 +124,18 @@ Trên TEST disposable PostgreSQL 16, mở `/seller?tab=finance` và `/driver` �
 
 Bản sửa đặt mặc định `driver = false` và bật prop tại `DriverWallet`. Hồi quy `checkFinanceWallet` thất bại hai lần theo vai trò trên baseline và đạt trên bản sửa. Test kiểm loading, lỗi 503 và tải lại, dữ liệu API thật, số dư 0, danh sách trống, anchor Seller, quyền chéo 403, hạn mức tối thiểu, ẩn nút gửi khi không đủ điều kiện và 7 viewport. Phạm vi tự rà soát gồm giao diện và hợp đồng đọc ví trên TEST.
 
+### BL-024 · P2 · Họ tên và số điện thoại chỉ được kiểm độ dài
+
+Baseline `6a2c62b` chấp nhận đăng ký Commercial với tên `Fixture 123` và trả HTTP 202 vào bước OTP trong PostgreSQL disposable. Bộ hồi quy validator trước sửa có 19 ca thất bại, gồm số/ký tự điều khiển/emoji trong tên, số điện thoại chứa chữ và dữ liệu Unicode chưa chuẩn hóa.
+
+Hợp đồng ghi chuẩn hóa NFC và dấu cách Unicode, chấp nhận chữ và dấu kết hợp, dấu nối hoặc nháy ở giữa cụm. Điện thoại nhận số di động/cố định Việt Nam theo mẫu và số quốc tế dạng + có 8–15 chữ số ASCII, bỏ dấu cách/gạch nối, chuẩn hóa +84 về 0. Quy tắc kiểm hình dạng, chưa xác minh chủ số hoặc khả năng liên lạc. Áp tại đăng ký, hồ sơ, địa chỉ và Admin tạo Driver. Google Signup mới dùng tên hiển thị trung tính khi tên provider lỗi. Danh tính, tài khoản hiện hữu và liên kết đăng nhập giữ nguyên.
+
+### BL-025 · P1 · Checkout ghi người nhận lỗi từ địa chỉ đã lưu
+
+Checkout thay tên/số từ payload bằng địa chỉ lưu sau kiểm tra schema, rồi dùng trực tiếp cho Order và Delivery. Hợp đồng đọc địa chỉ cũ cũng kế thừa hợp đồng ghi. Bản sửa tách đọc/ghi và kiểm hiệu lực trên dữ liệu thực dùng trước giỏ/tồn/voucher/ghi tài chính, sau kiểm replay của đơn đã commit. Địa chỉ lịch sử lỗi vẫn đọc được, khi tái sử dụng phải sửa qua sổ địa chỉ.
+
+`test_contact_validation.py` và ca ASGI `test_contact_writes_via_asgi_preserve_legacy_reads_and_checkout_state` kiểm dữ liệu cũ, HTTP 422 khi gửi lặp, profile đã chuẩn hóa và ledger/OTP/voucher/tồn vẫn nguyên. Browser Commercial disposable kiểm form Register, Profile, Settings, Checkout và Admin tạo Driver ở 390/1440. Academic giữ policy cũ. Phạm vi tự rà soát gồm input ghi và các API đọc dữ liệu lịch sử.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

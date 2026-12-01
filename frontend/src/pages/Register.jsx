@@ -7,6 +7,7 @@ import PasswordField from '../components/PasswordField'
 import OtpInput from '../components/OtpInput'
 import { SocialLogin } from '../components/SocialAuth'
 import { ACADEMIC_DEMO, COMMERCIAL_LIVE, COOKIE_SESSION, api } from '../services/api'
+import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
 import { authMessage } from '../utils/authMessages'
@@ -123,6 +124,9 @@ export default function Register() {
     if (requestInProgress.current || !emailRegistrationReady) return
     setError('')
     setInfo('')
+    const invalidContact = contactError('name', form.full_name)
+      || (publicEmail && form.role !== 'CUSTOMER' && contactError('phone', form.phone))
+    if (invalidContact) return
     if (form.password !== form.confirm_password) {
       fail('Mật khẩu xác nhận không khớp.')
       return
@@ -269,6 +273,7 @@ export default function Register() {
             required
             autoComplete="name"
           />
+          <ContactFieldError value={form.full_name} />
           <AuthField
             label="Email"
             icon={<Mail size={16} />}
@@ -307,6 +312,7 @@ export default function Register() {
           </div>}
           {publicEmail && form.role !== 'CUSTOMER' && <AuthField label="Số điện thoại" type="tel" required
             value={form.phone} onChange={event => set('phone', event.target.value)} autoComplete="tel" maxLength={30} />}
+          {publicEmail && form.role !== 'CUSTOMER' && <ContactFieldError kind="phone" value={form.phone}/>}
           {publicEmail && form.role === 'SELLER' && <AuthField label="Địa chỉ cửa hàng" required
             value={form.shop_address} onChange={event => set('shop_address', event.target.value)} maxLength={255} />}
           {publicEmail && form.role === 'DRIVER' && [

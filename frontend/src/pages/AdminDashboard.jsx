@@ -10,6 +10,7 @@ import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
+import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import CommercialMIS from '../components/CommercialMIS'
 import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
@@ -201,6 +202,7 @@ export default function AdminDashboard() {
       setError('Vui lòng điền đủ email, mật khẩu, họ tên và số điện thoại tài xế.')
       return
     }
+    if (contactError('name', newDriverName) || contactError('phone', newDriverPhone)) return
     setActionBusy(true)
     setError('')
     try {
@@ -687,10 +689,12 @@ export default function AdminDashboard() {
                     <div>
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Họ và tên *</label>
                       <input value={newDriverName} onChange={e => setNewDriverName(e.target.value)} required placeholder="Trần Văn Tài" style={{ width: '100%', padding: '8px 12px', borderRadius: 8, border: '1px solid var(--c-border)', boxSizing: 'border-box' }} />
+                      <ContactFieldError value={newDriverName}/>
                     </div>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Số điện thoại *</label>
-                      <input value={newDriverPhone} onChange={e => setNewDriverPhone(e.target.value)} required placeholder="0901234567" style={{ width: '100%', padding: '8px 12px', borderRadius: 8, border: '1px solid var(--c-border)', boxSizing: 'border-box' }} />
+                      <input type="tel" value={newDriverPhone} onChange={e => setNewDriverPhone(e.target.value)} required placeholder="0901234567" style={{ width: '100%', padding: '8px 12px', borderRadius: 8, border: '1px solid var(--c-border)', boxSizing: 'border-box' }} />
+                      <ContactFieldError kind="phone" value={newDriverPhone}/>
                     </div>
                     <div>
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 4 }}>Loại phương tiện</label>

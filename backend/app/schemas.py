@@ -1,20 +1,24 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
 from app.config import settings
+from app.contact_validation import contact_phone, person_name
 from app.services.delivery_service import DeliveryValidationError, delivery_window
+
+PersonalName = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else person_name(v))]
+ContactPhone = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else contact_phone(v))]
 
 class RegisterIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    full_name: str = Field(max_length=120)
+    full_name: PersonalName = Field(max_length=120)
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
     role: Literal["CUSTOMER", "SELLER", "DRIVER"] = "CUSTOMER"
     business_name: str | None = Field(default=None, max_length=150)
     confirm_password: str | None = Field(default=None, max_length=72)
-    phone: str | None = Field(default=None, max_length=30)
+    phone: ContactPhone | None = Field(default=None, max_length=30)
     shop_address: str | None = Field(default=None, max_length=255)
     vehicle_type: str | None = Field(default=None, max_length=40)
     vehicle_number: str | None = Field(default=None, max_length=40)
@@ -37,7 +41,7 @@ class ResetPasswordIn(BaseModel):
     new_password: str = Field(min_length=6)
 
 class ProfileUpdateIn(BaseModel):
-    full_name: str = Field(min_length=2, max_length=120)
+    full_name: PersonalName = Field(min_length=2, max_length=120)
 
 class ChangePasswordIn(BaseModel):
     current_password: str = Field(min_length=6)
@@ -216,8 +220,8 @@ class DeliveryZoneOut(BaseModel):
 class DriverCreateIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    full_name: str = Field(min_length=2, max_length=120)
-    phone: str = Field(min_length=8, max_length=30)
+    full_name: PersonalName = Field(min_length=2, max_length=120)
+    phone: ContactPhone = Field(min_length=8, max_length=30)
     vehicle_type: str|None = Field(default=None, max_length=40)
     vehicle_number: str|None = Field(default=None, max_length=40)
 
@@ -508,9 +512,7 @@ class VoucherApplyOut(BaseModel):
     code: str; discount_amount: Decimal; subtotal: Decimal; total: Decimal
     delivery_quote: dict
 
-class CustomerAddressIn(BaseModel):
-    recipient_name: str = Field(min_length=2, max_length=120)
-    recipient_phone: str = Field(min_length=8, max_length=30)
+class CustomerAddressFields(BaseModel):
     city: str|None = Field(default=None, max_length=100)
     district: str|None = Field(default=None, max_length=100)
     address: str = Field(min_length=5, max_length=255)
@@ -522,8 +524,14 @@ class CustomerAddressIn(BaseModel):
     location_verification_token: str|None = Field(default=None, max_length=4096)
     location_verification_confirmed: bool = Field(default=False, exclude=True)
 
-class CustomerAddressOut(CustomerAddressIn):
+class CustomerAddressIn(CustomerAddressFields):
+    recipient_name: PersonalName = Field(min_length=2, max_length=120)
+    recipient_phone: ContactPhone = Field(min_length=8, max_length=30)
+
+class CustomerAddressOut(CustomerAddressFields):
     model_config = ConfigDict(from_attributes=True)
+    recipient_name: str
+    recipient_phone: str
     id: int
     created_at: datetime
     updated_at: datetime|None = None
