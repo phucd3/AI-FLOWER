@@ -32,6 +32,7 @@ from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import FinancialCase, SellerFinanceEvent, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
+from app.schemas import CART_INTEGER_MAX
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -5359,7 +5360,16 @@ def get_cart(user: User = Depends(current_user), db: Session = Depends(get_db)):
         variant_img = item.variant.image_urls[0] if (item.variant and item.variant.image_urls) else None
         prod_img = variant_img or item.product.image_url or (item.product.image_urls[0] if (item.product and item.product.image_urls) else None)
         img_list = item.variant.image_urls if (item.variant and item.variant.image_urls) else (item.product.image_urls or [])
-        rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"availability_type":item.variant.availability_type,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
+        commerce_issue = None
+        try:
+            validate_commerce_status(shop, item.product, item.variant)
+        except DeliveryValidationError as error:
+            commerce_issue = error.code
+        if shop is None:
+            commerce_issue = "SHOP_INACTIVE"
+        elif commerce_issue is None and len(opts) != len(set(item.option_ids or [])):
+            commerce_issue = "OPTION_UNAVAILABLE"
+        rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"commerce_issue":commerce_issue,"availability_type":item.variant.availability_type,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
     return {"id":cart.id,"items":rows,"total":total,"delivery_fee_configured":False}
 
 def _lock_cart_writer(db, customer_id):
@@ -5393,6 +5403,8 @@ def add_cart(payload: CartItemIn, user: User = Depends(current_user), db: Sessio
     ).all()
     item = next((x for x in cart_items if sorted(x.option_ids or []) == option_ids and x.custom_unit_price is None), None)
     requested_quantity = (item.quantity if item else 0) + payload.quantity
+    if requested_quantity > CART_INTEGER_MAX:
+        raise HTTPException(409, "Tổng số lượng của dòng vượt giới hạn lưu trữ giỏ hàng.")
     if variant.availability_type == "IN_STOCK" and requested_quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
     if item:
@@ -5570,22 +5582,20 @@ def _parse_cart_item_ids(raw: str | None) -> set[int] | None:
     Returns None when no filter was sent so existing API clients keep the
     legacy "whole cart" behaviour.
     """
-    if raw is None or not raw.strip():
+    if raw is None:
         return None
     ids: set[int] = set()
     for part in raw.split(","):
         part = part.strip()
-        if not part:
-            continue
-        try:
-            ids.add(int(part))
-        except ValueError:
-            raise HTTPException(400, "cart_item_ids không hợp lệ")
-    return ids or None
+        if not re.fullmatch(r"[0-9]{1,10}", part) or not 0 < int(part) <= CART_INTEGER_MAX:
+            raise HTTPException(400, "Danh sách dòng hàng đã chọn không hợp lệ.")
+        ids.add(int(part))
+    return ids
+
 
 @router.post("/vouchers/validate", response_model=VoucherApplyOut)
 def validate_voucher(
-    code: str, cart_item_ids: str | None = None, user: User = Depends(current_user),
+    code: Annotated[str, Query(min_length=1, max_length=40)], cart_item_ids: str | None = None, user: User = Depends(current_user),
     db: Session = Depends(get_db), delivery_type: str = "STANDARD", delivery_date: date | None = None,
     time_slot: str = "17:00-18:00", shipping_city: str | None = None, shipping_district: str | None = None,
     address_id: int | None = None, latitude: Decimal | None = None, longitude: Decimal | None = None,
@@ -5606,6 +5616,9 @@ def validate_voucher(
             "delivery_quote": quote}
 
 
+_ORDER_AMOUNT_MAX = Decimal("9999999999.99")  # Numeric(12,2) on order snapshots.
+
+
 def _checkout_line(db, item):
     options = db.scalars(select(ProductOption).where(
         ProductOption.product_id == item.product_id, ProductOption.id.in_(item.option_ids)
@@ -5616,7 +5629,10 @@ def _checkout_line(db, item):
     unit = base_unit + sum((option.price for option in options), Decimal("0"))
     if not base_unit.is_finite() or not unit.is_finite() or base_unit < 0 or unit < 0 or item.quantity < 1:
         raise HTTPException(409, "Giá hoặc số lượng sản phẩm không hợp lệ. Vui lòng cập nhật giỏ hàng.")
-    return item, unit, commercial_money.round_amount(unit * item.quantity, commercial_money.quantum()), options
+    amount = commercial_money.round_amount(unit * item.quantity, commercial_money.quantum())
+    if max(unit, amount) > _ORDER_AMOUNT_MAX:
+        raise HTTPException(409, "Giá trị dòng hàng vượt giới hạn lưu trữ đơn hàng. Hãy giảm số lượng.")
+    return item, unit, amount, options
 
 
 def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False):
@@ -5650,7 +5666,7 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> D
     amounts = tuple(Decimal(value) for value in (subtotal, freight, discount))
     if any(not value.is_finite() for value in amounts):
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
-    maximum = Decimal("9999999999.99")
+    maximum = _ORDER_AMOUNT_MAX
     if settings.commercial_live:
         if any(not commercial_money.is_whole(value) for value in amounts):
             raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
@@ -6412,6 +6428,26 @@ def _checkout_replay(db, user, key, request_hash, response):
     return get_order(prior.order_id, user, db)
 
 
+@router.get("/orders/checkout/recovery")
+def checkout_recovery(
+    response: Response,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200)],
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_customer_role(user)
+    response.headers["Cache-Control"] = "no-store"
+    row = db.execute(select(Order.id, Payment.method).join(
+        CheckoutRequest, CheckoutRequest.order_id == Order.id
+    ).outerjoin(Payment, Payment.order_id == Order.id).where(
+        CheckoutRequest.customer_id == user.id,
+        CheckoutRequest.idempotency_key == idempotency_key,
+        Order.customer_id == user.id,
+    )).first()
+    # Absence is only a snapshot. A request whose response was lost can still be running.
+    return {"order_id": row[0], "payment_method": row[1]} if row else {"order_id": None}
+
+
 @router.post("/orders/checkout",response_model=OrderOut,status_code=201)
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     if user.role != "CUSTOMER":
@@ -6504,6 +6540,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         payload.longitude = saved_address.longitude
         if payload.delivery_note is None:
             payload.delivery_note = saved_address.note
+    if payload.delivery_note is not None and (len(payload.delivery_note) > 2000 or "\x00" in payload.delivery_note):
+        raise HTTPException(422, "Ghi chú giao hàng tối đa 2.000 ký tự và không chứa ký tự NUL.")
     if not settings.academic_demo:
         try:
             payload.recipient_name = person_name(payload.recipient_name)

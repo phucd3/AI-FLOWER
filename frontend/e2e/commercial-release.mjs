@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyAuthForms } from './auth-qa02.mjs'
 import { verifyStorefront } from './storefront-qa03.mjs'
+import { verifyCheckoutExperience } from './checkout-qa04.mjs'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -320,6 +321,7 @@ try {
   await verifyAuthForms(browser, origin,
     account => browserLogin(account, 'customer@example.org', passwords.CUSTOMER, 'CUSTOMER'))
   await verifyStorefront(browser, origin)
+  await verifyCheckoutExperience(browser, origin)
 
   page.on('requestfailed', request => {
     const target = new URL(request.url())
@@ -816,6 +818,10 @@ try {
   assert.equal(submitted.voucher_code, voucherCode)
   assert.equal(Number(submitted.expected_total), Number(expressQuote.total_amount))
   const expressOrder = checked({ status: checkoutResponse.status(), data: await checkoutResponse.json() }, 201)
+  const checkoutKey = await checkoutResponse.request().headerValue('idempotency-key')
+  assert(checkoutKey)
+  const recovered = checked(await request(page, '/orders/checkout/recovery', 'GET', undefined, { 'Idempotency-Key': checkoutKey }))
+  assert.deepEqual(recovered, { order_id: expressOrder.id, payment_method: 'COD' })
   await page.waitForURL(origin + '/orders/' + expressOrder.id)
   assert.equal(Number(expressOrder.payment.amount), Number(expressQuote.total_amount))
   const expressParcel = expressOrder.seller_orders[0]

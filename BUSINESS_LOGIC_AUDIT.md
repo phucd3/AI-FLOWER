@@ -172,6 +172,24 @@ Fixture có “Không tươi, không hài lòng” và nhận xét trái chiều
 
 Kiểm chứng QA-03 trên TEST: 3 ca hồi quy thất bại với source 6fd82e8 (tìm tiếng Việt, suy diễn nhận xét và ID dòng giỏ). Bản sửa đạt 53 test Backend tập trung, 3 test Frontend và trình duyệt 390/1440 px trên bản Vite với API fixture. CI trên nhánh QA-03 lưu ảnh và chạy lại harness Commercial.
 
+### BL-034 · P1 · Số lượng và danh sách dòng chưa kiểm đúng kiểu và giới hạn
+
+Baseline chấp nhận boolean, số thực nguyên dạng JSON, chuỗi số và giá trị vượt PostgreSQL INTEGER. Danh sách dòng rỗng hoặc có phần tử rỗng cũng có thể được hiểu là toàn bộ giỏ. Backend kiểm số nguyên dương theo kiểu lưu trữ, kiểm cộng dồn sau khóa và từ chối bộ chọn sai. Frontend chặn tập chọn thiếu dòng, chặn dòng hết hàng và yêu cầu xem lại khi số lượng hoặc giá giỏ thay đổi.
+
+### BL-035 · P2 · Giỏ dễ báo rỗng hoặc báo đã đồng bộ khi API lỗi
+
+Giỏ phân biệt tải, rỗng, đang cập nhật, lỗi và dữ liệu cũ. Update/xóa đã commit nhưng lỗi đọc được báo riêng và chỉ đọc lại giỏ. Đồng bộ tình trạng shop, mẫu, tùy chọn, tồn và số lượng. Giữ lựa chọn đã bỏ, thêm trạng thái chọn một phần và bỏ nút lưu không có tác dụng (wishlist hiện theo sản phẩm, chưa có lưu mẫu/tùy chọn).
+
+### BL-036 · P1 · Mất phản hồi checkout làm mất đường dẫn tới đơn đã ghi
+
+Baseline lưu khóa trong phiên nhưng màn hình giỏ trống chặn khôi phục sau reload. Checkout giữ khóa theo tài khoản, chỉ gửi lại ý định trùng và cung cấp tra cứu chỉ đọc tới đúng đơn của khách. Lần đọc chưa tìm thấy đơn giữ trạng thái chưa xác nhận vì request ban đầu có thể còn chạy. Test WALLET đối chiếu cùng mã đơn, số lượng đơn/thanh toán/bút toán, số dư, tồn và công suất trước/sau tra cứu và replay.
+
+### BL-037 · P2 · Báo giá, ví, địa chỉ và trạng thái thanh toán thiếu phản hồi rõ
+
+Phân biệt lỗi sổ địa chỉ, lỗi ví và số dư 0. Báo giá hết hạn hoặc đổi giá phải xem lại trước khi xác nhận. Chuẩn hóa voucher 40 ký tự, ghi chú 2.000 ký tự theo sổ địa chỉ, giữ điều kiện tổng dương. Trang thanh toán đọc trạng thái Backend, chỉ hiện QR/link khi còn chờ, và yêu cầu tra cứu lại sau lỗi tạo link.
+
+Bằng chứng QA-04 trên TEST gồm 12 ca thất bại ở baseline 3cd104a về kiểu số lượng và tập dòng. Bộ hồi quy dùng API fixture cho mất phản hồi trước/sau commit, giỏ stale, địa chỉ và ví 503, giá thay đổi, cùng test Wallet có đối chiếu dữ liệu. Phạm vi tự rà soát, không dùng provider thật.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

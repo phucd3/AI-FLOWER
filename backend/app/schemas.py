@@ -378,11 +378,21 @@ class ProductCreateIn(BaseModel):
 class ProductUpdateIn(ProductCreateIn):
     status: str = "ACTIVE"
 
+# These IDs and quantities are stored in PostgreSQL INTEGER columns.
+CART_INTEGER_MAX = 2_147_483_647
+CartPositiveInteger = Annotated[int, Field(strict=True, ge=1, le=CART_INTEGER_MAX)]
+
+
 class CartItemIn(BaseModel):
-    product_id: int; variant_id: int; quantity: int = Field(default=1, ge=1); option_ids: list[int] = Field(default_factory=list)
+    product_id: CartPositiveInteger
+    variant_id: CartPositiveInteger
+    quantity: CartPositiveInteger = 1
+    option_ids: list[CartPositiveInteger] = Field(default_factory=list)
+
 
 class CartItemQuantityIn(BaseModel):
-    quantity: int = Field(gt=0)
+    quantity: CartPositiveInteger
+
 
 class CheckoutIn(BaseModel):
     loyalty_points: int = Field(default=0, strict=True, ge=0, le=9_999_999_999)
@@ -406,7 +416,7 @@ class CheckoutIn(BaseModel):
     # Checkout only these cart lines. None (omitted) keeps the legacy
     # behaviour of buying the whole cart; the unselected lines stay in the
     # cart so shoppers can save items and buy them later.
-    cart_item_ids: list[int]|None = None
+    cart_item_ids: list[CartPositiveInteger] | None = None
 
     @field_validator("payment_method")
     @classmethod

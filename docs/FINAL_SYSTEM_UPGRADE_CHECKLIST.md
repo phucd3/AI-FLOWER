@@ -10,6 +10,12 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - The first combined CI passed the migration rehearsal but Admin dispatch E2E hit the shared HTTP 429 limit. The browser test retries that rejected request once after the server's `Retry-After` and still requires a successful assignment. [First combined run](https://github.com/phucd3/AI-FLOWER/actions/runs/46687095599)
 - Commercial release is **BLOCKED** pending approved maintenance, verified writer/callback drain, current encrypted Commercial DB/media backup, independent restore and reconciliation, migration and rollback rehearsal on that restore, and Owner/DBA approval. The runner remains guarded for TEST. See [deployment runbook](DEPLOYMENT_RUNBOOK.md).
 
+## QA-04 Cart, Checkout và Payment TEST
+
+- QA-04 nối tiếp QA-03 trên nhánh TEST. Theo dõi bằng chứng BL-034–037 trong [audit](../BUSINESS_LOGIC_AUDIT.md), cùng artifact browser 390/1440 px và workflow Commercial.
+- Giữ chính sách tổng thanh toán dương và cộng gộp dòng Mua ngay khi cùng mẫu/tùy chọn. Việc tách riêng số lượng Mua ngay và chủ động bỏ một yêu cầu checkout chưa rõ kết quả cần Owner quyết định nếu thay đổi quy trình.
+
+
 ## Phase 1 — P2 Commercial inventory release
 
 - [x] Supplier, per-lot cost, inventory receipt, evidence-linked adjustment, stock history and expiry policy implemented on `codex/mis-p2-test`.

@@ -1,29 +1,39 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, Check, ChevronLeft, Heart, LockKeyhole, Minus, PackageCheck, Plus, ShieldCheck, Sparkles, Tag, Trash2, Truck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ArrowRight, ChevronLeft, Minus, Plus, Sparkles, Tag, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { checkoutErrorMessage } from '../utils/checkoutSchedule'
 import { useStore } from '../context/StoreContext'
+import { cartLineStatus, cartSelectionSignature, VOUCHER_LENGTH } from '../utils/cartCheckout'
 
-const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
+const money = n => Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n.toLocaleString('vi-VN') + 'đ' : 'Chưa xác định'
 
-function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
+function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity, cartReady }) {
   const { products } = useStore()
   const [updating, setUpdating] = useState(false)
   const [error, setError] = useState('')
+  const [failedImage, setFailedImage] = useState(null)
+  const pending = useRef(false)
   const updateQuantity = async quantity => {
+    if (pending.current || !cartReady) return
+    pending.current = true
     setUpdating(true); setError('')
     try { await onUpdateQuantity(item.cartId, quantity) }
-    catch (err) { setError(err.message || 'Không thể cập nhật số lượng.') }
-    finally { setUpdating(false) }
+    catch (err) { setError(checkoutErrorMessage(err)) }
+    finally { pending.current = false; setUpdating(false) }
   }
   const remove = async () => {
+    if (pending.current || !cartReady) return
+    pending.current = true
     setUpdating(true); setError('')
     try { await onRemove(item.cartId) }
-    catch (err) { setError(err.message || 'Không thể xóa sản phẩm khỏi giỏ.') }
-    finally { setUpdating(false) }
+    catch (err) { setError(checkoutErrorMessage(err)) }
+    finally { pending.current = false; setUpdating(false) }
   }
-  const itemTotal = (item.price + item.selectedOptions.reduce((sum, o) => sum + o.price, 0)) * item.quantity
+  const itemTotal = item.lineTotal
+  const status = cartLineStatus(item)
   const stockLimited = item.selectedVariant.availability_type === 'IN_STOCK'
-  const canIncrease = !stockLimited || item.quantity < item.selectedVariant.stock_quantity
+  const reducedQuantity = stockLimited ? Math.min(item.quantity - 1, item.selectedVariant.stock_quantity ?? 0) : item.quantity - 1
+  const productPath = '/product/' + item.productId + '?variant=' + item.variantId
   const storeProduct = products?.find(p => p.id === item.productId)
   const storeVariant = storeProduct?.variants?.find(v => v.id === item.variantId)
   const displayImage = item.image_url || storeVariant?.image_urls?.[0] || storeProduct?.image_url || storeProduct?.image_urls?.[0] || null
@@ -37,26 +47,22 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
     }}>
       {/* Checkbox */}
       <label style={{ display: 'flex', alignItems: 'flex-start', paddingTop: 4, cursor: 'pointer', flexShrink: 0 }}>
-        <input type="checkbox" checked={selected} onChange={() => onToggle(item.cartId)}
+        <input type="checkbox" checked={selected} disabled={!status.canCheckout || !cartReady} onChange={() => onToggle(item.cartId)}
           aria-label={`Chọn ${item.name}`}
           style={{ width: 18, height: 18, accentColor: 'var(--c-primary)', cursor: 'pointer' }} />
       </label>
 
       {/* Product image */}
-      <Link to={`/product/${item.productId}`} className="cartLineImage"
+      <Link to={productPath} className="cartLineImage"
         style={{ display: 'block', width: 90, height: 90, borderRadius: 12, overflow: 'hidden', background: 'var(--c-canvas)', border: '1px solid var(--c-border)', flexShrink: 0, position: 'relative', textDecoration: 'none' }}>
-        {displayImage ? (
-          <img src={displayImage} alt={item.name}
+        {displayImage && displayImage !== failedImage ? (
+          <img src={displayImage} alt={item.name} onError={() => setFailedImage(displayImage)}
             style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.4s var(--ease-spring)' }}
             onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.08)'}
             onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'} />
         ) : (
           <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: 36 }}>{item.emoji || '🌸'}</span>
         )}
-        <button className="cartLineSave" aria-label={`Lưu ${item.name}`} onClick={e => { e.preventDefault(); e.stopPropagation() }}
-          style={{ position: 'absolute', top: 4, right: 4, width: 24, height: 24, borderRadius: '50%', background: 'rgba(255,255,255,0.9)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-primary)' }}>
-          <Heart size={12} />
-        </button>
       </Link>
 
       {/* Product info */}
@@ -65,11 +71,11 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
           <span style={{ fontSize: '0.78rem', color: 'var(--c-sage)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
             <Sparkles size={11} /> {item.shop}
           </span>
-          <span style={{ fontSize: '0.72rem', color: '#38a169', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 3 }}>
-            <Check size={10} /> {item.selectedVariant.availability_type === 'IN_STOCK' ? 'Có sẵn' : 'Nhận đặt trước'}
+          <span style={{ fontSize: '0.72rem', fontWeight: 600, color: status.canCheckout ? 'var(--c-sage)' : '#a32937' }}>
+            {status.label}
           </span>
         </div>
-        <Link to={`/product/${item.productId}`} style={{ textDecoration: 'none', color: 'var(--c-text)', fontWeight: 700, fontSize: '0.95rem', lineHeight: 1.3 }}>
+        <Link to={productPath} style={{ textDecoration: 'none', color: 'var(--c-text)', fontWeight: 700, fontSize: '0.95rem', lineHeight: 1.3 }}>
           {item.name}
         </Link>
         <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--c-muted)' }}>
@@ -81,19 +87,19 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: '0.78rem', color: 'var(--c-muted)' }}>Số lượng</span>
             <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--c-border)', borderRadius: 8, overflow: 'hidden' }}>
-              <button type="button" aria-label={`Giảm số lượng ${item.name}`} disabled={updating || item.quantity <= 1} onClick={() => updateQuantity(item.quantity - 1)}
+              <button type="button" aria-label={`Giảm số lượng ${item.name}`} disabled={!cartReady || updating || item.commerceIssue || reducedQuantity < 1} onClick={() => updateQuantity(reducedQuantity)}
                 style={{ width: 28, height: 28, background: 'var(--c-canvas)', border: 'none', cursor: item.quantity <= 1 ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-text)', opacity: item.quantity <= 1 ? 0.4 : 1 }}>
                 <Minus size={12} />
               </button>
               <b style={{ minWidth: 32, textAlign: 'center', fontSize: '0.9rem', color: 'var(--c-text)' }}>{item.quantity}</b>
-              <button type="button" aria-label={`Tăng số lượng ${item.name}`} disabled={updating || !canIncrease} onClick={() => updateQuantity(item.quantity + 1)}
-                style={{ width: 28, height: 28, background: 'var(--c-canvas)', border: 'none', cursor: !canIncrease ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-text)', opacity: !canIncrease ? 0.4 : 1 }}>
+              <button type="button" aria-label={`Tăng số lượng ${item.name}`} disabled={!cartReady || updating || !status.canIncrease} onClick={() => updateQuantity(item.quantity + 1)}
+                style={{ width: 28, height: 28, background: 'var(--c-canvas)', border: 'none', cursor: !status.canIncrease ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--c-text)', opacity: !status.canIncrease ? 0.4 : 1 }}>
                 <Plus size={12} />
               </button>
             </div>
           </div>
           <strong className="cartLinePrice" style={{ marginLeft: 'auto', fontSize: '1.05rem', color: 'var(--c-primary)', fontWeight: 800 }}>{money(itemTotal)}</strong>
-          <button type="button" disabled={updating} onClick={remove}
+          <button type="button" disabled={!cartReady || updating} onClick={remove}
             style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '5px 10px', borderRadius: 8, border: '1px solid #fed7d7', background: '#fff5f5', color: '#c53030', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, transition: 'all 0.2s' }}>
             <Trash2 size={13} /> Xoá
           </button>
@@ -105,33 +111,48 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity }) {
 }
 
 export default function Cart() {
-  const { cart, removeFromCart, updateCartQuantity } = useStore()
+  const { cart, cartStatus, user, refreshCart, removeFromCart, updateCartQuantity } = useStore()
   const navigate = useNavigate()
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
-  const [deselected, setDeselected] = useState(() => new Set())
-
+  const selectionKey = 'ai_flower_cart_deselected_' + user?.id
+  const [deselected, setDeselected] = useState(() => {
+    try { return new Set(JSON.parse(sessionStorage.getItem(selectionKey) || '[]')) }
+    catch { return new Set() }
+  })
   useEffect(() => {
-    setDeselected(prev => {
-      if (!prev.size) return prev
-      const live = new Set(cart.map(item => item.cartId))
-      const next = new Set([...prev].filter(id => live.has(id)))
-      return next.size === prev.size ? prev : next
-    })
-  }, [cart])
+    try { sessionStorage.setItem(selectionKey, JSON.stringify([...deselected])) } catch { /* Optional storage. */ }
+  }, [selectionKey, deselected])
 
-  const isSelected = item => !deselected.has(item.cartId)
-  const selectedItems = cart.filter(isSelected)
+  const cartReady = cartStatus === 'ready'
+  const eligibleItems = cart.filter(item => cartLineStatus(item).canCheckout)
+  const isSelected = item => cartLineStatus(item).canCheckout && !deselected.has(item.cartId)
+  const selectedItems = eligibleItems.filter(isSelected)
   const selectedIds = selectedItems.map(item => item.cartId)
-  const allSelected = cart.length > 0 && selectedItems.length === cart.length
+  const allSelected = eligibleItems.length > 0 && selectedItems.length === eligibleItems.length
+  const partiallySelected = selectedItems.length > 0 && !allSelected
   const toggleItem = id => setDeselected(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
-  const toggleAll = () => setDeselected(allSelected ? new Set(cart.map(item => item.cartId)) : new Set())
-  const selectedTotal = selectedItems.reduce((sum, item) => sum + (item.lineTotal ?? (item.price + item.selectedOptions.reduce((s, o) => s + o.price, 0)) * item.quantity), 0)
+  const toggleAll = () => setDeselected(prev => {
+    const next = new Set(prev)
+    for (const item of eligibleItems) {
+      if (allSelected) next.add(item.cartId)
+      else next.delete(item.cartId)
+    }
+    return next
+  })
+  const selectedTotal = selectedItems.reduce((sum, item) => sum + item.lineTotal, 0)
+  const totalQuantity = cart.reduce((sum, item) => sum + item.quantity, 0)
+  const cartNotice = cartStatus === 'error' || cartStatus === 'stale'
+    ? <p role="alert">Chưa tải được giỏ mới nhất. <button type="button" className="secondary" onClick={refreshCart}>Tải lại giỏ</button></p>
+    : cartStatus === 'loading' || cartStatus === 'refreshing' ? <p role="status">Đang tải giỏ hàng…</p> : null
 
   const goCheckout = () => {
+    if (!cartReady) return
     if (!selectedItems.length) { setMessage('Hãy chọn ít nhất 1 sản phẩm để thanh toán.'); return }
-    navigate(`/checkout?items=${selectedIds.join(',')}`, { state: { voucherCode: code.trim() } })
+    navigate(`/checkout?items=${selectedIds.join(',')}`, { state: { voucherCode: code.trim(), cartSignature: cartSelectionSignature(selectedItems) } })
   }
+
+  if (!cart.length && cartNotice) return <main className="page cartPage"><h1>Giỏ hàng của bạn</h1>{cartNotice}</main>
 
   if (!cart.length) {
     return (
@@ -161,7 +182,7 @@ export default function Cart() {
         {/* Header */}
         <div className="cartPageHeading">
           <div>
-            <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>GIỎ HÀNG · <i style={{ fontStyle: 'normal' }}>{cart.length} sản phẩm</i></span>
+            <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>GIỎ HÀNG · <i style={{ fontStyle: 'normal' }}>{cart.length} dòng · {totalQuantity} đơn vị</i></span>
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.8rem, 4vw, 2.5rem)', color: 'var(--c-botanical)', margin: 0 }}>Những lựa chọn thật đẹp</h1>
           </div>
           <Link to="/search" style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--c-primary)', fontWeight: 600, textDecoration: 'none', fontSize: '0.9rem' }}>
@@ -169,22 +190,7 @@ export default function Cart() {
           </Link>
         </div>
 
-        {/* Benefits strip */}
-        <div className="cartBenefits">
-          {[
-            { icon: <Truck size={18}/>, t: 'Giao hoa tận nơi', s: 'Đúng hẹn, nâng niu từng bó hoa' },
-            { icon: <PackageCheck size={18}/>, t: 'Hoa tươi chọn lọc', s: 'Được chuẩn bị riêng cho bạn' },
-            { icon: <ShieldCheck size={18}/>, t: 'Thanh toán an tâm', s: 'Thông tin luôn được bảo mật' },
-          ].map((b, i) => (
-            <div key={i} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '12px 16px', background: 'var(--c-surface)', borderRadius: 12, border: '1px solid var(--c-border)' }}>
-              <span style={{ color: 'var(--c-sage)', flexShrink: 0 }}>{b.icon}</span>
-              <div>
-                <b style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700 }}>{b.t}</b>
-                <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem' }}>{b.s}</small>
-              </div>
-            </div>
-          ))}
-        </div>
+        {cartNotice}
 
         {/* Two-column layout */}
         <div className="customerSplitLayout">
@@ -195,22 +201,19 @@ export default function Cart() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 20px', background: 'var(--c-surface)', borderRadius: 12, border: '1px solid var(--c-border)', marginBottom: 12 }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--c-text)' }}>Hoa trong giỏ</h2>
-                <span style={{ fontSize: '0.8rem', color: 'var(--c-muted)' }}>{selectedItems.length}/{cart.length} sản phẩm được chọn</span>
+                <span style={{ fontSize: '0.8rem', color: 'var(--c-muted)' }}>{selectedItems.length}/{eligibleItems.length} dòng có thể đặt được chọn</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                  <input type="checkbox" checked={allSelected} onChange={toggleAll} style={{ width: 16, height: 16, accentColor: 'var(--c-primary)' }} /> Chọn tất cả
+                  <input type="checkbox" checked={allSelected} ref={input => { if (input) input.indeterminate = partiallySelected }} disabled={!cartReady || !eligibleItems.length} onChange={toggleAll} style={{ width: 16, height: 16, accentColor: 'var(--c-primary)' }} /> Chọn tất cả
                 </label>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '0.78rem', color: 'var(--c-muted)' }}>
-                  <LockKeyhole size={12} /> An tâm mua sắm
-                </span>
               </div>
             </div>
 
             {/* Cart items */}
             <div>
               {cart.map(item => (
-                <CartItem key={item.cartId} item={item} selected={isSelected(item)} onToggle={toggleItem} onRemove={removeFromCart} onUpdateQuantity={updateCartQuantity} />
+                <CartItem key={item.cartId} item={item} selected={isSelected(item)} onToggle={toggleItem} onRemove={removeFromCart} onUpdateQuantity={updateCartQuantity} cartReady={cartReady} />
               ))}
             </div>
 
@@ -237,7 +240,7 @@ export default function Cart() {
             <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
               {/* Voucher */}
               <div style={{ display: 'flex', gap: 8 }}>
-                <input value={code} onChange={e => setCode(e.target.value)} aria-label="Mã ưu đãi" placeholder="Mã ưu đãi (áp dụng khi thanh toán)"
+                <input maxLength={VOUCHER_LENGTH} value={code} onChange={e => setCode(e.target.value)} aria-label="Mã ưu đãi" placeholder="Mã ưu đãi (áp dụng khi thanh toán)"
                   style={{ flex: 1, padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', color: 'var(--c-text)', outline: 'none' }} />
 
               </div>
@@ -269,14 +272,11 @@ export default function Cart() {
                 </small>
               )}
 
-              <button disabled={!selectedItems.length} onClick={goCheckout}
+              <button disabled={!cartReady || !selectedItems.length} onClick={goCheckout}
                 style={{ width: '100%', padding: '16px', borderRadius: 12, border: 'none', background: selectedItems.length ? 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)' : 'var(--c-border)', color: '#fff', fontWeight: 800, fontSize: '1rem', cursor: selectedItems.length ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, boxShadow: selectedItems.length ? '0 8px 24px var(--c-primary-glow)' : 'none', transition: 'all 0.2s' }}>
                 Tiến hành thanh toán{selectedItems.length !== cart.length ? ` (${selectedItems.length} món)` : ''} <ArrowRight size={17} />
               </button>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--c-muted)' }}>
-                <LockKeyhole size={13} /> Thanh toán an toàn và bảo mật
-              </div>
             </div>
           </aside>
         </div>

@@ -38,7 +38,7 @@ export default function PaymentResult() {
       const demo = order.payment?.method === 'DEMO' ? await api.demoPaymentStatus(orderId) : null
       if (active) setResult({ id, revision, order, payos, demo })
     }).catch(error => {
-      if (active) setResult({ id, revision, unavailable: [401, 403, 404].includes(error.status) })
+      if (active) setResult({ id, revision, loadError: [401, 403, 404].includes(error.status) ? 'not_found' : 'retry' })
     })
     return () => { active = false }
   }, [id, revision])
@@ -49,9 +49,9 @@ export default function PaymentResult() {
     setCreating(true)
     try {
       const payos = await api.createPayosLink(encodeURIComponent(id))
-      setResult(previous => previous === current ? { ...previous, payos } : previous)
+      setResult(previous => previous === current ? { ...previous, payos, linkError: null } : previous)
     } catch (error) {
-      setResult(previous => previous === current ? { ...previous, linkError: error.status === 409
+      setResult(previous => previous === current ? { ...previous, payos: { status: 'UNKNOWN', can_create: false }, linkError: error.status === 409
         ? 'Khung giao không còn phù hợp. Hãy kiểm tra chi tiết đơn hàng.'
         : 'Chưa lấy được link VietQR. Hãy kiểm tra lại trạng thái.' } : previous)
     } finally {
@@ -68,7 +68,7 @@ export default function PaymentResult() {
       const demo = await api.finishDemoPayment(encodeURIComponent(id), outcome)
       setResult(previous => previous === current ? { ...previous, demo, linkError: null } : previous)
     } catch (error) {
-      setResult(previous => previous === current ? { ...previous, linkError: error.message } : previous)
+      setResult(previous => previous === current ? { ...previous, linkError: 'Chưa xác nhận được kết quả mô phỏng. Hãy kiểm tra lại.' } : previous)
     } finally {
       requestInFlight.current = false
       setCreating(false)
@@ -85,7 +85,8 @@ export default function PaymentResult() {
     <div className="pageHeader"><h1>Kết quả thanh toán</h1></div>
     <section className="formCard">
       <div role="status">
-        {!current ? <p>Đang kiểm tra thanh toán…</p> : current.unavailable ? <p>Không tìm thấy đơn hàng của bạn.</p> : <>
+        {!current ? <p>Đang kiểm tra thanh toán…</p> : current.loadError === 'not_found' ? <p>Không tìm thấy đơn hàng của bạn.</p>
+          : current.loadError ? <p>Chưa tải được thông tin đơn hàng. Hãy kiểm tra lại.</p> : <>
           {current.order?.order_code && <p>Đơn {current.order.order_code}</p>}
           {current.demo ? <>
             <h2>{demoLabels[current.demo.status] || 'Đang kiểm tra thanh toán mô phỏng'}</h2>
@@ -111,9 +112,9 @@ export default function PaymentResult() {
           <button type="button" className="ghost" disabled={creating} onClick={() => finishDemo('FAILED')}>Mô phỏng thất bại</button>
           <button type="button" className="ghost" disabled={creating} onClick={() => finishDemo('CANCELED')}>Hủy thanh toán mô phỏng</button>
         </>}
-        {current?.payos?.can_create && <button type="button" className="primary" disabled={creating} onClick={createLink}>{creating ? 'Đang lấy link VietQR…' : 'Tạo link VietQR'}</button>}
-        {typeof hostedUrl === 'string' && /^https:\/\/pay\.payos\.vn\/web\/[a-f0-9]{32}$/i.test(hostedUrl) && <a className="primary" href={hostedUrl} referrerPolicy="no-referrer">Mở trang thanh toán payOS</a>}
-        <button type="button" className="ghost" disabled={!current || current.unavailable || creating} onClick={() => refresh(value => value + 1)}>Kiểm tra lại</button>
+        {current?.payos?.can_create && ['PENDING', 'UNPAID'].includes(status) && <button type="button" className="primary" disabled={creating} onClick={createLink}>{creating ? 'Đang lấy link VietQR…' : 'Tạo link VietQR'}</button>}
+        {status === 'PENDING' && typeof hostedUrl === 'string' && /^https:\/\/pay\.payos\.vn\/web\/[a-f0-9]{32}$/i.test(hostedUrl) && <a className="primary" href={hostedUrl} referrerPolicy="no-referrer">Mở trang thanh toán payOS</a>}
+        <button type="button" className="ghost" disabled={!current || current.loadError === 'not_found' || creating} onClick={() => refresh(value => value + 1)}>Kiểm tra lại</button>
         {current?.order ? <Link className="ghost" to={`/orders/${encodeURIComponent(id)}`}>Chi tiết đơn hàng</Link> : <Link className="ghost" to="/orders">Đơn hàng của tôi</Link>}
       </div>
       {current?.linkError && <p role="alert">{current.linkError}</p>}

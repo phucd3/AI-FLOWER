@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, ShieldCheck, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
+import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
 import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from '../services/api'
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { useStore } from '../context/StoreContext'
@@ -10,53 +10,84 @@ import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress,
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
+import {
+  cartLineStatus, cartSelectionSignature, checkoutFingerprint, checkoutSelection, DELIVERY_NOTE_LENGTH,
+  readCheckoutAttempt, saveCheckoutAttempt, VOUCHER_LENGTH,
+} from '../utils/cartCheckout'
 import { toast } from '../utils/toast'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import './checkout-delivery.css'
 
-const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
+const amount = value => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
+  const numeric = Number(value)
+  return Number.isFinite(numeric) && Math.abs(numeric) <= Number.MAX_SAFE_INTEGER ? numeric : null
+}
+const money = value => amount(value) == null ? 'Chưa xác định' : amount(value).toLocaleString('vi-VN') + 'đ'
+
 
 function newCheckoutKey() {
   return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
 }
 
-async function checkoutIdempotencyKey(body, attemptRef) {
-  const fingerprint = JSON.stringify(body)
-  try {
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
-    const fingerprintHash = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
-    const saved = JSON.parse(sessionStorage.getItem('ai_flower_checkout_attempt') || 'null')
-    if (saved?.fingerprintHash === fingerprintHash) {
-      attemptRef.current = { fingerprintHash, key: saved.key }
-      return saved.key
-    }
-    const key = newCheckoutKey()
-    const attempt = { fingerprintHash, key }
-    attemptRef.current = attempt
-    sessionStorage.setItem('ai_flower_checkout_attempt', JSON.stringify(attempt))
-    return key
-  } catch {
-    if (attemptRef.current?.fingerprint === fingerprint) return attemptRef.current.key
-    const key = newCheckoutKey()
-    attemptRef.current = { fingerprint, key }
-    return key
-  }
-}
+const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
+  ? '/orders/' + id + '/payment' : '/orders/' + id
 
 export default function Checkout() {
-  const { cart, user, refreshCart } = useStore()
+  const { cart, cartStatus, user, refreshCart } = useStore()
   const location = useLocation()
-  const [voucherCode, setVoucherCode] = useState(location.state?.voucherCode || '')
+  const [voucherCode, setVoucherCode] = useState(() => String(location.state?.voucherCode || '').slice(0, VOUCHER_LENGTH))
   const [voucherPreview, setVoucherPreview] = useState(null)
   const nav = useNavigate()
-  const checkoutAttempt = useRef(null)
+  const [pendingAttempt, setPendingAttempt] = useState(() => readCheckoutAttempt(user?.id))
+  const attemptRef = useRef(pendingAttempt)
+  const [recoveryMessage, setRecoveryMessage] = useState('')
+  const [recovering, setRecovering] = useState(false)
+  const recoveringRef = useRef(false)
+  const persistAttempt = attempt => {
+    attemptRef.current = attempt
+    saveCheckoutAttempt(attempt && {
+      key: attempt.key, accountId: user?.id, fingerprintHash: attempt.fingerprintHash,
+    }, user?.id)
+    setPendingAttempt(attempt)
+  }
+  const recoverOrder = async () => {
+    if (recoveringRef.current || submitting.current || !attemptRef.current?.key) return
+    recoveringRef.current = true
+    setRecovering(true)
+    try {
+      const result = await api.checkoutRecovery(attemptRef.current.key)
+      if (Number.isSafeInteger(result?.order_id) && result.order_id > 0) {
+        persistAttempt(null)
+        void refreshCart()
+        nav(orderDestination(result.order_id, result.payment_method), { replace: true })
+      } else {
+        setRecoveryMessage('Chưa thấy đơn đã ghi cho yêu cầu này. Nếu giỏ và thông tin vẫn khớp, bạn có thể gửi lại cùng yêu cầu.')
+      }
+    } catch {
+      setRecoveryMessage('Chưa kiểm tra được yêu cầu. Vui lòng thử tra cứu lại.')
+    } finally {
+      recoveringRef.current = false
+      setRecovering(false)
+    }
+  }
   const submitting = useRef(false)
 
   const [searchParams] = useSearchParams()
-  const itemsParam = searchParams.get('items') || ''
-  const selectedIdSet = useMemo(() => itemsParam ? new Set(itemsParam.split(',').filter(Boolean).map(Number)) : null, [itemsParam])
-  const checkoutCart = useMemo(() => selectedIdSet ? cart.filter(x => selectedIdSet.has(Number(x.cartId))) : cart, [cart, selectedIdSet])
+  const selection = useMemo(() => checkoutSelection(searchParams), [searchParams])
+  const itemsParam = selection.ids?.join(',') || ''
+  const checkoutCart = useMemo(() => selection.ids ? cart.filter(item => selection.ids.includes(item.cartId)) : cart, [cart, selection])
   const checkoutIds = useMemo(() => checkoutCart.map(x => x.cartId), [checkoutCart])
+  const cartReady = cartStatus === 'ready'
+  const missingLines = selection.ids && selection.ids.length !== checkoutIds.length
+  const unavailableLines = checkoutCart.some(item => !cartLineStatus(item).canCheckout)
+  const selectionReady = cartReady && !selection.error && !missingLines && !unavailableLines
+  const cartSignature = cartSelectionSignature(checkoutCart)
+  const [reviewedCart, setReviewedCart] = useState(location.state?.cartSignature || null)
+  useEffect(() => {
+    if (selectionReady && reviewedCart == null) setReviewedCart(cartSignature)
+  }, [selectionReady, reviewedCart, cartSignature])
+  const cartNeedsReview = reviewedCart != null && reviewedCart !== cartSignature
   const checkoutSubtotal = useMemo(() => checkoutCart.reduce((s, x) => s + (x.lineTotal ?? (x.price * x.quantity)), 0), [checkoutCart])
 
   const [name, setName] = useState(user?.full_name || '')
@@ -94,6 +125,13 @@ export default function Checkout() {
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
   const [wallet, setWallet] = useState(null)
+  const [walletStatus, setWalletStatus] = useState('loading')
+  const [walletAttempt, setWalletAttempt] = useState(0)
+  const [addressStatus, setAddressStatus] = useState('loading')
+  const [addressAttempt, setAddressAttempt] = useState(0)
+  const addressDraftTouched = useRef(false)
+  const [scheduleNotice, setScheduleNotice] = useState('')
+  const [quoteNeedsReview, setQuoteNeedsReview] = useState(false)
   const [payosAvailable, setPayosAvailable] = useState(false)
   const [savingAddress, setSavingAddress] = useState(false)
   const [addressSaveMessage, setAddressSaveMessage] = useState('')
@@ -113,10 +151,17 @@ export default function Checkout() {
   }, [user?.id])
 
   useEffect(() => {
-    if (user && !ACADEMIC_DEMO) {
-      api.getMyWallet().then(setWallet).catch(() => {})
-    }
-  }, [user])
+    if (!user?.id) return
+    let active = true
+    setWalletStatus('loading')
+    api.getMyWallet().then(value => {
+      if (!active) return
+      if (value?.balance == null || !Number.isFinite(Number(value.balance))) throw new Error('Invalid wallet balance')
+      setWallet(value)
+      setWalletStatus('ready')
+    }).catch(() => { if (active) setWalletStatus('error') })
+    return () => { active = false }
+  }, [user?.id, walletAttempt])
 
   useEffect(() => { loadVietnamLocations().then(setLocations) }, [])
 
@@ -128,11 +173,13 @@ export default function Checkout() {
   useEffect(() => {
     let live = true
     if (!user) return
+    setAddressStatus("loading")
     api.addresses().then(list => {
       if (live) {
         setAddresses(list)
+        setAddressStatus("ready")
         const preferred = list.find(x => x.is_default) || list[0]
-        if (preferred) {
+        if (preferred && !addressDraftTouched.current) {
           setAddressId(String(preferred.id))
           setName(preferred.recipient_name)
           setPhone(preferred.recipient_phone)
@@ -146,9 +193,9 @@ export default function Checkout() {
           setLongitude(preferred.longitude ?? '')
         }
       }
-    }).catch(() => {})
+    }).catch(() => { if (live) setAddressStatus("error") })
     return () => { live = false }
-  }, [user])
+  }, [user?.id, addressAttempt])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 15000)
@@ -158,7 +205,7 @@ export default function Checkout() {
   const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, cartKey])
   useEffect(() => {
     let live = true
-    if (!user || !deliveryDate || !checkoutCart.length) return
+    if (!user || !deliveryDate || !checkoutCart.length || !selectionReady || cartNeedsReview) return
     setLoadingSlots(true)
     setSlotError(false)
     setSlotSnapshot(null)
@@ -172,7 +219,7 @@ export default function Checkout() {
       .catch(() => { if (live) setSlotError(true) })
       .finally(() => { if (live) setLoadingSlots(false) })
     return () => { live = false }
-  }, [slotKey, slotAttempt])
+  }, [slotKey, slotAttempt, selectionReady, cartNeedsReview])
 
   const now = clock + clockOffset
   const slots = useMemo(() => slotSnapshot?.key === slotKey
@@ -181,7 +228,10 @@ export default function Checkout() {
   const slotAvailable = !loadingSlots && slots.some(info => info.slot === slot && info.status === 'available')
   const minDate = businessDate(now, earliest)
   useEffect(() => {
-    if (deliveryDate && deliveryDate < minDate) setDeliveryDate(minDate)
+    if (deliveryDate && deliveryDate < minDate) {
+      setScheduleNotice('Ngày giao được chuyển sang ' + minDate + ' vì ngày trước đó không còn hợp lệ hoặc chưa đủ thời gian chuẩn bị. Hãy kiểm tra lại lịch.')
+      setDeliveryDate(minDate)
+    }
   }, [deliveryDate, minDate])
 
   const deliveryParams = useMemo(() => ({
@@ -200,26 +250,26 @@ export default function Checkout() {
   const estimate = !editingAddress && estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
   const estimateFee = estimate?.value?.fees?.[deliveryType]
   useEffect(() => {
-    if (!COMMERCIAL_LIVE || !user || !cartKey || !storedPin) return
+    if (!COMMERCIAL_LIVE || !user || !cartKey || !storedPin || !selectionReady || cartNeedsReview) return
     const controller = new AbortController()
     const params = { address_id: addressId, ...(itemsParam ? { cart_item_ids: checkoutIds.join(',') } : {}) }
     api.deliveryEstimate(params, controller.signal)
       .then(value => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, value }) })
       .catch(error => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, error: checkoutErrorMessage(error) }) })
     return () => controller.abort()
-  }, [estimateKey, storedPin])
+  }, [estimateKey, storedPin, selectionReady, cartNeedsReview])
   const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAttempt])
   const baseQuote = !editingAddress && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
     let live = true
     setQuote(null)
     setQuoteError('')
-    if (!user || !cartKey || !slotAvailable || !quoteAddressReady) return
+    if (!user || !cartKey || !slotAvailable || !quoteAddressReady || !selectionReady || cartNeedsReview) return
     api.deliveryQuote(deliveryParams)
       .then(value => { if (live) setQuote({ key: quoteKey, value }) })
       .catch(err => { if (live) setQuoteError(checkoutErrorMessage(err)) })
     return () => { live = false }
-  }, [quoteKey, slotAvailable, quoteAddressReady])
+  }, [quoteKey, slotAvailable, quoteAddressReady, selectionReady, cartNeedsReview])
 
   const code = voucherCode.trim()
   const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
@@ -230,10 +280,13 @@ export default function Checkout() {
   const quoteExpired = Number.isFinite(quoteDeadline) && quoteDeadline <= now
   const quoteMinutesLeft = Math.min(5, Math.max(1, Math.ceil((quoteDeadline - now) / 60000)))
   useEffect(() => {
-    if (quoteExpired) setQuoteAttempt(value => value + 1)
+    if (quoteExpired) {
+      setQuoteNeedsReview(true)
+      setQuoteAttempt(value => value + 1)
+    }
   }, [quoteExpired])
   useEffect(() => {
-    if (!code || !baseQuote?.eligible || !cartKey || !user) return
+    if (!code || code.length > VOUCHER_LENGTH || !baseQuote?.eligible || !cartKey || !user) return
     let live = true
     const timer = setTimeout(async () => {
       try {
@@ -295,7 +348,7 @@ export default function Checkout() {
     }
   }
 
-  const deliveryFee = quote?.eligible && !quoteExpired && quote.fee != null ? Number(quote.fee) : null
+  const deliveryFee = quote?.eligible && !quoteExpired ? amount(quote.fee) : null
 
   const selectAddress = id => {
     const selected = addresses.find(x => String(x.id) === String(id))
@@ -424,15 +477,26 @@ export default function Checkout() {
   }
 
   const quotedSubtotal = quote?.subtotal == null ? checkoutSubtotal : Number(quote.subtotal)
-  const finalTotal = Number(voucher?.total ?? quote?.total_amount ?? (quotedSubtotal + (deliveryFee ?? 0)))
+  const finalTotal = amount(code ? voucher?.total : quote?.total_amount)
   const checkoutAllowed = !COMMERCIAL_LIVE || slotSnapshot?.checkout_allowed === true
   const selectedSlots = slotSnapshot?.key === slotKey ? slotSnapshot : null
-  const isWalletInsufficient = method === 'WALLET' && wallet && Number(wallet.balance) < finalTotal
-  const orderActionDisabled = busy || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable)
-    || Boolean(code && !voucher) || !checkoutCart.length || !quote?.eligible || deliveryFee == null || isWalletInsufficient
+  const walletBadge = walletStatus === 'ready' ? 'Số dư: ' + money(wallet.balance)
+    : walletStatus === 'error' ? 'Chưa tải được số dư' : 'Đang tải số dư…'
+  const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal > 0 && (!code || Boolean(voucher))
+  const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
+  const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
+  const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
+    || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable)
+    || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
+    || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
 
   const placeOrder = async () => {
-    if (submitting.current || !checkoutAllowed) return
+    if (submitting.current || recoveringRef.current || orderActionDisabled) return
+    if (Number.isFinite(quoteDeadline) && quoteDeadline <= Date.now() + clockOffset) {
+      setQuoteNeedsReview(true)
+      setQuoteAttempt(value => value + 1)
+      return
+    }
     setContactAttempted(true)
     if (!slotAvailable || (method === 'PAYOS' && !payosAvailable)) {
       setMessage('Vui lòng chọn khung giờ và phương thức thanh toán đang khả dụng.')
@@ -487,16 +551,29 @@ export default function Checkout() {
       cart_item_ids: checkoutIds
     }
 
+    let retried = false
     try {
-      const idempotencyKey = await checkoutIdempotencyKey(body, checkoutAttempt)
+      const fingerprintHash = crypto.subtle ? await checkoutFingerprint(body) : null
+      const fingerprint = fingerprintHash ? undefined : JSON.stringify(body)
+      const previous = attemptRef.current
+      const matches = previous && (fingerprintHash
+        ? previous.fingerprintHash === fingerprintHash
+        : Boolean(previous.fingerprint && previous.fingerprint === fingerprint))
+      if (previous && !matches) {
+        setRecoveryMessage('Thông tin hiện tại khác yêu cầu đang chờ. Hãy tra cứu yêu cầu cũ trước khi đặt lại.')
+        return
+      }
+      const attempt = previous || { fingerprintHash, fingerprint, key: newCheckoutKey() }
+      persistAttempt(attempt)
+      retried = Boolean(previous)
       const order = await api.checkout({
         ...body,
         delivery_quote_token: quote.delivery_quote_token || undefined,
         expected_total: finalTotal.toFixed(2)
-      }, idempotencyKey)
-      try { sessionStorage.removeItem('ai_flower_checkout_attempt') } catch { /* Some embedded browsers disable sessionStorage. */ }
-      checkoutAttempt.current = null
-      await refreshCart()
+      }, attempt.key)
+      if (!Number.isSafeInteger(order?.id) || order.id <= 0) throw new Error('Incomplete checkout response')
+      persistAttempt(null)
+      void refreshCart()
       if (!addressId) {
         try {
           const saved = await api.createAddress({
@@ -513,10 +590,15 @@ export default function Checkout() {
           setAddresses(x => [saved, ...x])
         } catch { toast.info('Đã đặt đơn. Địa chỉ này chưa được lưu vào sổ địa chỉ.') }
       }
-      nav(['PAYOS', 'DEMO'].includes(method) ? `/orders/${order.id}/payment` : `/orders/${order.id}`)
+      nav(orderDestination(order.id, order.payment?.method || method))
     } catch (e) {
+      const rejected = e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status)
+      if (rejected && !retried) persistAttempt(null)
+      if (!rejected && attemptRef.current) setRecoveryMessage('Chưa xác nhận được phản hồi đặt hàng. Hãy kiểm tra yêu cầu trước khi thao tác tiếp.')
       if (['DELIVERY_QUOTE_CHANGED', 'CHECKOUT_TOTAL_CHANGED'].includes(e.message)) {
         setQuote(null)
+        setQuoteNeedsReview(true)
+        void refreshCart()
         setQuoteAttempt(value => value + 1)
         setMessage('Báo phí đã hết hạn hoặc thay đổi. Vui lòng kiểm tra phí mới trước khi đặt lại.')
       } else {
@@ -538,15 +620,29 @@ export default function Checkout() {
     </main>
   )
 
-  if (!checkoutCart.length) return (
+  const recoveryPanel = pendingAttempt && <section className="settingsNotice" aria-label="Khôi phục yêu cầu đặt hàng">
+    <p role="status">{recoveryMessage || 'Có yêu cầu đặt hàng trước đó chưa xác nhận được kết quả.'}</p>
+    <button type="button" className="secondary" disabled={busy || recovering} onClick={recoverOrder}>
+      {recovering ? 'Đang kiểm tra…' : 'Kiểm tra yêu cầu đặt hàng'}
+    </button>
+    <Link to="/orders">Đơn hàng của tôi</Link>
+  </section>
+
+  if (!selectionReady || !checkoutCart.length) return (
     <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
       <div style={{ maxWidth: 1100, margin: '40px auto', padding: '0 24px' }}>
-        <span style={{ fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700 }}>CHECKOUT</span>
+        <span style={{ fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700 }}>THANH TOÁN</span>
         <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', color: 'var(--c-botanical)', margin: '4px 0 24px' }}>Đặt hàng & thanh toán</h1>
+        {recoveryPanel}
         <div style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', border: '1px solid var(--c-border)', padding: '60px 24px', textAlign: 'center' }}>
           <div style={{ fontSize: 48, marginBottom: 12 }}>🧺</div>
-          <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', marginBottom: 8 }}>Không có sản phẩm nào để thanh toán</h2>
-          <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>{cart.length ? 'Các sản phẩm bạn chọn không còn trong giỏ hàng.' : 'Giỏ hàng của bạn đang trống.'}</p>
+          <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', marginBottom: 8 }}>{!cartReady
+            ? (['error', 'stale'].includes(cartStatus) ? 'Chưa tải được giỏ mới nhất' : 'Đang tải giỏ hàng…')
+            : selection.error || missingLines ? 'Danh sách thanh toán cần được chọn lại'
+              : unavailableLines ? 'Có dòng hàng chưa thể đặt' : 'Không có sản phẩm nào để thanh toán'}</h2>
+          <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>{cartReady && (selection.error || missingLines ? 'Một hoặc nhiều dòng đã chọn không hợp lệ hoặc không còn trong giỏ.'
+            : unavailableLines ? 'Hãy kiểm tra lại tồn và số lượng trong giỏ hàng.' : 'Giỏ hàng của bạn đang trống.') }</p>
+          {['error', 'stale'].includes(cartStatus) && <button type="button" className="secondary" onClick={refreshCart}>Tải lại giỏ</button>}
           <Link className="primary" to="/cart">Quay lại giỏ hàng</Link>
         </div>
       </div>
@@ -559,7 +655,7 @@ export default function Checkout() {
 
         {/* Top Header */}
         <div style={{ marginBottom: 28 }}>
-          <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>CHECKOUT</span>
+          <span style={{ display: 'block', fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700, marginBottom: 4 }}>THANH TOÁN</span>
           <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.8rem, 3.5vw, 2.5rem)', color: 'var(--c-botanical)', margin: 0 }}>
             Đặt hàng & thanh toán
           </h1>
@@ -568,14 +664,24 @@ export default function Checkout() {
           </p>
         </div>
 
-        {/* 2-Column layout */}
+        {recoveryPanel}
+        {location.state?.fromBuyNow && <p role="status">Số lượng bên dưới gồm cả phần đã có trong giỏ nếu cùng mẫu và tùy chọn. Hãy kiểm tra trước khi đặt hàng.</p>}
+        {cartNeedsReview && <div className="settingsNotice" role="status">
+          Giỏ hàng đã thay đổi. Hãy kiểm tra lại các dòng và số lượng bên dưới.
+          <button type="button" className="secondary" onClick={() => setReviewedCart(cartSignature)}>Xác nhận giỏ hiện tại</button>
+        </div>}
+        <fieldset disabled={busy || recovering} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
         <div className="customerSplitLayout">
 
           {/* Form column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
 
+            {addressStatus === 'loading' && <p role="status">Đang tải sổ địa chỉ…</p>}
+            {addressStatus === 'error' && <div className="settingsNotice" role="alert">
+              Chưa tải được sổ địa chỉ. <button type="button" className="secondary" onClick={() => setAddressAttempt(x => x + 1)}>Tải lại địa chỉ</button>
+            </div>}
             {/* Recipient card */}
-            <section id="checkout-shipping-address" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+            <section id="checkout-shipping-address" onChangeCapture={() => { addressDraftTouched.current = true }} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                 <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <MapPin size={18} />
@@ -617,7 +723,7 @@ export default function Checkout() {
                 {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}
                 <div className="checkoutWideField">
                   {COMMERCIAL_LIVE ? <CommercialLocationPicker key={addressId || 'new'} address={address} ward={ward} city={city} district={district}
-                    latitude={latitude} longitude={longitude} disabled={savingAddress || refreshingAddress}
+                    latitude={latitude} longitude={longitude} disabled={busy || savingAddress || refreshingAddress}
                     locationVerificationToken={locationVerificationToken}
                     locationVerificationConfirmed={locationVerificationConfirmed}
                     onConfirmLocation={setLocationVerificationConfirmed}
@@ -714,9 +820,10 @@ export default function Checkout() {
               <div className="checkoutFields">
                 <div className={COMMERCIAL_LIVE ? 'checkoutWideField checkoutDeliveryDate' : undefined}>
                   <label htmlFor="checkout-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
-                  <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => setDeliveryDate(e.target.value)}
+                  <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => { setScheduleNotice(''); setDeliveryDate(e.target.value) }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
+                  {scheduleNotice && <small role="status">{scheduleNotice}</small>
                 </div>
 
                 {COMMERCIAL_LIVE ? <fieldset className="checkoutWideField checkoutSlots">
@@ -809,7 +916,7 @@ export default function Checkout() {
 
                 <div className="checkoutWideField">
                   <label htmlFor="checkout-note" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Lời nhắn gửi kèm / Ghi chú giao hàng</label>
-                  <textarea id="checkout-note" value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="Ví dụ: Gọi trước khi giao, để hoa tại quầy lễ tân tầng 1..."
+                  <textarea id="checkout-note" maxLength={DELIVERY_NOTE_LENGTH} aria-invalid={noteInvalid} value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="Ví dụ: Gọi trước khi giao, để hoa tại quầy lễ tân tầng 1..."
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                 </div>
               </div>
@@ -827,13 +934,17 @@ export default function Checkout() {
                 </div>
               </div>
 
+              {walletStatus === 'error' && <p role="alert">
+                Chưa tải được thông tin ví. <button type="button" className="secondary" onClick={() => setWalletAttempt(x => x + 1)}>Tải lại số dư</button>
+              </p>}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {(ACADEMIC_DEMO ? [
                   { id: 'DEMO', title: 'Thanh toán mô phỏng', desc: 'Chọn kết quả thử nghiệm sau khi đặt đơn. Không chuyển tiền.' },
                   {
                     id: 'WALLET',
                     title: `Ví điện tử AI FLOWER`,
-                    badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
+                    badge: walletBadge,
+                    disabled: walletStatus !== 'ready',
                     desc: 'Thanh toán tức thì từ ví mô phỏng, tự động hoàn tiền khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
                     warn: isWalletInsufficient ? 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.' : null
@@ -843,7 +954,8 @@ export default function Checkout() {
                   {
                     id: 'WALLET',
                     title: `Ví điện tử AI FLOWER`,
-                    badge: wallet ? `Số dư: ${money(wallet.balance)}` : 'Đang tải số dư...',
+                    badge: walletBadge,
+                    disabled: walletStatus !== 'ready',
                     desc: COMMERCIAL_LIVE ? 'Dùng số dư ví để thanh toán đơn đủ điều kiện.' : 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
                     warn: isWalletInsufficient ? (COMMERCIAL_LIVE ? 'Số dư không đủ. Hãy chọn phương thức thanh toán khác.' : 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.') : null
@@ -954,7 +1066,7 @@ export default function Checkout() {
                 ))}
 
                 <label className="checkoutVoucher">Mã ưu đãi
-                  <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={64} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
+                  <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={VOUCHER_LENGTH} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
                 </label>
                 {COMMERCIAL_LIVE && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
                   <div className="checkoutVoucher">
@@ -979,7 +1091,7 @@ export default function Checkout() {
               <div style={{ borderTop: '2px solid var(--c-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                 <span style={{ fontWeight: 700, color: 'var(--c-text)' }}>{deliveryFee == null && estimateFee != null ? 'Tổng dự kiến' : 'Tổng thanh toán'}</span>
                 <strong style={{ fontSize: '1.35rem', color: 'var(--c-primary)', fontWeight: 800 }}>
-                  {deliveryFee == null ? (estimateFee == null ? 'Chưa thể tính' : money(checkoutSubtotal + Number(estimateFee))) : money(finalTotal)}
+                  {deliveryFee == null ? (estimateFee == null ? 'Chưa thể tính' : money(checkoutSubtotal + Number(estimateFee))) : totalReady ? money(finalTotal) : 'Chưa xác nhận'}
                 </strong>
               </div>
 
@@ -991,6 +1103,14 @@ export default function Checkout() {
                     : deliveryReason(quote?.reason, 'Chưa thể báo phí giao cho địa chỉ và khung giờ đã chọn.'))}</span>
                 <button type="button" className="secondary smallBtn" onClick={() => setQuoteAttempt(x => x + 1)}>Tính lại phí giao</button>
               </div>}
+              {quoteNeedsReview && totalReady && <div className="settingsNotice" role="status">
+                Báo giá mới đã tải. Hãy kiểm tra tổng thanh toán trước khi tiếp tục.
+                <button type="button" className="secondary" onClick={() => setQuoteNeedsReview(false)}>Xác nhận báo giá mới</button>
+              </div>}
+              {deliveryFee != null && Number.isFinite(finalTotal) && finalTotal <= 0 && <p role="status">
+                Đơn cần có tổng thanh toán lớn hơn 0 ₫. Hãy giảm ưu đãi hoặc điểm đổi.
+              </p>}
+              {noteInvalid && <p role="alert">Ghi chú tối đa 2.000 ký tự. Hãy bỏ ký tự không được hỗ trợ nếu có.</p>}
               {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
               {COMMERCIAL_LIVE && !quoteAddressReady && <div className="settingsNotice" role="status">
                 <span>{addressId ? 'Điểm giao cần xác minh trước khi tính phí.' : 'Lưu điểm giao để tính phí.'}</span>
@@ -1016,12 +1136,10 @@ export default function Checkout() {
                 <ArrowLeft size={14} /> Quay lại giỏ hàng
               </Link>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: '0.75rem', color: 'var(--c-muted)', marginTop: 4 }}>
-                <ShieldCheck size={14} style={{ color: 'var(--c-sage)' }} /> Cam kết hoa tươi và giao hàng an tâm
-              </div>
             </div>
           </aside>
         </div>
+        </fieldset>
       </div>
     </main>
   )

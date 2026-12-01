@@ -325,6 +325,7 @@ export const api = {
   addCart: body => request('/cart/items',{method:'POST',body:JSON.stringify(body)}),
   deleteCart: id => request(`/cart/items/${id}`,{method:'DELETE'}),
   updateCartItem: (id, quantity) => request(`/cart/items/${id}`,{method:'PUT',body:JSON.stringify({quantity})}),
+  checkoutRecovery: key => request('/orders/checkout/recovery', { headers: {'Idempotency-Key':key} }),
   checkout: (body, idempotencyKey) => request('/orders/checkout',{method:'POST',body:JSON.stringify(body),headers:idempotencyKey?{'Idempotency-Key':idempotencyKey}:{}}),
   validateVoucher: (code, delivery) => request(`/vouchers/validate?${new URLSearchParams({ ...delivery, code })}`, { method: 'POST' }),
   addresses: () => request('/customer/addresses'),

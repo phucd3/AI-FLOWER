@@ -69,6 +69,7 @@ export function checkoutErrorMessage(error) {
   if (raw === 'PAYMENT_PROVIDER_UNAVAILABLE') return 'Phương thức thanh toán này hiện chưa khả dụng.'
   if (raw === 'SLOT_FULL' || /slot is full/i.test(raw)) return 'Khung giờ đã đầy. Hãy chọn một khung giờ khác.'
   if (DELIVERY_REASONS[raw]) return DELIVERY_REASONS[raw]
+  if (raw === 'CHECKOUT_TOTAL_INVALID') return 'Tổng tiền không hợp lệ. Đơn cần tổng thanh toán dương. Hãy kiểm tra lại giỏ, ưu đãi và điểm đổi.'
   if (raw === 'DELIVERY_QUOTE_CHANGED') return 'Báo giá đã thay đổi hoặc hết hạn. Vui lòng kiểm tra lại trước khi đặt hàng.'
   if (error?.status === 429) return 'Bạn đã gửi nhiều yêu cầu. Hãy chờ một chút rồi thử lại.'
   if (error?.status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
