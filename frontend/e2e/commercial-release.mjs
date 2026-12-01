@@ -605,10 +605,24 @@ try {
   expressParams.set('loyalty_points', '2')
   const staleQuote = checked(await request(page, '/delivery-quote?' + expressParams))
   const draftURL = `/admin/vouchers/${expressVoucher.id}/funding-drafts`
-  const funding = checked(await request(accounts.ADMIN, draftURL, 'POST', {
-    funded_by: 'CO_FUNDED', platform_bps: 4500, commission_basis: 'SELLER_GOODS_BEFORE_COMMISSION',
-    refund_budget: 'PRORATE_VERIFIED_LINES',
-  }), 201)
+  await admin.goto(origin + '/admin?tab=crm')
+  const fundingPanel = admin.locator('details').filter({has: admin.locator('summary', {hasText:'Chính sách tài trợ voucher'})})
+  await fundingPanel.locator('summary').click()
+  await fundingPanel.getByLabel('Voucher có ngân sách').selectOption(String(expressVoucher.id))
+  await fundingPanel.getByLabel('Nguồn tài trợ').selectOption('CO_FUNDED')
+  await fundingPanel.getByLabel('Tỷ lệ nền tảng').fill('45')
+  await fundingPanel.getByLabel('Cơ sở tính hoa hồng').selectOption('SELLER_GOODS_BEFORE_COMMISSION')
+  await fundingPanel.getByLabel('Khi hoàn hàng').selectOption('PRORATE_VERIFIED_LINES')
+  const [proposal] = await Promise.all([
+    admin.waitForResponse(r => r.url().endsWith(draftURL) && r.request().method() === 'POST'),
+    fundingPanel.getByRole('button', {name:'Lưu đề xuất tài trợ'}).click(),
+  ])
+  const funding = checked({status:proposal.status(), data:await proposal.json()}, 201)
+  await checkWidths(admin, 'Chính sách tài trợ voucher')
+  await fundingPanel.getByRole('button', {name:'Duyệt tài trợ trên TEST'}).click()
+  await confirmation.getByText(/Nền tảng 45%/).waitFor()
+  await confirmation.getByRole('button', {name:'Hủy'}).click()
+  assert.equal(checked(await request(admin,draftURL)).drafts[0].status, 'DRAFT')
   checked(await confirmAdminRequest(accounts.ADMIN, `${draftURL}/${funding.id}/approve`))
   const checkoutExpress = q => ({ ...body, delivery_type: 'EXPRESS', loyalty_points: 2,
     voucher_code: voucherCode, delivery_quote_token: q.delivery_quote_token, expected_total: q.total_amount })

@@ -5462,7 +5462,8 @@ def list_voucher_funding_drafts(voucher_id: int, user: User = Depends(current_us
         LEFT JOIN public.commercial_voucher_funding_approvals a ON a.draft_id=d.id
         WHERE d.voucher_id = :voucher_id ORDER BY d.id DESC LIMIT 50
     """), {"voucher_id": voucher_id}).mappings()
-    return {"drafts": [dict(row) for row in drafts]}
+    return {"drafts": [dict(row) for row in drafts],
+            "can_approve": settings.commercial_data_mode == "TEST" and finance_reconciliation.can_review(user)}
 
 
 @router.post("/admin/vouchers/{voucher_id}/funding-drafts/{draft_id}/approve",
