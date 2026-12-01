@@ -157,7 +157,7 @@ function History({ rows }) {
   </li>)}</ol>
 }
 
-function PayoutForms({ state, addBank, requestWithdrawal }) {
+function PayoutForms({ state, addBank, requestWithdrawal, driver = false }) {
   const transaction = useRef(null)
   const [withdrawAmount, setWithdrawAmount] = useState('')
   const data = state.data
@@ -242,7 +242,7 @@ export function DriverWallet() {
         <div><dt>Đã rút</dt><dd>{money(summary.withdrawn)}</dd></div>
       </dl>
       <p className="financeHint">Phí giao thuộc về tài xế của đơn trả trước được cộng khi giao xong. Tiền COD thu trực tiếp được đối soát theo từng chuyến.</p>
-      <PayoutForms state={state} addBank={api.driverAddBank} requestWithdrawal={api.driverWithdraw} />
+      <PayoutForms state={state} addBank={api.driverAddBank} requestWithdrawal={api.driverWithdraw} driver />
     </>}
   </section>
 }

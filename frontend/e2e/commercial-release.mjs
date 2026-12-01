@@ -118,8 +118,88 @@ async function openScreen(page, path, selector, width) {
 async function checkWidths(page, label, interact) {
   for (const width of viewports) {
     await page.setViewportSize({ width, height: 900 })
-    await assertFits(page, label)
     if (interact) await interact()
+    await assertFits(page, label)
+  }
+}
+
+async function checkFinanceWallet(page, role) {
+  const seller = role === 'SELLER'
+  const label = seller ? 'Seller finance' : 'Driver income'
+  const endpoint = seller ? '/seller/finance' : '/drivers/wallet'
+  const wallet = seller ? page.locator('#seller-revenue-wallet')
+    : page.locator('.financePanel').filter({ has: page.getByRole('heading', { name: 'Ví thu nhập tài xế' }) })
+  const balance = wallet.locator('.financeAvailable dd')
+  const boundary = page.getByRole('heading', { name: 'AI FLOWER chưa thể hiển thị' })
+  const errors = []
+  const onError = error => {
+    if (/\bReferenceError\b|driver is not defined/.test(String(error))) errors.push(String(error))
+  }
+  const onConsole = message => { if (message.type() === 'error') onError(message.text()) }
+  page.on('pageerror', onError)
+  page.on('console', onConsole)
+  const pattern = '**/api/v1' + endpoint
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  const failFirstLoad = async route => {
+    await held
+    await route.fulfill({ status: 503, json: { detail: 'Fixture: ví tạm thời không khả dụng' } })
+  }
+  await page.route(pattern, failFirstLoad)
+  try {
+    await page.goto(origin + (seller ? '/seller?tab=finance' : '/driver'))
+    if (!seller) await page.locator('.driverTabs').getByRole('button', { name: 'Thu nhập', exact: true }).click()
+    const loading = wallet.getByText('Đang tải dữ liệu tài chính…', { exact: true })
+    await loading.waitFor()
+    assert.equal(await balance.count(), 0)
+    const failed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1' + endpoint && r.status() === 503)
+    release()
+    await failed
+    await wallet.getByText('Fixture: ví tạm thời không khả dụng').waitFor()
+    assert.equal(await balance.count(), 0)
+    await page.unroute(pattern, failFirstLoad)
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1' + endpoint && r.status() === 200),
+      wallet.getByRole('button', { name: 'Tải lại', exact: true }).click(),
+    ])
+    const data = await response.json()
+    assert(data.available != null && Number(data.available) === 0, label + ' fixture balance')
+    assert.equal(seller ? data.withdrawal_min : data.minimum_vnd, 50000)
+    assert.equal((await Promise.race([
+      balance.waitFor({timeout: 10000}).then(() => 'rendered'),
+      boundary.waitFor({timeout: 10000}).then(() => 'boundary'),
+    ])), 'rendered', label + ' errors: ' + errors.join(', '))
+    const verifyContent = async () => {
+      await wallet.getByRole('heading', { name: 'Yêu cầu rút tiền', exact: true }).waitFor()
+      assert.equal((await balance.textContent()).trim(), '0\u00a0₫')
+      assert.equal(await boundary.count(), 0)
+      assert.equal(await loading.count(), 0)
+      assert.equal(await wallet.getByRole('button', { name: 'Gửi yêu cầu rút' }).count(), 0)
+    }
+    await verifyContent()
+    assert.deepEqual(errors, [], label)
+    if (seller) {
+      await wallet.getByText('Chưa có bút toán.', { exact: true }).waitFor()
+      const links = wallet.getByRole('navigation', { name: 'Tác vụ doanh thu' })
+      for (const [name, id] of [['Mở Ví doanh thu', 'seller-revenue-wallet'],
+        ['Đến yêu cầu rút tiền', 'seller-withdrawal-request']]) {
+        const link = links.getByRole('link', { name, exact: true })
+        assert.equal(await link.getAttribute('href'), '#' + id)
+        await link.click()
+        await page.waitForURL(url => url.hash === '#' + id)
+        assert.equal(await page.locator('#' + id + ':target').count(), 1)
+      }
+    } else {
+      assert.equal(await page.locator('#seller-withdrawal-request').count(), 0)
+      await page.getByText('Chưa có khoản thu nhập nào.', { exact: true }).waitFor()
+    }
+    assert.equal((await request(page, seller ? '/drivers/wallet' : '/seller/finance')).status, 403)
+    await checkWidths(page, label, verifyContent)
+  } finally {
+    release()
+    await page.unroute(pattern, failFirstLoad)
+    page.off('pageerror', onError)
+    page.off('console', onConsole)
   }
 }
 
@@ -204,13 +284,15 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   await seller.getByRole('button', { name: /Xem vị trí trên bản đồ|Chọn vị trí trên bản đồ/ }).click()
   await seller.getByRole('region', { name: 'Bản đồ chọn vị trí' }).waitFor()
   await checkWidths(seller, 'Seller shop map')
-  for (const name of ['Sản phẩm', 'Tồn kho', 'Ví doanh thu']) {
+  for (const name of ['Sản phẩm', 'Tồn kho']) {
     await seller.getByRole('tab', { name, exact: true }).click()
     await checkWidths(seller, `Seller ${name}`)
   }
   const driver = accounts.DRIVER
+  await checkFinanceWallet(seller, 'SELLER')
   await openScreen(driver, '/driver', '.driverDashboard .driverTabs', viewports[0])
   await checkWidths(driver, 'Driver jobs')
+  await checkFinanceWallet(driver, 'DRIVER')
   const admin = accounts.ADMIN
   await openScreen(admin, '/admin', '#commercial-mis-title', viewports[0])
   for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát nhà bán/]) {

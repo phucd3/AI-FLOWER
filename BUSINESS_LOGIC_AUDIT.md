@@ -118,6 +118,12 @@ Với dòng hàng được tài trợ 200đ, sàn chịu 90đ, hoa hồng tính 
 
 Browser TEST ghi nhận 0 thay vì 18 điểm ngay sau khi Admin duyệt thu đủ COD. Session tắt autoflush, vì vậy truy vấn chứng từ chưa thấy sự kiện vừa tạo. Backend flush trước khi tính quyền lợi và commit cùng giao dịch duyệt. Ca browser kiểm tra số dư theo tiền hàng của kiện ngay sau duyệt.
 
+### BL-023 · P1 · Ví doanh thu Seller và Thu nhập Driver lỗi render
+
+Trên TEST disposable PostgreSQL 16, mở `/seller?tab=finance` và `/driver` → Thu nhập. API ví GET trả 200, sau đó ErrorBoundary hiển thị “AI FLOWER chưa thể hiển thị”. Console ở baseline `db5cbd4` ghi `ReferenceError: driver is not defined` ở cả hai vai trò. `PayoutForms` dùng `driver` để gắn anchor Seller nhưng chưa nhận prop này.
+
+Bản sửa đặt mặc định `driver = false` và bật prop tại `DriverWallet`. Hồi quy `checkFinanceWallet` thất bại hai lần theo vai trò trên baseline và đạt trên bản sửa. Test kiểm loading, lỗi 503 và tải lại, dữ liệu API thật, số dư 0, danh sách trống, anchor Seller, quyền chéo 403, hạn mức tối thiểu, ẩn nút gửi khi không đủ điều kiện và 7 viewport. Phạm vi tự rà soát gồm giao diện và hợp đồng đọc ví trên TEST.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.
