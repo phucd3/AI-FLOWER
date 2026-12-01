@@ -561,6 +561,20 @@ function ReconciliationCase({ row, policy, state, refresh }) {
 }
 
 export function AdminSellerFinance() {
+  const [refundParcel, setRefundParcel] = useState('')
+  const [caseKind, setCaseKind] = useState('SHIPPING')
+  const [refundLines, setRefundLines] = useState([])
+  const [lineError, setLineError] = useState('')
+  useEffect(() => {
+    let current = true
+    setRefundLines([])
+    setLineError('')
+    if (!COMMERCIAL_LIVE || caseKind !== 'REFUND' || !refundParcel) return
+    const timer = setTimeout(() => api.adminRefundLines(refundParcel)
+      .then(lines => { if (current) setRefundLines(lines) })
+      .catch(error => { if (current) setLineError(error.message) }), 250)
+    return () => { current = false; clearTimeout(timer) }
+  }, [refundParcel, caseKind])
   const [seller, setSeller] = useState(null)
   const [ledgerCheck, setLedgerCheck] = useState(null)
   const [filters, setFilters] = useState({ status: 'PENDING', kind: '', shop_id: '' })
@@ -696,11 +710,14 @@ export function AdminSellerFinance() {
                 kind: fields.kind, reason: fields.reason, evidence_ref: fields.evidence_ref,
                 ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
                 ...(fields.kind === 'REFUND' ? { goods: Number(fields.goods), freight: Number(fields.freight),
-                  seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by } : {}),
+                  seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by,
+                  ...(refundLines.length ? { refund_lines: refundLines.filter(line =>
+                    line.fully_funded ? fields['returned_' + line.id] === 'on' : Number(fields['line_' + line.id]) > 0)
+                    .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]) })) } : {}) } : {}),
                 ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
               }, automaticRef()))}>
-              <label>Mã kiện<input name="parcel_id" type="number" min="1" required /></label>
-              <label>Loại hồ sơ<select name="kind" defaultValue="SHIPPING">
+              <label>Mã kiện<input name="parcel_id" type="number" min="1" required value={refundParcel} onChange={event => setRefundParcel(event.target.value)} /></label>
+              <label>Loại hồ sơ<select name="kind" value={caseKind} onChange={event => setCaseKind(event.target.value)}>
                 <option value="SHIPPING">Chênh lệch phí giao</option><option value="REFUND">Hoàn tiền</option>
                 <option value="REFUND_DEBT">Thu hồi công nợ hoàn tiền</option><option value="COMMISSION_DEBT">Thu hồi hoa hồng</option>
               </select></label>
@@ -708,6 +725,13 @@ export function AdminSellerFinance() {
               <ReferenceField />
               <label>Phí giao thực tế (VND, hồ sơ giao)<input name="actual" type="number" min="0" step="0.01" /></label>
               <label>Hoàn tiền hàng (VND)<input name="goods" type="number" min="0" step="0.01" /></label>
+              {lineError && <p role="alert">{lineError}</p>}
+              {refundLines.map(line => line.fully_funded ? <label key={refundParcel + '-' + line.id}>
+                <input name={'returned_' + line.id} type="checkbox" />Chứng từ xác nhận đã thu hồi {line.name} · {line.variant} (khách trả 0đ)
+              </label> : <label key={refundParcel + '-' + line.id}>
+                Hoàn cho {line.name} · {line.variant} (tối đa {money(line.remaining_vnd)})
+                <input name={'line_' + line.id} type="number" min="0" max={line.remaining_vnd} step="1" />
+              </label>)}
               <label>Hoàn phí giao (VND)<input name="freight" type="number" min="0" step="0.01" /></label>
               <label>Phần Seller chịu (VND)<input name="seller_share" type="number" min="0" step="0.01" /></label>
               <label>Kênh hoàn<select name="channel"><option value="WALLET">Ví AI FLOWER</option><option value="COD">Thu tiền khi giao</option><option value="PAYOS">payOS</option></select></label>

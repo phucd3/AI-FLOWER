@@ -137,6 +137,7 @@ export const api = {
   createAdminCRMPolicyDraft: body => request('/admin/crm/policies/drafts', { method:'POST', body:JSON.stringify(body) }),
   previewAdminCRMPolicy: id => request(`/admin/crm/policies/${id}/preview`),
   confirmAdminCRMPolicy: id => request(`/admin/crm/policies/${id}/confirm`, { method:'POST' }),
+  confirmLoyaltyPolicy: id => financeRequest(`/admin/crm/policies/${id}/confirm-loyalty`, { method:'POST' }, { title: 'Phê duyệt chính sách điểm trên TEST', recipient: `Chính sách #${id}` }),
   adminCRMCustomer: id => request(`/admin/crm/customers/${id}`),
   adminCRMCustomersCSV: async params => { const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format:'csv' }); const response = await fetch(`${API_BASE}/admin/crm/customers?${query}`, { headers:authHeaders(), cache:'no-store' }); if (!response.ok) throw new Error('Không tải được CSV CRM.'); return response.blob() },
   adminFinanceMISCSV: async params => {
@@ -229,6 +230,7 @@ export const api = {
     return request('/admin/finance/reconciliation' + (query.size ? `?${query}` : ''))
   },
   adminReconciliationCaseDetail: id => request(`/admin/finance/reconciliation/${id}`),
+  adminRefundLines: id => request(`/admin/finance/parcels/${id}/refund-lines`),
   adminReconciliationObligations: () => request('/admin/finance/obligations'),
   adminSubmitReconciliation: (parcelId, body, key) => request(`/admin/finance/parcels/${parcelId}/reconciliation`, {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),
   adminDecideReconciliation: (id, body, context) => financeRequest(`/admin/finance/reconciliation/${id}/decision`, {method:'POST', body:JSON.stringify(body)}, context),

@@ -109,6 +109,7 @@ export default function CommercialMIS({ onIncident, onCOD }) {
         <Metric visible={show("profit")} label="Phí giao đã quyết toán" value={money(summary.shipping_settled_vnd)} note="Phần đã quyết toán trong tổng phí; theo chứng từ"/>
         <Metric visible={show("profit")} label="Chi phí giao đã xác minh" value={money(summary.shipping_cost_verified_vnd)} note={`${count(summary.settled_parcels)} kiện đã quyết toán`}/>
         <Metric visible={show("profit")} label="Lãi gộp trước điều chỉnh hoàn" value={money(summary.gross_platform_profit_verified_vnd)} note={summary.gross_platform_profit_scope}/>
+        <Metric visible={show("profit")} label="Chi ưu đãi sàn sau hoàn" value={money(summary.platform_marketing_cost_vnd)} note="Voucher và điểm trên kiện đã quyết toán, trừ phần tài trợ đã thu hồi"/>
         <Metric visible={show("overview","profit")} label="Lãi gộp sau điều chỉnh hoàn" value={money(summary.gross_profit_after_refunds_vnd)} note="Lãi gộp ban đầu trừ phần hoàn nền tảng chịu trên kiện đã quyết toán"/>
         <Metric visible={show("receivables")} label="Doanh thu Seller chờ quyết toán" value={money(summary.seller_revenue_pending_estimate_vnd)} note="Ước tính từ phân bổ checkout" onClick={() => drill('PENDING')} active={filters.settlement_status === 'PENDING'}/>
       </div>

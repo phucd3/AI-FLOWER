@@ -58,7 +58,7 @@ export default function CustomerCRM() {
       {loyalty.debt_points > 0 && <p>{loyalty.debt_points} điểm cần bù từ lần tích sau.</p>}
       {loyalty.entries?.length > 0 && <details><summary>Lịch sử điểm</summary><ul>
         {loyalty.entries.map(entry => <li key={entry.id}>
-          {({ EARN:'Tích điểm', HOLD:'Giữ điểm', REDEEM:'Đổi điểm', RELEASE:'Giải phóng', EXPIRE:'Hết hạn', REVERSAL:'Đảo điểm', DEBT_OFFSET:'Bù điểm', ADJUSTMENT:'Điều chỉnh' })[entry.type]}
+          {({ EARN:'Tích điểm', HOLD:'Giữ điểm', REDEEM:'Đổi điểm', RELEASE:'Giải phóng', EXPIRE:'Hết hạn', REVERSAL:'Đảo điểm', DEBT_OFFSET:'Bù điểm', RESTORE:'Hoàn điểm đã đổi', REINSTATE:'Khôi phục điểm tích', OFFSET_BACK:'Hoàn điểm đã bù', ADJUSTMENT:'Điều chỉnh' })[entry.type]}
           {' · '}{entry.quantity ?? Math.abs(entry.points_delta)} điểm
           {entry.expires_at && <> · Hạn {new Date(entry.expires_at).toLocaleDateString('vi-VN', {timeZone:'Asia/Ho_Chi_Minh'})}</>}
         </li>)}

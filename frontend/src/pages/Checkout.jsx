@@ -81,6 +81,7 @@ export default function Checkout() {
   const [quoteSnapshot, setQuote] = useState(null)
   const [quoteError, setQuoteError] = useState('')
   const [quoteAttempt, setQuoteAttempt] = useState(0)
+  const [loyaltyPoints, setLoyaltyPoints] = useState('')
   const [slotSnapshot, setSlotSnapshot] = useState(null)
   const [slotError, setSlotError] = useState(false)
   const [slotAttempt, retrySlots] = useState(0)
@@ -183,11 +184,12 @@ export default function Checkout() {
 
   const deliveryParams = useMemo(() => ({
     delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
+    ...(COMMERCIAL_LIVE && Number(loyaltyPoints) > 0 ? { loyalty_points: Number(loyaltyPoints) } : {}),
     ...(addressId ? { address_id: addressId } : {}),
     ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
       ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}) } : {}),
     ...(itemsParam ? { cart_item_ids: itemsParam } : {})
-  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam])
+  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
   const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
@@ -472,6 +474,7 @@ export default function Checkout() {
       payment_method: method,
       delivery_note: note,
       voucher_code: voucher?.code,
+      ...(deliveryParams.loyalty_points ? { loyalty_points: deliveryParams.loyalty_points } : {}),
       cart_item_ids: checkoutIds
     }
 
@@ -942,6 +945,16 @@ export default function Checkout() {
                 <label className="checkoutVoucher">Mã ưu đãi
                   <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={64} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
                 </label>
+                {COMMERCIAL_LIVE && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
+                  <div className="checkoutVoucher">
+                    <label htmlFor="checkout-loyalty-points">Điểm thưởng muốn đổi</label>
+                    <input id="checkout-loyalty-points" inputMode="numeric" value={loyaltyPoints} placeholder="0" maxLength={10}
+                      aria-describedby={quote?.loyalty_rate_vnd > 0 ? 'checkout-loyalty-limit' : undefined}
+                      onChange={e => { if (/^\d*$/.test(e.target.value)) setLoyaltyPoints(e.target.value) }} />
+                    {quote?.loyalty_rate_vnd > 0 && <small id="checkout-loyalty-limit">Tối đa {quote.loyalty_limit_points} điểm · 1 điểm giảm {money(quote.loyalty_rate_vnd)}</small>}
+                  </div>
+                )}
+                {Number(quote?.loyalty_discount_vnd) > 0 && <div>Giảm từ điểm thưởng <b>−{money(quote.loyalty_discount_vnd)}</b></div>}
                 {code && !voucher && <small role="status">{currentPreview?.error || (quote?.eligible
                   ? 'Đang kiểm tra mã ưu đãi…' : 'Mã sẽ được kiểm tra khi có báo giá giao hàng.')}</small>}
                 {voucher && (
