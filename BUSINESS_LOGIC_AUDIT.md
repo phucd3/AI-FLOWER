@@ -170,6 +170,8 @@ Fixture có “Không tươi, không hài lòng” và nhận xét trái chiều
 
 Điều kiện shop đang hoạt động được áp nhất quán với danh sách và các lượt đọc sản phẩm/đánh giá. Trang công khai có 404 riêng, lỗi tải có thử lại. Catalog, session và lỗi tải giỏ được xử lý riêng. Kiểm tra bằng fixture và tự rà soát thay đổi, không điều tra môi trường thật.
 
+Kiểm chứng QA-03 trên TEST: 3 ca hồi quy thất bại với source 6fd82e8 (tìm tiếng Việt, suy diễn nhận xét và ID dòng giỏ). Bản sửa đạt 53 test Backend tập trung, 3 test Frontend và trình duyệt 390/1440 px trên bản Vite với API fixture. CI trên nhánh QA-03 lưu ảnh và chạy lại harness Commercial.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.
