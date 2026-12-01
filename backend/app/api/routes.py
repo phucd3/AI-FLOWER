@@ -3591,7 +3591,7 @@ def shop_detail(shop_id: int, db: Session = Depends(get_db)):
     """Public storefront payload: shop profile (incl. decoration fields) plus
     its active products. Works for guests; the seller uses it to preview the
     exact page customers see."""
-    shop = db.scalar(select(Shop).where(Shop.id == shop_id))
+    shop = db.scalar(select(Shop).where(Shop.id == shop_id, Shop.status == "ACTIVE"))
     if not shop:
         raise HTTPException(404, "Không tìm thấy shop")
     rows = db.scalars(
@@ -3619,14 +3619,17 @@ def shop_detail(shop_id: int, db: Session = Depends(get_db)):
     }, "products": products}
 
 @router.get("/products", response_model=list[ProductOut])
-def products(q: str|None = None, shop_id: int|None = None, city: str|None = None, db: Session = Depends(get_db)):
+def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: int|None = None, city: str|None = None, db: Session = Depends(get_db)):
     stmt = select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
-    if q:
-        p = f"%{q}%"; stmt = stmt.where(Product.name.ilike(p) | Product.description.ilike(p) | Product.flower_type.ilike(p) | Product.color.ilike(p) | Product.occasion.ilike(p))
     if shop_id: stmt = stmt.where(Product.shop_id == shop_id)
     if city:
         stmt = stmt.where(Shop.city.ilike(f"%{city}%"))
     rows = db.scalars(stmt.order_by(Product.id.desc())).all()
+    terms = _norm_text(q or "").split()
+    if terms:
+        rows = [row for row in rows if all(term in _norm_text(" ".join(filter(None, (
+            row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
+        )))) for term in terms)]
     return [_public_product(x) for x in rows]
 
 def _require_customer_role(user: User) -> None:
@@ -5274,26 +5277,33 @@ def product(product_id: int, db: Session = Depends(get_db)):
     if not obj: raise HTTPException(404, "Product not found")
     return _with_canonical_product_images(_public_product(obj))
 
+def _require_public_review_product(db: Session, product_id: int) -> None:
+    visible = db.scalar(select(Product.id).join(Shop).where(
+        Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE",
+    ))
+    if visible is None:
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+
+
 @router.get("/products/{product_id}/reviews", response_model=list[ReviewOut])
 def product_reviews(product_id: int, db: Session = Depends(get_db)):
+    _require_public_review_product(db, product_id)
     return [ReviewOut.model_validate(review).model_copy(update={"customer_name": review.customer.full_name})
             for review in review_service.valid_reviews(db, product_id)]
 
 @router.get("/products/{product_id}/reviews/summary")
 def product_review_summary(product_id: int, db: Session = Depends(get_db)):
+    _require_public_review_product(db, product_id)
     reviews = review_service.valid_reviews(db, product_id)
-    if not reviews:
-        return {"review_count": 0, "average_rating": None, "summary": "Chưa có đánh giá để AI tổng hợp.", "highlights": [], "improvements": []}
-    positive_terms = ("đẹp", "tươi", "đúng hẹn", "thích", "hài lòng", "đóng gói", "nhanh")
-    concern_terms = ("héo", "trễ", "chậm", "khác ảnh", "đắt", "đóng gói sơ sài")
-    comments = [review.comment.strip() for review in reviews if review.comment and review.comment.strip()]
-    positive_hits = [comment for comment in comments if any(term in comment.lower() for term in positive_terms)]
-    concern_hits = [comment for comment in comments if any(term in comment.lower() for term in concern_terms)]
-    average = float(review_service.average_rating(reviews))
-    highlights = ["Khách hàng đánh giá tích cực về độ tươi và chất lượng hoa."] if positive_hits else []
-    if average >= 4.5: highlights.append("Điểm đánh giá trung bình đang rất tốt.")
-    improvements = ["Nên kiểm tra kỹ thời gian giao và tình trạng hoa trước khi bàn giao."] if concern_hits else []
-    return {"review_count": len(reviews), "average_rating": average, "summary": f"AI đã tổng hợp {len(reviews)} đánh giá; điểm trung bình {average}/5.", "highlights": highlights, "improvements": improvements}
+    average = float(review_service.average_rating(reviews)) if reviews else None
+    return {
+        "review_count": len(reviews),
+        "average_rating": average,
+        "summary": f"Tổng hợp {len(reviews)} đánh giá đã xác minh." if reviews else None,
+        "highlights": [],
+        "improvements": [],
+    }
+
 
 @router.post("/seller/ai/product-copy", response_model=ProductAICopyOut)
 def seller_ai_product_copy(payload: ProductAICopyIn, user: User = Depends(current_user)):
@@ -5388,14 +5398,18 @@ def add_cart(payload: CartItemIn, user: User = Depends(current_user), db: Sessio
     if item:
         item.quantity = requested_quantity
     else:
-        db.add(CartItem(
+        item = CartItem(
             cart_id=cart.id,
             product_id=product.id,
             variant_id=variant.id,
             quantity=payload.quantity,
             option_ids=option_ids,
-        ))
-    db.commit(); return {"message":"added"}
+        )
+        db.add(item)
+        db.flush()
+    cart_item_id = item.id
+    db.commit()
+    return {"message": "added", "cart_item_id": cart_item_id}
 
 @router.delete("/cart/items/{item_id}")
 def delete_cart_item(item_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):

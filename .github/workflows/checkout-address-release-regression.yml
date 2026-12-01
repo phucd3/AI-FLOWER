@@ -2,7 +2,7 @@ name: Checkout and location release regression
 
 on:
   push:
-    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test]
+    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -175,6 +175,7 @@ jobs:
       - name: PostgreSQL 16 and browser commercial integration
         env:
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
+          QA03_SCREENSHOTS: ${{ runner.temp }}/qa03-screenshots
           QA02_SCREENSHOTS: ${{ runner.temp }}/qa02-screenshots
         run: python backend/tests/integration/run_commercial_release.py --reuse-staging
 
@@ -184,6 +185,13 @@ jobs:
         with:
           name: qa02-browser-screenshots
           path: ${{ runner.temp }}/qa02-screenshots
+
+      - name: Upload QA-03 browser screenshots
+        if: always() && github.ref_name == 'codex/qa-03-storefront-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa03-browser-screenshots
+          path: ${{ runner.temp }}/qa03-screenshots
 
       - name: PostgreSQL 16 payOS and voucher concurrency
         run: |

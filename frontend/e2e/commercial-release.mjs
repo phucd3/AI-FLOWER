@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { verifyAuthForms } from './auth-qa02.mjs'
+import { verifyStorefront } from './storefront-qa03.mjs'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -318,6 +319,7 @@ try {
   assert.equal(stableChecks, 3, 'the disposable browser network must serve three consecutive /ready checks')
   await verifyAuthForms(browser, origin,
     account => browserLogin(account, 'customer@example.org', passwords.CUSTOMER, 'CUSTOMER'))
+  await verifyStorefront(browser, origin)
 
   page.on('requestfailed', request => {
     const target = new URL(request.url())

@@ -202,6 +202,6 @@ def test_add_cart_merges_within_stock(monkeypatch):
         db,
     )
 
-    assert result == {"message": "added"}
+    assert result == {"message": "added", "cart_item_id": item.id}
     assert item.quantity == 3
     assert db.commits == 1

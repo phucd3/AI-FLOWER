@@ -433,7 +433,7 @@ function ShopDecorEditor({ shop, products, onSaved }) {
       eyebrow="TRANG CHỦ SHOP"
       title="Trang trí & ghim sản phẩm"
       text="Hero, banner quảng cáo và sản phẩm ghim hiển thị tại trang cửa hàng /shop của bạn."
-      actions={<a className="decorPreview" href={`/shop/${shop.id}`} target="_blank" rel="noreferrer"><Eye size={15} /> Xem trang shop</a>}
+      actions={<a className="decorPreview" href={`/shop/${shop.id}`} target="_blank" rel="noreferrer"><Eye size={15} /> Xem trang công khai</a>}
     />
     {error && <div className="formError">{error}</div>}
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã cập nhật trang chủ shop.</div>}

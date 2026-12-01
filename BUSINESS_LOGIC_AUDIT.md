@@ -150,6 +150,26 @@ Baseline dùng 60 giây cố định, chưa có trường xác nhận và chưa 
 
 Admin tạo Driver còn dùng chính sách mật khẩu cấp riêng trong `DriverCreateIn`. Quy trình Google tạo mật khẩu ngẫu nhiên nội bộ và giữ liên kết tài khoản hiện có. Phạm vi review QA-02 là tự rà soát source và kiểm tra phòng thủ trên fixture TEST.
 
+### BL-029 · P1 · Mua ngay có thể chọn nhầm toàn bộ giỏ
+
+Baseline QA-02 không trả ID dòng từ POST thêm giỏ. Nếu tải lại giỏ thất bại, trang chi tiết vẫn diễn giải thao tác là thành công rồi mở toàn bộ giỏ. Backend trả ID dòng đã commit, kể cả dòng cộng gộp. UI chỉ mở checkout đúng ID sau khi xác nhận dòng đã tải, hỗ trợ đọc lại giỏ và khóa gửi trùng.
+
+### BL-030 · P2 · Giá quảng cáo và bộ lọc dùng biến thể khác nhau
+
+Thẻ lấy biến thể đầu tiên, bộ lọc lấy giá thấp nhất kể cả biến thể vô hiệu hóa hoặc hết tồn. Dùng một cách tính giá mua, mở chi tiết khi cần chọn mẫu và chặn số lượng vượt tồn có sẵn. Các mẫu đặt trước và làm theo yêu cầu kiểm tra điều kiện lịch giao tại checkout.
+
+### BL-031 · P2 · Tìm kiếm làm mất bộ lọc và chưa đồng nhất tiếng Việt
+
+URL cũ chỉ ghi trường vừa đổi. URL hiện giữ đủ điều kiện, tìm có dấu hoặc không dấu, kiểm ngân sách và chỉ gọi tìm ngữ nghĩa khi khách chọn. Kết quả từ khóa vẫn hiện khi dịch vụ ngữ nghĩa lỗi.
+
+### BL-032 · P2 · Tổng hợp đánh giá gán lời khen sai
+
+Fixture có “Không tươi, không hài lòng” và nhận xét trái chiều vẫn bị gán lời khen độ tươi trên baseline. API chỉ thống kê điểm và số lượng đánh giá xác minh. UI đặt nhãn thống kê và bỏ lời cam kết dịch vụ thiếu dữ liệu.
+
+### BL-033 · P1 · Chi tiết công khai thiếu điều kiện hiển thị
+
+Điều kiện shop đang hoạt động được áp nhất quán với danh sách và các lượt đọc sản phẩm/đánh giá. Trang công khai có 404 riêng, lỗi tải có thử lại. Catalog, session và lỗi tải giỏ được xử lý riêng. Kiểm tra bằng fixture và tự rà soát thay đổi, không điều tra môi trường thật.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

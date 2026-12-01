@@ -1,25 +1,11 @@
 import { Star, ShoppingBag, Zap } from 'lucide-react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useState } from 'react'
-import { useStore } from '../context/StoreContext'
-import { toast } from '../utils/toast'
-
-const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
+import { formatProductPrice, productPrice } from '../utils/storefrontProduct'
 
 export default function ProductCard({ p }) {
-  const nav = useNavigate()
-  const { addToCart } = useStore()
   const [failedImage, setFailedImage] = useState(null)
-  const price = Number(p.variants?.[0]?.price ?? p.base_price ?? 0)
-
-  const handleAddToCart = async () => {
-    if (addToCart && p.variants?.[0]) {
-      try { await addToCart(p, p.variants[0], [], 1) }
-      catch (error) { toast.info(error.message || 'Chưa thể thêm sản phẩm vào giỏ.') }
-    } else {
-      nav(`/product/${p.id}`)
-    }
-  }
+  const price = productPrice(p)
 
   return (
     <article className="card productCard">
@@ -44,7 +30,7 @@ export default function ProductCard({ p }) {
             letterSpacing: '0.3px',
             boxShadow: '0 3px 10px rgba(192,67,43,.35)',
           }}>
-            <Zap size={9} /> Giao nhanh
+            <Zap size={9} /> Có hỗ trợ giao nhanh
           </span>
         )}
         <span className="tag">{p.category}</span>
@@ -69,12 +55,11 @@ export default function ProductCard({ p }) {
 
         {/* Footer */}
         <div className="cardBottom">
-          <strong>{money(price)}</strong>
-          <button
+          <strong>{price ? (price.min !== price.max ? 'Từ ' : '') + formatProductPrice(price.min) : 'Chưa thể đặt'}</strong>
+          <Link
             className="cardHint"
-            type="button"
-            onClick={handleAddToCart}
-            aria-label={`Thêm ${p.name} vào giỏ hàng`}
+            to={`/product/${p.id}`}
+            aria-label={`Xem mẫu của ${p.name}`}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -87,8 +72,8 @@ export default function ProductCard({ p }) {
             }}
           >
             <ShoppingBag size={12} />
-            <span>Thêm vào giỏ</span>
-          </button>
+            <span>Xem mẫu</span>
+          </Link>
         </div>
       </div>
     </article>

@@ -31,17 +31,20 @@ export default function ShopPage() {
   const { user } = useStore()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(null)
+  const [failedImages, setFailedImages] = useState([])
+  const failImage = url => setFailedImages(current => [...current, url])
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let active = true
-    setLoading(true); setError('')
+    setLoading(true); setError(null); setData(null)
     api.shop(id)
       .then(d => { if (active) setData(d) })
-      .catch(e => { if (active) setError(e.message || 'Không tải được trang shop') })
+      .catch(e => { if (active) setError(e) })
       .finally(() => active && setLoading(false))
     return () => { active = false }
-  }, [id])
+  }, [id, attempt])
 
   const shop = data?.shop
   const products = useMemo(() => (data?.products || []).map(normalizeProduct), [data])
@@ -58,7 +61,8 @@ export default function ShopPage() {
     return <main className="page"><div className="dataCard sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải trang shop...</div></main>
   }
   if (error || !shop) {
-    return <main className="page"><div className="empty"><div>🌸</div><h2>Không tìm thấy cửa hàng</h2><p>{error || 'Shop có thể đã ngừng hoạt động.'}</p><Link className="primary" to="/sellers">← Danh sách shop</Link></div></main>
+    return <main className="page"><div className="empty"><div>🌸</div><h2>{error?.status === 404 ? 'Không tìm thấy cửa hàng' : 'Không thể tải cửa hàng'}</h2>
+      {error?.status !== 404 && <button className="secondary" type="button" onClick={() => setAttempt(n => n + 1)}>Thử lại</button>}<Link className="primary" to="/sellers">← Danh sách shop</Link></div></main>
   }
 
   const open = shop.status === 'ACTIVE'
@@ -66,15 +70,15 @@ export default function ShopPage() {
   const chatTarget = user ? `/messages?shop=${shop.id}&name=${encodeURIComponent(shop.name)}` : '/login'
 
   return <main className="page shopPage">
-    <section className={`shopHero ${hero ? 'hasImage' : ''}`}>
-      {hero && <img className="shopHeroBg" src={hero} alt="" aria-hidden="true" />}
+    <section className={`shopHero ${hero && !failedImages.includes(hero) ? 'hasImage' : ''}`}>
+      {hero && !failedImages.includes(hero) && <img className="shopHeroBg" src={hero} alt="" aria-hidden="true" onError={() => failImage(hero)} />}
       <div className="shopHeroOverlay" />
       <div className="shopHeroBody">
-        <div className="shopAvatar">{logo ? <img src={logo} alt={shop.name} /> : <Store size={26} />}</div>
+        <div className="shopAvatar">{logo && !failedImages.includes(logo) ? <img src={logo} alt={shop.name} onError={() => failImage(logo)} /> : <Store size={26} />}</div>
         <div className="shopHeroText">
           <span className="eyebrow">CỬA HÀNG TRÊN AI FLOWER</span>
           <h1>{shop.name}</h1>
-          <p>{shop.tagline || shop.description || 'Tươi mỗi ngày, giao kỹ trong ngày.'}</p>
+          <p>{shop.tagline || shop.description || 'Xem các mẫu hoa của cửa hàng.'}</p>
           <div className="shopHeroMeta">
             {reviewRating(shop) != null && <span><Star size={13} fill="currentColor" /> {reviewRating(shop).toFixed(1)}</span>}
             <span className={`shopStatusPill ${open ? 'isOpen' : 'isClosed'}`}>{open ? 'Đang hoạt động' : 'Tạm đóng cửa'}</span>
@@ -89,7 +93,7 @@ export default function ShopPage() {
 
     {shop.announcement && <div className="shopAnnounce"><Sparkles size={15} /> <span>{shop.announcement}</span></div>}
     {promos.length > 0 && <section className="shopSection">
-      <div className="sectionHeading"><div><h2>🎉 Khuyến mãi & sự kiện</h2><span>Ưu đãi đang diễn ra tại shop</span></div></div>
+      <div className="sectionHeading"><div><h2>🎉 Khuyến mãi & sự kiện</h2><span>Thông tin do cửa hàng đăng</span></div></div>
       <div className="promoGrid">
         {promos.map((banner, index) => {
           const inner = <>
@@ -97,8 +101,8 @@ export default function ShopPage() {
             <div className="promoCardBody"><b>{banner.title}</b>{banner.subtitle && <small>{banner.subtitle}</small>}</div>
           </>
           const key = banner.id || index
-          if (banner.link && banner.link.startsWith('/')) return <Link key={key} className="promoCard" to={banner.link}>{inner}</Link>
-          if (banner.link) return <a key={key} className="promoCard" href={banner.link} target="_blank" rel="noreferrer">{inner}</a>
+          if (banner.link && banner.link.startsWith('/') && !banner.link.startsWith('//')) return <Link key={key} className="promoCard" to={banner.link}>{inner}</Link>
+          if (/^https?:\/\//i.test(banner.link || '')) return <a key={key} className="promoCard" href={banner.link} target="_blank" rel="noreferrer">{inner}</a>
           return <article key={key} className="promoCard">{inner}</article>
         })}
       </div>
@@ -107,7 +111,7 @@ export default function ShopPage() {
     {gallery.length > 0 && <section className="shopSection">
       <div className="sectionHeading"><div><h2>Không gian shop</h2><span>Hình ảnh shop tự đăng</span></div></div>
       <div className="shopGallery">
-        {gallery.map((url, index) => <img key={`${url}-${index}`} src={url} alt={`Hình shop ${index + 1}`} loading="lazy" />)}
+        {gallery.filter(url => !failedImages.includes(url)).map((url, index) => <img key={`${url}-${index}`} src={url} alt={`Hình shop ${index + 1}`} loading="lazy" onError={() => failImage(url)} />)}
       </div>
     </section>}
 
@@ -124,7 +128,7 @@ export default function ShopPage() {
     </section>
 
     <section className="shopInfoRow">
-      <div className="dataCard"><b><Clock3 size={14} /> Giờ mở cửa</b><p>{shop.opening_time && shop.closing_time ? `${shop.opening_time} – ${shop.closing_time}` : 'Có mặt cả ngày'}</p></div>
+      <div className="dataCard"><b><Clock3 size={14} /> Giờ mở cửa</b><p>{shop.opening_time && shop.closing_time ? `${shop.opening_time} – ${shop.closing_time}` : 'Giờ mở cửa chưa được công bố'}</p></div>
       <div className="dataCard"><b><Pin size={14} /> Khu vực</b><p>{[shop.district, shop.city].filter(Boolean).join(', ') || 'Đang cập nhật'}</p></div>
       <div className="dataCard"><b><Truck size={14} /> Giao hàng</b><p>Phí do hệ thống tính khi nhập địa chỉ{shop.delivery_radius_km ? ` · bán kính ${shop.delivery_radius_km}km` : ''}{shop.service_area ? ` · ${shop.service_area}` : ''}</p></div>
     </section>

@@ -4,114 +4,84 @@ import { useEffect, useState } from 'react'
 import { useStore } from '../context/StoreContext'
 import { api } from '../services/api'
 import ProductCard from '../components/ProductCard'
+import { productPrice } from '../utils/storefrontProduct'
+import { maxVnd, normVi, parseSearchQuery, searchQuery } from '../utils/storefrontSearch'
 
 const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'Tốt nghiệp', 'Giáng sinh', 'Khai trương']
 
-function normVi(text) {
-  return String(text || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function parseSearchQuery(raw) {
-  let text = normVi(raw)
-  let queryMax = null
-  const budgetMatch = text.match(/(?:duoi|toi da|khong qua|<=)\s*([0-9]+(?:[.,][0-9]+)?)\s*(k|nghin|ngan|trieu|tr|d|vnd)?\b/)
-  if (budgetMatch) {
-    const rawNum = budgetMatch[1]
-    const unit = budgetMatch[2] || ''
-    let val = /^[0-9]{1,3}(?:[.,][0-9]{3})+$/.test(rawNum)
-      ? Number(rawNum.replace(/[.,]/g, ''))
-      : Number(rawNum.replace(/,/g, '.'))
-    if (unit === 'k' || unit === 'nghin' || unit === 'ngan') val *= 1000
-    else if (unit === 'trieu' || unit === 'tr') val *= 1000000
-    else if (val < 10000 && !unit) val *= 1000
-    if (Number.isFinite(val) && val > 0) queryMax = val
-    text = (text.slice(0, budgetMatch.index) + ' ' + text.slice(budgetMatch.index + budgetMatch[0].length)).trim()
-  }
-  const tokens = text.split(' ').filter(t => t && !['hoa', 'bo', 'tang', 'mua', 'tim', 'cho', 'mau'].includes(t))
-  return { queryMax, tokens }
-}
-
 export default function SearchPage() {
-  const { products, loading, error, user } = useStore()
+  const { products, catalogLoading, error, retryCatalog, user } = useStore()
   const [params, setParams] = useSearchParams()
-
-  const [q, setQ] = useState(params.get('q') || '')
-  const [cat, setCat] = useState(params.get('category') || 'Tất cả')
-  const [sort, setSort] = useState(params.get('sort') || 'relevance')
-  const [maxPrice, setMaxPrice] = useState(params.get('max') || '')
-  const [minRating, setMinRating] = useState(params.get('rating') || '')
+  const activeQuery = searchQuery(params.get('q'))
+  const category = params.get('category')
+  const cat = CATEGORIES.find(value => normVi(value) === normVi(category)) || 'Tất cả'
+  const sortParam = params.get('sort')
+  const sort = ['priceAsc', 'priceDesc', 'rating'].includes(sortParam) ? sortParam : 'relevance'
+  const rawPriceLimit = params.get('max')
+  const priceLimit = maxVnd(rawPriceLimit)
+  const invalidUrlPrice = Boolean(rawPriceLimit && priceLimit == null)
+  const minRating = ['4', '4.5'].includes(params.get('rating')) ? params.get('rating') : ''
+  const [q, setQ] = useState(activeQuery)
+  const [maxPrice, setMaxPrice] = useState(priceLimit == null ? '' : String(priceLimit))
   const [showFilters, setShowFilters] = useState(false)
   const [searching, setSearching] = useState(false)
-  const [semanticState, setSemanticState] = useState({ query: '', ids: null, mode: '' })
+  const [semanticState, setSemanticState] = useState({ query: '', ids: null, failed: false })
 
-  const activeQuery = (params.get('q') ?? q).trim()
+  useEffect(() => { setQ(activeQuery) }, [activeQuery])
+  useEffect(() => { setMaxPrice(priceLimit == null ? '' : String(priceLimit)) }, [priceLimit])
 
-  useEffect(() => {
-    if (user?.role !== 'CUSTOMER' || !activeQuery) {
-      setSemanticState({ query: '', ids: null, mode: '' })
-      return undefined
+  const updateParams = patch => {
+    const values = new URLSearchParams(params)
+    for (const [key, value] of Object.entries(patch)) {
+      if (!value || value === 'Tất cả' || value === 'relevance') values.delete(key)
+      else values.set(key, value)
     }
-    let alive = true
-    api.aiSearch({ message: activeQuery, max_products: 12 })
-      .then(result => {
-        if (!alive) return
-        if (result?.semantic_enabled && Array.isArray(result.products) && result.products.length > 0) {
-          setSemanticState({ query: activeQuery, ids: result.products.map(p => p.id), mode: result.retrieval_mode || 'semantic' })
-        } else {
-          setSemanticState({ query: activeQuery, ids: null, mode: '' })
-        }
-      })
-      .catch(() => {
-        if (alive) setSemanticState({ query: activeQuery, ids: null, mode: '' })
-      })
-    return () => { alive = false }
-  }, [activeQuery, user?.role])
-
-  const updateParams = (next = {}) => {
+    if (values.toString() !== params.toString()) setParams(values)
+  }
+  const submitQuery = () => updateParams({q: searchQuery(q)})
+  const invalidPrice = maxPrice.trim() !== '' && maxVnd(maxPrice) == null
+  const semanticSearch = async () => {
+    if (!activeQuery || searching) return
     setSearching(true)
-    const values = { q, ...next }
-    Object.keys(values).forEach(key => {
-      if (!values[key] || values[key] === 'Tất cả' || values[key] === 'relevance') delete values[key]
-    })
-    setParams(values)
-    setTimeout(() => setSearching(false), 300)
+    try {
+      const result = await api.aiSearch({ message: activeQuery, max_products: 12 })
+      setSemanticState({query: activeQuery, ids: result?.semantic_enabled && Array.isArray(result.products) && result.products.length
+        ? result.products.map(p => p.id) : null, failed: false})
+    } catch {
+      setSemanticState({query: activeQuery, ids: null, failed: true})
+    } finally { setSearching(false) }
   }
 
-  const priceOf = p => {
-    const prices = (p.variants || []).map(v => Number(v.price)).filter(v => Number.isFinite(v) && v > 0)
-    return prices.length ? Math.min(...prices) : Number(p.base_price ?? 0)
-  }
-
-  const { queryMax, tokens } = parseSearchQuery(q)
+  const prices = new Map(products.map(product => [product.id, productPrice(product)?.min ?? null]))
+  const priceOf = p => prices.get(p.id)
+  const { queryMax, tokens, invalidBudget } = parseSearchQuery(activeQuery)
   const semanticIds = semanticState.query === activeQuery && semanticState.ids ? new Set(semanticState.ids) : null
   const semanticOrder = semanticIds ? new Map(semanticState.ids.map((id, idx) => [id, idx])) : null
 
   const filtered = products.filter(p => {
+    if (invalidBudget) return false
     const catNorm = normVi(cat)
     const occasionHay = normVi(`${p.category || ''} ${p.occasion || ''}`)
     if (cat !== 'Tất cả' && !occasionHay.includes(catNorm)) return false
     const pPrice = priceOf(p)
-    if (maxPrice && pPrice > Number(maxPrice)) return false
-    if (queryMax != null && pPrice > queryMax) return false
-    if (minRating && Number(p.rating) < Number(minRating)) return false
+    if (priceLimit != null && (pPrice == null || pPrice > priceLimit)) return false
+    if (queryMax != null && (pPrice == null || pPrice > queryMax)) return false
+    if (minRating && (p.rating == null || Number(p.rating) < Number(minRating))) return false
     if (semanticIds && semanticIds.has(p.id)) return true
     if (!tokens.length) return true
     const hay = normVi(`${p.name} ${p.shop} ${p.description} ${p.flower_type} ${p.color} ${p.occasion} ${p.category}`)
     return tokens.every(tok => hay.includes(tok))
   })
 
-  const list = [...filtered].sort((a, b) =>
-    sort === 'priceAsc' ? priceOf(a) - priceOf(b) :
-    sort === 'priceDesc' ? priceOf(b) - priceOf(a) :
-    sort === 'rating' ? Number(b.rating) - Number(a.rating) :
-    semanticOrder ? ((semanticOrder.get(a.id) ?? 999) - (semanticOrder.get(b.id) ?? 999)) : 0
-  )
+  const list = [...filtered].sort((a, b) => {
+    if (sort === 'priceAsc' || sort === 'priceDesc') {
+      const first = priceOf(a), second = priceOf(b)
+      if (first == null || second == null) return Number(first == null) - Number(second == null)
+      return sort === 'priceAsc' ? first - second : second - first
+    }
+    if (sort === 'rating') return (b.rating ?? -1) - (a.rating ?? -1)
+    return semanticOrder ? ((semanticOrder.get(a.id) ?? 999) - (semanticOrder.get(b.id) ?? 999)) : 0
+  })
 
   const clearSearch = () => {
     setQ('')
@@ -122,7 +92,7 @@ export default function SearchPage() {
     <main className="page searchPage">
       {/* Header */}
       <div className="pageHeader">
-        <span className="eyebrow"><Sparkles size={13} /> KHÁM PHÁ MARKETPLACE</span>
+        <span className="eyebrow"><Sparkles size={13} /> KHÁM PHÁ SẢN PHẨM</span>
         <h1>Tìm bó hoa phù hợp</h1>
         <p>Gõ điều bạn mong muốn, AI FLOWER sẽ giúp bạn tìm nhanh hơn.</p>
       </div>
@@ -138,8 +108,10 @@ export default function SearchPage() {
         <Search size={18} style={{ color: 'var(--c-muted)', flexShrink: 0 }} />
         <input
           value={q}
+          aria-label="Từ khóa tìm kiếm"
+          maxLength={200}
           onChange={e => setQ(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && updateParams()}
+          onKeyDown={e => e.key === 'Enter' && submitQuery()}
           placeholder="Tìm hoa, shop, màu sắc..."
           style={{ border: 'none', outline: 'none', flex: 1, fontSize: 14, background: 'transparent', color: 'var(--c-title)' }}
         />
@@ -158,7 +130,7 @@ export default function SearchPage() {
           : null
         }
         <button
-          onClick={() => updateParams()}
+          onClick={submitQuery}
           style={{
             flexShrink: 0,
             background: 'var(--c-primary)',
@@ -171,7 +143,7 @@ export default function SearchPage() {
             cursor: 'pointer',
           }}
         >
-          {searching ? 'Đang tìm…' : 'Tìm kiếm'}
+          Tìm kiếm
         </button>
       </div>
 
@@ -189,13 +161,15 @@ export default function SearchPage() {
           <button
             key={c}
             className={cat === c ? 'selected' : ''}
-            onClick={() => { setCat(c); updateParams({ category: c }) }}
+            aria-pressed={cat === c}
+            onClick={() => updateParams({ category: c })}
           >
             {c}
           </button>
         ))}
         <button
           className={`filter ${showFilters ? 'selected' : ''}`}
+          aria-expanded={showFilters}
           onClick={() => setShowFilters(v => !v)}
           style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
         >
@@ -208,7 +182,7 @@ export default function SearchPage() {
         <div className="filterPanel">
           <label>
             Sắp xếp
-            <select value={sort} onChange={e => { setSort(e.target.value); updateParams({ sort: e.target.value }) }}>
+            <select value={sort} onChange={e => updateParams({ sort: e.target.value })}>
               <option value="relevance">Phù hợp nhất</option>
               <option value="rating">Đánh giá cao</option>
               <option value="priceAsc">Giá thấp đến cao</option>
@@ -221,13 +195,17 @@ export default function SearchPage() {
               inputMode="numeric"
               value={maxPrice}
               onChange={e => setMaxPrice(e.target.value)}
-              onBlur={() => updateParams({ max: maxPrice })}
+              maxLength={15}
+              aria-invalid={invalidPrice}
+              onKeyDown={e => { if (e.key === 'Enter' && !invalidPrice) updateParams({max: maxPrice.trim()}) }}
               placeholder="Ví dụ: 500000"
             />
+            {invalidPrice && <small role="alert">Nhập giá tối đa bằng số nguyên VND từ 0 trở lên.</small>}
+            <button type="button" disabled={invalidPrice} onClick={() => updateParams({max: maxPrice.trim()})}>Áp dụng giá</button>
           </label>
           <label>
             Đánh giá từ
-            <select value={minRating} onChange={e => { setMinRating(e.target.value); updateParams({ rating: e.target.value }) }}>
+            <select value={minRating} onChange={e => updateParams({ rating: e.target.value })}>
               <option value="">Tất cả</option>
               <option value="4">4 sao trở lên</option>
               <option value="4.5">4.5 sao trở lên</option>
@@ -236,20 +214,25 @@ export default function SearchPage() {
         </div>
       )}
 
+      {invalidUrlPrice && <p role="status">Đường dẫn có giá tối đa không hợp lệ. Bộ lọc giá này đã được bỏ qua.</p>}
+      {invalidBudget && <p role="alert">Ngân sách trong từ khóa chưa hợp lệ.</p>}
+      {user?.role === 'CUSTOMER' && activeQuery && !invalidBudget && <button className="ghost" type="button" disabled={searching} onClick={semanticSearch}>Tìm theo ngữ nghĩa</button>}
+      {semanticState.query === activeQuery && semanticState.failed && <p role="status">Tìm theo ngữ nghĩa tạm gián đoạn. Đang hiển thị kết quả theo từ khóa.</p>}
+
       {/* Result meta toolbar */}
       <div className="resultToolbar">
         <p className="resultCount">
-          {searching ? 'Đang sắp xếp kết quả…' : `${list.length} sản phẩm`}
+          {catalogLoading ? 'Đang tải danh mục…' : searching ? 'Đang tìm theo ngữ nghĩa…' : `${list.length} sản phẩm`}
         </p>
         <span style={{ fontSize: 11, color: 'var(--c-muted)' }}>
-          {semanticIds ? 'Tìm kiếm ngữ nghĩa AI' : sort === 'relevance' ? 'Đề xuất cho bạn' : 'Đã áp dụng sắp xếp'}
+          {semanticIds ? 'Tìm kiếm ngữ nghĩa AI' : sort === 'relevance' ? (activeQuery ? 'Kết quả theo từ khóa' : 'Danh mục sản phẩm') : 'Đã áp dụng sắp xếp'}
         </span>
       </div>
 
       {/* Results */}
       {error ? (
-        <div className="notice" role="alert">Không thể tải catalog. {error}</div>
-      ) : loading ? (
+        <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={retryCatalog}>Thử lại</button></div>
+      ) : catalogLoading ? (
         <div className="empty" role="status">
           <LoaderCircle className="spin" size={28} />
           <p>Đang tải sản phẩm...</p>

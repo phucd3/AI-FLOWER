@@ -1,11 +1,12 @@
 import { ReviewImages } from '../components/ReviewImages'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Check, Maximize2, MessageCircle, PackageCheck, Play, ShieldCheck, ShoppingBag, Star, Truck, Volume2, VolumeX, X } from 'lucide-react'
+import { ArrowLeft, Maximize2, MessageCircle, Play, ShieldCheck, ShoppingBag, Star, Truck, Volume2, VolumeX, X } from 'lucide-react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useStore } from '../context/StoreContext'
 import ProductCard from '../components/ProductCard'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { reviewRating } from '../services/reviewRating'
+import { purchaseLimit, formatProductPrice, variantPrice, productPrice } from '../utils/storefrontProduct'
 import { buildProductGallery, nextProductImage } from '../utils/productGallery'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
@@ -30,10 +31,25 @@ function ProductDetails({ id }) {
   const nav = useNavigate()
   const [searchParams] = useSearchParams()
   const requestedVariantId = Number(searchParams.get('variant'))
-  const { products, addToCart, loading, user } = useStore()
-  const product = products.find(item => item.id === Number(id))
+  const { products, addToCart, refreshCart, catalogLoading, error: catalogError, retryCatalog, loading: sessionLoading, user } = useStore()
+  const [detail, setDetail] = useState(null)
+  const [detailError, setDetailError] = useState(null)
+  const [attempt, setAttempt] = useState(0)
+  const product = COMMERCIAL_LIVE ? detail : products.find(item => item.id === Number(id))
+  const loading = COMMERCIAL_LIVE ? !detail && !detailError : catalogLoading
+  const unavailable = COMMERCIAL_LIVE ? detailError?.status === 404 : !catalogError
+  const variants = (product?.variants || []).filter(item => item.is_active !== false)
+  const [saving, setSaving] = useState(false)
+  const pending = useRef(false)
+  const [purchaseNotice, setPurchaseNotice] = useState('')
+  const [pendingCheckout, setPendingCheckout] = useState(null)
   const [variantId, setVariantId] = useState(() => (Number.isInteger(requestedVariantId) && requestedVariantId > 0 ? requestedVariantId : null))
-  const variant = product?.variants?.find(item => item.id === variantId) || product?.variants?.[0]
+  const fromPrice = product ? productPrice(product)?.min : null
+  const variant = variants.find(item => item.id === variantId)
+    || variants.find(item => purchaseLimit(item) > 0 && variantPrice(item) === fromPrice)
+    || variants[0]
+  const limit = purchaseLimit(variant)
+  const canBuy = limit > 0 && variantPrice(variant) != null
   const [options, setOptions] = useState([])
   const [quantity, setQuantity] = useState(1)
   const [mediaKey, setMediaKey] = useState(null)
@@ -50,7 +66,6 @@ function ProductDetails({ id }) {
   const [isVideoMuted, setIsVideoMuted] = useState(true)
   const mainVideoRef = useRef(null)
   const dialogVideoRef = useRef(null)
-  const [mediaProduct, setMediaProduct] = useState(null)
   const [videoNotice, setVideoNotice] = useState('')
   const [reviewsList, setReviewsList] = useState(null)
   const [reviewSummary, setReviewSummary] = useState(null)
@@ -59,9 +74,11 @@ function ProductDetails({ id }) {
   useEffect(() => {
     if (!COMMERCIAL_LIVE) return
     let active = true
-    api.product(id).then(value => { if (active) setMediaProduct(value) }).catch(() => {})
+    api.product(id).then(value => {
+      if (active) setDetail({ ...value, shop: value.shop_name, category: value.occasion || 'Khác', reviews: value.review_count })
+    }).catch(error => { if (active) setDetailError(error) })
     return () => { active = false }
-  }, [id])
+  }, [id, attempt])
 
   useEffect(() => {
     const dialog = zoomDialog.current
@@ -99,14 +116,18 @@ function ProductDetails({ id }) {
     <main className="page productDetailPage">
       <div style={{ textAlign: 'center', padding: '100px 24px' }}>
         <div style={{ fontSize: 72, marginBottom: 16 }}>🌷</div>
-        <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', fontSize: '2rem', marginBottom: 8 }}>Không tìm thấy sản phẩm</h2>
-        <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>Sản phẩm này đã không còn hoặc đường dẫn không đúng.</p>
+        <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', fontSize: '2rem', marginBottom: 8 }}>{unavailable ? 'Không tìm thấy sản phẩm' : 'Không thể tải sản phẩm'}</h2>
+        <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>{unavailable ? 'Sản phẩm này đã không còn hoặc đường dẫn không đúng.' : 'Vui lòng thử tải lại.'}</p>
+        {!unavailable && <button className="secondary" type="button" onClick={() => {
+          if (COMMERCIAL_LIVE) { setDetailError(null); setAttempt(n => n + 1) }
+          else retryCatalog()
+        }}>Thử lại</button>}
         <Link className="primary" to="/search">Quay lại khám phá</Link>
       </div>
     </main>
   )
 
-  const price = Number(variant?.price ?? product.base_price ?? 0)
+  const price = variantPrice(variant)
   const toggleVideoMute = event => {
     event?.stopPropagation()
     if (mainVideoRef.current) {
@@ -117,7 +138,7 @@ function ProductDetails({ id }) {
     } else { setIsVideoMuted(prev => !prev) }
   }
 
-  const { entries: gallery, byVariant } = buildProductGallery(mediaProduct || product, window.location.origin, COMMERCIAL_LIVE)
+  const { entries: gallery, byVariant } = buildProductGallery(product, window.location.origin, COMMERCIAL_LIVE)
   const activeMedia = Math.max(0, gallery.findIndex(item => item.key === mediaKey))
   const mainItem = gallery[activeMedia]
   const selectMedia = key => {
@@ -140,7 +161,7 @@ function ProductDetails({ id }) {
   const handleSwipe = event => {
     const start = swipeStart.current
     swipeStart.current = null
-    if (!start || event.pointerType !== 'touch' || mainItem.type === 'video') return
+    if (!start || event.pointerType !== 'touch' || mainItem?.type === 'video') return
     const dx = event.clientX - start.x
     const dy = event.clientY - start.y
     if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return
@@ -151,18 +172,43 @@ function ProductDetails({ id }) {
   const reviews = reviewsList?.length ?? Number(product.reviews || 0)
   const rating = reviewsList == null ? reviewRating(product)
     : reviews ? reviewsList.reduce((sum, review) => sum + review.rating, 0) / reviews : null
-  const addProduct = async () => {
-    try { return await addToCart(product, variant, options, quantity) || true }
-    catch (error) { alert(error.message); return false }
-  }
-  const buyNow = async () => {
+  const checkoutLine = cartId => nav('/checkout?items=' + cartId)
+  const addProduct = async buy => {
+    if (pending.current || !canBuy || quantity > limit || sessionLoading) return
     if (!user) {
-      nav('/login', { state: { from: `/product/${id}` } })
+      nav('/login', { state: { from: '/product/' + id + '?variant=' + variant.id } })
       return
     }
-    const added = await addProduct()
-    if (!added) return
-    nav(typeof added === 'object' && added.cartId ? `/checkout?items=${added.cartId}` : '/checkout')
+    pending.current = true
+    setSaving(true)
+    setPurchaseNotice('')
+    try {
+      const added = await addToCart(product, variant, options, quantity)
+      if (buy && Number.isSafeInteger(added.cartId) && added.cartId > 0) {
+        if (added.refreshed) checkoutLine(added.cartId)
+        else setPendingCheckout(added.cartId)
+      } else if (buy) {
+        setPurchaseNotice('Đã ghi vào giỏ. Hãy mở giỏ hàng để chọn sản phẩm cần thanh toán.')
+      }
+    } catch (error) {
+      setPurchaseNotice(error.status === 409 ? error.message : 'Chưa xác nhận được việc thêm vào giỏ. Vui lòng kiểm tra giỏ trước khi thử lại.')
+    } finally {
+      pending.current = false
+      setSaving(false)
+    }
+  }
+  const resumeCheckout = async () => {
+    if (pending.current) return
+    pending.current = true
+    setSaving(true)
+    try {
+      const items = await refreshCart()
+      if (items?.some(item => item.cartId === pendingCheckout)) checkoutLine(pendingCheckout)
+      else setPurchaseNotice('Chưa tải được dòng cần thanh toán. Vui lòng thử lại hoặc mở giỏ hàng.')
+    } finally {
+      pending.current = false
+      setSaving(false)
+    }
   }
 
   const btnBase = { border: 'none', borderRadius: 12, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, transition: 'all 0.2s var(--ease-spring)', fontSize: '0.95rem' }
@@ -208,7 +254,7 @@ function ProductDetails({ id }) {
                   onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'} />
               </button>
             )}
-            {mainItem.type === 'video' && (
+            {mainItem?.type === 'video' && (
               <div style={{ width: '100%', height: '100%', position: 'relative' }}>
                 <video key={mainItem.key} ref={mainVideoRef} src={mainItem.url} controls autoPlay={COMMERCIAL_LIVE && !zoomedMedia}
                   playsInline preload="metadata" muted={isVideoMuted} onEnded={finishVideo} onError={videoFailed}
@@ -266,9 +312,9 @@ function ProductDetails({ id }) {
         {/* Product info */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.85rem' }}>
-            <span style={{ width: 20, height: 20, borderRadius: '50%', background: 'var(--c-sage)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', fontWeight: 700 }}>✓</span>
-            <Link to="/sellers" style={{ color: 'var(--c-sage)', fontWeight: 600, textDecoration: 'none' }}>{product.shop}</Link>
-            <span style={{ background: 'rgba(82,121,111,0.12)', color: 'var(--c-sage)', padding: '2px 10px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700 }}>Đã xác thực</span>
+            <Link to={"/shop/" + product.shop_id} style={{ color: 'var(--c-sage)', fontWeight: 600 }}>
+              {product.shop || "Cửa hàng"}
+            </Link>
           </div>
 
           <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.4rem, 2.5vw, 2rem)', color: 'var(--c-botanical)', lineHeight: 1.25, margin: 0 }}>{product.name}</h1>
@@ -281,8 +327,8 @@ function ProductDetails({ id }) {
 
           <div style={{ background: 'var(--c-primary-light)', borderRadius: 'var(--r-xl)', padding: '18px 20px', border: '1px solid var(--c-primary-glow)' }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 'clamp(1.8rem, 3vw, 2.4rem)', color: 'var(--c-primary)', fontWeight: 800, letterSpacing: '-0.02em' }}>{money(price)}</strong>
-              {!COMMERCIAL_LIVE && <>
+              <strong style={{ fontSize: 'clamp(1.8rem, 3vw, 2.4rem)', color: 'var(--c-primary)', fontWeight: 800, letterSpacing: '-0.02em' }}>{formatProductPrice(price)}</strong>
+              {!COMMERCIAL_LIVE && price != null && <>
                 <s style={{ color: 'var(--c-muted)', fontSize: '1rem' }}>{money(price * 1.25)}</s>
                 <span style={{ background: 'var(--c-primary)', color: '#fff', padding: '2px 10px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 700 }}>-20%</span>
               </>}
@@ -290,8 +336,7 @@ function ProductDetails({ id }) {
             {!COMMERCIAL_LIVE && <small style={{ color: 'var(--c-muted)', fontSize: '0.78rem', display: 'block', marginTop: 4 }}>Giá tốt hôm nay · Có thể áp dụng mã giảm giá của shop</small>}
           </div>
 
-          {[{ icon: <Truck size={16}/>, t: 'Giao hoa', s: 'Xem phương thức và phí giao tại bước thanh toán' },
-            { icon: <PackageCheck size={16}/>, t: 'Đổi trả dễ dàng', s: 'Kiểm tra hàng trước khi nhận' }].map((b, i) => (
+          {[{ icon: <Truck size={16}/>, t: 'Giao hoa', s: 'Xem phương thức và phí giao tại bước thanh toán' }].map((b, i) => (
             <div key={i} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '10px 14px', background: 'var(--c-surface)', borderRadius: 10, border: '1px solid var(--c-border)' }}>
               <span style={{ color: 'var(--c-sage)', flexShrink: 0 }}>{b.icon}</span>
               <div><b style={{ display: 'block', fontSize: '0.88rem', fontWeight: 600 }}>{b.t}</b><span style={{ fontSize: '0.8rem', color: 'var(--c-muted)' }}>{b.s}</span></div>
@@ -304,17 +349,18 @@ function ProductDetails({ id }) {
               Chọn mẫu <small style={{ fontWeight: 400, color: 'var(--c-muted)', fontSize: '0.8rem' }}>{variant ? variant.name : 'Chưa chọn'}</small>
             </h3>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {(product.variants || []).map(item => {
+              {variants.map(item => {
                 const sel = variant?.id === item.id
                 return (
-                  <button key={item.id || item.name}
+                  <button key={item.id || item.name} type="button" aria-pressed={sel} disabled={saving || pendingCheckout != null}
                     onClick={() => {
                       setVariantId(item.id)
-                      selectMedia(byVariant.get(item.id) || nextProductImage(gallery)?.key || gallery[0].key)
+                      setQuantity(1)
+                      selectMedia(byVariant.get(item.id) || nextProductImage(gallery)?.key || gallery[0]?.key)
                     }}
                     style={{ padding: '8px 16px', borderRadius: 'var(--r-pill)', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, transition: 'all 0.2s', border: `2px solid ${sel ? 'var(--c-primary)' : 'var(--c-border)'}`, background: sel ? 'var(--c-primary)' : 'var(--c-surface)', color: sel ? '#fff' : 'var(--c-text)' }}>
                     {item.name}
-                    <small style={{ display: 'block', fontSize: '0.72rem', opacity: 0.85 }}>{money(item.price)}</small>
+                    <small style={{ display: 'block', fontSize: '0.72rem', opacity: 0.85 }}>{formatProductPrice(variantPrice(item))}</small>
                   </button>
                 )
               })}
@@ -329,7 +375,7 @@ function ProductDetails({ id }) {
                 {product.options.map(item => {
                   const sel = options.includes(item)
                   return (
-                    <button key={item.name} onClick={() => setOptions(c => c.includes(item) ? c.filter(o => o !== item) : [...c, item])}
+                    <button key={item.name} disabled={saving || pendingCheckout != null} onClick={() => setOptions(c => c.includes(item) ? c.filter(o => o !== item) : [...c, item])}
                       style={{ padding: '8px 16px', borderRadius: 'var(--r-pill)', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, transition: 'all 0.2s', border: `2px solid ${sel ? 'var(--c-sage)' : 'var(--c-border)'}`, background: sel ? 'var(--c-sage)' : 'var(--c-surface)', color: sel ? '#fff' : 'var(--c-text)' }}>
                       {item.name}<small style={{ display: 'block', fontSize: '0.72rem', opacity: 0.85 }}>+{money(item.price)}</small>
                     </button>
@@ -339,33 +385,44 @@ function ProductDetails({ id }) {
             </div>
           )}
 
+          <p role="status">{!canBuy ? (variant?.availability_type === 'IN_STOCK' && limit === 0 ? 'Mẫu đã hết hàng' : 'Mẫu hiện chưa thể đặt')
+            : variant.availability_type === 'PRE_ORDER' ? 'Đặt trước · Kiểm tra lịch khi thanh toán'
+            : variant.availability_type === 'MADE_TO_ORDER' ? 'Làm theo yêu cầu · Kiểm tra lịch khi thanh toán'
+            : 'Tồn có thể bán hiện tại: ' + limit}</p>
           {/* Buy row */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số lượng</label>
               <div style={{ display: 'inline-flex', alignItems: 'center', border: '2px solid var(--c-border)', borderRadius: 10, overflow: 'hidden', background: 'var(--c-surface)' }}>
-                <button onClick={() => setQuantity(Math.max(1, quantity - 1))}
+                <button type="button" aria-label="Giảm số lượng" disabled={saving || quantity <= 1} onClick={() => setQuantity(n => Math.max(1, n - 1))}
                   style={{ width: 36, height: 44, background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.3rem', color: 'var(--c-text)', fontWeight: 700 }}>−</button>
                 <span style={{ minWidth: 44, textAlign: 'center', fontWeight: 800, fontSize: '1.1rem', color: 'var(--c-text)' }}>{quantity}</span>
-                <button onClick={() => setQuantity(quantity + 1)}
+                <button type="button" aria-label="Tăng số lượng" disabled={saving || !canBuy || quantity >= limit} onClick={() => setQuantity(n => Math.min(limit, n + 1))}
                   style={{ width: 36, height: 44, background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.3rem', color: 'var(--c-text)', fontWeight: 700 }}>+</button>
               </div>
             </div>
-            <button className="addButton" onClick={addProduct} disabled={!variant} title={!variant ? 'Vui lòng chọn mẫu trước' : ''}
+            <button className="addButton" onClick={() => addProduct(false)} disabled={!canBuy || saving || sessionLoading || pendingCheckout != null} title={!variant ? 'Vui lòng chọn mẫu trước' : ''}
               style={{ ...btnBase, flex: 1, minWidth: 160, padding: '14px 20px', background: variant ? 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)' : 'var(--c-border)', color: variant ? '#fff' : 'var(--c-muted)', cursor: variant ? 'pointer' : 'not-allowed', boxShadow: variant ? '0 4px 20px var(--c-primary-glow)' : 'none' }}>
-              <ShoppingBag size={18} /> Thêm vào giỏ
+              <ShoppingBag size={18} /> {saving ? "Đang xử lý…" : "Thêm vào giỏ"}
             </button>
-            <button className="buyButton" onClick={buyNow} disabled={!variant}
+            <button className="buyButton" onClick={() => addProduct(true)} disabled={!canBuy || saving || sessionLoading || pendingCheckout != null}
               style={{ ...btnBase, padding: '14px 20px', border: `2px solid ${variant ? 'var(--c-primary)' : 'var(--c-border)'}`, background: 'transparent', color: variant ? 'var(--c-primary)' : 'var(--c-muted)', cursor: variant ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}>
               Mua ngay
             </button>
           </div>
 
+          {pendingCheckout != null && <div role="status">
+            Đã ghi vào giỏ. Cần tải lại trước khi thanh toán dòng vừa thêm.
+            <button type="button" className="secondary" disabled={saving} onClick={resumeCheckout}>Tải lại giỏ</button>
+            <Link to="/cart">Mở giỏ hàng</Link>
+          </div>}
+          {purchaseNotice && <p role="alert">{purchaseNotice}</p>}
+
           {/* Shop card */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px', background: 'var(--c-surface)', borderRadius: 14, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
             <div style={{ width: 44, height: 44, borderRadius: '50%', background: 'var(--c-primary-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>🌸</div>
             <div style={{ flex: 1 }}>
-              <b style={{ display: 'block', fontSize: '0.9rem', fontWeight: 700, color: 'var(--c-text)' }}>{product.shop}</b>
+              <b style={{ display: 'block', fontSize: '0.9rem', fontWeight: 700, color: 'var(--c-text)' }}><Link to={"/shop/" + product.shop_id}>{product.shop || "Cửa hàng"}</Link></b>
               <span style={{ fontSize: '0.78rem', color: 'var(--c-muted)' }}>Thông tin liên hệ được bảo mật</span>
             </div>
             <button onClick={() => {
@@ -388,20 +445,10 @@ function ProductDetails({ id }) {
           <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '1.5rem', color: 'var(--c-botanical)', margin: '4px 0 24px' }}>Thông tin từ người bán</h2>
           <div className="productDetailReviews">
             <div>
-              <p style={{ color: 'var(--c-muted)', lineHeight: 1.8, marginBottom: 16 }}>{product.description || 'Sản phẩm được tuyển chọn kỹ lưỡng, phù hợp để trao tặng trong những dịp đặc biệt.'}</p>
-              <ul style={{ listStyle: 'none', padding: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {['Hoa tươi, đóng gói cẩn thận', 'Có thể gửi lời nhắn theo yêu cầu', 'Tư vấn phối màu miễn phí'].map(t => (
-                  <li key={t} style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: '0.9rem' }}>
-                    <span style={{ width: 22, height: 22, borderRadius: '50%', background: 'var(--c-primary-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <Check size={13} style={{ color: 'var(--c-primary)' }} />
-                    </span>
-                    {t}
-                  </li>
-                ))}
-              </ul>
+              <p style={{ color: 'var(--c-muted)', lineHeight: 1.8, marginBottom: 16 }}>{product.description || 'Người bán chưa cung cấp mô tả.'}</p>
             </div>
             <div style={{ background: 'var(--c-canvas)', borderRadius: 14, padding: 20 }}>
-              {[['Danh mục', product.category], ['Màu sắc', product.color || 'Theo mẫu'], ['Loại hoa', product.flower_type || 'Hoa tươi'], ['Phù hợp', product.occasion || 'Mọi dịp']].map(([k, v]) => (
+              {[['Danh mục', product.category], ['Màu sắc', product.color || 'Theo mẫu'], ['Loại hoa', product.flower_type || 'Chưa cung cấp'], ['Phù hợp', product.occasion || 'Mọi dịp']].map(([k, v]) => (
                 <div key={k} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', padding: '10px 0', borderBottom: '1px solid var(--c-border)' }}>
                   <span style={{ color: 'var(--c-muted)' }}>{k}</span>
                   <b style={{ color: 'var(--c-text)' }}>{v}</b>
@@ -425,7 +472,7 @@ function ProductDetails({ id }) {
             </div>
             {reviewSummary?.summary && (
               <div style={{ flex: 1, background: 'var(--c-surface)', borderRadius: 12, padding: '14px 18px', border: '1px solid var(--c-border)', minWidth: 200 }}>
-                <b style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.88rem', color: 'var(--c-botanical)', marginBottom: 6 }}>✨ AI tóm tắt</b>
+                <b style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.88rem', color: 'var(--c-botanical)', marginBottom: 6 }}>Thống kê đánh giá</b>
                 <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--c-text)', lineHeight: 1.65 }}>{reviewSummary.summary}</p>
                 {reviewSummary.highlights?.map(item => <small key={item} style={{ display: 'block', color: 'var(--c-sage)', marginTop: 4 }}>✓ {item}</small>)}
               </div>

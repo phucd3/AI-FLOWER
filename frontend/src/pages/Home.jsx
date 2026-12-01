@@ -7,10 +7,11 @@ import { useStore } from '../context/StoreContext'
 export default function Home() {
   const [q, setQ] = useState('')
   const [focus, setFocus] = useState(false)
-  const { products, loading, error } = useStore()
+  const { products, catalogLoading, error, retryCatalog } = useStore()
   const navigate = useNavigate()
 
   const quickSearch = value => {
+    value = value.trim().slice(0, 200)
     setQ(value)
     navigate(`/search?q=${encodeURIComponent(value)}`)
   }
@@ -26,7 +27,7 @@ export default function Home() {
     {
       icon: <Sparkles size={22} />,
       title: 'AI tư vấn theo nhu cầu',
-      text: 'Nói ngân sách, người nhận, dịp tặng và phong cách. AI sẽ tìm sản phẩm phù hợp nhất.',
+      text: 'Nói ngân sách, người nhận, dịp tặng và phong cách. Bạn có thể yêu cầu AI gợi ý sản phẩm.',
     },
     {
       icon: <Image size={22} />,
@@ -58,13 +59,14 @@ export default function Home() {
           {/* Search bar */}
           <div
             className={`search premiumSearch ${focus ? 'isFocused' : ''}`}
+            onFocus={() => setFocus(true)}
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false) }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginTop: 24 }}
           >
             <Search size={20} style={{ color: 'var(--c-muted)', flexShrink: 0 }} />
             <input
               value={q}
-              onFocus={() => setFocus(true)}
-              onBlur={() => setTimeout(() => setFocus(false), 150)}
+              maxLength={200}
               onChange={e => setQ(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && quickSearch(q)}
               aria-label="Tìm kiếm sản phẩm"
@@ -91,7 +93,7 @@ export default function Home() {
               <div className="searchSuggest">
                 <div className="suggestLabel"><WandSparkles size={12} /> Gợi ý cho bạn</div>
                 {suggestions.map(item => (
-                  <button key={item} type="button" onMouseDown={() => quickSearch(item)}>
+                  <button key={item} type="button" onClick={() => quickSearch(item)}>
                     <Search size={13} style={{ marginRight: 6, color: 'var(--c-muted)' }} />
                     {item}
                   </button>
@@ -100,7 +102,7 @@ export default function Home() {
             )}
           </div>
 
-          <div className="searchMicrocopy">✨ Gợi ý thông minh · Tìm theo dịp, màu sắc, ngân sách hoặc người nhận</div>
+          <div className="searchMicrocopy">Tìm theo dịp, màu sắc hoặc ngân sách</div>
 
           {/* Quick chips */}
           <div className="chips" aria-label="Tìm kiếm nhanh" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
@@ -118,7 +120,7 @@ export default function Home() {
 
           {/* Trust row */}
           <div className="heroTrust" style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginTop: 24 }}>
-            <span>✓ Cửa hàng đã xác thực</span>
+            <span>✓ Xem cửa hàng đang hoạt động</span>
             <span>✓ Chọn khung giờ giao hoa</span>
             <span>✓ Tư vấn bằng AI</span>
           </div>
@@ -168,8 +170,8 @@ export default function Home() {
         </div>
 
         {error ? (
-          <div className="notice" role="alert">Không thể tải catalog. {error}</div>
-        ) : loading ? (
+          <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={retryCatalog}>Thử lại</button></div>
+        ) : catalogLoading ? (
           <div className="empty" role="status">
             <LoaderCircle className="spin" size={28} />
             <p>Đang tải sản phẩm...</p>
