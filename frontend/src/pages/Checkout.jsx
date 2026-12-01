@@ -823,7 +823,7 @@ export default function Checkout() {
                   <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => { setScheduleNotice(''); setDeliveryDate(e.target.value) }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
-                  {scheduleNotice && <small role="status">{scheduleNotice}</small>
+                  {scheduleNotice && <small role="status">{scheduleNotice}</small>}
                 </div>
 
                 {COMMERCIAL_LIVE ? <fieldset className="checkoutWideField checkoutSlots">

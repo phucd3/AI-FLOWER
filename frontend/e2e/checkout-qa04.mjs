@@ -111,7 +111,7 @@ export async function verifyCheckoutExperience(browser, origin) {
       await page.waitForURL('**/login')
       await page.getByLabel('Email', { exact: true }).fill('qa04@example.org')
       await page.getByLabel('Mật khẩu', { exact: true }).fill('fixture-password-qa04')
-      await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
+      await page.locator('form.authForm').getByRole('button', { name: 'Đăng nhập', exact: true }).click()
       await page.waitForURL('**/checkout?items=41,999')
       await page.goto(origin + '/cart')
       await page.getByText(/Chưa tải được giỏ mới nhất/).waitFor()
