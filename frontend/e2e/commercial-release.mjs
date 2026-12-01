@@ -14,20 +14,32 @@ const origin = 'https://pilot.flower.test'
 const browser = await chromium.launch({ executablePath,
   args: ['--no-proxy-server', `--host-resolver-rules=MAP pilot.flower.test 127.0.0.1:${port}`] })
 
-function request(page, path, method = 'GET', data, headers = {}) {
-  return page.evaluate(async ({ path, method, data, headers }) => {
+async function request(page, path, method = 'GET', data, headers = {}) {
+  const send = () => page.evaluate(async ({ path, method, data, headers }) => {
     const res = await fetch(`/api/v1${path}`, { method, headers: { 'Content-Type': 'application/json', ...headers },
       body: data === undefined ? undefined : JSON.stringify(data) })
     return { status: res.status, data: await res.json().catch(() => null),
       retryAfter: res.headers.get('Retry-After') }
   }, { path, method, data, headers })
+  const result = await send()
+  // Dashboard reads share the Admin request budget with the following role checks.
+  if (result.status !== 429 || !path.startsWith('/admin/') || path === '/admin/finance/confirmation') return result
+  const seconds = Number(result.retryAfter)
+  assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 60)
+  await delay(seconds * 1000 + 250)
+  return send()
 }
 
 async function confirmAdminRequest(page, path, body) {
   const fingerprint = createHash('sha256').update(body === undefined ? '' : JSON.stringify(body)).digest('hex')
-  const result = checked(await request(page, '/admin/finance/confirmation', 'POST', {
-    password: passwords.ADMIN, path, fingerprint,
-  }))
+  const confirm = () => request(page, '/admin/finance/confirmation', 'POST',
+    { password: passwords.ADMIN, path, fingerprint })
+  let response = await confirm()
+  if (response.status === 429) {
+    await delay((Number(response.retryAfter) || 300) * 1000 + 500)
+    response = await confirm()
+  }
+  const result = checked(response)
   return request(page, path, 'POST', body, { 'X-Finance-Confirmation': result.confirmation })
 }
 
@@ -376,6 +388,12 @@ try {
   await page.getByRole('radio', { name: /Tiêu chuẩn/i }).check()
   await page.locator('.checkoutSlotGrid').getByRole('button', { name: /17:00-18:00/ }).click()
   await page.getByRole('button', { name: /Xác nhận đặt hàng/ }).waitFor()
+  const policy = checked(await request(accounts.ADMIN, '/admin/crm/policies/drafts', 'POST', {
+    policy_type: 'LOYALTY', policy_json: {earn_vnd: 10000, earn_points: 1, redeem_vnd: 100, expiry_days: 365, max_redeem_percent: 10},
+  }), 200)
+  const approvePoints = `/admin/crm/policies/${policy.id}/confirm-loyalty`
+  assert.equal((await request(accounts.ADMIN, approvePoints, 'POST')).status, 403)
+  checked(await confirmAdminRequest(accounts.ADMIN, approvePoints))
   const quote = checked(await request(page, `/delivery-quote?address_id=${providerAddress.id}&delivery_date=${date}&delivery_type=STANDARD`))
   assert(quote.eligible, JSON.stringify(quote))
   assert.equal(quote.distance_source, 'ROAD')
@@ -581,15 +599,57 @@ try {
   const expressParams = new URLSearchParams({
     address_id: providerAddress.id, delivery_date: date, delivery_type: 'EXPRESS', voucher_code: voucherCode,
   })
+  const beforePoints = checked(await request(page, '/customer/crm/loyalty')).balance_points
+  assert.equal(beforePoints, Math.floor(Number(parcel.subtotal) / 10000))
+  assert(beforePoints >= 2)
+  expressParams.set('loyalty_points', '2')
+  const staleQuote = checked(await request(page, '/delivery-quote?' + expressParams))
+  const draftURL = `/admin/vouchers/${expressVoucher.id}/funding-drafts`
+  const funding = checked(await request(accounts.ADMIN, draftURL, 'POST', {
+    funded_by: 'CO_FUNDED', platform_bps: 4500, commission_basis: 'SELLER_GOODS_BEFORE_COMMISSION',
+    refund_budget: 'PRORATE_VERIFIED_LINES',
+  }), 201)
+  checked(await confirmAdminRequest(accounts.ADMIN, `${draftURL}/${funding.id}/approve`))
+  const checkoutExpress = q => ({ ...body, delivery_type: 'EXPRESS', loyalty_points: 2,
+    voucher_code: voucherCode, delivery_quote_token: q.delivery_quote_token, expected_total: q.total_amount })
+  assert.equal((await request(page, '/orders/checkout', 'POST', checkoutExpress(staleQuote), { 'Idempotency-Key': randomUUID() })).status, 409)
   const expressQuote = checked(await request(page, '/delivery-quote?' + expressParams))
   assert(expressQuote.eligible, JSON.stringify(expressQuote))
-  assert.equal(Number(expressQuote.discount_amount), 1000)
-  const expressOrder = checked(await request(page, '/orders/checkout', 'POST', {
-    ...body, delivery_type: 'EXPRESS', delivery_quote_token: expressQuote.delivery_quote_token, voucher_code: voucherCode,
-    expected_total: expressQuote.total_amount,
-  }, { 'Idempotency-Key': randomUUID() }), 201)
+  assert.equal(Number(expressQuote.voucher_discount_vnd), 1000)
+  assert.equal(Number(expressQuote.loyalty_discount_vnd), 200)
+  assert.equal(Number(expressQuote.discount_amount), 1200)
+  await page.goto(origin + '/checkout')
+  await page.getByLabel('Sổ địa chỉ đã lưu').selectOption(String(providerAddress.id))
+  await page.getByLabel('Ngày giao hàng').fill(date)
+  await page.locator('.checkoutSlotGrid').getByRole('button', { name: /17:00-18:00/ }).click()
+  const pointsInput = page.getByLabel('Điểm thưởng muốn đổi', { exact: true })
+  await pointsInput.waitFor()
+  await pointsInput.fill('-1')
+  assert.equal(await pointsInput.inputValue(), '')
+  await pointsInput.fill(String(beforePoints + 1))
+  await page.getByText(/Đơn này chỉ được đổi tối đa/).waitFor()
+  const submitOrder = page.getByRole('button', { name: /Xác nhận đặt hàng/ })
+  assert(await submitOrder.isDisabled())
+  await pointsInput.fill('2')
+  await page.getByLabel('Mã ưu đãi').fill(voucherCode)
+  await page.getByText(`Giảm giá voucher (${voucherCode})`).waitFor()
+  await page.getByText('Giảm từ điểm thưởng', { exact: false }).waitFor()
+  await checkWidths(page, 'Checkout loyalty and voucher')
+  const [checkoutResponse] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/orders/checkout' && r.request().method() === 'POST'),
+    submitOrder.click(),
+  ])
+  const submitted = checkoutResponse.request().postDataJSON()
+  assert.equal(submitted.loyalty_points, 2)
+  assert.equal(submitted.voucher_code, voucherCode)
+  assert.equal(Number(submitted.expected_total), Number(expressQuote.total_amount))
+  const expressOrder = checked({ status: checkoutResponse.status(), data: await checkoutResponse.json() }, 201)
+  await page.waitForURL(origin + '/orders/' + expressOrder.id)
   assert.equal(Number(expressOrder.payment.amount), Number(expressQuote.total_amount))
-  const expressDelivery = expressOrder.seller_orders[0].delivery
+  const expressParcel = expressOrder.seller_orders[0]
+  assert.equal(Number(expressParcel.seller_payout) + Number(expressParcel.commission_amount), Number(expressParcel.subtotal) + 650)
+  assert.equal(checked(await request(page, '/customer/crm/loyalty')).held_points, 2)
+  const expressDelivery = expressParcel.delivery
   const allJobs = checked(await readWithRateLimitRetry(admin, '/admin/delivery-jobs'))
   const expressJob = allJobs.find(row => row.delivery_id === expressDelivery.id)
   assert(expressJob?.delivery.sla_started_at && expressJob.delivery.sla_deadline_at)
@@ -597,6 +657,10 @@ try {
   assert.equal(checked(await request(page, `/orders/${expressOrder.id}/cancel`, 'POST')).status, 'CANCELLED')
   const released = checked(await request(accounts.SELLER, '/vouchers')).find(row => row.id === expressVoucher.id)
   assert.equal(released.used_count, 0)
+  const afterPoints = checked(await request(page, '/customer/crm/loyalty'))
+  assert.equal(afterPoints.held_points, 0)
+  assert.equal(afterPoints.balance_points, beforePoints)
+  console.log('PASS approved co-funded voucher, stale quote, stacking with earned points, COD hold and cancellation')
   console.log('PASS browser HTTP: commercial Express starts a 120-minute SLA at order confirmation')
 
   await openScreen(page, '/wallet', '.walletPage h1', 360)

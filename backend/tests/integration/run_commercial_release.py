@@ -258,7 +258,9 @@ def main(reuse_staging=False, costing_only=False):
         p2 = ("20261130_cod_failed_advance", "20261130_inventory_costing_test", "20261130_inventory_verified_issue",
               "20261201_crm_core", "20261202_crm_campaign_pause", "20261202_crm_policy_history",
               "20261203_commercial_whole_vnd", "20261203_commercial_voucher_terms",
-              "20261204_commercial_loyalty_lots", "20261204_commercial_voucher_funding")
+              "20261204_commercial_loyalty_lots", "20261204_commercial_voucher_funding",
+              "20261205_commercial_loyalty_refunds", "20261205_commercial_loyalty_checkout",
+              "20261205_commercial_voucher_approvals", "20261205_commercial_single_admin_decision")
         for direction, order in (("up", p2), ("down", reversed(p2)), ("up", p2)):
             for migration in order:
                 sql = (ROOT / f"backend/migrations/{migration}.{direction}.sql").read_bytes()
@@ -324,6 +326,12 @@ def main(reuse_staging=False, costing_only=False):
             funding_rollback = (ROOT / "backend/migrations/20261204_commercial_voucher_funding.down.sql").read_bytes()
             guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + funding_rollback, check=False)
             assert guarded.returncode and b"Cannot remove Commercial voucher funding history" in guarded.stderr
+            rollback = (ROOT / "backend/migrations/20261205_commercial_loyalty_refunds.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + rollback, check=False)
+            assert guarded.returncode and b"Cannot remove Commercial loyalty refund history" in guarded.stderr
+            rollback = (ROOT / "backend/migrations/20261205_commercial_voucher_approvals.down.sql").read_bytes()
+            guarded = docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + rollback, check=False)
+            assert guarded.returncode and b"Cannot remove approved voucher funding history" in guarded.stderr
             print("PASS P2 append-only ACL and rollback refusal with history", flush=True)
 
         if costing_only:
@@ -360,7 +368,7 @@ def main(reuse_staging=False, costing_only=False):
             port = docker("port", web, "443/tcp").stdout.decode().strip().rsplit(":", 1)[1]
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
-                           input=json.dumps(passwords), text=True, check=True, timeout=260)
+                           input=json.dumps(passwords), text=True, check=True, timeout=620)
         recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source || ':' || money_version FROM commercial_order_origin;").stdout.splitlines()
         assert recorded == [b"TEST:TEST:1", b"TEST:TEST:1"]
         money = docker(*psql, "-d", DB, data=b"""
@@ -376,7 +384,11 @@ def main(reuse_staging=False, costing_only=False):
                   (SELECT sum(s.subtotal) FROM seller_orders AS s WHERE s.order_id = o.id)
               AND NOT EXISTS (
                   SELECT FROM seller_orders AS s WHERE s.order_id = o.id
-                  AND (s.commission_amount + s.seller_payout <> s.subtotal
+                  AND (s.commission_amount + s.seller_payout <> s.subtotal + (
+                           SELECT COALESCE(SUM(COALESCE(f.platform_vnd,0) + COALESCE(l.discount_vnd,0)),0)
+                           FROM order_items i LEFT JOIN commercial_voucher_item_funding f ON f.order_item_id=i.id
+                           LEFT JOIN commercial_loyalty_item_discount l ON l.order_item_id=i.id
+                           WHERE i.order_id=o.id AND i.shop_id=s.shop_id)
                        OR s.commission_amount <> trunc(s.commission_amount))
               );
         """).stdout.strip()
@@ -385,9 +397,10 @@ def main(reuse_staging=False, costing_only=False):
             SELECT count(*) FROM commercial_voucher_item_funding AS f
             JOIN order_items AS i ON i.id = f.order_item_id
             JOIN orders AS o ON o.id = i.order_id
-            WHERE o.status = 'CANCELLED' AND f.discount_vnd = o.discount_amount
-              AND f.gross_vnd - f.discount_vnd = i.line_total
-              AND f.seller_vnd = f.discount_vnd AND f.platform_vnd = 0
+            JOIN commercial_loyalty_item_discount l ON l.order_item_id=i.id
+            WHERE o.status = 'CANCELLED' AND f.discount_vnd + l.discount_vnd = o.discount_amount
+              AND f.gross_vnd - f.discount_vnd - l.discount_vnd = i.line_total
+              AND f.seller_vnd = 550 AND f.platform_vnd = 450 AND l.discount_vnd = 200
               AND f.terms ->> 'code' = 'TEST-EXPRESS-WHOLE'
               AND NOT EXISTS (SELECT FROM voucher_redemptions AS v WHERE v.order_id = o.id);
         """).stdout.strip()

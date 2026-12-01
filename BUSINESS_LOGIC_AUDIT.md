@@ -78,6 +78,38 @@ Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST t
 - Số dư khả dụng nay được dựng lại từ ledger. Khoản đang giữ, đã đổi, bị đảo và điểm cần bù có số liệu riêng. Hết hạn không sửa lịch sử và thiếu điểm không tạo giao dịch ví. Quote ràng buộc phiên bản chính sách còn đơn dùng snapshot của lần checkout.
 - PostgreSQL kiểm tra hai lần giữ cạnh tranh, replay tích/đổi, giải phóng khi lô hết hạn và ba lần hoàn làm phát sinh điểm cần bù. Ca API hết hạn được tái hiện trước bản sửa. Admin approval và đổi điểm tại checkout vẫn khóa cho đến khi có quyết toán nguồn tài trợ.
 
+### BL-013 · P1 · Giao lại thành công thiếu điểm tích
+
+PostgreSQL TEST cho số dư 6 thay vì 9 khi một kiện giao lỗi được giao lại. Ledger trước đây chỉ tạo một lượt tích mỗi đơn. Backend hiện tính lại quyền lợi từ tiền hàng các kiện đủ điều kiện và hồ sơ hoàn đã thực hiện. Chênh lệch tạo sự kiện mới trên lô điểm. `probe_loyalty` kiểm tra giao lại, hai lần hoàn một phần, replay, hết hạn và hoàn đơn nguồn trong lúc điểm đang giữ.
+
+### BL-014 · P1 · COD nhận trực tiếp còn nợ thừa hoa hồng
+
+Trên TEST, hoàn tiền hàng 4.000đ trước quyết toán, Seller chịu 3.000đ, nhưng công nợ hoa hồng vẫn là 5.000đ thay vì 4.000đ. Bộ lọc cũ bỏ qua chứng từ Seller đã hoàn trực tiếp. Quyết toán Commercial hiện đọc cả chứng từ đó. Regression `test_direct_cod_approved_refund_before_settlement_preserves_commission_adjustment`.
+
+### BL-015 · P1 · PostgreSQL chặn quyết định Single Admin hợp lệ
+
+Đường Wallet qua kiểm tra quyền tại API rồi bị trigger lịch sử từ chối khi người lập cũng là người duyệt. Backend ghi nhận chế độ và người thực hiện trong cùng giao dịch. Trigger kiểm tra role, quyết định và các trường bất biến. Probe PostgreSQL thực hiện và phát lại quyết định bằng một Admin.
+
+### BL-016 · P1 · Hoàn payOS có ảnh bị rollback
+
+Luồng xác nhận đã chi cập nhật hồ sơ APPLIED hai lần. Trigger bất biến từ chối lần bổ sung ảnh. Bản sửa lưu dấu vết ảnh và kết quả nghiệp vụ trong cùng lần chuyển trạng thái. Probe payOS dùng chứng từ TEST, đối chiếu hash và phát lại yêu cầu đã thực hiện.
+
+### BL-017 · P1 · Hoa hồng tính trên ưu đãi ngoài phạm vi voucher
+
+Với voucher giới hạn shop/SKU chồng cùng điểm, cơ sở hoa hồng của dòng ngoài phạm vi là 100 thay vì 90. Checkout hiện chỉ tính phần điểm chịu hoa hồng trên các dòng thuộc phạm vi phiên bản đã duyệt. Regression `test_voucher_commission_basis_is_limited_to_eligible_shop_and_sku`.
+
+### BL-018 · P1 · Hoàn nguyên kiện bỏ sót dòng khách trả 0đ
+
+Ba ca hồi quy thất bại vì phân bổ theo tiền hoàn bỏ qua dòng được tài trợ toàn bộ. Backend hiện kiểm tra chứng từ thu hồi dòng hoặc bằng chứng hủy/trả nguyên kiện. TEST kiểm tra thu hồi 60đ/40đ theo nguồn khi khách trả 0đ, giữ nguyên ưu đãi khi khách giữ hàng, chặn dòng ngoài kiện hoặc thu hồi lần hai. Bằng chứng trong `test_commercial_voucher_adjustments.py`.
+
+### BL-019 · P1 · Backend cũ vẫn nhận voucher đồng tài trợ
+
+PostgreSQL trả về hai cờ hoạt động `(false, true)` sau phê duyệt, nên bản 3f073a1 có thể tính voucher theo chính sách Seller cũ. Điều khoản mới có cờ hoạt động riêng. Khi duyệt mã cũ, trigger chuyển quyền đọc chính sách trong cùng transaction. Probe đọc trực tiếp cả hai cờ của các phiên bản cũ và cờ hiệu lực của phiên bản mới.
+
+### BL-020 · P1 · Tích điểm COD khi kiện thiếu chứng từ đã thu
+
+Một kiện COD giao xong và có trạng thái thanh toán toàn đơn PARTIALLY_REFUNDED được tích 5 điểm dù chưa có chứng từ thu được duyệt. Probe PostgreSQL kiểm tra trước và sau phê duyệt chứng từ đúng kiện và số tiền. Backend đối chiếu theo kiện trước khi tính quyền lợi.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

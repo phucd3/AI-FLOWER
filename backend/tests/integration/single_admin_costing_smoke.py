@@ -16,7 +16,7 @@ from app.config import settings
 from app.database import engine, SessionLocal
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, InventoryBatch, Order, OrderItem,
                         Payment, ProductVariant, Seller, SellerOrder, SellerSettlement, User, Voucher, VoucherRedemption,
-                        WalletTransaction)
+                        Shop, WalletTransaction)
 from app.schemas import VoucherCreateIn
 from app.services import cod_service as cod, commercial_loyalty, inventory_costing_service as costing, inventory_service
 
@@ -37,12 +37,23 @@ def probe_loyalty(db, buyer, admin, source):
     now = commercial_loyalty.utcnow()
     wallet_entries = db.scalar(text("SELECT count(*) FROM wallet_transactions"))
     terms = {"earn_vnd": 10, "earn_points": 1, "redeem_vnd": 1, "expiry_days": 1, "max_redeem_percent": 10}
-    policy = CRMPolicyVersion(policy_type="LOYALTY", version=1, status="APPROVED",
-        policy_json=terms, created_by=admin.id, approved_by=admin.id, approved_at=now)
-    db.add(policy)
-    db.flush()
+    draft = commercial_mis.create_crm_policy_draft(
+        commercial_mis.CRMPolicyDraftIn(policy_type="LOYALTY", policy_json=terms), user=admin, db=db)
+    commercial_mis.confirm_loyalty(draft["id"], user=admin, db=db)
+    policy = db.get(CRMPolicyVersion, draft["id"])
     commercial_loyalty.snapshot_order(db, source.order, policy)
     assert commercial_loyalty.earned_points(Decimal("19.99"), terms) == 1
+    # A paid/refunded sibling is not a verified cash collection for this parcel.
+    commercial_loyalty.sync_order_award(db, source.order, now=now)
+    assert commercial_mis.crm_customer_loyalty(user=buyer, db=db)["balance_points"] == 0
+    job = source.delivery.job
+    receipt = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type=cod.COLLECTION,
+        actor_user_id=admin.id, to_status=job.status, metadata_json={"outcome":"COLLECTED","amount":"110","seller_order_id":source.id})
+    db.add(receipt)
+    db.flush()
+    db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type=cod.REVIEW,
+        actor_user_id=admin.id, to_status=job.status, metadata_json={"report_event_id":receipt.id,"approved":True}))
+    db.flush()
     commercial_loyalty.sync_order_award(db, source.order, now=now)
     commercial_loyalty.sync_order_award(db, source.order, now=now)
     assert commercial_mis.crm_customer_loyalty(user=buyer, db=db)["balance_points"] == 5
@@ -119,6 +130,73 @@ def probe_loyalty(db, buyer, admin, source):
     account = commercial_loyalty.Ledger(db, buyer.id, end).account
     assert account.available == 6 and account.debt == 0
     assert commercial_loyalty.Ledger(db, buyer.id, end + timedelta(days=1)).account.debt == 0
+    second_shop = Shop(seller_id=source.seller_id, name="TEST redelivery")
+    db.add(second_shop)
+    db.flush()
+    retry = SellerOrder(order=next_order, seller_id=source.seller_id, shop_id=second_shop.id,
+                        subtotal=30, status="FAILED")
+    next_order.subtotal = next_order.total_amount = next_order.payment.amount = 130
+    db.add(retry)
+    db.flush()
+    for status, expected in (("FAILED", 6), ("DELIVERED", 9)):
+        retry.status = status
+        db.flush()
+        commercial_loyalty.sync_order_award(db, next_order, now=end)
+        commercial_loyalty.sync_order_award(db, next_order, now=end)
+        balance = commercial_loyalty.Ledger(db, buyer.id, end).account.available
+        assert balance == expected, (status, balance, expected)
+    for number, goods, expected in ((1, 20, 7), (2, 20, 5)):
+        db.add(FinancialCase(id=f"{40 + number:032x}", parcel_id=next_order.seller_orders[0].id,
+            kind="REFUND", status="APPLIED", request_key=f"redelivery-refund-{number}",
+            submitted_by=admin.id, reason_code="CUSTOMER_RETURN", evidence_ref="loyalty-test",
+            details={"goods": str(goods), "freight": "0", "seller_share": "0"}))
+        db.flush()
+        commercial_loyalty.sync_order_award(db, next_order, now=end)
+        commercial_loyalty.sync_order_award(db, next_order, now=end)
+        assert commercial_loyalty.Ledger(db, buyer.id, end).account.available == expected
+    # Source refund while a second order holds the last available points.
+    spend = new_order()
+    spend.payment = Payment(method="WALLET", amount=100, status="PAID", paid_at=end)
+    basket = SellerOrder(order=spend, shop_id=source.shop_id, seller_id=source.seller_id,
+                         status="CONFIRMED", subtotal=100)
+    db.add(basket)
+    db.flush()
+    db.execute(text("""INSERT INTO commercial_loyalty_checkout(order_id,policy_id,points,rate_vnd,discount_vnd)
+                       VALUES (:o,:p,5,1,5)"""), {"o": spend.id, "p": policy.id})
+    db.execute(text("""INSERT INTO commercial_loyalty_parcel_discount(parcel_id,order_id,points,discount_vnd)
+                       VALUES (:b,:o,5,5)"""), {"b": basket.id, "o": spend.id})
+    ledger = commercial_loyalty.Ledger(db, buyer.id, end)
+    ledger.hold(spend, policy.id, 5, parcel_id=basket.id)
+    next_order.payment.status = "REFUNDED"
+    commercial_loyalty.sync_order_award(db, next_order, now=end)
+    ledger = commercial_loyalty.Ledger(db, buyer.id, end)
+    assert ledger.account.held == 5 and ledger.account.available == 0
+    ledger.finish_hold(spend, capture=True, parcel_id=basket.id)
+    ledger.finish_hold(spend, capture=True, parcel_id=basket.id)
+    # The source grant also paid four points of pre-existing debt. Refunding
+    # it reopens those four in addition to the five just captured.
+    assert ledger.account.debt == 9, ledger.account.debt
+    # Subsequent earning covers the deficit. Returning the original spend
+    # also releases the corresponding offset up to its original expiry.
+    replacement = new_order()
+    replacement.payment = Payment(method="WALLET", amount=90, status="PAID", paid_at=end)
+    replacement.subtotal = replacement.total_amount = 90
+    db.add(SellerOrder(order=replacement, shop_id=source.shop_id, seller_id=source.seller_id,
+                       status="DELIVERED", subtotal=90))
+    db.flush()
+    commercial_loyalty.sync_order_award(db, replacement, now=end)
+    for number, goods, restored, subsidy in ((1, 35, 1, 2), (2, 30, 3, 1), (3, 35, 5, 2)):
+        details = {"goods": str(goods), "freight": "0", "seller_share": "0"}
+        assert commercial_loyalty.refund_subsidy_vnd(db, basket, details) == subsidy
+        db.add(FinancialCase(id=f"{60 + number:032x}", parcel_id=basket.id,
+            kind="REFUND", status="APPLIED", request_key=f"redeemed-refund-{number}", submitted_by=admin.id,
+            reason_code="CUSTOMER_RETURN", evidence_ref="loyalty-test", details=details))
+        db.flush()
+        commercial_loyalty.sync_spent_refunds(db, spend, now=end)
+        commercial_loyalty.sync_spent_refunds(db, spend, now=end)
+        account = commercial_loyalty.Ledger(db, buyer.id, end).account
+        assert (account.available, account.debt, account.held) == (restored, 0, 0)
+    assert commercial_loyalty.Ledger(db, buyer.id, end + timedelta(days=1)).account.available == 0
     assert db.scalar(text("SELECT count(*) FROM wallet_transactions")) == wallet_entries
     db.commit()
 
@@ -460,6 +538,145 @@ def run():
         assert not [row for row in db.scalars(select(WalletTransaction).where(
             WalletTransaction.reference_id.in_(["tx-admin-probe","tx-seller-probe"])))]
         probe_loyalty(db, buyer, admin, delivered)
+        inventory_costing.receive(shop.id, inventory_costing.ReceiptIn(
+            variant_id=variant.id, supplier_id=vendor["id"], code="TEST-FINANCE", quantity=10,
+            unit_cost=30, received_on=today, expires_on=today + timedelta(days=10), policy="FEFO",
+            evidence="finance-fixture"), "finance-receipt", seller_user, db)
+        batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "TEST-FINANCE"))
+        from app.services import commercial_vouchers as vouchers, financial_reconciliation as recon
+        from app.services import seller_finance_service as finance, wallet_service
+        for method in ("WALLET", "PAYOS", "COD"):
+            parcel, item, job = parcel_fixture()
+            order = parcel.order
+            order.status = parcel.status = job.status = parcel.delivery.status = "DELIVERED"
+            job.delivered_at = order.payment.paid_at = commercial_loyalty.utcnow()
+            order.payment.method = method
+            order.payment.status = order.payment_status = "PAID"
+            order.payment.transaction_code = f"TEST-{method}-{order.id}"
+            # Customer pays 100 in goods plus 10 freight. Of the original
+            # 120 in goods, the Seller funds 11 and the platform funds 9.
+            order.subtotal, order.discount_amount, order.voucher_code = 120, 20, voucher.code
+            parcel.seller_payout = 104
+            active = routes.approve_voucher_funding(voucher.id, draft_funding["id"], user=admin, db=db)
+            assert active["id"] == draft_funding["id"]
+            # Both deployed generations must refuse a policy they cannot price:
+            # pre-terms reads vouchers.is_active; 3f073a1 reads terms.enabled.
+            legacy_flags = db.execute(text("""
+                SELECT v.is_active, t.enabled FROM vouchers v
+                JOIN commercial_voucher_terms t ON t.voucher_id=v.id WHERE v.id=:id
+            """), {"id": voucher.id}).one()
+            assert legacy_flags == (False, False), ("old voucher checkout still active", legacy_flags)
+            assert vouchers.get_terms(db, voucher.id)["enabled"] is True
+            vouchers.snapshot_funding(db, db.get(Voucher, voucher.id),
+                                      [(item, Decimal(120), Decimal(20), 5, Decimal(9))], active)
+            db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=buyer.id, order_id=order.id,
+                                     code=voucher.code, discount_amount=20))
+            if method == "WALLET":
+                wallet_service.topup_wallet(db, buyer.id, Decimal(110), idempotency_key="TEST-promo-seed")
+                wallet_service.pay_with_wallet(db, buyer.id, Decimal(110), order.id)
+            if method == "COD":
+                report = write_event(job, cod.COLLECTION, driver, {"outcome":"COLLECTED","amount":"110","seller_order_id":parcel.id})
+                write_event(job, cod.REVIEW, admin, {"report_event_id":report.id,"approved":True})
+            db.flush()
+            custody = "DIRECT" if method == "COD" else "PLATFORM"
+            settlement = finance.reconcile_parcel(db, parcel.id, admin.id, custody,
+                f"proof-{method}", Decimal(10), Decimal(110))
+            assert settlement.credit == (9 if method == "COD" else 104)
+            assert db.get(WalletTransaction, settlement.ledger_id).amount == settlement.credit
+            for seq, goods, expected in ((1, 40, 4), (2, 60, 5)):
+                key = f"promo-refund-{method}-{seq}"
+                details = {"goods":str(goods), "freight":"0", "seller_share":str(goods - 5),
+                           "funded_by":"SELLER" if method == "COD" else "PLATFORM", "channel":method,
+                           "refund_lines":[{"item_id":item.id, "goods_vnd":goods}]}
+                record = recon.submit_case(db, parcel.id, "REFUND", admin.id, key, "TEST_RETURN", key, details)
+                args = (record.id, admin.id, "APPLIED", "VERIFIED", key,
+                        None if method == "WALLET" else key, Decimal(goods))
+                if method == "PAYOS":
+                    from base64 import b64encode
+                    from app.api import seller_finance
+                    approve = seller_finance.CaseDecisionIn(status="APPROVED", evidence_ref=key,
+                        reason="EVIDENCE_VERIFIED", verified_amount=goods)
+                    seller_finance._apply_finance_decision(db, record.id, approve, admin.id, Decimal(goods))
+                    db.flush()
+                    executed = approve.model_copy(update={"status":"APPLIED", "movement_ref":key,
+                        "transfer_image":b64encode(evidence_path.read_bytes()).decode("ascii")})
+                    first = seller_finance._apply_finance_decision(db, record.id, executed, admin.id, Decimal(goods))
+                    db.flush()
+                    assert first.outcome["proof_sha256"]
+                    assert seller_finance._apply_finance_decision(db, record.id, executed, admin.id, Decimal(goods)).id == first.id
+                else:
+                    first = recon.decide_case(db, *args)
+                    assert recon.decide_case(db, *args).id == first.id
+                assert Decimal(first.outcome["platform_subsidy_reversed_vnd"]) == expected
+                db.commit()
+            assert db.execute(text("""SELECT SUM(goods_vnd), SUM(seller_vnd), SUM(platform_vnd)
+                FROM commercial_voucher_funding_refunds WHERE order_item_id=:id"""),
+                {"id":item.id}).one() == (100,11,9)
+        print("PASS Wallet/payOS/COD settlement, per-item voucher refund, replay and budget accounting")
+        # A fully funded line can have a positive Seller payout and zero cash.
+        # The cash refund covers freight; line evidence also returns the promotion.
+        from app.services import commercial_subsidies
+        from app.api import seller_finance
+        parcel, item, job = parcel_fixture()
+        order = parcel.order
+        order.status = parcel.status = job.status = parcel.delivery.status = "DELIVERED"
+        order.payment.status = order.payment_status = "PAID"
+        order.payment.method, order.payment.transaction_code = "WALLET", "test-free-line"
+        order.payment.paid_at = job.delivered_at = commercial_loyalty.utcnow()
+        order.subtotal = order.discount_amount = 200
+        order.total_amount = order.payment.amount = 10
+        item.line_total = item.unit_price = parcel.subtotal = 0
+        parcel.seller_payout, parcel.commission_amount = 85, 5
+        vouchers.snapshot_funding(db, voucher, [(item, Decimal(200), Decimal(200), 5, Decimal(90))], active)
+        commercial_subsidies.snapshot_commission(db, parcel.id, 5, 90, 0)
+        wallet_service.topup_wallet(db, buyer.id, Decimal(10), idempotency_key="test-free-line-seed")
+        wallet_service.pay_with_wallet(db, buyer.id, Decimal(10), order.id)
+        db.flush()
+        assert finance.reconcile_parcel(db, parcel.id, admin.id, "PLATFORM", "test-free-line", Decimal(10), Decimal(10)).credit == 85
+        for role in (buyer, seller_user, driver):
+            reject(403, lambda: seller_finance.refund_lines(parcel.id, user=role, db=db))
+        assert seller_finance.refund_lines(parcel.id, user=admin, db=db)[0]["fully_funded"]
+        details = {"goods":"0","freight":"10","seller_share":"0","funded_by":"PLATFORM","channel":"WALLET",
+                   "refund_lines":[{"item_id":item.id,"goods_vnd":0}]}
+        case = recon.submit_case(db, parcel.id, "REFUND", admin.id, "return-free", "TEST_RETURN", "free-line-proof", details)
+        case = recon.decide_case(db, case.id, admin.id, "APPLIED", "VERIFIED", "free-line-proof", None, Decimal(10))
+        db.flush()
+        assert Decimal(case.outcome["platform_subsidy_reversed_vnd"]) == 90
+        assert Decimal(case.outcome["subsidy_commission_relief_vnd"]) == 5
+        assert Decimal(case.outcome["recovered_from_wallet"]) == 85
+        assert not seller_finance.refund_lines(parcel.id, user=admin, db=db)[0]["fully_funded"]
+        db.commit()
+        print("PASS returned zero-cash SKU: refund freight 10, restore subsidy 90, recover seller credit 85, release commission 5")
+        from uuid import uuid4
+        from app.services import loyalty_checkout, payos_orders
+        from app.services.payment_providers import PaymentObservation, PaymentStatus
+        policy = commercial_loyalty.active_policy(db)
+        for late in (True, False):
+            parcel, item, job = parcel_fixture()
+            order = parcel.order
+            order.requested_delivery_date = today + timedelta(days=1)
+            order.status, parcel.status = "PENDING_PAYMENT", "PENDING"
+            order.payment.method = "PAYOS"
+            db.flush()
+            commercial_loyalty.snapshot_order(db, order, policy)
+            redemption = loyalty_checkout.price(db, buyer.id, 1, {item.id: (parcel.shop_id, Decimal(100))}, lock=True)
+            order.discount_amount = 1
+            parcel.subtotal = item.line_total = 99
+            order.total_amount = order.payment.amount = 109
+            loyalty_checkout.reserve(db, order, redemption, {parcel.shop_id: parcel}, {item.id: item}, capture=False)
+            deadline = datetime.now(timezone.utc) + timedelta(minutes=-1 if late else 8)
+            attempt = payos_orders.create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
+                                                        amount=109, expires_at=deadline)
+            observed = PaymentObservation(PaymentStatus.PAID, f"TEST-points-{order.id}")
+            for _ in range(2):
+                payos_orders.apply_observation(db, order, attempt, observed)
+            if late:
+                payos_orders.apply_observation(db, order, attempt, PaymentObservation(PaymentStatus.EXPIRED))
+            events = [r["entry_type"] for r in commercial_loyalty.history(db, buyer.id) if r["order_id"] == order.id]
+            assert events == (["HOLD"] if late else ["HOLD", "REDEEM"]), events
+            assert order.payment.status == ("PENDING" if late else "PAID")
+            db.commit()
+        print("PASS PostgreSQL payOS captured points exactly once; late receipt preserved hold for review")
 
     print("PASS PostgreSQL single Admin, COD evidence/concurrency/partial recovery, issue/retry idempotency, failed/partial stock return, period MIS/CSV and role scope", flush=True)
 
