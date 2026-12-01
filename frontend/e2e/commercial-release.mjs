@@ -557,10 +557,20 @@ try {
   {
     execFileSync('docker', ['exec', apiContainer, 'python', '-c',
       'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["make_driver_available_for_manual_dispatch"]()'])
-    const [dashboardJobs] = await Promise.all([
+    // Admin dashboard and validation checks share the fixed-minute budget.
+    // A 429 is rejected before dispatch. Retry once after the stated window.
+    const afterAdminWindow = async operation => {
+      const response = await operation()
+      if (response.status() !== 429) return response
+      const seconds = Number(await response.headerValue('retry-after'))
+      assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 60)
+      await delay(seconds * 1000 + 250)
+      return operation()
+    }
+    const dashboardJobs = await afterAdminWindow(async () => (await Promise.all([
       adminRouting.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/admin/delivery-jobs'),
       adminRouting.goto(origin + '/admin'),
-    ])
+    ]))[0])
     assert(dashboardJobs.ok(), `Delivery dashboard HTTP ${dashboardJobs.status()}`)
     const dashboardJob = (await dashboardJobs.json()).find(row => row.id === job.id)
     assert(['SEARCHING_DRIVER', 'CREATED'].includes(dashboardJob?.status), `Waiting dispatch changed to ${dashboardJob?.status}`)
@@ -569,10 +579,10 @@ try {
     await jobCard.getByRole('button', { name: 'Phân công tài xế', exact: true }).click()
     await jobCard.getByRole('combobox', { name: `Tài xế cho cuốc ${job.id}` }).selectOption('1')
     await checkWidths(adminRouting, 'Admin driver assignment')
-    const [assignment] = await Promise.all([
+    const assignment = await afterAdminWindow(async () => (await Promise.all([
       adminRouting.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/admin/delivery-jobs/${job.id}/assign`),
       jobCard.getByRole('button', { name: 'Xác nhận phân công', exact: true }).click(),
-    ])
+    ]))[0])
     assert(assignment.ok(), `Dispatch HTTP ${assignment.status()} ${(await assignment.json()).detail || ''}`)
     await jobCard.getByText('Đã phân công tài xế', { exact: true }).waitFor()
   }
