@@ -337,6 +337,9 @@ def sync_order_award(db, order, *, now=None):
     """Recompute entitlements from durable paid/delivery/refund facts in the order lock."""
     if not enabled(db) or order is None or not order.payment:
         return
+    # Sessions disable autoflush. The current review/refund must be visible to
+    # the evidence query before projecting the ledger in this transaction.
+    db.flush()
     sync_spent_refunds(db, order, now=now)
     if order.payment.status not in {"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} or not order.payment.paid_at:
         return

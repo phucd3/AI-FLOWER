@@ -114,6 +114,10 @@ Một kiện COD giao xong và có trạng thái thanh toán toàn đơn PARTIAL
 
 Với dòng hàng được tài trợ 200đ, sàn chịu 90đ, hoa hồng tính trên phần sàn là 5đ. Seller nhận 85đ. Quy tắc thu hồi toàn bộ 90đ từ Seller làm vượt quyền lợi đã quyết toán. Kiểm tra tiếp trên PostgreSQL cho thấy hồ sơ trả riêng dòng này bị từ chối khi tiền khách cần hoàn là 0đ. Bản sửa dùng snapshot cơ sở hoa hồng, kiểm tra chứng từ từng dòng và hạn mức ngân sách. Probe kiểm cả hai trường hợp hoàn riêng ngân sách và hoàn kèm 10đ phí giao. Điều chỉnh riêng ngân sách giữ nguyên số dư ví khách và trạng thái thanh toán.
 
+### BL-022 · P1 · Duyệt COD thành công nhưng thiếu điểm trong cùng giao dịch
+
+Browser TEST ghi nhận 0 thay vì 18 điểm ngay sau khi Admin duyệt thu đủ COD. Session tắt autoflush, vì vậy truy vấn chứng từ chưa thấy sự kiện vừa tạo. Backend flush trước khi tính quyền lợi và commit cùng giao dịch duyệt. Ca browser kiểm tra số dư theo tiền hàng của kiện ngay sau duyệt.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.
