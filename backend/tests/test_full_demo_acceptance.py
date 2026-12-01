@@ -158,6 +158,68 @@ def demo_db(monkeypatch):
     session.close()
 
 
+def test_contact_writes_via_asgi_preserve_legacy_reads_and_checkout_state(demo_db, monkeypatch):
+    from app.auth import create_token
+    from app.database import get_db
+    from app.main import app
+    from app.models import EmailOtp
+
+    db = demo_db["db"]
+    buyer, admin = (demo_db["users"][role] for role in ("customer", "admin"))
+    legacy = CustomerAddress(customer_id=buyer.id, recipient_name="Legacy 123", recipient_phone="letters1",
+                             address="Historic synthetic address")
+    order = Order(customer_id=buyer.id, recipient_name="Legacy 123", recipient_phone="letters1",
+                  shipping_address=legacy.address, total_amount=100, requested_delivery_date=routes._business_today())
+    db.add_all([legacy, order, CartItem(cart_id=1, product_id=1, variant_id=1, quantity=1)])
+    db.commit()
+    address_id, order_id = legacy.id, order.id
+    before = [db.query(model).count() for model in (Order, Payment, EmailOtp, User, WalletTransaction, VoucherRedemption)]
+    stock = db.get(ProductVariant, 1).stock_quantity
+    sessions = sessionmaker(bind=db.get_bind(), autoflush=False)
+
+    def disposable_session():
+        with sessions() as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, disposable_session)
+    monkeypatch.setattr(routes.settings, "road_distance_provider", "simulated_demo")
+    auth = {"Authorization": f"Bearer {create_token(buyer)}"}
+    admin_auth = {"Authorization": f"Bearer {create_token(admin)}"}
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 12345))
+
+    async def requests():
+        async with httpx2.AsyncClient(transport=transport, base_url="http://fixture/api/v1/") as client:
+            for _ in range(2):
+                invalid = await client.post("auth/register", json={"full_name": "Fixture 🌹123", "email": "contact@example.org",
+                                                                    "password": "fixture-password"})
+                assert invalid.status_code == 422
+            assert (await client.put("auth/me", headers=auth, json={"full_name": "Lan 123"})).status_code == 422
+            assert (await client.put("auth/me", headers=auth, json={"full_name": "  Anne-Marie  O’Connor  "})).json()["full_name"] == "Anne-Marie O’Connor"
+            assert (await client.get("auth/me", headers=auth)).status_code == 200
+            invalid_driver = await client.post("admin/drivers", headers=admin_auth, json={
+                "email": "driver-contact@example.org", "password": "fixture-password", "full_name": "Fixture Driver", "phone": "abcdefgh",
+            })
+            assert invalid_driver.status_code == 422
+            change = await client.put(f"customer/addresses/{address_id}", headers=auth, json={
+                "recipient_name": "Fixture 123", "recipient_phone": "0901234567", "address": legacy.address
+            })
+            assert change.status_code == 422
+            assert (await client.get("customer/addresses", headers=auth)).json()[0]["recipient_phone"] == "letters1"
+            assert (await client.get(f"orders/{order_id}", headers=auth)).json()["recipient_name"] == "Legacy 123"
+            payload = {"address_id": address_id, "recipient_name": "Nguyễn An", "recipient_phone": "0901234567",
+                       "shipping_address": legacy.address, "requested_delivery_date": routes._business_today().isoformat()}
+            for _ in range(2):
+                bad = await client.post("orders/checkout", headers={**auth, "Idempotency-Key": "invalid-contact"}, json=payload)
+                assert bad.status_code == 422 and "sổ địa chỉ" in bad.json()["detail"]
+            inline = await client.post("orders/checkout", headers=auth,
+                                       json={**payload, "address_id": None, "recipient_phone": "abcdefgh"})
+            assert inline.status_code == 422
+    asyncio.run(requests())
+    db.expire_all()
+    assert [db.query(model).count() for model in (Order, Payment, EmailOtp, User, WalletTransaction, VoucherRedemption)] == before
+    assert db.get(ProductVariant, 1).stock_quantity == stock and db.query(CartItem).count() == 1
+
+
 def test_commercial_checkout_uses_whole_vnd_for_catalog_line_and_voucher(demo_db, monkeypatch):
     db = demo_db["db"]
     monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
@@ -423,7 +485,7 @@ class TestFullDemoAcceptance:
         db.commit()
         for options in ([], [option.id]):
             routes.add_cart(CartItemIn(product_id=1, variant_id=1, quantity=2, option_ids=options), buyer, db)
-        body = CheckoutIn(recipient_name="Fixture Buyer", recipient_phone="0000000000", shipping_address="Fixture",
+        body = CheckoutIn(recipient_name="Fixture Buyer", recipient_phone="0900000000", shipping_address="Fixture",
                           shipping_city="Hồ Chí Minh", shipping_district="Quận 1", latitude=10.776, longitude=106.7,
                           requested_delivery_date=day, requested_time_slot="10:00-11:00",
                           payment_method="COD", delivery_type="EXPRESS")
@@ -504,7 +566,7 @@ class TestFullDemoAcceptance:
             routes.validate_voucher(voucher.code, user=buyer, db=db)
         assert missing_tariff.value.status_code == 503
         checkout = CheckoutIn(
-            recipient_name="Fixture Buyer", recipient_phone="0000000000", shipping_address="Synthetic address",
+            recipient_name="Fixture Buyer", recipient_phone="0900000000", shipping_address="Synthetic address",
             shipping_city="Hồ Chí Minh", shipping_district="Quận 1", latitude=10.776, longitude=106.7,
             requested_delivery_date=day, requested_time_slot="10:00-11:00", payment_method="WALLET",
             delivery_type="EXPRESS", voucher_code=voucher.code,
@@ -598,7 +660,7 @@ class TestFullDemoAcceptance:
                 assert (await client.post("cart/items", json={"product_id": 1, "variant_id": 1, "quantity": 2})).status_code == 200
                 assert Decimal(str((await client.get("cart")).json()["total"])) == 400000
                 body = {
-                    "recipient_name": "Commerce Fixture", "recipient_phone": "0000000000",
+                    "recipient_name": "Commerce Fixture", "recipient_phone": "0900000000",
                     "shipping_address": "Synthetic address", "shipping_city": "Hồ Chí Minh", "shipping_district": "Quận 1",
                     "latitude": 10.776, "longitude": 106.7, "requested_delivery_date": routes._business_today().isoformat(),
                     "requested_time_slot": "10:00-11:00", "payment_method": "WALLET", "delivery_type": "EXPRESS",
@@ -770,7 +832,7 @@ class TestFullDemoAcceptance:
         routes.add_cart(payload=CartItemIn(product_id=1, variant_id=1, quantity=1), user=cust, db=db)
         order = routes.checkout(
             payload=CheckoutIn(
-                recipient_name="Customer 1",
+                recipient_name="Customer One",
                 recipient_phone="0901234567",
                 shipping_address="456 Nguyen Hue, Q1",
                 shipping_city="Hồ Chí Minh",
@@ -913,7 +975,7 @@ class TestFullDemoAcceptance:
         monkeypatch.setattr(routes, "_road_distance_provider", lambda: provider)
         routes.add_cart(CartItemIn(product_id=1, variant_id=1, quantity=1), buyer, db)
         address = CustomerAddress(customer_id=buyer.id, recipient_name="Fixture Buyer",
-                                  recipient_phone="0000000000", address="Synthetic address",
+                                  recipient_phone="0900000000", address="Synthetic address",
                                   city="Hồ Chí Minh", latitude=Decimal("10.776"), longitude=Decimal("106.7"))
         db.add(address)
         db.commit()
@@ -938,7 +1000,7 @@ class TestFullDemoAcceptance:
         order_count = db.query(Order).count()
         quote = routes.delivery_quote(delivery_type="EXPRESS", delivery_date=day, time_slot=slot, user=buyer, db=db, **base)
         assert quote["eligible"] and quote["estimated_minutes"] == 13
-        payload = CheckoutIn(recipient_name="Fixture Buyer", recipient_phone="0000000000",
+        payload = CheckoutIn(recipient_name="Fixture Buyer", recipient_phone="0900000000",
                              shipping_address="Synthetic address", requested_delivery_date=day,
                              requested_time_slot=slot, payment_method="COD", delivery_type="EXPRESS",
                              delivery_quote_token=quote["delivery_quote_token"],

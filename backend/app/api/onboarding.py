@@ -96,7 +96,7 @@ def checked_details(payload: RegisterIn):
     if (len(payload.full_name.strip()) < 2 or not payload.accept_terms
             or payload.terms_version != current_terms_version() or any(len(value) < 2 for value in values.values())):
         raise HTTPException(422, "Vui lòng điền đầy đủ hồ sơ và đồng ý điều khoản hiện hành.")
-    if "phone" in values:
+    if settings.academic_demo and "phone" in values:
         phone = values["phone"].replace(" ", "").replace("-", "")
         if phone.startswith("+84"):
             phone = "0" + phone[3:]

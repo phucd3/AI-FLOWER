@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { KeyRound, LogOut, MapPin, Save, ShieldCheck, UserRound, Plus, Pencil, Trash2, X } from 'lucide-react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
+import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import { useStore } from '../context/StoreContext'
 import { cities } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
@@ -58,6 +59,7 @@ export default function Settings() {
   const saveProfile = async event => {
     event.preventDefault()
     setProfileError(''); setProfileMessage('')
+    if (contactError('name', name)) return
     if (name.trim().length < 2) { setProfileError('Họ tên cần có ít nhất 2 ký tự.'); return }
     setProfileSaving(true)
     try {
@@ -85,6 +87,7 @@ export default function Settings() {
   const saveAddress = async event => {
     event.preventDefault()
     if (!address) return
+    if (contactError('name', address.recipient_name) || contactError('phone', address.recipient_phone)) return
     if (address.location_verification_token && !address.location_verification_confirmed) {
       setAddressError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
       return
@@ -144,7 +147,7 @@ export default function Settings() {
     <section id="account" className="settingsSection dataCard">
       <div className="settingsSectionHeading"><span className="settingsSectionIcon"><UserRound size={18}/></span><div><h2>Thông tin cá nhân</h2><p>Cập nhật họ tên dùng trong đơn hàng và tài khoản.</p></div></div>
       <form className="settingsForm" onSubmit={saveProfile}>
-        <label>Họ và tên<input autoComplete="name" value={name} maxLength={120} onChange={event => setName(event.target.value)} required minLength={2}/></label>
+        <label>Họ và tên<input autoComplete="name" value={name} maxLength={120} onChange={event => setName(event.target.value)} required minLength={2}/><ContactFieldError value={name}/></label>
         <label>Email đăng nhập<input value={user?.email ? maskEmail(user.email) : ''} readOnly aria-describedby="email-readonly-note"/><small id="email-readonly-note">Email đã được che để bảo vệ thông tin tài khoản.</small></label>
         <label>Vai trò<input value={user?.role === 'CUSTOMER' ? 'Khách hàng' : user?.role || ''} readOnly/><small>Vai trò và quyền truy cập do hệ thống quản lý.</small></label>
         <label>Số điện thoại chính<input value={defaultAddress?.recipient_phone ? maskPhone(defaultAddress.recipient_phone) : 'Chưa có số điện thoại trong sổ địa chỉ'} readOnly/><small>Số điện thoại đã được che; sửa trong địa chỉ giao hàng bên dưới.</small></label>
@@ -176,8 +179,8 @@ export default function Settings() {
       {address && <form className="settingsAddressEditor" onSubmit={saveAddress}>
         <div className="settingsAddressEditorHead"><b>{address.id ? 'Sửa địa chỉ' : 'Địa chỉ mới'}</b><button type="button" className="iconBtn" aria-label="Đóng biểu mẫu" onClick={() => setAddress(null)}><X size={17}/></button></div>
         <div className="settingsForm addressFormGrid">
-          <label>Người nhận<input value={address.recipient_name} maxLength={120} required minLength={2} onChange={event => setAddress(current => ({ ...current, recipient_name: event.target.value }))}/></label>
-          <label>Số điện thoại<input type="tel" value={address.recipient_phone} maxLength={30} minLength={8} required onChange={event => setAddress(current => ({ ...current, recipient_phone: event.target.value }))}/></label>
+          <label>Người nhận<input value={address.recipient_name} maxLength={120} required minLength={2} onChange={event => setAddress(current => ({ ...current, recipient_name: event.target.value }))}/><ContactFieldError value={address.recipient_name}/></label>
+          <label>Số điện thoại<input type="tel" value={address.recipient_phone} maxLength={30} minLength={8} required onChange={event => setAddress(current => ({ ...current, recipient_phone: event.target.value }))}/><ContactFieldError kind="phone" value={address.recipient_phone}/></label>
           <label>Tỉnh / thành phố<select value={address.city || ''} onChange={event => changeAddressLocation({ city: event.target.value, district: '' })}><option value="">Chọn tỉnh/thành</option>{(COMMERCIAL_LIVE && address.city && !cities.includes(address.city) ? [...cities, address.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
           <label>Quận / huyện<input value={address.district || ''} maxLength={100} onChange={event => changeAddressLocation({ district: event.target.value })}/></label>
           {COMMERCIAL_LIVE ? <div className="settingsWide">

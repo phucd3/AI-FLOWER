@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, SecretStr
 from sqlalchemy import delete, func, select
+from app.contact_validation import person_name
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -204,7 +205,13 @@ def create_google_customer(db, profile, registration_terms=None):
                     and owner_signup_permitted(normalized, 'CUSTOMER'))
     if not (public or allowed_test):
         raise Rejected('register_required' if settings.social_google_public_signup_enabled else 'signup_unavailable')
-    name = ' '.join(profile.name.split())[:120]
+    name = ' '.join(profile.name.split())[:120] if settings.academic_demo else profile.name
+    if not settings.academic_demo:
+        try:
+            name = person_name(name)
+        except ValueError:
+            # This is an editable display name. Identity remains tied to the provider subject.
+            name = 'Khách hàng AI FLOWER'
     user = User(email=normalized, full_name=name if len(name) >= 2 else 'Khách hàng AI FLOWER',
                 password_hash=hash_password(token_urlsafe(48)), session_version=uuid4().hex,
                 role='CUSTOMER', status='ACTIVE', email_verified_at=now())

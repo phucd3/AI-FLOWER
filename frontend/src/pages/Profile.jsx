@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CheckCircle2, Clock3, Eye, EyeOff, KeyRound, LockKeyhole, Mail, MessageCircle, Package, Pencil, Save, ShieldCheck, Star, Truck, UserRound, XCircle } from 'lucide-react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
+import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import CustomerCRM from '../components/CustomerCRM'
 import { useStore } from '../context/StoreContext'
 import { loadProfileData } from '../utils/profileData'
@@ -131,6 +132,7 @@ export default function Profile() {
 
   const saveProfile = async event => {
     event.preventDefault(); setProfileError(''); setProfileMessage('')
+    if (contactError('name', name)) return
     try {
       await updateProfile({ full_name: name.trim() })
       setEditingProfile(false)
@@ -226,9 +228,10 @@ export default function Profile() {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Họ và tên</label>
-                <input disabled={!editingProfile} value={name} onChange={e => setName(e.target.value)}
+                <label htmlFor="profile-full-name" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Họ và tên</label>
+                <input id="profile-full-name" required disabled={!editingProfile} value={name} onChange={e => setName(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: editingProfile ? '#fff' : 'var(--c-canvas)', color: 'var(--c-text)', boxSizing: 'border-box' }} />
+                {editingProfile && <ContactFieldError value={name}/>}
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Email</label>
