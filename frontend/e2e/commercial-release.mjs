@@ -263,7 +263,8 @@ try {
   assert.equal((await request(page, '/admin/mis/overview?start=2026-11-01&end=2026-12-01')).status, 403)
   const accounts = {}
   for (const role of ['SELLER', 'DRIVER', 'ADMIN']) {
-    const account = await browser.newPage({ ignoreHTTPSErrors: true })
+    const accountContext = await browser.newContext({ ignoreHTTPSErrors: true })
+    const account = await accountContext.newPage()
     await browserLogin(account, `${role.toLowerCase()}@example.org`, passwords[role], role)
     accounts[role] = account
   }
