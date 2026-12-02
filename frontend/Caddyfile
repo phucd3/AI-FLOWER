@@ -117,7 +117,11 @@ Disallow: /
 		file_server
 	}
 
+	handle @commercial {
+		import commercial_storefront
+	}
+
 	handle {
-		import {$STOREFRONT_HANDLER:default_storefront}
+		import default_storefront
 	}
 }

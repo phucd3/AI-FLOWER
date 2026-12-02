@@ -1,26 +1,35 @@
 import assert from 'node:assert/strict'
-import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 
-function declaredUpload(origin) {
+function declaredUpload(origin, port) {
+  const { hostname, host } = new URL(origin)
   return new Promise((resolve, reject) => {
-    const url = new URL('/api/v1/seller/product-video', origin)
-    const request = url.protocol === 'https:' ? httpsRequest : httpRequest
-    const connection = request(url, {
+    // Chromium maps the synthetic host to a disposable local HTTPS port.
+    // Node must use that port explicitly while preserving TLS SNI and Host.
+    const connection = httpsRequest({
+      hostname: '127.0.0.1',
+      port,
+      servername: hostname,
+      path: '/api/v1/seller/product-video',
       method: 'POST',
       rejectUnauthorized: false,
-      headers: { 'Content-Length': 32 * 1024 * 1024 + 1, Origin: origin },
+      headers: { Host: host, 'Content-Length': 32 * 1024 * 1024 + 1, Expect: '100-continue', Origin: origin },
     }, response => { response.resume(); resolve(response.statusCode) })
     connection.setTimeout(5000, () => connection.destroy(new Error('Ingress did not reject oversized length')))
     connection.on('error', reject)
-    connection.flushHeaders()
+    connection.end()
   })
 }
 
-export async function verifyQa10(browser, origin) {
+export async function verifyQa10(browser, origin, port) {
   const edge = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
-    const root = await edge.request.get(origin + '/')
+    const page = await edge.newPage()
+    const root = await page.goto(origin + '/')
+    const probe = path => page.evaluate(async url => {
+      const response = await fetch(url)
+      return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() }
+    }, path)
     assert.equal(root.status(), 200)
     assert.match(root.headers()['x-robots-tag'], /noindex/)
     assert.equal(root.headers()['cache-control'], 'no-store')
@@ -30,12 +39,12 @@ export async function verifyQa10(browser, origin) {
     assert.match(root.headers()['strict-transport-security'], /max-age=/)
     const asset = (await root.text()).match(/src="(\/assets\/[^"]+[.]js)"/)?.[1]
     assert(asset)
-    assert.match((await edge.request.get(origin + asset)).headers()['cache-control'], /immutable/)
-    assert.match(await (await edge.request.get(origin + '/robots.txt')).text(), /Disallow: \//)
-    assert.equal((await edge.request.get(origin + '/qa10-unknown-route')).status(), 404)
-    assert.equal((await edge.request.get(origin + '/seller')).status(), 200)
-    assert.equal((await edge.request.get(origin + '/api/v1/products/2147483647')).status(), 404)
-    assert.equal(await declaredUpload(origin), 413)
+    assert.match((await probe(asset)).headers['cache-control'], /immutable/)
+    assert.match((await probe('/robots.txt')).body, /Disallow: \//)
+    assert.equal((await probe('/qa10-unknown-route')).status, 404)
+    assert.equal((await probe('/seller')).status, 200)
+    assert.equal((await probe('/api/v1/products/2147483647')).status, 404)
+    assert.equal(await declaredUpload(origin, port), 413)
     console.log('PASS QA-10 Caddy noindex, HTTP 404, cache, headers and declared upload budget')
   } finally {
     await edge.close()

@@ -333,7 +333,7 @@ try {
   await verifyAdminFinance(browser, origin)
   if (process.env.QA08_SCREENSHOTS) await verifyQa08(browser, origin)
   if (process.env.QA09_SCREENSHOTS) await verifyQa09(browser, origin)
-  if (process.env.QA10_STOREFRONT) await verifyQa10(browser, origin)
+  if (process.env.QA10_STOREFRONT) await verifyQa10(browser, origin, Number(port))
 
   page.on('requestfailed', request => {
     const target = new URL(request.url())

@@ -25,5 +25,4 @@ FROM caddy:2.11-alpine
 ARG VITE_COMMERCIAL_LIVE=false
 ENV COMMERCIAL_BUILD=$VITE_COMMERCIAL_LIVE
 COPY Caddyfile /etc/caddy/Caddyfile
-RUN if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then sed -i 's/default_storefront}/commercial_storefront}/' /etc/caddy/Caddyfile; fi
 COPY --from=build /app/dist /srv
