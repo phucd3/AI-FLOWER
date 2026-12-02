@@ -31,7 +31,6 @@ def test_upload_budget_counts_streamed_chunks_before_handler(monkeypatch):
     import asyncio
 
     from fastapi import FastAPI, File
-    from httpx import ASGITransport, AsyncClient
     from app import upload_limits
 
     monkeypatch.setattr(upload_limits.settings, "app_env", "commercial_live")
@@ -45,23 +44,42 @@ def test_upload_budget_counts_streamed_chunks_before_handler(monkeypatch):
         received.append(await file.read())
         return {"accepted": True}
 
-    async def exercise():
-        async def multipart():
-            yield b"--fixture-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.bin\"\r\n\r\n"
-            for _ in range(7):
-                yield b"a" * 128
-            yield b"\r\n--fixture-boundary--\r\n"
+    async def send_upload(parts, length=None):
+        headers = [(b"content-type", b"multipart/form-data; boundary=fixture-boundary")]
+        if length is not None:
+            headers.append((b"content-length", str(length).encode()))
+        pending = iter(enumerate(parts))
+        responses = []
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
-            good = await client.post("/upload", files={"file": ("small.bin", b"test")})
-            assert good.status_code == 200
-            declared = await client.post("/upload", files={"file": ("large.bin", b"a" * 600)})
-            streamed = await client.post("/upload", content=multipart(), headers={
-                "Content-Type": "multipart/form-data; boundary=fixture-boundary",
-            })
-            assert declared.status_code == streamed.status_code == 413
-            assert streamed.headers["cache-control"] == "no-store"
-            assert received == [b"test"]
+        async def receive():
+            entry = next(pending, None)
+            if entry is None:
+                return {"type": "http.disconnect"}
+            index, body = entry
+            return {"type": "http.request", "body": body, "more_body": index < len(parts) - 1}
+
+        async def send(message):
+            responses.append(message)
+
+        await app({
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "POST", "scheme": "http", "path": "/upload", "query_string": b"",
+            "root_path": "", "headers": headers, "client": ("127.0.0.1", 10000), "server": ("fixture", 80),
+        }, receive, send)
+        return responses[0]
+
+    async def exercise():
+        start = (b'--fixture-boundary\r\n'
+                 b'Content-Disposition: form-data; name="file"; filename="fixture.bin"\r\n\r\n')
+        end = b"\r\n--fixture-boundary--\r\n"
+        small = start + b"test" + end
+        good = await send_upload([small], len(small))
+        declared = await send_upload([], 600)
+        streamed = await send_upload([start, *([b"a" * 128] * 7), end])
+        assert good["status"] == 200
+        assert declared["status"] == streamed["status"] == 413
+        assert (b"cache-control", b"no-store") in streamed["headers"]
+        assert received == [b"test"]
 
     asyncio.run(exercise())
 
