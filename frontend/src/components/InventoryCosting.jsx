@@ -1,10 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { money, vnPeriod } from './FinanceMISParts'
+import { businessDate } from '../utils/checkoutSchedule'
+import { checkoutFingerprint } from '../utils/cartCheckout'
 import { vietnamDateTime } from '../utils/vietnamTime'
 
 export default function InventoryCosting({ shopId, products }) {
-  const [available, setAvailable] = useState(false)
+  const [availability, setAvailability] = useState('loading')
+  const [attempt, setAttempt] = useState(0)
+  const [refreshNeeded, setRefreshNeeded] = useState(false)
+  const [ready, setReady] = useState(false)
+  const inFlight = useRef(false)
+  const attempts = useRef({})
+  const storageKey = 'ai_flower_inventory_attempt_' + shopId
+  const historySequence = useRef(0)
   const [vendors, setVendors] = useState([])
   const [lots, setLots] = useState([])
   const [period, setPeriod] = useState(() => vnPeriod(30))
@@ -31,36 +40,93 @@ export default function InventoryCosting({ shopId, products }) {
     setVendors(suppliers)
     setLots(items)
   }
+  const reload = async () => {
+    setError('')
+    try {
+      await load()
+      setReady(true)
+      setRefreshNeeded(false)
+    } catch {
+      setRefreshNeeded(true)
+      setError('Chưa tải được kho mới nhất. Vui lòng thử lại.')
+    }
+  }
   useEffect(() => {
-    api.sellerCosting(shopId,'availability').then(state => {
-      setAvailable(state.enabled)
-      if (state.enabled) return load()
-    }).catch(error => setError(error.message))
-  }, [shopId])
+    let active = true
+    setAvailability('loading')
+    setError('')
+    api.sellerCosting(shopId, 'availability').then(state => {
+      if (!active) return
+      setAvailability(state.enabled ? 'enabled' : 'disabled')
+      if (state.enabled) return reload()
+    }).catch(() => { if (active) setAvailability('error') })
+    return () => { active = false }
+  }, [shopId, attempt])
+  const readPending = scope => {
+    if (attempts.current[scope]) return attempts.current[scope]
+    try { return JSON.parse(sessionStorage.getItem(storageKey + scope) || 'null') }
+    catch { return null }
+  }
+  const savePending = (scope, record) => {
+    attempts.current[scope] = record
+    try {
+      if (record) sessionStorage.setItem(storageKey + scope, JSON.stringify(record))
+      else sessionStorage.removeItem(storageKey + scope)
+    } catch { /* Session storage is optional on the current page. */ }
+  }
   const submit = (method, path, transform, refresh = load) => async event => {
     event.preventDefault()
-    if (busy) return
+    if (inFlight.current || refreshNeeded || !ready) return
     const form = event.currentTarget
-    const fields = Object.fromEntries(new FormData(form))
-    const payload = transform(fields)
+    inFlight.current = true
     setBusy(true); setError(''); setMessage('')
+    let scope, previous, posted = false
     try {
+      const payload = transform(Object.fromEntries(new FormData(form)))
       const target = typeof path === 'function' ? path(payload) : path
-      const idempotentKey = form.dataset.request || crypto.randomUUID()
-      form.dataset.request = idempotentKey
-      await api.sellerCosting(shopId,target,{method,body:JSON.stringify(payload),headers:{'Idempotency-Key':idempotentKey}})
-      delete form.dataset.request
+      const body = JSON.stringify(payload)
+      const fingerprint = await checkoutFingerprint({ method, target, payload })
+      scope = '|' + method + '|' + (typeof path === 'function' ? target.split('/')[0] : target.startsWith('lots/') ? 'lots-adjust' : target)
+      previous = readPending(scope)
+      if (previous && previous.fingerprint !== fingerprint) {
+        setError('Một yêu cầu kho cùng loại chưa rõ kết quả. Khôi phục đúng nội dung cũ để gửi lại cùng mã, hoặc liên hệ hỗ trợ để đối chiếu.')
+        return
+      }
+      const record = previous || { fingerprint, key: crypto.randomUUID() }
+      savePending(scope, record)
+      await api.sellerCosting(shopId, target, { method, body, headers: { 'Idempotency-Key': record.key } })
+      posted = true
+      savePending(scope, null)
       setMessage('Đã ghi nhận.')
       await refresh()
-    } catch (error) { setError(error.message) }
-    finally { setBusy(false) }
+    } catch (error) {
+      if (posted) {
+        setRefreshNeeded(true)
+        setError('Đã ghi nhận. Danh sách chưa tải lại được, hãy dùng Tải lại kho.')
+      } else {
+        const rejected = error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)
+        if (scope && !previous && rejected) savePending(scope, null)
+        setError(rejected ? error.message : 'Chưa xác nhận được kết quả ghi kho. Giữ nguyên thông tin khi thử lại.')
+      }
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
   }
   const chartMax = Math.max(1, ...(report?.days || []).flatMap(row => [Math.abs(Number(row.revenue)), Math.abs(Number(row.gross))]))
-  if (!available) return null
+  if (availability !== 'enabled') return <section className="dataCard sellerFinanceMIS" aria-label="Nhà cung cấp và giá vốn">
+    <h2>Nhà cung cấp và giá vốn</h2>
+    {availability === 'loading' ? <p role="status">Đang kiểm tra chức năng kho giá vốn…</p>
+      : availability === 'disabled' ? <p>Kho giá vốn chưa được bật trong môi trường này.</p>
+        : <p role="alert">Chưa kiểm tra được kho giá vốn. <button type="button" className="secondary" onClick={() => setAttempt(value => value + 1)}>Thử lại</button></p>}
+  </section>
   return <section className="dataCard sellerFinanceMIS" aria-label="Nhà cung cấp và giá vốn">
     <h2>Nhà cung cấp và giá vốn</h2>
     {error && <p role="alert" className="formError">{error}</p>}
     {message && <p role="status">{message}</p>}
+    {refreshNeeded && <button type="button" className="secondary" onClick={reload}>Tải lại kho</button>}
+    {!ready && !refreshNeeded && <p role="status">Đang tải dữ liệu kho…</p>}
+    <fieldset disabled={busy || refreshNeeded || !ready} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
     <details className="incidentAction"><summary>Nhà cung cấp ({vendors.length})</summary>
       {vendors.map(row => <p key={row.id}>{row.code} · {row.name} · {row.active ? 'Đang sử dụng' : 'Đã ngừng'} · {money(row.received_value)} đã nhập · {row.wasted_units} đơn vị hao hụt</p>)}
       <form className="sellerFinanceMISFilters" onSubmit={submit('PUT', row => 'suppliers/' + encodeURIComponent(row.code),
@@ -79,23 +145,27 @@ export default function InventoryCosting({ shopId, products }) {
         <label>SKU<select name="variant_id" required><option value="">Chọn SKU</option>{variants.map(v => <option key={v.id} value={v.id}>{v.sku} · {v.label}</option>)}</select></label>
         <label>Nhà cung cấp<select name="supplier_id" required><option value="">Chọn nhà cung cấp</option>{vendors.filter(v => v.active).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label>Mã lô<input name="code" required maxLength={80}/></label>
-        <label>Số lượng<input type="number" name="quantity" min="1" step="1" required/></label>
+        <label>Số lượng<input type="number" name="quantity" min="1" max="1000000" step="1" required/></label>
         <label>Giá vốn một đơn vị (VND)<input type="number" name="unit_cost" min="0" step=".01" required/></label>
-        <label>Ngày nhập<input type="date" name="received_on" required/></label>
+        <label>Ngày nhập<input type="date" name="received_on" max={businessDate()} required/></label>
         <label>Chính sách<select name="policy"><option value="FEFO">Hoa tươi · ưu tiên hạn gần</option><option value="LONG_LIFE">Bảo quản lâu</option></select></label>
-        <label>Hạn dùng<input type="date" name="expires_on"/></label>
+        <label>Hạn dùng<input type="date" name="expires_on" min={businessDate()}/></label>
         <label>Mã chứng từ<input name="evidence" minLength={3} maxLength={100} required/></label>
         <button className="secondary" disabled={busy}>Ghi phiếu nhập</button>
       </form>
     </details>
-    <div className="financeMITable" tabIndex={0}><table><thead><tr><th>Lô / SKU</th><th>Nhà cung cấp</th><th>Hạn dùng</th><th>Tồn khả dụng</th><th>Hao hụt</th><th>Giá vốn</th><th>Phiếu nhập</th></tr></thead>
+    <div className="financeMITable" tabIndex={0}><table><thead><tr><th>Lô / SKU</th><th>Nhà cung cấp</th><th>Hạn dùng</th><th>Khả dụng</th><th>Tổng lô</th><th>Hao hụt</th><th>Giá vốn</th><th>Phiếu nhập</th></tr></thead>
       <tbody>{lots.map(item => <tr key={item.id}><td>{item.batch_code}<small>{item.sku} · {item.variant} · {vietnamDateTime(item.received_at,{dateStyle:'short'})}</small></td>
         <td>{item.supplier || 'Chưa xác định'}</td><td>{item.expires_at === '9999-12-31' ? 'Dài hạn' : item.expires_at}</td>
-        <td>{item.available_quantity}</td><td>{item.wasted_quantity}</td><td>{money(item.unit_cost)}</td><td>{item.receipt_ref || 'Chưa xác định'}</td></tr>)}</tbody></table></div>
+        <td>{item.status === 'ACTIVE' && item.expires_at >= businessDate() ? item.available_quantity : 0}</td><td>{item.quantity}</td><td>{item.wasted_quantity}</td><td>{money(item.unit_cost)}</td><td>{item.receipt_ref || 'Chưa xác định'}</td></tr>)}</tbody></table></div>
     <label>Chọn lô để xem biến động<select value={selected} onChange={async event => {
       const id = event.target.value
+      const request = ++historySequence.current
       setSelected(id); setHistory([])
-      if (id) try { setHistory(await api.sellerCosting(shopId,'lots/' + id + '/history')) } catch (error) { setError(error.message) }
+      if (id) try {
+        const rows = await api.sellerCosting(shopId, 'lots/' + id + '/history')
+        if (request === historySequence.current) setHistory(rows)
+      } catch { if (request === historySequence.current) setError('Chưa tải được lịch sử biến động lô.') }
     }}><option value="">Chọn lô</option>{lots.map(item => <option key={item.id} value={item.id}>{item.batch_code} · {item.sku}</option>)}</select></label>
     {selectedLot && <>
       <ul>{history.map(item => <li key={item.id}>{({RECEIPT:'Nhập',COUNT_IN:'Kiểm kê tăng',COUNT_OUT:'Kiểm kê giảm',WASTE:'Hao hụt',RETURN:'Hoàn kho',RETURN_WASTE:'Hàng hoàn hỏng'})[item.action]} · {item.quantity} · {item.evidence_ref} · {vietnamDateTime(item.created_at)}</li>)}</ul>
@@ -103,7 +173,7 @@ export default function InventoryCosting({ shopId, products }) {
         <form className="sellerFinanceMISFilters" onSubmit={submit('POST','lots/' + selected + '/adjust', row => ({...row,quantity:Number(row.quantity)}),
           async () => { await load(); setHistory(await api.sellerCosting(shopId,'lots/' + selected + '/history')) })}>
           <label>Lý do<select name="action"><option value="COUNT_IN">Kiểm kê tăng</option><option value="COUNT_OUT">Kiểm kê giảm</option><option value="WASTE">Hao hụt</option></select></label>
-          <label>Số lượng<input name="quantity" type="number" min="1" step="1" required/></label>
+          <label>Số lượng<input name="quantity" type="number" min="1" max="1000000" step="1" step="1" required/></label>
           <label>Mã chứng từ<input name="evidence" required minLength={3} maxLength={100}/></label>
           <button className="secondary" disabled={busy}>Ghi điều chỉnh</button>
         </form>
@@ -113,7 +183,7 @@ export default function InventoryCosting({ shopId, products }) {
           row => ({item_id:Number(row.item_id),batch_id:Number(selected),condition:row.condition,quantity:Number(row.quantity),evidence:row.evidence,
             refund_case_id: row.refund_case_id || null, incident_event_id: row.incident_event_id ? Number(row.incident_event_id) : null}),load)}>
           <label>Mã dòng đơn<input name="item_id" type="number" min="1" required/></label>
-          <label>Số thực nhận<input name="quantity" type="number" min="1" required/></label>
+          <label>Số thực nhận<input name="quantity" type="number" min="1" max="1000000" step="1" required/></label>
           <label>Tình trạng<select name="condition"><option value="GOOD">Đạt chất lượng</option><option value="DAMAGED">Hư hỏng</option><option value="EXPIRED">Hết hạn</option></select></label>
           <label>Mã hồ sơ hoàn tiền đã duyệt<input name="refund_case_id" minLength={32} maxLength={32}/></label>
           <label>Mã biên bản kiểm hàng trả (kiện giao thất bại)<input name="incident_event_id" type="number" min="1"/></label>
@@ -207,5 +277,6 @@ export default function InventoryCosting({ shopId, products }) {
         </div>)}
       </div>
     </details>}
+    </fieldset>
   </section>
 }

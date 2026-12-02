@@ -91,6 +91,9 @@ class ProductOut(ProductReviewStats):
 
 class SellerVariantOut(VariantOut):
     sellable_stock_quantity: int
+    has_batches: bool = False
+    costing_managed: bool = False
+    reserved_stock_quantity: int | None = None
 
 class SellerProductOut(ProductOut):
     variants: list[SellerVariantOut] = Field(default_factory=list)
@@ -144,6 +147,16 @@ class ShopOut(BaseModel):
     promo_banners: list[dict] = Field(default_factory=list)
 
 class ShopUpsertIn(BaseModel):
+    @field_validator("name", mode="before")
+    @classmethod
+    def clean_shop_name(cls, value):
+        return value.strip() if settings.commercial_live and isinstance(value, str) else value
+
+    @field_validator("hourly_delivery_capacity", "express_capacity", mode="before")
+    @classmethod
+    def shop_capacity_integer(cls, value):
+        return catalog_integer(value)
+
     name: str = Field(min_length=2, max_length=150)
     description: str|None = Field(default=None, max_length=3000)
     address: str|None = Field(default=None, max_length=255)
@@ -333,12 +346,56 @@ class DeliveryJobTrackingOut(BaseModel):
         return value.isoformat()
 
 
-class ProductOptionIn(BaseModel):
+# PostgreSQL INTEGER and Numeric(12,2) limits for new catalog writes.
+CART_INTEGER_MAX = 2_147_483_647
+CATALOG_PRICE_MAX = Decimal("9999999999.99")
+
+
+def catalog_integer(value):
+    if settings.commercial_live and value is not None and (type(value) is not int or not 0 <= value <= CART_INTEGER_MAX):
+        raise ValueError("Cần số nguyên không âm trong giới hạn lưu trữ.")
+    return value
+
+
+def catalog_price(value):
+    if settings.commercial_live and (value > CATALOG_PRICE_MAX or value != value.quantize(Decimal("0.01"))):
+        raise ValueError("Giá vượt giới hạn lưu trữ hoặc có quá hai chữ số phần lẻ.")
+    return value
+
+
+class CatalogNamedInput(BaseModel):
+    @field_validator("name", mode="before", check_fields=False)
+    @classmethod
+    def trim_catalog_name(cls, value):
+        return value.strip() if settings.commercial_live and isinstance(value, str) else value
+
+
+class ProductOptionIn(CatalogNamedInput):
+    _clean_id = field_validator("id", mode="before")(catalog_integer)
+    _valid_price = field_validator("price")(catalog_price)
+
     id: int|None = None
     name: str = Field(min_length=1, max_length=100)
     price: Decimal = Field(default=Decimal("0"), ge=0)
 
-class ProductVariantIn(BaseModel):
+class ProductVariantIn(CatalogNamedInput):
+    _integers = field_validator(
+        "id", "stock_quantity", "minimum_preorder_days", "preparation_time_days", "daily_capacity", mode="before"
+    )(catalog_integer)
+    _valid_price = field_validator("price")(catalog_price)
+
+    @field_validator("sku", mode="before")
+    @classmethod
+    def clean_sku(cls, value):
+        return (value.strip() or None) if settings.commercial_live and isinstance(value, str) else value
+
+    @field_validator("availability_type")
+    @classmethod
+    def check_availability(cls, value):
+        if settings.commercial_live and value not in {"IN_STOCK", "PRE_ORDER", "MADE_TO_ORDER"}:
+            raise ValueError("Loại hàng không hợp lệ.")
+        return value
+
     id: int|None = None
     name: str = Field(min_length=1, max_length=100)
     image_urls: list[str] = Field(default_factory=list, max_length=1)
@@ -351,6 +408,13 @@ class ProductVariantIn(BaseModel):
     daily_capacity: int|None = Field(default=None, ge=1)
 
 class InventoryBatchIn(BaseModel):
+    _quantity = field_validator("quantity", mode="before")(catalog_integer)
+
+    @field_validator("batch_code", mode="before")
+    @classmethod
+    def clean_batch_code(cls, value):
+        return value.strip() if settings.commercial_live and isinstance(value, str) else value
+
     batch_code: str = Field(min_length=1, max_length=80)
     expires_at: date
     quantity: int = Field(gt=0)
@@ -361,7 +425,10 @@ class InventoryBatchOut(BaseModel):
     id: int; variant_id: int; batch_code: str; received_at: datetime
     expires_at: date; quantity: int; available_quantity: int; wasted_quantity: int; status: str
 
-class ProductCreateIn(BaseModel):
+class ProductCreateIn(CatalogNamedInput):
+    _category_id = field_validator("category_id", mode="before")(catalog_integer)
+    _valid_base_price = field_validator("base_price")(catalog_price)
+
     name: str = Field(min_length=2, max_length=180)
     description: str|None = Field(default=None, max_length=5000)
     image_url: str|None = Field(default=None, max_length=1000)
@@ -378,8 +445,18 @@ class ProductCreateIn(BaseModel):
 class ProductUpdateIn(ProductCreateIn):
     status: str = "ACTIVE"
 
-# These IDs and quantities are stored in PostgreSQL INTEGER columns.
-CART_INTEGER_MAX = 2_147_483_647
+    @field_validator("status")
+    @classmethod
+    def check_product_status(cls, value):
+        if settings.commercial_live and value not in {"ACTIVE", "INACTIVE"}:
+            raise ValueError("Trạng thái sản phẩm không hợp lệ.")
+        return value
+
+
+class DirectStockIn(BaseModel):
+    expected_quantity: Annotated[int, Field(strict=True, ge=0, le=CART_INTEGER_MAX)]
+    quantity: Annotated[int, Field(strict=True, ge=0, le=CART_INTEGER_MAX)]
+
 CartPositiveInteger = Annotated[int, Field(strict=True, ge=1, le=CART_INTEGER_MAX)]
 
 

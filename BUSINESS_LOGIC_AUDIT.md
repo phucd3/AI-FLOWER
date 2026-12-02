@@ -190,6 +190,24 @@ Phân biệt lỗi sổ địa chỉ, lỗi ví và số dư 0. Báo giá hết 
 
 Bằng chứng QA-04 trên TEST gồm 12 ca thất bại ở baseline 3cd104a về kiểu số lượng và tập dòng. Bộ hồi quy dùng API fixture cho mất phản hồi trước/sau commit, giỏ stale, địa chỉ và ví 503, giá thay đổi, cùng test Wallet có đối chiếu dữ liệu. Phạm vi tự rà soát, không dùng provider thật.
 
+### BL-038 · P1 · Form sản phẩm cũ ghi đè tồn đã được giữ
+
+Fixture SKU tồn trực tiếp 10, checkout giữ 3, lưu lại form mô tả cũ. PostgreSQL 18 disposable xác nhận baseline c27b9b2 trả tồn về 10, bản sửa giữ 7 sau checkout COD fixture. API Commercial tách tồn khỏi cập nhật metadata của biến thể hiện hữu. Điều chỉnh tồn trực tiếp dùng giá trị đối chiếu và khóa dòng biến thể chung với giữ/nhả tồn. Ngăn đổi loại hàng hoặc chuyển sang lô khi còn đơn mở hoặc tồn cũ cần đối chiếu tương ứng. Không tự chuyển tồn trực tiếp vào lô.
+
+### BL-039 · P2 · Hợp đồng danh mục chưa đủ chặt và nút xóa phụ kiện chưa thực hiện được
+
+Chuẩn hóa tên/SKU, kiểm kiểu số, giới hạn cột, loại hàng, trạng thái, danh mục và mã con của sản phẩm. Giá bán Commercial mới dùng VND nguyên, giá cũ được giữ khi không đổi. Phụ kiện miễn phí vẫn hợp lệ. Xung đột constraint rollback và trả lỗi 409. Giữ phụ kiện đã lưu theo schema, ẩn thao tác xóa hiện không hỗ trợ. Sản phẩm đặt theo lịch có nhãn riêng, giá dùng biến thể có thể bán.
+
+### BL-040 · P1 · Mất phản hồi nhập kho hoặc đổi dữ liệu có thể làm ghi trùng
+
+Kho giá vốn giữ khóa và dấu vân tay ý định qua reload cùng tab. Backend khóa phiếu theo shop và loại nghiệp vụ, đối chiếu lô và nội dung trước khi ghi. Sau commit và lỗi đọc, nút tải lại chỉ đọc dữ liệu. Bổ sung giới hạn cộng dồn và nhất quán ngày Việt Nam cho hạn lô. Giữ quy tắc FEFO/FIFO và đơn giá vốn decimal. Probe PostgreSQL kiểm hai yêu cầu nhập cùng khóa nhận cùng movement, hai điều chỉnh giảm cạnh tranh chỉ một bên đạt và đơn giá giữ 12,50.
+
+### BL-041 · P2 · Seller thiếu trạng thái lỗi riêng và form mật khẩu chưa theo QA-02
+
+Danh mục và đơn hàng tải độc lập. Kho giá vốn hiển thị đang tải, chưa bật, lỗi và trạng thái cần tải lại. Hiện tồn khả dụng, số đang giữ trước bàn giao nếu có nguồn và công suất ngày riêng. Shop chưa công khai có thông báo trong trang quản lý. Form mật khẩu Seller gửi xác nhận và dùng lại chính sách QA-02.
+
+Kiểm tra tự rà soát trên TEST với fixture API và kho disposable. Bộ kiểm tra luồng checkout trong `test_seller_inventory_qa05.py` và kiểm thử Playwright Seller ở 390/1440 px nằm trong workflow hiện hữu.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

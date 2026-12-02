@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
+from app.schemas import CART_INTEGER_MAX, CartPositiveInteger
+from app.services.inventory_service import business_date, require_batch_transition
 from app.services import cod_service as cod, inventory_costing_service as costing
 from app.models import FinancialCase, InventoryBatch, Order, OrderItem, Product, ProductVariant, Seller, SellerOrder, Shop, User
 
@@ -22,7 +24,7 @@ router = APIRouter(prefix="/seller/inventory-costing")
 Ref = Annotated[str, Field(min_length=3, max_length=100)]
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=80)]
 Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
-Qty = Annotated[int, Field(gt=0, le=1000000)]
+Qty = Annotated[int, Field(strict=True, gt=0, le=1000000)]
 VN = timezone(timedelta(hours=7))
 LONG_LIFE_DATE = date(9999, 12, 31)
 
@@ -37,8 +39,9 @@ class SupplierIn(BaseModel):
 
 
 class ReceiptIn(BaseModel):
-    variant_id: int
-    supplier_id: int
+    model_config = ConfigDict(str_strip_whitespace=True)
+    variant_id: CartPositiveInteger
+    supplier_id: CartPositiveInteger
     code: Annotated[str, Field(min_length=1, max_length=80)]
     quantity: Qty
     unit_cost: Money
@@ -49,6 +52,7 @@ class ReceiptIn(BaseModel):
 
 
 class AdjustmentIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     action: Literal["COUNT_IN", "COUNT_OUT", "WASTE"]
     quantity: Qty
     evidence: Ref
@@ -93,7 +97,7 @@ def _require(db, user, shop_id):
 
 def _variant(db, shop_id, variant_id):
     value = db.scalar(select(ProductVariant).join(Product).where(
-        Product.shop_id == shop_id, ProductVariant.id == variant_id).with_for_update(of=ProductVariant))
+        Product.shop_id == shop_id, ProductVariant.id == variant_id).with_for_update(of=ProductVariant).execution_options(populate_existing=True))
     if not value:
         raise HTTPException(404, "Không tìm thấy SKU của shop")
     return value
@@ -106,6 +110,20 @@ def _batch(db, shop_id, batch_id):
         raise HTTPException(404, "Không tìm thấy lô của shop")
     _variant(db, shop_id, value.variant_id)
     return db.get(InventoryBatch, batch_id, with_for_update=True, populate_existing=True)
+
+
+def _lock_stock_request(db, shop_id, key, operation, actions):
+    # Serialize a retried stock document even when its target has changed.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+               {"key": f"inventory-{operation}:{shop_id}:{key}"})
+    return db.scalar(text("""
+        SELECT m.batch_id FROM inventory_movements m
+        JOIN inventory_batches b ON b.id=m.batch_id
+        JOIN product_variants v ON v.id=b.variant_id
+        JOIN products p ON p.id=v.product_id
+        WHERE p.shop_id=:shop AND m.request_key=:key AND m.action=ANY(:actions)
+        LIMIT 1
+    """), {"shop": shop_id, "key": key, "actions": actions})
 
 
 def _prior(db, batch_id, key, action, quantity, evidence, item_id=None, disposition=None):
@@ -188,14 +206,20 @@ def history(shop_id: int, batch_id: int, user: User = Depends(current_user), db:
 @router.post("/{shop_id}/lots", status_code=201)
 def receive(shop_id: int, payload: ReceiptIn, key: Key, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require(db, user, shop_id)
+    requested_batch = _lock_stock_request(db, shop_id, key, "receipt", ["RECEIPT"])
     variant = _variant(db, shop_id, payload.variant_id)
-    today = datetime.now(VN).date()
+    today = business_date()
     expires = (payload.expires_on or LONG_LIFE_DATE) if payload.policy == "LONG_LIFE" else payload.expires_on
-    if not variant.sku or payload.received_on > today or not expires or expires < today:
-        raise HTTPException(422, "Kiểm tra SKU, ngày nhập và hạn bảo quản")
-    received_at = datetime.combine(payload.received_on, datetime.min.time(), VN).astimezone(timezone.utc).replace(tzinfo=None)
+    if not expires:
+        raise HTTPException(422, "Nhập hạn bảo quản cho lô FEFO.")
+    try:
+        received_at = datetime.combine(payload.received_on, datetime.min.time(), VN).astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        raise HTTPException(422, "Ngày nhập nằm ngoài phạm vi lưu trữ.") from None
     batch = db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant.id,
                                                    InventoryBatch.batch_code == payload.code))
+    if requested_batch is not None and (batch is None or requested_batch != batch.id):
+        raise HTTPException(409, "Khóa yêu cầu đã dùng cho lô khác.")
     if batch:
         prior = _prior(db, batch.id, key, "RECEIPT", payload.quantity, payload.evidence)
         details = db.execute(text("SELECT * FROM inventory_lot_details WHERE batch_id=:batch"),
@@ -204,8 +228,9 @@ def receive(shop_id: int, payload: ReceiptIn, key: Key, user: User = Depends(cur
                 and details["shelf_policy"] == payload.policy and batch.expires_at == expires and batch.received_at == received_at):
             return {"id": prior["id"]}
         raise HTTPException(409, "Mã lô đã được dùng")
-    if variant.stock_quantity and not db.scalar(select(InventoryBatch.id).where(InventoryBatch.variant_id == variant.id).limit(1)):
-        raise HTTPException(409, "Cần kiểm kê tồn cũ trước khi chuyển SKU sang quản lý theo lô")
+    if not variant.sku or payload.received_on > today or expires < today:
+        raise HTTPException(422, "Kiểm tra SKU, ngày nhập và hạn bảo quản.")
+    require_batch_transition(db, variant)
     supplier = db.scalar(text("SELECT id FROM inventory_suppliers WHERE id=:id AND shop_id=:shop AND active FOR SHARE"),
                          {"id": payload.supplier_id, "shop": shop_id})
     if supplier is None:
@@ -224,19 +249,26 @@ def receive(shop_id: int, payload: ReceiptIn, key: Key, user: User = Depends(cur
 def adjust(shop_id: int, batch_id: int, payload: AdjustmentIn, key: Key,
            user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require(db, user, shop_id)
+    prior_batch = _lock_stock_request(db, shop_id, key, "adjustment", ["COUNT_IN", "COUNT_OUT", "WASTE"])
+    if prior_batch is not None and prior_batch != batch_id:
+        raise HTTPException(409, "Khóa yêu cầu đã dùng để điều chỉnh lô khác.")
     batch = _batch(db, shop_id, batch_id)
     prior = _prior(db, batch.id, key, payload.action, payload.quantity, payload.evidence)
     if prior:
         return {"id": prior["id"]}
     if payload.action == "COUNT_IN":
-        if batch.expires_at < datetime.now(VN).date() or batch.status not in {"ACTIVE", "DEPLETED"}:
+        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED"}:
             raise HTTPException(409, "Lô đóng hoặc quá hạn")
+        if max(batch.quantity, batch.available_quantity) > CART_INTEGER_MAX - payload.quantity:
+            raise HTTPException(409, "Tổng số lượng vượt giới hạn lưu trữ của lô.")
         batch.quantity += payload.quantity
         batch.available_quantity += payload.quantity
         batch.status = "ACTIVE"
     else:
         if batch.available_quantity < payload.quantity:
             raise HTTPException(409, "Số lượng vượt tồn khả dụng")
+        if payload.action == "WASTE" and batch.wasted_quantity > CART_INTEGER_MAX - payload.quantity:
+            raise HTTPException(409, "Tổng hao hụt vượt giới hạn lưu trữ của lô.")
         batch.available_quantity -= payload.quantity
         if payload.action == "WASTE":
             batch.wasted_quantity += payload.quantity
@@ -328,6 +360,9 @@ def _return_proofs(db, parcel, payload):
 def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require(db, user, shop_id)
+    prior_batch = _lock_stock_request(db, shop_id, key, "return", ["RETURN", "RETURN_WASTE"])
+    if prior_batch is not None and prior_batch != payload.batch_id:
+        raise HTTPException(409, "Khóa yêu cầu đã dùng để hoàn vào lô khác.")
     item_order = select(OrderItem.order_id).where(OrderItem.id == item_id, OrderItem.shop_id == shop_id).scalar_subquery()
     order = db.scalar(select(Order).where(Order.id == item_order).with_for_update())
     if not order:
@@ -357,11 +392,15 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
     if not maximum or already + payload.quantity > maximum:
         raise HTTPException(409, "Thiếu lô thực xuất đã xác nhận hoặc số hoàn vượt số đã xuất")
     if action == "RETURN":
-        if batch.expires_at < datetime.now(VN).date() or batch.status not in {"ACTIVE", "DEPLETED"}:
+        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED"}:
             raise HTTPException(409, "Lô đóng hoặc hết hạn, cần ghi nhận hao hụt")
+        if batch.available_quantity > CART_INTEGER_MAX - payload.quantity:
+            raise HTTPException(409, "Tổng tồn khả dụng vượt giới hạn lưu trữ của lô.")
         batch.available_quantity += payload.quantity
         batch.status = "ACTIVE"
     else:
+        if batch.wasted_quantity > CART_INTEGER_MAX - payload.quantity:
+            raise HTTPException(409, "Tổng hao hụt vượt giới hạn lưu trữ của lô.")
         batch.wasted_quantity += payload.quantity
     return _post(db, batch, user, key, action, payload.quantity, payload.evidence, item.id, payload.condition,
                  refund_case_id=payload.refund_case_id, incident_event_id=payload.incident_event_id)
@@ -370,7 +409,7 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
 @router.post("/{shop_id}/expense-declarations")
 def declare_expenses(shop_id: int, payload: ExpensesIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require(db, user, shop_id)
-    if not 0 < (payload.end - payload.start).days <= 366 or payload.end > datetime.now(VN).date() + timedelta(days=1):
+    if not 0 < (payload.end - payload.start).days <= 366 or payload.end > business_date() + timedelta(days=1):
         raise HTTPException(422, "Chọn kỳ chi phí đã phát sinh")
     db.scalar(select(Shop.id).where(Shop.id == shop_id).with_for_update())
     values = {"shop":shop_id, "actor":user.id, **payload.model_dump()}
@@ -438,7 +477,7 @@ def stock_alerts(shop_id: int, user: User = Depends(current_user), db: Session =
     from app.services.inventory_costing_report import build
 
     _require(db, user, shop_id)
-    today = datetime.now(VN).date()
+    today = business_date()
     since = today - timedelta(days=28)
     data = build(db, shop_id, since, today + timedelta(days=1))
     sales = {row["variant_id"]: row for row in data["skus"]}

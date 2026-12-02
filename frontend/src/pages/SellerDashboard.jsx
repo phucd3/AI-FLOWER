@@ -21,6 +21,10 @@ import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { status as deliveryStatus } from '../components/FinanceMISParts'
+import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
+import { productPrice } from '../utils/storefrontProduct'
+import { CART_INTEGER_MAX } from '../utils/cartCheckout'
+import { businessDate } from '../utils/checkoutSchedule'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { isSellerOrderActive, isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
 
@@ -103,24 +107,32 @@ function EmptyState({ icon, title, text, action }) {
 function SellerSettings({ user }) {
   const [passwords, setPasswords] = useState({ current_password: '', new_password: '', confirm: '' })
   const [saving, setSaving] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
+  const saveLock = useRef(false)
+  const passwordError = changedPasswordError(passwords.current_password, passwords.new_password, COMMERCIAL_LIVE)
+  const confirmError = confirmationError(passwords.new_password, passwords.confirm)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
   const submitPassword = async event => {
     event.preventDefault()
+    if (saveLock.current) return
     setMessage(''); setError('')
-    if (passwords.new_password !== passwords.confirm) {
-      setError('Mật khẩu xác nhận không khớp.')
+    if (passwordError || confirmError) {
+      setError(passwordError || confirmError)
       return
     }
+    saveLock.current = true
     setSaving(true)
     try {
-      await api.changePassword({ current_password: passwords.current_password, new_password: passwords.new_password })
+      await api.changePassword({ current_password: passwords.current_password, new_password: passwords.new_password, confirm_password: passwords.confirm })
       setPasswords({ current_password: '', new_password: '', confirm: '' })
+      setShowPassword(false)
       setMessage('Đã đổi mật khẩu. Hãy dùng mật khẩu mới ở lần đăng nhập tiếp theo.')
     } catch (err) {
       setError(err.message)
     } finally {
+      saveLock.current = false
       setSaving(false)
     }
   }
@@ -136,9 +148,10 @@ function SellerSettings({ user }) {
         <h3><LockKeyhole size={16} /> Đổi mật khẩu</h3>
         {error && <div className="formError" role="alert">{error}</div>}
         {message && <div className="formSuccess"><CheckCircle2 size={14} /> {message}</div>}
-        <label>Mật khẩu hiện tại<input type="password" autoComplete="current-password" minLength="6" required value={passwords.current_password} onChange={e => setPasswords({ ...passwords, current_password: e.target.value })} /></label>
-        <label>Mật khẩu mới<input type="password" autoComplete="new-password" minLength="6" required value={passwords.new_password} onChange={e => setPasswords({ ...passwords, new_password: e.target.value })} /></label>
-        <label>Nhập lại mật khẩu mới<input type="password" autoComplete="new-password" minLength="6" required value={passwords.confirm} onChange={e => setPasswords({ ...passwords, confirm: e.target.value })} /></label>
+        <label>Mật khẩu hiện tại<input type={showPassword ? "text" : "password"} disabled={saving} autoComplete="current-password" minLength="6" required value={passwords.current_password} onChange={e => setPasswords({ ...passwords, current_password: e.target.value })} /></label>
+        <label>Mật khẩu mới{COMMERCIAL_LIVE && <small>{PASSWORD_POLICY_HINT}</small>}<input type={showPassword ? "text" : "password"} disabled={saving} autoComplete="new-password" minLength="6" required value={passwords.new_password} onChange={e => setPasswords({ ...passwords, new_password: e.target.value })} /></label>
+        <label>Nhập lại mật khẩu mới<input type={showPassword ? "text" : "password"} disabled={saving} autoComplete="new-password" minLength="6" required value={passwords.confirm} onChange={e => setPasswords({ ...passwords, confirm: e.target.value })} /></label>
+        <button type="button" className="secondary" onClick={() => setShowPassword(value => !value)}>{showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}</button>
         <button className="primary" disabled={saving}>{saving ? <Loader2 size={15} className="addressInputSpin" /> : <LockKeyhole size={15} />}{saving ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}</button>
       </form>
     </div>
@@ -287,7 +300,7 @@ function ShopForm({ shop, onSaved }) {
     {error && <div className="formError">{error}</div>}
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop. {COMMERCIAL_LIVE && savedMessage}</div>}
     <div className="formGrid">
-      <label>Tên shop<input value={form.name || ''} onChange={e => setField('name', e.target.value)} required /></label>
+      <label>Tên shop<input minLength={2} maxLength={150} value={form.name || ''} onChange={e => setField('name', e.target.value)} required /></label>
       <label>Tỉnh / thành phố<select value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{(COMMERCIAL_LIVE && form.city && !cities.includes(form.city) ? [...cities, form.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
       {COMMERCIAL_LIVE ? <label>Quận / huyện<input value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
         : <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>}
@@ -433,7 +446,7 @@ function ShopDecorEditor({ shop, products, onSaved }) {
       eyebrow="TRANG CHỦ SHOP"
       title="Trang trí & ghim sản phẩm"
       text="Hero, banner quảng cáo và sản phẩm ghim hiển thị tại trang cửa hàng /shop của bạn."
-      actions={<a className="decorPreview" href={`/shop/${shop.id}`} target="_blank" rel="noreferrer"><Eye size={15} /> Xem trang công khai</a>}
+      actions={shop.status === "ACTIVE" ? <a className="decorPreview" href={`/shop/${shop.id}`} target="_blank" rel="noreferrer"><Eye size={15} /> Xem trang công khai</a> : <small>Cửa hàng chưa công khai</small>}
     />
     {error && <div className="formError">{error}</div>}
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã cập nhật trang chủ shop.</div>}
@@ -678,8 +691,24 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
     setSaving(true); setError('')
     try {
       const basePrice = Number(form.base_price)
-      if (!Number.isFinite(basePrice) || basePrice <= 0) return
-      if (form.variants.some(v => !Number.isFinite(Number(v.price)) || Number(v.price) <= 0 || !Number.isInteger(Number(v.stock_quantity)) || Number(v.stock_quantity) < 0)) {
+      const validPrice = (value, previous, minimum) => Number.isFinite(Number(value))
+        && String(value).trim() !== '' && Number(value) >= minimum && Number(value) <= 9999999999.99
+        && (!COMMERCIAL_LIVE || Number(value) === Number(previous) || Number.isInteger(Number(value)))
+      if (!validPrice(form.base_price, product?.base_price, 0.01)) {
+        setError('Kiểm tra giá cơ bản. Giá mới của Commercial phải là số nguyên VND.')
+        return
+      }
+      if (form.variants.some(v => !validPrice(v.price, product?.variants.find(item => item.id === v.id)?.price, 0.01))) {
+        setError('Kiểm tra giá bán của từng biến thể.')
+        return
+      }
+      if (form.options.some(o => !o.name.trim() || !validPrice(o.price, product?.options.find(item => item.id === o.id)?.price, 0))) {
+        setError('Nhập tên và giá hợp lệ cho từng phụ kiện. Phụ kiện miễn phí có giá 0đ.')
+        return
+      }
+      const codes = form.variants.map(v => v.sku?.trim()).filter(Boolean)
+      if (new Set(codes).size !== codes.length) {
+        setError('SKU bị trùng trong sản phẩm.')
         return
       }
       const payload = {
@@ -689,13 +718,13 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
         image_url: form.image_url || null,
         image_urls: (form.image_urls || []).slice(0, 1),
         video_urls: (form.video_urls || []).slice(0, 3),
-        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: Number(v.price), sku: v.sku?.trim() || null, stock_quantity: Number(v.stock_quantity), availability_type: v.availability_type || 'IN_STOCK', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
+        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: Number(v.price), sku: v.sku?.trim() || null, ...(!COMMERCIAL_LIVE || !v.id ? { stock_quantity: Number(v.stock_quantity || 0) } : {}), availability_type: v.availability_type || 'IN_STOCK', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
         options: form.options.filter(o => o.name.trim()).map(o => ({ ...(product && o.id ? { id: o.id } : {}), name: o.name.trim(), price: Number(o.price) })),
       }
       const result = product ? await api.updateSellerProduct(product.id, payload) : await api.createSellerProduct(payload)
       onSaved(result)
-    } catch {
-      setError('Không thể lưu sản phẩm. Thông tin đã nhập vẫn còn, bạn có thể thử lưu lại.')
+    } catch (error) {
+      setError([409, 422].includes(error.status) ? error.message : 'Không thể lưu sản phẩm. Thông tin đã nhập vẫn còn, bạn có thể thử lưu lại.')
     } finally {
       saveLock.current = false
       setSaving(false)
@@ -730,7 +759,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
           <section className="dataCard editorSection">
             <h3>Thông tin cơ bản</h3>
             <div className="formGrid">
-              <label className="isWide">Tên sản phẩm<input name="productName" value={form.name || ''} onChange={e => { e.target.setCustomValidity(''); update('name', e.target.value) }} required minLength={2} placeholder="Ví dụ: Bó hồng đỏ 20 bông" /></label>
+              <label className="isWide">Tên sản phẩm<input name="productName" value={form.name || ''} onChange={e => { e.target.setCustomValidity(''); update('name', e.target.value) }} required minLength={2} maxLength={180} placeholder="Ví dụ: Bó hồng đỏ 20 bông" /></label>
               <label>Loại hoa<input value={form.flower_type || ''} onChange={e => update('flower_type', e.target.value)} placeholder="Hoa hồng" /></label>
               <label>Màu sắc<input value={form.color || ''} onChange={e => update('color', e.target.value)} placeholder="Đỏ, pastel..." /></label>
               <label>Dịp tặng<input value={form.occasion || ''} onChange={e => update('occasion', e.target.value)} placeholder="Sinh nhật, cưới..." /></label>
@@ -738,7 +767,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
             </div>
             <div className="fullField">
               <label htmlFor="product-description">Mô tả sản phẩm</label>
-              <textarea id="product-description" rows="5" value={form.description || ''} onChange={e => update('description', e.target.value)} placeholder="Mô tả chất liệu hoa, màu sắc, kích thước..." />
+              <textarea id="product-description" rows="5" maxLength={5000} value={form.description || ''} onChange={e => update('description', e.target.value)} placeholder="Mô tả chất liệu hoa, màu sắc, kích thước..." />
               <div className="aiCopyRow">
                 <button type="button" className="secondary smallBtn" onClick={generateCopy} disabled={busy || !form.name.trim()}>
                   <Sparkles size={14} /> {generatingCopy ? 'AI đang viết…' : 'AI viết mô tả'}
@@ -796,7 +825,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
               <div><h3>Giá và tồn kho</h3><small>Mỗi biến thể có giá, tồn kho và lịch giao riêng.</small></div>
               <button type="button" className="secondary smallBtn" onClick={() => update('variants', [...form.variants, emptyVariant()])}><Plus size={13} /> Thêm biến thể</button>
             </div>
-            <label>Giá cơ bản (đ)<input type="number" min="1" required value={form.base_price ?? ''} onChange={e => update('base_price', e.target.value)} /></label>
+            <label>Giá cơ bản (đ)<input type="number" min="0.01" step="any" max="9999999999.99" required value={form.base_price ?? ''} onChange={e => update('base_price', e.target.value)} /></label>
             <div className="variantCards">
               {form.variants.map((variant, index) => <div key={index} className="variantCard">
                 <div className="variantCardHead">
@@ -804,14 +833,15 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
                   {form.variants.length > 1 && <button type="button" className="iconBtn danger" disabled={imageUploading} onClick={() => update('variants', form.variants.filter((_, i) => i !== index))} aria-label="Xoá biến thể"><X size={14} /></button>}
                 </div>
                 <div className="formGrid">
-                  <label>Tên biến thể<input name="variantName" required value={variant.name || ''} onChange={e => { e.target.setCustomValidity(''); updateRow('variants', index, 'name', e.target.value) }} placeholder="20 bông" /></label>
-                  <label>Giá (đ)<input required type="number" min="1" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
-                  <label>{COMMERCIAL_LIVE ? 'Tồn kho không theo lô' : 'Tồn kho'}<input type="number" min="0" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>
+                  <label>Tên biến thể<input name="variantName" maxLength={100} required value={variant.name || ''} onChange={e => { e.target.setCustomValidity(''); updateRow('variants', index, 'name', e.target.value) }} placeholder="20 bông" /></label>
+                  <label>Giá (đ)<input required type="number" min="0.01" step="any" max="9999999999.99" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
+                  {COMMERCIAL_LIVE && variant.id ? <small>Điều chỉnh số lượng trong mục Tồn kho.</small>
+                    : <label>Tồn trực tiếp ban đầu<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>}
                   <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option></select></label>
-                  <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
-                  <label>Ngày chuẩn bị<input type="number" min="0" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
-                  <label>Công suất / ngày<input type="number" min="0" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Trống = không giới hạn" /></label>
-                  <label>SKU<input value={variant.sku || ''} onChange={e => updateRow('variants', index, 'sku', e.target.value)} placeholder="Mã riêng (tuỳ chọn)" /></label>
+                  <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
+                  <label>Ngày chuẩn bị<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
+                  <label>Công suất / ngày<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Trống = không giới hạn" /></label>
+                  <label>SKU<input maxLength={80} value={variant.sku || ''} onChange={e => updateRow('variants', index, 'sku', e.target.value)} placeholder="Mã riêng (tuỳ chọn)" /></label>
                 </div>
                 <div className="imageUploadRow compact">
                   <button type="button" className="secondary smallBtn" disabled={busy || !form.image_urls?.length} onClick={() => updateRow('variants', index, 'image_urls', [])}>Dùng chung ảnh sản phẩm</button>
@@ -839,9 +869,10 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
             </div>
             {form.options.length > 0 && <div className="optionRows">
               {form.options.map((option, index) => <div key={index} className="optionRow">
-                <label>Tên phụ kiện<input value={option.name || ''} onChange={e => updateRow('options', index, 'name', e.target.value)} /></label>
-                <label>Giá (đ)<input type="number" min="0" value={option.price || ''} onChange={e => updateRow('options', index, 'price', e.target.value)} /></label>
-                <button type="button" className="iconBtn danger" onClick={() => update('options', form.options.filter((_, i) => i !== index))} aria-label="Xoá phụ kiện"><X size={14} /></button>
+                <label>Tên phụ kiện<input maxLength={100} required value={option.name || ''} onChange={e => updateRow('options', index, 'name', e.target.value)} /></label>
+                <label>Giá (đ)<input type="number" min="0" step="any" max="9999999999.99" required value={option.price ?? ''} onChange={e => updateRow('options', index, 'price', e.target.value)} /></label>
+                {COMMERCIAL_LIVE && option.id ? <small>Phụ kiện đã lưu chưa hỗ trợ ngừng bán.</small>
+                  : <button type="button" className="iconBtn danger" onClick={() => update('options', form.options.filter((_, i) => i !== index))} aria-label="Xoá phụ kiện"><X size={14} /></button>}
               </div>)}
             </div>}
           </section>
@@ -872,8 +903,15 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
 }
 
 function stockOf(product) {
-  return (product.variants || []).filter(v => v.is_active !== false).reduce((sum, v) => sum + sellableStock(v), 0)
+  return (product.variants || []).filter(v => v.is_active !== false && v.availability_type !== 'PRE_ORDER')
+    .reduce((sum, variant) => sum + sellableStock(variant), 0)
 }
+
+const acceptsFutureOrders = product => (product.variants || []).some(v =>
+  v.is_active !== false && ['PRE_ORDER', 'MADE_TO_ORDER'].includes(v.availability_type))
+const outOfStock = product => stockOf(product) <= 0 && !acceptsFutureOrders(product)
+const sellingStatus = product => product.status === 'INACTIVE' ? 'INACTIVE'
+  : outOfStock(product) ? 'OUT_OF_STOCK' : stockOf(product) <= 0 ? 'FUTURE' : 'ACTIVE'
 
 function ProductManager({ products, onReload, startCreating = false, onCloseAdd }) {
   const [editing, setEditing] = useState(null)
@@ -892,7 +930,7 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
     const total = products.length
     const inStock = products.filter(p => stockOf(p) > 5).length
     const low = products.filter(p => { const s = stockOf(p); return s > 0 && s <= 5 }).length
-    const out = products.filter(p => stockOf(p) <= 0).length
+    const out = products.filter(outOfStock).length
     return { total, inStock, low, out }
   }, [products])
 
@@ -902,10 +940,10 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
       const skuMatch = (product.variants || []).some(variant => (variant.sku || '').toLowerCase().includes(needle))
       if (needle && !(product.name || '').toLowerCase().includes(needle) && !skuMatch) return false
       if (categoryFilter !== 'ALL' && (product.occasion || 'Khác') !== categoryFilter) return false
-      const lifecycleStatus = (product.status || 'ACTIVE') === 'INACTIVE' ? 'INACTIVE' : stockOf(product) <= 0 ? 'OUT_OF_STOCK' : 'ACTIVE'
+      const lifecycleStatus = sellingStatus(product)
       if (statusFilter !== 'ALL' && lifecycleStatus !== statusFilter) return false
       if (stockFilter === 'LOW') { const s = stockOf(product); return s > 0 && s <= 5 }
-      if (stockFilter === 'OUT') return stockOf(product) <= 0
+      if (stockFilter === 'OUT') return outOfStock(product)
       if (stockFilter === 'IN') return stockOf(product) > 5
       return true
     })
@@ -970,7 +1008,7 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
       </div>
       <div className="sellerFilterSelects">
         <label>Danh mục/dịp<select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}><option value="ALL">Tất cả</option>{categories.map(category => <option key={category} value={category}>{category}</option>)}</select></label>
-        <label>Trạng thái<select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Đang bán</option><option value="INACTIVE">Đang ẩn</option><option value="OUT_OF_STOCK">Hết hàng</option></select></label>
+        <label>Trạng thái<select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Đang bán</option><option value="INACTIVE">Đang ẩn</option><option value="OUT_OF_STOCK">Hết hàng</option><option value="FUTURE">Đặt theo lịch</option></select></label>
       </div>
     </div>
     {!visible.length
@@ -981,16 +1019,18 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
           <thead><tr><th>Sản phẩm</th><th>SKU</th><th>Danh mục / dịp</th><th>Giá bán</th><th>Tồn kho</th><th>Trạng thái</th><th><span className="srOnly">Thao tác</span></th></tr></thead>
           <tbody>{pageRows.map(product => {
           const stock = stockOf(product)
-          const prices = [...product.variants.map(v => Number(v.price || 0)).filter(v => v > 0), Number(product.base_price || 0)].filter(v => v > 0)
-          const minPrice = prices.length ? Math.min(...prices) : 0
-          const status = product.status === 'INACTIVE' ? 'INACTIVE' : stock <= 0 ? 'OUT_OF_STOCK' : 'ACTIVE'
+          const price = product.status === 'INACTIVE' ? null : productPrice({
+            variants: product.variants.map(variant => ({ ...variant, stock_quantity: sellableStock(variant) })),
+          })
+          const priceLabel = price ? (price.min !== price.max ? 'Từ ' : '') + money(price.min) : '—'
+          const status = sellingStatus(product)
           return <tr key={product.id}>
-            <td><div className="sellerTableProduct"><SellerProductImage url={product.image_url} /><div><b>{product.name}</b><small>{product.flower_type || 'Hoa tươi'} · {product.variants.length} biến thể</small></div></div></td>
+            <td><div className="sellerTableProduct"><SellerProductImage url={product.image_url} /><div><b>{product.name}</b><small>{product.flower_type || 'Chưa xác định loại hoa'} · {product.variants.length} biến thể</small></div></div></td>
             <td>{product.variants.map(v => v.sku).filter(Boolean).join(', ') || '—'}</td>
             <td>{product.occasion || product.flower_type || '—'}</td>
-            <td><b>{money(minPrice)}</b></td>
+            <td><b>{priceLabel}</b></td>
             <td><span className={`stockBadge ${stock <= 0 ? 'isOut' : stock <= 5 ? 'isLow' : 'isOk'}`}>{stock}</span></td>
-            <td><span className={`sellerLifecycleBadge ${status.toLowerCase()}`}>{status === 'ACTIVE' ? 'Đang bán' : status === 'INACTIVE' ? 'Đang ẩn' : 'Hết hàng'}</span></td>
+            <td><span className={`sellerLifecycleBadge ${status.toLowerCase()}`}>{status === 'ACTIVE' ? 'Đang bán' : status === 'INACTIVE' ? 'Đang ẩn' : status === 'FUTURE' ? 'Đặt theo lịch' : 'Hết hàng'}</span></td>
             <td><div className="rowActions"><button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Pencil size={13}/> Sửa</button>{status !== 'INACTIVE' ? <button type="button" className="ghostDanger smallBtn" onClick={() => setPendingHide(product)} disabled={deleting === product.id}><EyeOff size={13}/>{deleting === product.id ? 'Đang ẩn...' : 'Ẩn'}</button> : <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Eye size={13}/> Hiện</button>}</div></td>
           </tr>
           })}</tbody>
@@ -999,18 +1039,20 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
       <div className="sellerProductMobileGrid">
         {pageRows.map(product => {
           const stock = stockOf(product)
-          const prices = [...product.variants.map(v => Number(v.price || 0)).filter(v => v > 0), Number(product.base_price || 0)].filter(v => v > 0)
-          const minPrice = prices.length ? Math.min(...prices) : 0
+          const price = product.status === 'INACTIVE' ? null : productPrice({
+            variants: product.variants.map(variant => ({ ...variant, stock_quantity: sellableStock(variant) })),
+          })
+          const priceLabel = price ? (price.min !== price.max ? 'Từ ' : '') + money(price.min) : '—'
           return <article key={product.id} className="sellerProductCard">
             <div className="sellerProductMedia">
               <SellerProductImage url={product.image_url} alt={product.name} />
-              <span className={`stockBadge ${stock <= 0 ? 'isOut' : stock <= 5 ? 'isLow' : 'isOk'}`}>{stock <= 0 ? 'Hết hàng' : stock <= 5 ? `Còn ${stock}` : `Còn ${stock}`}</span>
+              <span className={`stockBadge ${stock <= 0 ? 'isOut' : stock <= 5 ? 'isLow' : 'isOk'}`}>{stock <= 0 ? (acceptsFutureOrders(product) ? 'Đặt theo lịch' : 'Hết hàng') : 'Còn ' + stock}</span>
             </div>
             <div className="sellerProductBody">
               <b>{product.name}</b>
-              <small>{product.flower_type || 'Hoa tươi'}{product.occasion ? ` · ${product.occasion}` : ''}</small>
+              <small>{product.flower_type || 'Chưa xác định loại hoa'}{product.occasion ? ` · ${product.occasion}` : ''}</small>
               <div className="sellerProductMeta">
-                <span className="sellerProductPrice">từ {money(minPrice)}</span>
+                <span className="sellerProductPrice">{priceLabel}</span>
                 <span className="sellerProductVariants">{product.variants.length} biến thể</span>
               </div>
               <div className="rowActions">
@@ -1040,16 +1082,18 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [wasting, setWasting] = useState(null)
+  const [directEdit, setDirectEdit] = useState(null)
+  const [notice, setNotice] = useState('')
 
   const variants = useMemo(() => products.flatMap(product => (product.variants || []).map(variant => ({ ...variant, productName: product.name }))), [products])
   const selected = variants.find(v => String(v.id) === String(variantId))
   const stockRows = useMemo(() => products.map(product => {
     const stock = stockOf(product)
-    const status = stock <= 0 ? 'OUT' : stock <= 5 ? 'LOW' : 'IN'
+    const status = stock <= 0 ? (acceptsFutureOrders(product) ? 'FUTURE' : 'OUT') : stock <= 5 ? 'LOW' : 'IN'
     const activeVariants = (product.variants || []).filter(variant => variant.is_active !== false)
     return { product, stock, status, activeVariants }
   }), [products])
-  const counts = stockRows.reduce((totals, row) => ({ ...totals, [row.status]: totals[row.status] + 1 }), { IN: 0, LOW: 0, OUT: 0 })
+  const counts = stockRows.reduce((totals, row) => ({ ...totals, [row.status]: totals[row.status] + 1 }), { IN: 0, LOW: 0, OUT: 0, FUTURE: 0 })
   const needle = query.trim().toLowerCase()
   const visibleRows = stockRows.filter(({ product, activeVariants, status }) =>
     (stockFilter === 'ALL' || stockFilter === status) &&
@@ -1092,11 +1136,16 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
     mutationLock.current = true
     setSaving(true); setError('')
     try {
+      setNotice('')
       await api.createSellerBatch(variantId, { batch_code: batchForm.batch_code.trim(), expires_at: batchForm.expires_at, quantity: Number(batchForm.quantity) })
+      setNotice('Đã ghi lô. Nếu danh sách chưa cập nhật, dùng Thử lại để tải lô.')
       setBatchForm(emptyBatch())
       await loadBatches(variantId)
       onReload()
-    } catch { setError('Chưa nhập được lô. Kiểm tra mã lô, ngày hết hạn và số lượng rồi thử lại.') }
+    } catch (error) {
+      setError(error.status >= 400 && error.status < 500 ? error.message
+        : 'Chưa rõ kết quả ghi lô. Tải lại danh sách và đối chiếu mã lô trước khi gửi lại.')
+    }
     finally { mutationLock.current = false; setSaving(false) }
   }
 
@@ -1109,9 +1158,25 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
     finally { mutationLock.current = false; setWasting(null) }
   }
 
-  const daysLeft = expiresAt => Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000)
+  const saveDirectStock = async event => {
+    event.preventDefault()
+    if (mutationLock.current || !directEdit || directEdit.id !== selected?.id) return
+    mutationLock.current = true
+    setSaving(true); setError(''); setNotice('')
+    try {
+      await api.setDirectStock(directEdit.id, { expected_quantity: directEdit.expected, quantity: Number(directEdit.value) })
+      setDirectEdit(null)
+      setNotice('Đã ghi tồn trực tiếp. Đang tải lại số lượng.')
+      await onReload()
+    } catch (error) {
+      setError(error.status === 409 ? error.message : 'Chưa xác nhận tồn đã cập nhật. Tải lại trước khi thử lại.')
+      setDirectEdit(null)
+      await onReload()
+    } finally { mutationLock.current = false; setSaving(false) }
+  }
 
-  const stockLabels = { ALL: 'Tất cả', IN: 'Còn hàng', LOW: 'Sắp hết', OUT: 'Hết hàng' }
+  const daysLeft = expiresAt => (Date.parse(expiresAt) - Date.parse(businessDate())) / 86400000
+  const stockLabels = { ALL: 'Tất cả', IN: 'Còn hàng', LOW: 'Sắp hết', OUT: 'Hết hàng', FUTURE: 'Đặt theo lịch' }
   const busy = saving || wasting !== null
   return <section className="inventoryWorkspace">
     <SectionHeading title="Tồn kho" text="Theo dõi số lượng theo sản phẩm, xem hạn dùng và quản lý lô hàng theo biến thể." icon={<Boxes size={22} />} />
@@ -1158,22 +1223,36 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
               {selected && <div className="inventoryVariantCard">
                 <b>{selected.productName}</b>
                 <span>{selected.name} · {money(selected.price)}</span>
-                <small>Tồn kho hiện tại: <b>{sellableStock(selected)}</b></small>
+                <small>Tồn khả dụng: <b>{sellableStock(selected)}</b></small>
+                {COMMERCIAL_LIVE && <small>Đang giữ trước bàn giao: {selected.reserved_stock_quantity ?? 'Chưa xác định'}</small>}
+                {selected.daily_capacity != null && <small>Công suất cấu hình mỗi ngày: {selected.daily_capacity}</small>}
               </div>}
+              {notice && <p role="status">{notice}</p>}
+              {COMMERCIAL_LIVE && selected && !selected.has_batches && (
+                directEdit?.id === selected.id ? <form className="batchCreate" onSubmit={saveDirectStock}>
+                  <label>Tồn trực tiếp mới<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required value={directEdit.value}
+                    onChange={event => setDirectEdit({ ...directEdit, value: event.target.value })}/></label>
+                  <button className="primary" disabled={busy}>Lưu tồn đã kiểm kê</button>
+                  <button type="button" className="secondary" disabled={busy} onClick={() => setDirectEdit(null)}>Hủy</button>
+                </form> : <button type="button" className="secondary" disabled={busy}
+                  onClick={() => setDirectEdit({id:selected.id, expected:selected.stock_quantity, value:String(selected.stock_quantity)})}>Điều chỉnh tồn trực tiếp</button>
+              )}
+              {COMMERCIAL_LIVE && selected?.costing_managed && <p>SKU này cần phiếu nhập trong mục Nhà cung cấp và giá vốn.</p>}
+              {COMMERCIAL_LIVE && selected && !selected.has_batches && selected.stock_quantity > 0 && <p>Đối chiếu tồn trực tiếp trước khi chuyển SKU sang quản lý theo lô.</p>}
               <form className="batchCreate" onSubmit={createBatch} aria-busy={saving}>
                 <h3>Nhập lô mới</h3>
                 <div className="formGrid">
-                  <label>Mã lô<input value={batchForm.batch_code} onChange={e => setBatchForm({ ...batchForm, batch_code: e.target.value })} required placeholder="VD: HONG-0410" /></label>
-                  <label>Ngày hết hạn<input type="date" value={batchForm.expires_at} onChange={e => setBatchForm({ ...batchForm, expires_at: e.target.value })} required /></label>
-                  <label>Số lượng<input type="number" min="1" value={batchForm.quantity} onChange={e => setBatchForm({ ...batchForm, quantity: e.target.value })} required /></label>
+                  <label>Mã lô<input value={batchForm.batch_code} onChange={e => setBatchForm({ ...batchForm, batch_code: e.target.value })} required maxLength={80} placeholder="VD: HONG-0410" /></label>
+                  <label>Ngày hết hạn<input type="date" min={businessDate()} value={batchForm.expires_at} onChange={e => setBatchForm({ ...batchForm, expires_at: e.target.value })} required /></label>
+                  <label>Số lượng<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={batchForm.quantity} onChange={e => setBatchForm({ ...batchForm, quantity: e.target.value })} required /></label>
                 </div>
-                <button className="primary saveBtn" disabled={busy || !selected}><Plus size={15} /> {saving ? 'Đang nhập...' : 'Nhập lô'}</button>
+                <button className="primary saveBtn" disabled={busy || !selected || (COMMERCIAL_LIVE && (selected.costing_managed || !selected.has_batches && selected.stock_quantity > 0))}><Plus size={15} /> {saving ? 'Đang nhập...' : 'Nhập lô'}</button>
                 {error && <div className="formError" role="alert">{error}</div>}
               </form>
             </div>
             <div className="inventoryBatches">
               <div className="subsectionHead">
-                <div><b>Lịch sử lô hàng</b><small>{batches.length} lô · phương pháp FEFO (lô hết hạn trước dùng trước).</small></div>
+                <div><b>Lịch sử lô hàng</b><small>{batches.length} lô · ưu tiên hạn gần hoặc ngày nhập theo chính sách lô.</small></div>
               </div>
               {batchError
                 ? <div className="formError" role="alert"><span>{batchError}</span><button type="button" className="secondary smallBtn" onClick={() => loadBatches(variantId)}>Thử lại</button></div>
@@ -1190,10 +1269,10 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
                         return <div key={batch.id} className={`batchCard ${tone}`}>
                           <div>
                             <b>{batch.batch_code}</b>
-                            <small>HSD: {batch.expires_at} · còn <b>{batch.available_quantity}/{batch.quantity}</b></small>
-                            <span className={`pill ${tone}`}>{batch.status === 'ACTIVE' ? (left < 0 ? 'Đã hết hạn' : left === 0 ? 'Hết hạn hôm nay' : `Còn ${left} ngày`) : batch.status === 'WASTED' ? 'Đã hao hụt' : batch.status}</span>
+                            <small>Hạn dùng: {batch.expires_at === '9999-12-31' ? 'Dài hạn' : batch.expires_at} · khả dụng <b>{batch.available_quantity}</b> · tổng lô {batch.quantity} · hao hụt {batch.wasted_quantity}</small>
+                            <span className={`pill ${tone}`}>{batch.status === 'ACTIVE' ? (left < 0 ? 'Đã hết hạn' : left === 0 ? 'Hết hạn hôm nay' : batch.expires_at === '9999-12-31' ? 'Dài hạn' : `Còn ${left} ngày`) : batch.status === 'WASTED' ? 'Đã hao hụt' : batch.status}</span>
                           </div>
-                          {batch.status === 'ACTIVE' && <button type="button" className="ghostDanger smallBtn" onClick={() => wasteBatch(batch.id)} disabled={busy}>{wasting === batch.id ? 'Đang xử lý...' : 'Báo hao hụt'}</button>}
+                          {batch.status === 'ACTIVE' && batch.available_quantity > 0 && !selected?.costing_managed && <button type="button" className="ghostDanger smallBtn" onClick={() => wasteBatch(batch.id)} disabled={busy}>{wasting === batch.id ? 'Đang xử lý...' : 'Báo hao hụt'}</button>}
                         </div>
                       })}
                     </div>}
@@ -1526,6 +1605,8 @@ export default function SellerDashboard() {
   const [orders, setOrders] = useState([])
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
+  const [ordersLoaded, setOrdersLoaded] = useState(false)
+  const [feedErrors, setFeedErrors] = useState({})
   const [error, setError] = useState('')
   const loadInFlight = useRef(null)
   const insights = useSellerInsights(Boolean(user), tab === 'overview')
@@ -1537,9 +1618,16 @@ export default function SellerDashboard() {
       if (!sellerShop?.id) throw new Error('Hồ sơ cửa hàng không hợp lệ.')
       setShop(sellerShop)
       setNeedsShop(false)
-      const [sellerProducts, sellerOrders] = await Promise.all([api.sellerProducts(), api.sellerOrders()])
-      if (!Array.isArray(sellerProducts) || !Array.isArray(sellerOrders)) throw new Error('Dữ liệu cửa hàng không hợp lệ.')
-      setProducts(sellerProducts); setOrders(sellerOrders); setLoaded(true)
+      const getList = async (fetch, accept) => {
+        const rows = await fetch()
+        if (!Array.isArray(rows)) throw new Error('Phản hồi không hợp lệ.')
+        accept(rows)
+      }
+      const [catalog, sales] = await Promise.allSettled([
+        getList(api.sellerProducts, rows => { setProducts(rows); setLoaded(true) }),
+        getList(api.sellerOrders, rows => { setOrders(rows); setOrdersLoaded(true) }),
+      ])
+      setFeedErrors({ products: catalog.status === 'rejected', orders: sales.status === 'rejected' })
     }).catch(err => {
       if (err.status === 404 && ['Shop chưa được tạo', 'Không tìm thấy shop thuộc tài khoản của bạn'].includes(err.message)) {
         setShop(null); setNeedsShop(true); setLoaded(false)
@@ -1556,8 +1644,8 @@ export default function SellerDashboard() {
   const setTab = key => setSearchParams(key === 'overview' ? {} : { tab: key })
 
   const metrics = insights.data?.metrics
-  const orderCount = metrics?.total_orders ?? (loaded ? orders.length : null)
-  const activeOrders = loaded ? orders.filter(o => isSellerOrderActive(o)).length : null
+  const orderCount = metrics?.total_orders ?? (ordersLoaded ? orders.length : null)
+  const activeOrders = ordersLoaded ? orders.filter(o => isSellerOrderActive(o)).length : null
   const activeProducts = metrics?.active_products ?? (loaded ? products.length : null)
 
   if (!user) return <main className="page sellerDashboard"><div className="empty"><div>🏪</div><h2>Đăng nhập để quản lý shop</h2><p>Kênh người bán chỉ dành cho tài khoản seller.</p><Link className="primary" to="/login">Đăng nhập</Link></div></main>
@@ -1583,6 +1671,12 @@ export default function SellerDashboard() {
       {TABS.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}{item.key === "incidents" && incidentQueue.rows && <small className="admin-tab-count">{incidentQueue.rows.filter(row => row.pending).length}</small>}</button>)}
     </div>
     <div className="workDashboardMain">
+    {(tab === 'products' || tab === 'inventory') && feedErrors.products && <p className="formError" role="alert">
+      Chưa tải được danh mục mới nhất. <button type="button" className="secondary" onClick={load}>Thử lại danh mục</button>
+    </p>}
+    {tab === 'orders' && feedErrors.orders && <p className="formError" role="alert">
+      Chưa tải được đơn hàng mới nhất. <button type="button" className="secondary" onClick={load}>Thử lại đơn hàng</button>
+    </p>}
     {error && <div className="formError sellerPageError" role="alert"><span>{error}</span><button type="button" className="secondary smallBtn" onClick={load}>Thử lại</button></div>}
     {needsShop && tab !== 'shop' && tab !== 'settings' && <section className="dataCard"><h2>Tạo cửa hàng để bắt đầu</h2><button type="button" className="primary" onClick={() => setTab('shop')}>Khởi tạo cửa hàng</button></section>}
     {tab === 'overview' && !needsShop && <>
@@ -1622,13 +1716,13 @@ export default function SellerDashboard() {
     {tab === 'crm' && COMMERCIAL_LIVE && !needsShop && <CRMWorkspace role="SELLER" />}
     {tab === 'products' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải sản phẩm...</div>
-      : loaded && <ProductManager products={products} onReload={load} startCreating={searchParams.get('action') === 'add'} onCloseAdd={searchParams.has('action') ? () => setSearchParams({ tab: 'products' }, { replace: true }) : undefined} />)}
+      : loaded && !feedErrors.products && <ProductManager products={products} onReload={load} startCreating={searchParams.get('action') === 'add'} onCloseAdd={searchParams.has('action') ? () => setSearchParams({ tab: 'products' }, { replace: true }) : undefined} />)}
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
-      : loaded && <><InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />
+      : loaded && !feedErrors.products && <><InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />
           {COMMERCIAL_LIVE && shop?.id && <InventoryCosting key={shop.id} shopId={shop.id} products={products}/>}</>)}
     {tab === 'incidents' && !needsShop && <IncidentQueue queue={incidentQueue}/>}
-    {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={loaded} pageLoading={loading} onIncident={openIncident} />}
+    {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={ordersLoaded} pageLoading={loading} onIncident={openIncident} />}
     {tab === 'orders' && incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => openIncident(null)} onChange={incidentQueue.load}/>}
     </div>
     </div>

@@ -443,6 +443,13 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         )
         assert b"PASS QA-02 PostgreSQL" in recovery.stdout
         print(recovery.stdout.decode().strip(), flush=True)
+        seller_inventory = container(
+            f"{api}-qa05-inventory", api_image, "python", "-c",
+            'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["prove_seller_inventory"]()',
+            values=env, flags=fixture + media_mount,
+        )
+        assert b"PASS QA-05 PostgreSQL" in seller_inventory.stdout
+        print(seller_inventory.stdout.decode().strip(), flush=True)
     finally:
         if rehearsal:
             docker("stop", "-t", "2", clone, check=False)

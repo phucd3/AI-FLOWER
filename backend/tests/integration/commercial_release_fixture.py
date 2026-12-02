@@ -112,6 +112,89 @@ def prove_password_recovery():
     print("PASS QA-02 PostgreSQL concurrent recovery sends one OTP and consumes it once")
 
 
+def prove_seller_inventory():
+    from fastapi import HTTPException
+    from sqlalchemy import select, text
+
+    from app.api import inventory_costing as costing, routes
+    from app.schemas import DirectStockIn, ProductUpdateIn
+
+    guard()
+    with SessionLocal.begin() as db:
+        shop = db.scalar(select(Shop).order_by(Shop.id).limit(1))
+        shop_id, seller_id = shop.id, shop.seller.user_id
+        product = Product(shop_id=shop_id, name="QA05 Stock", base_price=200000)
+        stock = ProductVariant(product=product, name="Fixture direct", sku="QA05-DIRECT", price=200000, stock_quantity=10)
+        lot_variant = ProductVariant(product=product, name="Fixture lot", sku="QA05-LOT", price=200000, stock_quantity=0)
+        db.add_all([stock, lot_variant])
+        db.flush()
+        product_id, variant_id, lot_variant_id = product.id, stock.id, lot_variant.id
+
+    # The form snapshot predates the reservation. Invoke exactly the same
+    # reservation function used inside checkout, under a separate transaction.
+    old_form = ProductUpdateIn(name="QA05 Stock", description="Metadata only", base_price=200000, variants=[
+        {"id": variant_id, "name": "Fixture direct", "sku": "QA05-DIRECT", "price": 200000, "stock_quantity": 10},
+        {"id": lot_variant_id, "name": "Fixture lot", "sku": "QA05-LOT", "price": 200000},
+    ])
+    allocation = {}
+    with SessionLocal.begin() as db:
+        routes.reserve_variant_stock(db, variant_id, 3, allocation=allocation)
+    assert allocation["source"] == "VARIANT"
+    with SessionLocal() as db:
+        routes.update_seller_product(product_id, old_form, db.get(User, seller_id), db)
+        assert db.get(ProductVariant, variant_id).stock_quantity == 7
+
+    def race(operation, values):
+        barrier = Barrier(len(values))
+
+        def call(value):
+            with SessionLocal() as db:
+                user = db.get(User, seller_id)
+                barrier.wait(timeout=10)
+                try:
+                    return operation(db, user, value)
+                except HTTPException as error:
+                    db.rollback()
+                    return error.status_code
+        with ThreadPoolExecutor(max_workers=len(values)) as executor:
+            return list(executor.map(call, values))
+
+    adjustments = race(lambda db, user, value: routes.adjust_direct_stock(
+        variant_id, DirectStockIn(expected_quantity=7, quantity=value), user, db), [6, 8])
+    assert adjustments.count(409) == 1
+    with SessionLocal() as db:
+        assert db.get(ProductVariant, variant_id).stock_quantity in {6, 8}
+        vendor = costing.save_supplier(shop_id, "QA05", costing.SupplierIn(code="QA05", name="Fixture Vendor"),
+                                       db.get(User, seller_id), db)["id"]
+
+    receipt = costing.ReceiptIn(variant_id=lot_variant_id, supplier_id=vendor, code="QA05", quantity=5,
+                                unit_cost="12.50", received_on=routes._business_today(), policy="LONG_LIFE", evidence="QA05 receipt")
+    approvals = race(lambda db, user, body: costing.receive(shop_id, body, "qa05-receipt-key", user, db), [receipt, receipt])
+    assert approvals[0]["id"] == approvals[1]["id"]
+    with SessionLocal() as db:
+        batch = db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == lot_variant_id))
+        batch_id = batch.id
+        assert batch.quantity == batch.available_quantity == 5
+
+    changes = race(lambda db, user, key: costing.adjust(shop_id, batch_id, costing.AdjustmentIn(
+        action="COUNT_OUT", quantity=3, evidence="Fixture check " + key), key, user, db), ["qa05-out-one", "qa05-out-two"])
+    assert changes.count(409) == 1
+    with SessionLocal() as db:
+        batch = db.get(InventoryBatch, batch_id)
+        assert batch.quantity == batch.available_quantity == 2
+        proof = db.execute(text("""SELECT d.unit_cost, COUNT(m.id)
+            FROM inventory_lot_details d JOIN inventory_movements m ON m.batch_id=d.batch_id
+            WHERE d.batch_id=:id GROUP BY d.unit_cost"""), {"id": batch_id}).one()
+        assert proof == (Decimal("12.50"), 2)
+        try:
+            costing.receive(shop_id, receipt.model_copy(update={"code": "DIFFERENT"}), "qa05-receipt-key", db.get(User, seller_id), db)
+        except HTTPException as error:
+            assert error.status_code == 409
+        else:
+            raise AssertionError("Existing receipt key accepted a different lot")
+    print("PASS QA-05 PostgreSQL stale form keeps 10→7, competing edits and receipts, movement and unit cost")
+
+
 def install():
     from app.api import address_search
     from app.api import routes

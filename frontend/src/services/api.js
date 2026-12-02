@@ -246,6 +246,7 @@ export const api = {
   updateSellerDeliverySlots: slots => request('/seller/shop/delivery-slots',{method:'PUT',body:JSON.stringify({slots})}),
   sellerCategories: signal => request('/seller/categories', { signal }),
   sellerProducts: () => request('/seller/products'),
+  setDirectStock: (id, body) => request('/seller/variants/' + id + '/direct-stock', {method:'PUT', body:JSON.stringify(body)}),
   uploadProductImage: file => uploadFile('/seller/product-image', file),
   uploadProductVideo: file => uploadFile('/seller/product-video', file),
   sellerVariantBatches: variantId => request(`/seller/variants/${variantId}/batches`),

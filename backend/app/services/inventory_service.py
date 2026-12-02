@@ -1,11 +1,39 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import Date, case, cast, func, literal_column, select, text
 
 from app.models import AvailabilityCalendar, Delivery, DeliverySlot, InventoryBatch, ProductVariant, Shop
+
+
+VIETNAM_TIME = timezone(timedelta(hours=7))
+
+
+def business_date(instant=None):
+    return (instant or datetime.now(timezone.utc)).astimezone(VIETNAM_TIME).date()
+
+
+def has_open_variant_orders(db, variant_id):
+    from app.models import OrderItem, SellerOrder
+
+    # Failed parcels can still return stock or be delivered again.
+    return db.scalar(select(OrderItem.id).join(SellerOrder, (
+        SellerOrder.order_id == OrderItem.order_id
+    ) & (SellerOrder.shop_id == OrderItem.shop_id)).where(
+        OrderItem.variant_id == variant_id,
+        SellerOrder.status.not_in(("DELIVERED", "CANCELLED")),
+    ).limit(1)) is not None
+
+
+def require_batch_transition(db, variant):
+    if db.scalar(select(InventoryBatch.id).where(InventoryBatch.variant_id == variant.id).limit(1)):
+        return
+    if variant.stock_quantity or has_open_variant_orders(db, variant.id):
+        raise InventoryReservationError(
+            "DIRECT_STOCK_REMAINS", "Cần xử lý tồn trực tiếp và các đơn đang mở trước khi chuyển sang quản lý theo lô."
+        )
 
 
 class InventoryReservationError(Exception):
@@ -73,7 +101,7 @@ def reserve_variant_stock(db, variant_id: int, quantity: int, required_date: dat
 def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required_date: date | None = None, *, lots=None):
     if quantity <= 0:
         raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
-    earliest_usable_date = required_date or date.today()
+    earliest_usable_date = required_date or business_date()
     order = (InventoryBatch.expires_at.asc(), InventoryBatch.received_at.asc(), InventoryBatch.id.asc())
     try:
         dialect = db.get_bind().dialect.name
@@ -257,7 +285,7 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
             raise reconciliation_error()
     for batch in batches:
         amount = amounts[batch.id]
-        if batch.expires_at < date.today() or batch.status in {"EXPIRED", "WASTED"}:
+        if batch.expires_at < business_date() or batch.status in {"EXPIRED", "WASTED"}:
             batch.wasted_quantity = (batch.wasted_quantity or 0) + amount
         else:
             batch.available_quantity += amount

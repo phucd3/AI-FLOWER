@@ -32,7 +32,7 @@ from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import FinancialCase, SellerFinanceEvent, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
-from app.schemas import CART_INTEGER_MAX
+from app.schemas import CART_INTEGER_MAX, DirectStockIn
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -56,6 +56,7 @@ from app.services.admin_summary_metrics import (
     calculate_monetary_metrics,
 )
 from app.services.inventory_service import (
+    business_date, has_open_variant_orders, require_batch_transition,
     InventoryReservationError,
     release_order_reservations,
     release_item_reservation,
@@ -3176,6 +3177,20 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         db.flush()
         _ensure_shop_code(shop, db)
         _ensure_shop_delivery_slots(db, shop)
+    if settings.commercial_live:
+        opening = payload.opening_time if "opening_time" in payload.model_fields_set else shop.opening_time
+        closing = payload.closing_time if "closing_time" in payload.model_fields_set else shop.closing_time
+        if {"opening_time", "closing_time"} & payload.model_fields_set and (
+            bool(opening) != bool(closing) or opening and (
+                any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value) for value in (opening, closing))
+                or opening >= closing
+            )
+        ):
+            raise HTTPException(422, "Nhập giờ mở cửa và đóng cửa hợp lệ trong cùng ngày.")
+        latitude = payload.latitude if "latitude" in payload.model_fields_set else shop.latitude
+        longitude = payload.longitude if "longitude" in payload.model_fields_set else shop.longitude
+        if {"latitude", "longitude"} & payload.model_fields_set and (latitude is None) != (longitude is None):
+            raise HTTPException(422, "Ghim cửa hàng cần đủ kinh độ và vĩ độ.")
     # Only overwrite the keys the client actually sent — partial updates
     # (e.g. saving just the storefront decoration) must never wipe other fields.
     previous_location = location_fingerprint("shop", shop)
@@ -3186,6 +3201,11 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
         if field == "promo_banners":
             value = [b.model_dump(exclude_none=True) if hasattr(b, "model_dump") else b for b in (value or [])]
         setattr(shop, field, value)
+    if settings.commercial_live and "featured_product_ids" in payload.model_fields_set:
+        featured = set(payload.featured_product_ids)
+        owned = set(db.scalars(select(Product.id).where(Product.shop_id == shop.id, Product.id.in_(featured))))
+        if len(featured) != len(payload.featured_product_ids) or featured != owned:
+            raise HTTPException(422, "Sản phẩm nổi bật phải thuộc cửa hàng và không được trùng.")
     if {"latitude", "longitude"} & payload.model_fields_set:
         shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
     if location_fingerprint("shop", shop) != previous_location:
@@ -3402,14 +3422,43 @@ def seller_products(user: User = Depends(current_user), db: Session = Depends(ge
         selectinload(Product.options), selectinload(Product.shop),
     ).join(Shop).where(Shop.seller_id == seller.id).order_by(Product.id.desc())
     rows = db.scalars(stmt).all()
+    reserved_by_variant = {}
+    if settings.commercial_live:
+        variant_ids = [variant.id for product in rows for variant in product.variants]
+        if variant_ids:
+            for variant_id, allocation in db.execute(select(OrderItem.variant_id, OrderItem.inventory_reservation)
+                .join(SellerOrder, and_(SellerOrder.order_id == OrderItem.order_id, SellerOrder.shop_id == OrderItem.shop_id))
+                .join(Delivery, Delivery.seller_order_id == SellerOrder.id, isouter=True)
+                .join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id, isouter=True)
+                .where(OrderItem.variant_id.in_(variant_ids), SellerOrder.seller_id == seller.id,
+                       SellerOrder.status.not_in(("DELIVERED", "CANCELLED")),
+                       DeliveryJob.picked_up_at.is_(None))):
+                if not isinstance(allocation, dict) or type(allocation.get("stock_quantity")) is not int:
+                    reserved_by_variant[variant_id] = None
+                elif not allocation.get("released") and reserved_by_variant.get(variant_id, 0) is not None:
+                    reserved_by_variant[variant_id] = reserved_by_variant.get(variant_id, 0) + allocation.get("stock_quantity", 0)
+    costing_variants = set()
+    if settings.commercial_live:
+        from app.api.inventory_costing import _enabled
+        if _enabled(db):
+            costing_variants = set(db.scalars(text("""
+                SELECT DISTINCT b.variant_id FROM inventory_batches b
+                JOIN inventory_lot_details d ON d.batch_id=b.id
+                JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
+                JOIN shops s ON s.id=p.shop_id WHERE s.seller_id=:seller
+            """), {"seller": seller.id}))
     today = _business_today()
     results = []
     for product in rows:
         result = ProductOut.model_validate(product)
         stock_by_id = {variant.id: sellable_stock(variant, today) for variant in product.variants}
         data = result.model_dump()
+        batch_variant_ids = {variant.id for variant in product.variants if variant.inventory_batches}
         for variant in data["variants"]:
             variant["sellable_stock_quantity"] = stock_by_id[variant["id"]]
+            variant["has_batches"] = variant["id"] in batch_variant_ids
+            variant["costing_managed"] = variant["id"] in costing_variants
+            variant["reserved_stock_quantity"] = reserved_by_variant.get(variant["id"], 0) if settings.commercial_live else None
         data.update(shop_name=product.shop.name, shop_city=product.shop.city, shop_district=product.shop.district)
         results.append(SellerProductOut.model_validate(data))
     return results
@@ -3435,18 +3484,33 @@ def create_inventory_batch(variant_id: int, payload: InventoryBatchIn, user: Use
             JOIN inventory_lot_details d ON d.batch_id=b.id WHERE b.variant_id=:variant LIMIT 1"""),
             {"variant":variant_id}):
             raise HTTPException(409, "SKU đã dùng phiếu nhập có giá vốn")
-    if payload.expires_at < date.today():
+    if settings.commercial_live:
+        require_batch_transition(db, variant)
+        if payload.received_at:
+            received = payload.received_at
+            if received.tzinfo is None:
+                received = received.replace(tzinfo=timezone.utc)
+            if received > datetime.now(timezone.utc) or business_date(received) > payload.expires_at:
+                raise HTTPException(422, "Ngày nhập không hợp lệ so với ngày hiện tại hoặc hạn dùng.")
+    if payload.expires_at < (_business_today() if settings.commercial_live else date.today()):
         raise HTTPException(400, "Lô hàng đã hết hạn")
     if db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id, InventoryBatch.batch_code == payload.batch_code)):
         raise HTTPException(409, "Mã lô đã tồn tại cho biến thể này")
-    batch = InventoryBatch(variant_id=variant_id, batch_code=payload.batch_code, received_at=payload.received_at or _legacy_utc_now(), expires_at=payload.expires_at, quantity=payload.quantity, available_quantity=payload.quantity)
+    received_at = payload.received_at or _legacy_utc_now()
+    if received_at.tzinfo is not None:
+        received_at = received_at.astimezone(timezone.utc).replace(tzinfo=None)
+    batch = InventoryBatch(variant_id=variant_id, batch_code=payload.batch_code, received_at=received_at, expires_at=payload.expires_at, quantity=payload.quantity, available_quantity=payload.quantity)
     db.add(batch); db.commit(); db.refresh(batch)
     return batch
 
 @router.post("/seller/batches/{batch_id}/waste", response_model=InventoryBatchOut)
 def waste_inventory_batch(batch_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
-    batch = db.scalar(select(InventoryBatch).join(ProductVariant).join(Product).join(Shop).where(InventoryBatch.id == batch_id, Shop.seller_id == seller.id).with_for_update())
+    batch = db.scalar(select(InventoryBatch).join(ProductVariant).join(Product).join(Shop).where(
+        InventoryBatch.id == batch_id, Shop.seller_id == seller.id))
+    if batch:
+        db.get(ProductVariant, batch.variant_id, with_for_update=True, populate_existing=True)
+        batch = db.get(InventoryBatch, batch.id, with_for_update=True, populate_existing=True)
     if not batch:
         raise HTTPException(404, "Không tìm thấy lô hàng thuộc shop của bạn")
     if settings.commercial_live:
@@ -3454,6 +3518,8 @@ def waste_inventory_batch(batch_id: int, user: User = Depends(current_user), db:
 
         if _enabled(db) and db.scalar(text("SELECT batch_id FROM inventory_lot_details WHERE batch_id=:batch"), {"batch":batch.id}):
             raise HTTPException(409, "Ghi chứng từ hao hụt trong kho giá vốn")
+    if batch.wasted_quantity + batch.available_quantity > CART_INTEGER_MAX:
+        raise HTTPException(409, "Tổng hao hụt vượt giới hạn lưu trữ của lô.")
     batch.wasted_quantity += batch.available_quantity
     batch.available_quantity = 0
     batch.status = "WASTED"
@@ -3495,20 +3561,74 @@ def _sync_product_embedding(db: Session, product_id: int) -> None:
         logger.warning("Product embedding sync skipped for product %s (%s)", product_id, type(exc).__name__)
 
 
+def _commit_catalog(db):
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Không thể lưu danh mục. Kiểm tra SKU trùng và dữ liệu liên quan.") from None
+
+
+def _validate_product_edit(db, payload, variants, options, product=None):
+    if not settings.commercial_live:
+        return
+    if payload.category_id is not None and not db.get(Category, payload.category_id):
+        raise HTTPException(422, "Danh mục đã chọn không tồn tại.")
+    max_days = (date.max - _business_today()).days - 8
+    if any(max(row.minimum_preorder_days, row.preparation_time_days) > max_days for row in payload.variants):
+        raise HTTPException(422, "Số ngày chuẩn bị vượt phạm vi của lịch giao.")
+    sku_codes = [row.sku for row in payload.variants if row.sku]
+    if len(sku_codes) != len(set(sku_codes)):
+        raise HTTPException(422, "SKU bị trùng trong sản phẩm.")
+    if payload.base_price != getattr(product, "base_price", None) and payload.base_price % 1:
+        raise HTTPException(422, "Giá bán mới phải là số nguyên VND.")
+    for rows, existing, label in ((payload.variants, variants, "biến thể"), (payload.options, options, "phụ kiện")):
+        ids = [row.id for row in rows if row.id is not None]
+        if len(ids) != len(set(ids)) or any(row_id not in existing for row_id in ids):
+            raise HTTPException(422, f"Danh sách {label} có mã không hợp lệ hoặc bị trùng.")
+        for row in rows:
+            if row.price != getattr(existing.get(row.id), "price", None) and row.price % 1:
+                raise HTTPException(422, f"Giá {label} mới phải là số nguyên VND.")
+    if set(options) - {row.id for row in payload.options}:
+        raise HTTPException(422, "Phụ kiện đã lưu chưa hỗ trợ ngừng bán. Hãy giữ lại trong biểu mẫu.")
+
+
+@router.put("/seller/variants/{variant_id}/direct-stock")
+def adjust_direct_stock(variant_id: int, payload: DirectStockIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    seller = _seller_for_user(user, db)
+    if not settings.commercial_live:
+        raise HTTPException(404, "Không tìm thấy chức năng.")
+    variant = db.scalar(select(ProductVariant).join(Product).join(Shop).where(
+        ProductVariant.id == variant_id, Shop.seller_id == seller.id,
+    ).with_for_update(of=ProductVariant).execution_options(populate_existing=True))
+    if variant is None:
+        raise HTTPException(404, "Không tìm thấy biến thể thuộc shop của bạn.")
+    if db.scalar(select(InventoryBatch.id).where(InventoryBatch.variant_id == variant.id).limit(1)):
+        raise HTTPException(409, "SKU theo lô. Hãy điều chỉnh từ lô hàng.")
+    if variant.stock_quantity != payload.expected_quantity:
+        raise HTTPException(409, "Tồn trực tiếp vừa thay đổi. Hãy tải lại và kiểm kê trước khi lưu.")
+    if payload.quantity != variant.stock_quantity and has_open_variant_orders(db, variant.id):
+        raise HTTPException(409, "SKU còn đơn đang xử lý. Chờ xử lý xong trước khi điều chỉnh tồn trực tiếp.")
+    variant.stock_quantity = payload.quantity
+    db.commit()
+    return {"stock_quantity": payload.quantity}
+
+
 @router.post("/seller/products", response_model=ProductOut, status_code=201)
 def create_seller_product(payload: ProductCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
     shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
     if not shop:
         raise HTTPException(400, "Hãy thiết lập thông tin shop trước khi thêm sản phẩm")
+    _validate_product_edit(db, payload, {}, {})
     payload = _with_canonical_product_images(payload)
     product = Product(shop_id=shop.id, category_id=payload.category_id, name=payload.name, description=payload.description, image_url=payload.image_url, image_urls=payload.image_urls, video_urls=payload.video_urls, flower_type=payload.flower_type, color=payload.color, occasion=payload.occasion, base_price=payload.base_price)
     db.add(product); db.flush()
     for v in payload.variants:
-        db.add(ProductVariant(product_id=product.id, **v.model_dump()))
+        db.add(ProductVariant(product_id=product.id, **v.model_dump(exclude={"id"})))
     for o in payload.options:
-        db.add(ProductOption(product_id=product.id, **o.model_dump()))
-    db.commit()
+        db.add(ProductOption(product_id=product.id, **o.model_dump(exclude={"id"})))
+    _commit_catalog(db)
     _sync_product_embedding(db, product.id)
     obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
     return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
@@ -3516,38 +3636,49 @@ def create_seller_product(payload: ProductCreateIn, user: User = Depends(current
 @router.put("/seller/products/{product_id}", response_model=ProductOut)
 def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
-    product = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options)).join(Shop).where(Product.id == product_id, Shop.seller_id == seller.id))
+    product = db.scalar(select(Product).options(selectinload(Product.options)).join(Shop)
+                        .where(Product.id == product_id, Shop.seller_id == seller.id)
+                        .with_for_update(of=Product, key_share=True))
     if not product:
         raise HTTPException(404, "Không tìm thấy sản phẩm")
     payload = _with_canonical_product_images(payload)
+    locked = db.scalars(select(ProductVariant).where(ProductVariant.product_id == product.id)
+                        .order_by(ProductVariant.id).with_for_update().execution_options(populate_existing=True)).all()
+    existing_variants = {variant.id: variant for variant in locked}
+    existing_options = {option.id: option for option in product.options}
+    _validate_product_edit(db, payload, existing_variants, existing_options, product)
+    if settings.commercial_live:
+        for row in payload.variants:
+            variant = existing_variants.get(row.id)
+            if variant and row.availability_type != variant.availability_type and has_open_variant_orders(db, variant.id):
+                raise HTTPException(409, "Không thể đổi loại hàng khi biến thể còn đơn đang xử lý.")
     product.name=payload.name; product.description=payload.description; product.image_url=payload.image_url; product.image_urls=payload.image_urls; product.video_urls=payload.video_urls; product.flower_type=payload.flower_type; product.color=payload.color; product.occasion=payload.occasion; product.base_price=payload.base_price; product.category_id=payload.category_id; product.status=payload.status
-    existing_variants = {v.id: v for v in product.variants}
     incoming_variant_ids = set()
-    for v in payload.variants:
-        data = v.model_dump(exclude={"id"})
-        if v.id and v.id in existing_variants:
-            obj = existing_variants[v.id]
-            for k, val in data.items(): setattr(obj, k, val)
-            obj.is_active = True
-            incoming_variant_ids.add(v.id)
-        else:
+    for row in payload.variants:
+        data = row.model_dump(exclude={"id"})
+        variant = existing_variants.get(row.id)
+        if variant is None:
             db.add(ProductVariant(product_id=product.id, **data))
-    for old in product.variants:
-        if old.id not in incoming_variant_ids and old.id not in [v.id for v in payload.variants if v.id]:
-            old.is_active = False
+            continue
+        if settings.commercial_live:
+            data.pop("stock_quantity")
+        for field, value in data.items():
+            setattr(variant, field, value)
+        variant.is_active = True
+        incoming_variant_ids.add(variant.id)
+    for variant in locked:
+        if variant.id not in incoming_variant_ids:
+            variant.is_active = False
 
-    existing_options = {o.id: o for o in product.options}
-    incoming_option_ids = set()
-    for o in payload.options:
-        data = o.model_dump(exclude={"id"})
-        if o.id and o.id in existing_options:
-            obj = existing_options[o.id]
-            for k, val in data.items(): setattr(obj, k, val)
-            incoming_option_ids.add(o.id)
-        else:
+    for row in payload.options:
+        data = row.model_dump(exclude={"id"})
+        option = existing_options.get(row.id)
+        if option is None:
             db.add(ProductOption(product_id=product.id, **data))
-    # Options have no active flag in the current schema; retained options remain usable.
-    db.commit()
+        else:
+            for field, value in data.items():
+                setattr(option, field, value)
+    _commit_catalog(db)
     _sync_product_embedding(db, product.id)
     obj = db.scalar(select(Product).options(selectinload(Product.variants), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product.id))
     return ProductOut.model_validate(obj).model_copy(update={"shop_name": obj.shop.name if obj.shop else None, "shop_city": obj.shop.city if obj.shop else None, "shop_district": obj.shop.district if obj.shop else None})
@@ -3686,7 +3817,7 @@ def _legacy_utc_now() -> datetime:
 
 def _business_today() -> date:
     """Vietnam marketplace date (UTC+7), independent of the container's UTC clock."""
-    return datetime.now(timezone(timedelta(hours=7))).date()
+    return business_date()
 
 
 def _shop_matches_area(shop, city: str | None = None, district: str | None = None) -> bool:
@@ -7307,13 +7438,17 @@ def seller_ai_insights(user: User = Depends(current_user), db: Session = Depends
     missing_description = 0
     for product in products:
         active_variants = [v for v in product.variants if v.is_active]
-        available = sum(max(0, int(sellable_stock(v, _business_today()) or 0)) for v in active_variants)
+        if settings.commercial_live and any(v.availability_type in {"PRE_ORDER", "MADE_TO_ORDER"} for v in active_variants):
+            stock_variants = []
+        else:
+            stock_variants = active_variants
+        available = sum(max(0, int(sellable_stock(v, _business_today()) or 0)) for v in stock_variants)
         entry = {"product_id": product.id, "product_name": product.name, "available": available}
         if not active_variants:
             missing_variants.append(product.name)
-        elif available <= 0:
+        elif stock_variants and available <= 0:
             out_of_stock.append(entry)
-        elif available <= 5:
+        elif stock_variants and available <= 5:
             low_stock.append(entry)
         if not product.image_url and not (product.image_urls or []):
             missing_images.append(product.name)
