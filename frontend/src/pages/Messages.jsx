@@ -122,6 +122,7 @@ function Inbox() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const messagesRevision = useRef(0)
   const pendingSends = useRef(new Set())
+  const pendingQuotes = useRef(new Set())
   const stickToEnd = useRef(true)
   const listing = useRef(0)
   const selectConversation = id => {
@@ -136,7 +137,7 @@ function Inbox() {
     setAcceptedLine(null)
     setPinnedProduct(null)
     setQuoteForm(null)
-    setQuoting(false)
+    setQuoting(pendingQuotes.current.has(id))
     setActiveId(id)
   }
   const appendMessage = message => {
@@ -388,13 +389,14 @@ function Inbox() {
 
   const submitQuote = async event => {
     event.preventDefault()
-    if (quoting) return
+    if (pendingQuotes.current.has(activeId)) return
     if (!/^[0-9]{1,10}$/.test(quotePrice) || Number(quotePrice) <= 0) {
       setQuoteError('Nhập số nguyên VND từ 1 đến 9.999.999.999.')
       return
     }
     const scope = activeScope.current
     const m = quoteForm
+    pendingQuotes.current.add(activeId)
     setQuoting(true)
     setQuoteError('')
     try {
@@ -415,7 +417,8 @@ function Inbox() {
         }
       }
     } finally {
-      if (scope === activeScope.current) setQuoting(false)
+      pendingQuotes.current.delete(activeId)
+      if (activeId === activeScope.current.id) setQuoting(false)
     }
   }
 
