@@ -21,6 +21,11 @@ import '../premium-driver-photo.css'
 /* ── helpers ───────────────────────────────────────────────────── */
 const money = v => `${Number(v || 0).toLocaleString('vi-VN')}đ`
 const MIN_DELIVERY_DISTANCE_METERS = 1000
+const DEFAULT_PHOTO_LIMIT = 5
+const resultUncertain = error => !error.status || error.status >= 500 || error.status === 408
+const driverReadError = error => error.status === 401 ? 'Phiên đăng nhập đã hết hạn.'
+  : error.status === 403 ? 'Tài khoản không có quyền hoặc đã bị khóa.'
+    : !navigator.onLine ? 'Thiết bị đang mất kết nối.' : 'Không tải được dữ liệu từ máy chủ.'
 const locateDriver = () => new Promise((resolve, reject) => {
   if (!navigator.geolocation) return reject(new Error('Trình duyệt không hỗ trợ GPS.'))
   navigator.geolocation.getCurrentPosition(position => {
@@ -56,7 +61,7 @@ const STATUS_LABELS = {
   DRIVER_ASSIGNED: 'Chờ tài xế nhận',
   DRIVER_ACCEPTED: 'Đã nhận đơn',
   DRIVER_TO_SHOP: 'Đang tới shop',
-  ARRIVED_AT_SHOP: 'Đã đến shop',
+  ARRIVED_AT_SHOP: 'Đã đến cửa hàng',
   PICKED_UP: 'Đã lấy hàng',
   DRIVER_TO_CUSTOMER: 'Đang giao tới khách',
   ARRIVED_AT_CUSTOMER: 'Đã đến nơi',
@@ -103,6 +108,17 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
   const [gpsStatus, setGpsStatus] = useState(mode !== 'delivery' ? 'GPS không bắt buộc cho bước này.' : 'Đang kiểm tra GPS…')
   const [gpsReady, setGpsReady] = useState(false)
   const fileRef = useRef(null)
+  const uploading = useRef(false)
+  const gpsRequest = useRef(null)
+  const previewUrls = useRef(new Set())
+  const [photoRefresh, setPhotoRefresh] = useState(0)
+  const [photoReadError, setPhotoReadError] = useState(false)
+  const [photoReview, setPhotoReview] = useState(false)
+  const [maxPhotos, setMaxPhotos] = useState(DEFAULT_PHOTO_LIMIT)
+  useEffect(() => {
+    const urls = previewUrls.current
+    return () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear() }
+  }, [])
   const MIN = mode === 'failed_call' || mode === 'return' ? 1 : 2
   const phase = ({ pickup: 'PICKUP', delivery: 'DELIVERY', failed_call: 'FAILED_CALL', return: 'RETURN_TO_SHOP' })[mode]
 
@@ -122,30 +138,34 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
       throw err
     }
     const distance = distanceToPointMeters(coordinates, latitude, longitude)
+    let ready = false
     if (distance == null) {
       setGpsReady(false)
       setGpsStatus(useRecipient ? 'Đơn thiếu tọa độ điểm giao. Hãy liên hệ điều phối.' : 'Shop chưa có tọa độ hợp lệ.')
     } else if (useRecipient) {
-      const ready = distance <= radius
+      ready = distance <= radius
       const meters = Math.round(distance).toLocaleString('vi-VN')
       setGpsReady(ready)
       setGpsStatus(ready
         ? `Đã xác nhận GPS tại điểm giao (cách ${meters} m).`
         : `GPS cách điểm giao ${meters} m. Hãy đến trong phạm vi ${radius} m rồi cập nhật GPS.`)
     } else {
-      const ready = distance >= MIN_DELIVERY_DISTANCE_METERS
+      ready = distance >= MIN_DELIVERY_DISTANCE_METERS
       const kilometers = (distance / 1000).toFixed(2)
       setGpsReady(ready)
       setGpsStatus(ready
         ? `Đủ khoảng cách tới điểm lấy hàng (${kilometers} km).`
         : `Cần di chuyển xa điểm lấy hàng ít nhất 1 km (hiện tại ${kilometers} km).`)
     }
-    return coordinates
+    return { coordinates, ready }
   }, [latitude, longitude, radius, useRecipient])
 
   useEffect(() => {
     if (mode !== 'delivery') return undefined
-    const refresh = () => updateGpsStatus().catch(() => {})
+    const refresh = () => {
+      if (gpsRequest.current) return
+      gpsRequest.current = updateGpsStatus().catch(() => {}).finally(() => { gpsRequest.current = null })
+    }
     refresh()
     const timer = window.setInterval(refresh, 20000)
     return () => window.clearInterval(timer)
@@ -154,7 +174,7 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
   useEffect(() => {
     let active = true
     setReadingPhotos(true)
-    setPhotos([])
+    setPhotoReadError(false)
     api.driverGetPhotos(jobId).then(result => {
       if (!active) return
       const existing = (result?.photos || []).filter(photo => photo.phase === phase).map(photo => ({
@@ -162,94 +182,107 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
         url: photo.url,
         name: photo.original_filename || 'Ảnh bằng chứng',
         uploading: false,
-        error: null,
+        error: photo.available === false ? 'Ảnh chứng từ không khả dụng.' : null,
       }))
       setPhotos(existing)
-    }).catch(err => { if (active) setError(err.message) })
+      setMaxPhotos(result?.max_per_phase ?? DEFAULT_PHOTO_LIMIT)
+      if (photoRefresh) setPhotoReview(false)
+    }).catch(() => { if (active) setPhotoReadError(true) })
       .finally(() => { if (active) setReadingPhotos(false) })
     return () => { active = false }
-  }, [jobId, mode, setError])
+  }, [jobId, phase, photoRefresh])
 
-  const handleFiles = async (files) => {
-    const list = Array.from(files).slice(0, 5) // max 5 total
-    for (const file of list) {
-      const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
-      if (!allowed.includes(file.type)) {
-        setError(`Ảnh "${file.name}" không hợp lệ. Chỉ chấp nhận JPG, PNG, WebP.`)
-        continue
+  const handleFiles = async files => {
+    if (uploading.current || busy || readingPhotos || photoReview || photoReadError) return
+    const list = Array.from(files)
+    if (!list.length) return
+    if (list.length > maxPhotos - photos.length) {
+      setError('Mỗi bước được gửi tối đa ' + maxPhotos + ' ảnh.')
+      return
+    }
+    uploading.current = true
+    setBusy(true)
+    setError('')
+    try {
+      for (const file of list) {
+        if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type) || !file.size || file.size > 10 * 1024 * 1024) {
+          setError('Chọn ảnh JPG, PNG hoặc WebP có dữ liệu, tối đa 10 MB.')
+          continue
+        }
+        let coordinates
+        if (mode === 'delivery') {
+          const fix = await updateGpsStatus().catch(() => null)
+          if (!fix?.ready) return
+          coordinates = fix.coordinates
+        }
+        const key = crypto.randomUUID()
+        const preview = URL.createObjectURL(file)
+        previewUrls.current.add(preview)
+        setPhotos(rows => [...rows, { id: key, url: preview, name: file.name, uploading: true }])
+        try {
+          const result = await api.driverUploadPhoto(jobId, file, { ...coordinates, phase }, key)
+          setPhotos(rows => rows.map(photo => photo.id === key
+            ? { id: result.id, url: result.url, name: file.name } : photo))
+        } catch (error) {
+          setPhotos(rows => rows.filter(photo => photo.id !== key))
+          if (resultUncertain(error)) {
+            setPhotoReview(true)
+            setError('Chưa rõ kết quả tải ảnh. Hãy tải lại danh sách ảnh để xác nhận.')
+            return
+          }
+          setError(error.message)
+        } finally {
+          URL.revokeObjectURL(preview)
+          previewUrls.current.delete(preview)
+        }
       }
-      if (file.size > 10 * 1024 * 1024) {
-        setError(`Ảnh "${file.name}" vượt quá 10 MB.`)
-        continue
-      }
-      const tempId = `tmp-${Date.now()}-${Math.random()}`
-      const previewUrl = URL.createObjectURL(file)
-      setPhotos(cur => [...cur, { id: tempId, url: previewUrl, name: file.name, uploading: true, error: null }])
-      try {
-        const coordinates = mode === 'delivery' ? await updateGpsStatus() : null
-        const result = await api.driverUploadPhoto(jobId, file, { ...(coordinates || {}), phase })
-        setPhotos(cur => cur.map(p => p.id === tempId
-          ? { id: result.id, url: result.url, name: file.name, uploading: false, error: null }
-          : p
-        ))
-        setError('')
-      } catch (err) {
-        setPhotos(cur => cur.map(p => p.id === tempId
-          ? { ...p, uploading: false, error: err.message }
-          : p
-        ))
-        setError(err.message)
-      }
+    } finally {
+      uploading.current = false
+      setBusy(false)
     }
   }
 
-  const handleDelete = async (photo) => {
-    if (typeof photo.id === 'string') {
-      setPhotos(cur => cur.filter(p => p.id !== photo.id))
-      return
-    }
+  const handleDelete = async photo => {
+    if (uploading.current || busy || photoReview || photoReadError) return
+    uploading.current = true
+    setBusy(true)
     try {
       await api.driverDeletePhoto(jobId, photo.id)
-      setPhotos(cur => cur.filter(p => p.id !== photo.id))
+      setPhotos(rows => rows.filter(row => row.id !== photo.id))
       setError('')
-    } catch (err) {
-      setError(err.message)
+    } catch (error) {
+      if (resultUncertain(error)) setPhotoReview(true)
+      setError(resultUncertain(error) ? 'Chưa rõ kết quả xóa. Hãy tải lại danh sách ảnh.' : error.message)
+    } finally {
+      uploading.current = false
+      setBusy(false)
     }
   }
 
   const handleComplete = async () => {
-    const uploaded = photos.filter(p => !p.uploading && !p.error && typeof p.id === 'number')
-    if (uploaded.length < MIN) {
-      setError(`Cần ít nhất ${MIN} ảnh để xác nhận giao hàng.`)
-      return
-    }
+    if (!canComplete || uploading.current) return
+    uploading.current = true
     setCompleting(true)
-    setBusy(true)
     try {
-      if (mode === 'pickup') {
-        await onCompleted()
-      } else if (mode === 'failed_call') {
+      if (mode === 'failed_call') {
         await onCompleted({ reason_code: failedReason, contact_outcome: contactOutcome })
-      } else if (mode === 'return') {
-        await api.driverCompleteReturn(jobId)
-        await onCompleted()
+      } else if (mode === 'delivery') {
+        const fix = await updateGpsStatus().catch(() => null)
+        if (fix?.ready) await onCompleted({ ...fix.coordinates, ...(COMMERCIAL_LIVE ? { otp } : {}) })
       } else {
-        const coordinates = await updateGpsStatus()
-        await api.driverComplete(jobId, { ...coordinates, ...(COMMERCIAL_LIVE ? { otp } : {}) })
-        onCompleted()
+        await onCompleted()
       }
-    } catch (err) {
-      setError(err.message)
     } finally {
+      uploading.current = false
       setCompleting(false)
-      setBusy(false)
     }
   }
 
   const uploadedCount = photos.filter(p => !p.uploading && !p.error && typeof p.id === 'number').length
   const needsAdvance = mode === 'pickup' && Number(job.cod?.goods_amount) > 0 && !job.cod.advance_reported
   const needsOTP = COMMERCIAL_LIVE && mode === 'delivery'
-  const canComplete = uploadedCount >= MIN && !completing && !needsAdvance && (!needsOTP || /^[0-9]{6}$/.test(otp))
+  const canComplete = uploadedCount >= MIN && !busy && !completing && !readingPhotos && !photoReadError && !photoReview
+    && !needsAdvance && (mode !== 'delivery' || gpsReady) && (!needsOTP || /^[0-9]{6}$/.test(otp))
 
   return (
     <div className="photoUploadPanel">
@@ -280,6 +313,10 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
         </div>
       )}
 
+      {(photoReview || photoReadError) && <p role="alert">Cần xác minh lại ảnh trên máy chủ.
+        <button type="button" className="btnAction secondary" disabled={readingPhotos} onClick={() => setPhotoRefresh(value => value + 1)}>Tải lại ảnh</button>
+      </p>}
+
       {/* Preview grid */}
       {photos.length > 0 && (
         <div className="photoGrid">
@@ -287,14 +324,18 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
             <div key={photo.id} className={`photoThumb ${photo.uploading ? 'uploading' : ''} ${photo.error ? 'error' : ''}`}>
               {photo.url.startsWith('blob:')
                 ? <img src={photo.url} alt={photo.name} />
-                : <AuthorizedDeliveryPhoto url={photo.url} alt={photo.name} />}
+                : photo.error ? <span role="status">Ảnh không khả dụng</span>
+                  : <AuthorizedDeliveryPhoto url={photo.url} alt={photo.name} onError={() =>
+                      setPhotos(rows => rows.map(row => row.id === photo.id ? { ...row, error: 'Ảnh không khả dụng.' } : row))} />}
               {photo.uploading && <div className="photoOverlay"><div className="photoSpinner" /></div>}
               {photo.error && <div className="photoOverlay error" title={photo.error} aria-label={photo.error}>⚠</div>}
               {!photo.uploading && (
                 <button
+                  type="button"
                   className="photoDelete"
+                  disabled={busy || photoReview || photoReadError}
                   onClick={() => handleDelete(photo)}
-                  title="Xóa ảnh này"
+                  aria-label={'Xóa ' + photo.name}
                 >
                   ×
                 </button>
@@ -316,11 +357,11 @@ function PhotoUploadPanel({ job, onCompleted, busy, setBusy, setError, mode = 'd
       <button
         className="btnAction secondary"
         onClick={() => fileRef.current?.click()}
-        disabled={readingPhotos || busy || photos.filter(p => !p.error).length >= 6}
+        disabled={readingPhotos || busy || photoReadError || photoReview || photos.length >= maxPhotos}
         style={{ width: '100%', marginBottom: 8 }}
       >
         📷 Chụp / Chọn ảnh
-        {photos.length > 0 && ` (đã có ${photos.length})`}
+        {photos.length > 0 && ` (${photos.length}/${maxPhotos})`}
       </button>
 
       {/* Complete button */}
@@ -440,7 +481,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
     }
     if (job.status === 'DRIVER_TO_SHOP') {
       return <button className="btnAction primary" disabled={busy} onClick={() => handleAction(() => api.driverArrivedShop(job.id))}>
-        <Store size={18} /> Đã đến shop
+        <Store size={18} /> Đã đến cửa hàng
       </button>
     }
     if (job.status === 'ARRIVED_AT_SHOP') {
@@ -462,7 +503,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
     if (job.status === 'ARRIVED_AT_CUSTOMER') {
       return (
         <>
-          <PhotoUploadPanel key={job.id + '-delivery'} job={job} onCompleted={() => handleAction(async () => {})} busy={busy} setBusy={setBusy} setError={setError} />
+          <PhotoUploadPanel key={job.id + '-delivery'} job={job} onCompleted={data => handleAction(() => api.driverComplete(job.id, data))} busy={busy} setBusy={setBusy} setError={setError} />
           <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--c-border)' }}>
             <h3>Không thể giao hàng?</h3>
             <PhotoUploadPanel job={job} mode="failed_call" onCompleted={details => handleAction(() => api.driverReportFailedAttempt(job.id, details))} busy={busy} setBusy={setBusy} setError={setError} />
@@ -471,7 +512,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
       )
     }
     if (job.status === 'RETURN_PENDING') {
-      return <PhotoUploadPanel key={job.id + '-return'} job={job} mode="return" onCompleted={() => handleAction(async () => {})} busy={busy} setBusy={setBusy} setError={setError} />
+      return <PhotoUploadPanel key={job.id + '-return'} job={job} mode="return" onCompleted={() => handleAction(() => api.driverCompleteReturn(job.id))} busy={busy} setBusy={setBusy} setError={setError} />
     }
     return null
   }
@@ -483,13 +524,13 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
         <StatusPill status={job.status} />
       </div>
       <div className="activeJobBody">
-        <h2 className="activeJobTitle">Delivery #{job.id}</h2>
+        <h2 className="activeJobTitle">Chuyến #{job.id}</h2>
 
         <DeliveryProgress status={job.status} />
 
         <div className="jobInfoGrid">
           <div className="jobInfoItem">
-            <small>Shop</small>
+            <small>Cửa hàng</small>
             <b>{job.delivery?.shop?.name || '—'}</b>
             <span>{formatDeliveryAddress(job.delivery?.shop?.address, job.delivery?.shop?.district, job.delivery?.shop?.city)}</span>
           </div>
@@ -531,7 +572,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
           {job.location_status === 'LOCATION_UNAVAILABLE' && (
             <div className="jobInfoItem fullWidth">
               <span style={{ color: 'var(--c-warning)', fontSize: 12 }}>
-                ⚠ LOCATION_UNAVAILABLE — thiếu tọa độ điểm giao hoặc shop
+                Thiếu tọa độ điểm giao hoặc điểm lấy hàng
               </span>
             </div>
           )}
@@ -565,7 +606,7 @@ function JobCard({ job, showActions = false, onAction, busy, setBusy, setError }
         <div className="jobCardRow">
           <Store size={14} />
           <div className="jobCardText">
-            <small>Shop</small>
+            <small>Cửa hàng</small>
             <b>{job.delivery?.shop?.name || '—'}</b>
           </div>
         </div>
@@ -627,7 +668,7 @@ function GpsBanner({ gpsState, gpsMessage, updatedAt }) {
       <strong>{labels[gpsState] || gpsState}</strong>
       <span style={{ fontWeight: 400, opacity: .8, fontSize: 11, marginLeft: 4 }}>{gpsMessage}</span>
       {updatedAt && (
-        <small>Cập nhật {vietnamDateTime(updatedAt, { timeStyle: 'short' })}</small>
+        <small>{gpsState === 'available' ? 'Cập nhật' : 'Lần gửi trước'} {vietnamDateTime(updatedAt, { timeStyle: 'short' })}</small>
       )}
     </div>
   )
@@ -636,44 +677,51 @@ function GpsBanner({ gpsState, gpsMessage, updatedAt }) {
 /* ── Main Dashboard ────────────────────────────────────────────── */
 export default function DriverDashboard() {
   const [profile, setProfile] = useState(null)
-  const [jobs, setJobs] = useState([])
-  const [history, setHistory] = useState([])
-  const [earnings, setEarnings] = useState({ entries: [], total_earnings: 0 })
+  const [jobData, setJobs] = useState(null)
+  const [historyData, setHistory] = useState(null)
+  const [earnings, setEarnings] = useState(null)
   const [tab, setTab] = useState('dashboard')
-
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [gpsState, setGpsState] = useState('waiting')
   const [gpsMessage, setGpsMessage] = useState('')
-  const [loadError, setLoadError] = useState('')
-  const loadSequence = useRef(0)
+  const [loadErrors, setLoadErrors] = useState({})
+  const [needsReview, setNeedsReview] = useState(false)
+  const poll = useRef(null)
+  const actionPending = useRef(false)
 
-  /* load all data */
-  const load = useCallback(async () => {
-    const sequence = ++loadSequence.current
-    try {
-      const [me, active, past, ledger] = await Promise.all([
-        api.driverMe(),
-        api.driverJobs(false),
-        api.driverJobs(true),
-        api.driverEarnings(),
-      ])
-      if (sequence !== loadSequence.current) return
-      setProfile(me)
-      setJobs(active)
-      setHistory(past)
-      setEarnings(ledger)
-      setLoadError('')
-    } catch (err) {
-      if (sequence === loadSequence.current) setLoadError(err.message)
+  const load = useCallback((refresh = false) => {
+    if (poll.current && !refresh) return poll.current.promise
+    poll.current?.controller.abort()
+    const controller = new AbortController()
+    const { signal } = controller
+    const read = async (key, request, setData) => {
+      try {
+        const value = await request(signal)
+        if (signal.aborted) return false
+        setData(value)
+        setLoadErrors(old => ({ ...old, [key]: null }))
+        return true
+      } catch (error) {
+        if (!signal.aborted) setLoadErrors(old => ({ ...old, [key]: error }))
+        return false
+      }
     }
+    const promise = Promise.all([
+      read('profile', api.driverMe, setProfile),
+      read('jobs', signal => api.driverJobs(false, signal), setJobs),
+      read('history', signal => api.driverJobs(true, signal), setHistory),
+    ]).then(results => results.every(Boolean))
+    Promise.all([promise, read('earnings', api.driverEarnings, setEarnings)])
+      .finally(() => { if (poll.current?.controller === controller) poll.current = null })
+    poll.current = { controller, promise }
+    return promise
   }, [])
 
-  /* polling refresh every 10 s */
   useEffect(() => {
     load()
-    const timer = window.setInterval(load, 10000)
-    return () => window.clearInterval(timer)
+    const timer = window.setInterval(() => { if (!document.hidden) load() }, 10000)
+    return () => { poll.current?.controller.abort(); poll.current = null; window.clearInterval(timer) }
   }, [load])
 
   /* GPS tracking */
@@ -681,7 +729,7 @@ export default function DriverDashboard() {
     if (!profile) return undefined
     if (!['AVAILABLE', 'BUSY'].includes(profile.status)) {
       setGpsState('offline')
-      setGpsMessage('GPS chỉ được gửi khi tài xế AVAILABLE hoặc BUSY.')
+      setGpsMessage('GPS chỉ được gửi khi sẵn sàng hoặc đang giao.')
       return undefined
     }
     if (!navigator.geolocation) {
@@ -690,77 +738,100 @@ export default function DriverDashboard() {
       return undefined
     }
     let live = true
-    const update = () =>
-      navigator.geolocation.getCurrentPosition(
-        position => {
-          if (!live) return
+    let pending = false
+    const disconnected = () => {
+      setGpsState('offline')
+      setGpsMessage('Thiết bị mất kết nối. Vị trí hiển thị là lần gửi trước.')
+    }
+    const update = () => {
+      if (!navigator.onLine) { disconnected(); return }
+      if (pending) return
+      pending = true
+      navigator.geolocation.getCurrentPosition(async position => {
+        try {
+          if (!live || !navigator.onLine) return
           const { latitude, longitude } = position.coords
           if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
             setGpsState('error')
             setGpsMessage('Thiết bị trả về tọa độ không hợp lệ.')
             return
           }
-          api.driverLocation({ latitude, longitude })
-            .then(loc => {
-              if (!live) return
-              setGpsState('available')
-              setGpsMessage('GPS đang hoạt động.')
-              setProfile(cur => cur
-                ? { ...cur, current_lat: loc.latitude, current_lng: loc.longitude, location_updated_at: loc.location_updated_at }
-                : cur)
-            })
-            .catch(err => {
-              if (live) { setGpsState('error'); setGpsMessage(`Không gửi được vị trí: ${err.message}`) }
-            })
-        },
-        err => {
-          if (!live) return
-          const msgs = {
-            1: 'Bạn chưa cấp quyền vị trí. Hãy cho phép truy cập GPS trong cài đặt trình duyệt.',
-            2: 'Thiết bị hiện không xác định được vị trí. Kiểm tra GPS hoặc kết nối mạng.',
-            3: 'Yêu cầu GPS hết thời gian chờ. Hệ thống sẽ thử lại sau.',
-          }
-          setGpsState(err.code === 1 ? 'permission' : err.code === 3 ? 'timeout' : 'error')
-          setGpsMessage(msgs[err.code] || `Không lấy được GPS: ${err.message}`)
-        },
-        { enableHighAccuracy: true, maximumAge: 10000, timeout: 12000 }
-      )
+          const location = await api.driverLocation({ latitude, longitude })
+          if (!live || !navigator.onLine) return
+          setGpsState('available')
+          setGpsMessage('')
+          setProfile(current => current && { ...current, location_updated_at: location.location_updated_at })
+        } catch (error) {
+          if (live) { setGpsState('error'); setGpsMessage(driverReadError(error)) }
+        } finally { pending = false }
+      }, error => {
+        pending = false
+        if (!live) return
+        const messages = { 1: 'Hãy cấp quyền vị trí cho trình duyệt.', 2: 'Kiểm tra thiết bị định vị.', 3: 'Hệ thống sẽ thử lại.' }
+        setGpsState(error.code === 1 ? 'permission' : error.code === 3 ? 'timeout' : 'error')
+        setGpsMessage(messages[error.code] || 'Không lấy được vị trí.')
+      }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 12000 })
+    }
     update()
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('online', update)
     const timer = window.setInterval(update, 20000)
-    return () => { live = false; window.clearInterval(timer) }
+    return () => {
+      live = false
+      window.clearInterval(timer)
+      window.removeEventListener('offline', disconnected)
+      window.removeEventListener('online', update)
+    }
   }, [profile?.status])
 
-  /* run an async action, then reload */
   const run = async action => {
+    if (actionPending.current || busy || needsReview || loadErrors.profile || loadErrors.jobs) return false
+    actionPending.current = true
     setBusy(true)
     setError('')
     try {
       await action()
-      await load()
-    } catch (err) {
-      setError(err.message)
+      if (!await load(true)) {
+        setError('Đã ghi nhận thao tác. Hãy tải lại để xác minh trạng thái mới nhất.')
+        setNeedsReview(true)
+      }
+      return true
+    } catch (error) {
+      const uncertain = resultUncertain(error)
+      setNeedsReview(uncertain)
+      setError(uncertain ? 'Chưa rõ kết quả thao tác. Hãy kiểm tra lại trạng thái trên máy chủ.' : error.message)
+      return false
     } finally {
+      actionPending.current = false
       setBusy(false)
     }
   }
 
+  const refresh = async () => {
+    if (await load(true)) { setNeedsReview(false); setError('') }
+  }
   const setAvailability = () =>
     run(() => api.driverStatus({ status: profile.status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE' }))
 
-/* ── loading / error screen ───────────────────────────────────── */
-  if (!profile) {
+  if (!profile || [401, 403].includes(loadErrors.profile?.status)) {
     return (
       <div className="driverLoadingScreen">
         <div className="driverLoadingCard">
-          {loadError
-            ? <><AlertCircle size={32} color="var(--c-danger)" aria-hidden="true" /><p role="alert">{loadError}</p><button type="button" className="btnAction secondary" onClick={load}>Thử lại</button></>
-            : <><div className="driverSpinner" /><p role="status">Đang tải hồ sơ tài xế…</p></>
-          }
+          {loadErrors.profile
+            ? <><AlertCircle size={32} aria-hidden="true" /><p role="alert">{driverReadError(loadErrors.profile)}</p><button type="button" className="btnAction secondary" onClick={refresh}>Thử lại</button></>
+            : <><div className="driverSpinner" /><p role="status">Đang tải hồ sơ tài xế…</p></>}
         </div>
       </div>
     )
   }
 
+  const jobs = jobData || []
+  const history = historyData || []
+  const actionsBlocked = busy || needsReview || Boolean(loadErrors.profile || loadErrors.jobs)
+  const channel = tab === 'earnings' ? 'earnings' : tab === 'history' ? 'history' : 'jobs'
+  const channelData = channel === 'jobs' ? jobData : channel === 'history' ? historyData : earnings
+  const channelLabel = { jobs: 'công việc', history: 'lịch sử', earnings: 'thu nhập' }[channel]
+  const channelError = tab !== 'profile' && loadErrors[channel]
   const activeJob = jobs.find(j => j.status !== 'DRIVER_ASSIGNED') || jobs[0]
   const isOnline = profile.status === 'AVAILABLE'
   const isBusy   = profile.status === 'BUSY'
@@ -811,11 +882,16 @@ export default function DriverDashboard() {
 
       {/* Body */}
       <div className="driverBody">
-        {(error || loadError) && (
-          <div className="driverError" role="alert">
-            <AlertCircle size={16} aria-hidden="true" /> {error || loadError}
-          </div>
-        )}
+        {error && <div className="driverError" role="alert">
+          <AlertCircle size={16} aria-hidden="true" /> {error}
+          {needsReview && <button type="button" className="btnAction secondary" onClick={refresh} disabled={busy}>Kiểm tra lại</button>}
+        </div>}
+        {loadErrors.profile && <p role="alert">Hồ sơ từ lần tải trước. {driverReadError(loadErrors.profile)}</p>}
+        {channelError && <p role="alert">
+          {channelData ? 'Dữ liệu ' + channelLabel + ' từ lần tải trước. ' : 'Chưa tải được ' + channelLabel + '. '}
+          {driverReadError(channelError)} <button type="button" className="btnAction secondary" onClick={refresh}>Tải lại</button>
+        </p>}
+        {tab !== 'profile' && !channelData && !channelError && <p role="status">Đang tải {channelLabel}…</p>}
 
         {/* ── DASHBOARD ─────────────────────────────────────────── */}
         {tab === 'dashboard' && (
@@ -836,7 +912,7 @@ export default function DriverDashboard() {
               </div>
               <div className="driverStatCard">
                 <small>Đơn đang chờ</small>
-                <strong>{jobs.length}</strong>
+                <strong>{jobData ? jobs.length : 'Chưa xác định'}</strong>
               </div>
             </div>
 
@@ -845,12 +921,12 @@ export default function DriverDashboard() {
               <button
                 className={`btnAvailable ${isOnline ? 'goOffline' : 'goOnline'}`}
                 onClick={setAvailability}
-                disabled={busy || isBusy || profile.status === 'SUSPENDED'}
+                disabled={actionsBlocked || isBusy || profile.status === 'SUSPENDED'}
               >
                 <Power size={16} />
-                {isOnline ? 'Chuyển offline' : 'Sẵn sàng nhận đơn'}
+                {isOnline ? 'Chuyển ngoại tuyến' : 'Sẵn sàng nhận đơn'}
               </button>
-              <button className="btnRefresh" onClick={() => run(load)} disabled={busy}>
+              <button className="btnRefresh" onClick={refresh} disabled={busy}>
                 <RefreshCw size={15} /> Làm mới
               </button>
             </div>
@@ -859,8 +935,8 @@ export default function DriverDashboard() {
             <h2 className="driverSectionHead"><Bike size={20} /> Chuyến hiện tại</h2>
             {history.some(job => job.cod && job.status === 'DELIVERED' && Number(job.cod.total) > 0 && (!job.cod.collection_reported || job.cod.advance_state === 'REJECTED')) && <button type="button" className="btnAction secondary" onClick={() => setTab('history')}>Bổ sung chứng từ COD cho chuyến đã giao</button>}
             {activeJob
-              ? <ActiveJobCard job={activeJob} onAction={run} busy={busy} setBusy={setBusy} setError={setError} />
-              : <div className="driverEmpty"><Bike size={32} />Chưa có chuyến được giao.</div>
+              ? <ActiveJobCard job={activeJob} onAction={run} busy={actionsBlocked} setBusy={setBusy} setError={setError} />
+              : jobData && <div className="driverEmpty"><Bike size={32} />Chưa có chuyến được giao.</div>
             }
           </>
         )}
@@ -876,12 +952,12 @@ export default function DriverDashboard() {
                     job={job}
                     showActions
                     onAction={run}
-                    busy={busy}
+                    busy={actionsBlocked}
                     setBusy={setBusy}
                     setError={setError}
                   />
                 ))
-              : <div className="driverEmpty"><Briefcase size={32} />Chưa có công việc đang mở.</div>
+              : jobData && <div className="driverEmpty"><Briefcase size={32} />Chưa có công việc đang mở.</div>
             }
           </>
         )}
@@ -895,8 +971,8 @@ export default function DriverDashboard() {
                   const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
                   return (
                     <div key={job.archive_id ?? job.id} className="historyCard">
-                      <DriverCashForm job={job} advance onAction={run} busy={busy} />
-                      <DriverCashForm job={job} advance={false} onAction={run} busy={busy} />
+                      <DriverCashForm job={job} advance onAction={run} busy={actionsBlocked} />
+                      <DriverCashForm job={job} advance={false} onAction={run} busy={actionsBlocked} />
                       {job.status === 'DELIVERED' && <DeliveryReceipt role="DRIVER" id={job.id} />}
                       <AdvanceReturn cod={job.cod} id={job.id} status={job.status} reload={load} />
                       <div className="historyCardHead">
@@ -936,7 +1012,7 @@ export default function DriverDashboard() {
                     </div>
                   )
                 })
-              : <div className="driverEmpty"><History size={32} />Chưa có chuyến hoàn tất.</div>
+              : historyData && <div className="driverEmpty"><History size={32} />Chưa có chuyến hoàn tất.</div>
             }
           </>
         )}
@@ -950,11 +1026,11 @@ export default function DriverDashboard() {
             <div className="earningsSummaryCard">
               <div className="earningStat">
                 <small>Tổng thu nhập</small>
-                <strong>{money(earnings.total_earnings)}</strong>
+                <strong>{earnings ? money(earnings.total_earnings) : 'Chưa xác định'}</strong>
               </div>
               <div className="earningStat">
                 <small>Số chuyến</small>
-                <strong>{earnings.entries.length}</strong>
+                <strong>{earnings?.entries.length ?? 'Chưa xác định'}</strong>
               </div>
               <div className="earningStat">
                 <small>Đơn đã giao</small>
@@ -967,7 +1043,7 @@ export default function DriverDashboard() {
             </p>
             {COMMERCIAL_LIVE && <DriverWallet />}
 
-            {earnings.entries.length
+            {earnings?.entries.length
               ? earnings.entries.map(row => (
                   <div key={row.id} className="earningEntryCard">
                     <span className="entryId">Chuyến #{row.delivery_job_id}</span>
@@ -981,7 +1057,7 @@ export default function DriverDashboard() {
                     </div>
                   </div>
                 ))
-              : <div className="driverEmpty"><Wallet size={32} />Chưa có khoản thu nhập nào.</div>
+              : earnings && <div className="driverEmpty"><Wallet size={32} />Chưa có khoản thu nhập nào.</div>
             }
           </>
         )}
@@ -1002,7 +1078,7 @@ export default function DriverDashboard() {
                 {!profile.vehicle_type && <span style={{ opacity: .6 }}>Chưa cập nhật phương tiện</span>}
               </div>
               <p className="driverGpsNote">
-                📍 GPS được gửi từ thiết bị của tài xế mỗi 20 giây khi online. Hãy cấp quyền vị trí cho trình duyệt.
+                GPS được gửi khoảng mỗi 20 giây khi sẵn sàng hoặc đang giao. Chỉ thao tác khi đã dừng xe an toàn.
               </p>
             </div>
 

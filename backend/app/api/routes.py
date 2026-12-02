@@ -101,7 +101,7 @@ from app.services.delivery_geofence import (
     haversine_distance_meters, require_minimum_distance, require_recipient_proximity,
 )
 from app.config import settings
-from app.password_policy import new_password_error
+from app.password_policy import bcrypt_input_supported, new_password_error
 from app.services.location_service import (calculate_distance_km,
     estimate_eta_with_provider as estimate_eta, express_eligibility, should_record_location_event)
 from app.services.realtime_service import delivery_streams
@@ -281,7 +281,9 @@ def _publish_delivery_update(job: DeliveryJob, event_type: str = "delivery.updat
     driver = job.driver
     if not order:
         return
-    share_location = driver is not None and (not settings.commercial_live or job.status in ACTIVE_JOB_STATUSES)
+    share_location = driver is not None and (not settings.commercial_live or (
+        job.status in ACTIVE_JOB_STATUSES and driver.status in {"AVAILABLE", "BUSY"}
+    ))
     delivery_streams.publish(order.id, {
         "type": event_type, "order_id": order.id,
         "delivery_id": job.delivery_id, "job_id": job.id, "status": job.status,
@@ -291,23 +293,28 @@ def _publish_delivery_update(job: DeliveryJob, event_type: str = "delivery.updat
     })
 
 
-def _require_driver(user: User, db: Session) -> DriverProfile:
+def _require_driver(user: User, db: Session, *, lock: bool = False) -> DriverProfile:
     if user.role != "DRIVER":
-        raise HTTPException(403, "Driver role required")
-    profile = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user.id))
+        raise HTTPException(403, "Cần quyền tài xế.")
+    stmt = select(DriverProfile).where(DriverProfile.user_id == user.id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    profile = db.scalar(stmt)
     if not profile:
-        raise HTTPException(403, "Driver profile is not provisioned")
+        raise HTTPException(403, "Tài khoản chưa có hồ sơ tài xế.")
     if profile.status == "SUSPENDED":
-        raise HTTPException(403, "Driver account is suspended")
+        raise HTTPException(403, "Tài khoản tài xế đã bị khóa.")
     return profile
 
 
-def _driver_job_payload(job: DeliveryJob) -> dict:
+def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
     delivery = job.delivery
     seller_order = delivery.seller_order if delivery else None
     order = seller_order.order if seller_order else None
     shop = delivery.shop if delivery else None
-    share_location = not settings.commercial_live or job.status in ACTIVE_JOB_STATUSES
+    active = job.status in ACTIVE_JOB_STATUSES
+    share_location = not settings.commercial_live or (active and job.driver and job.driver.status in {"AVAILABLE", "BUSY"})
+    share_recipient = not (settings.commercial_live and driver_view and not active)
     sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
     return {
         "attempt": 1 + sum(event.event_type == attempts.RETRY_EVENT for event in job.events),
@@ -324,17 +331,21 @@ def _driver_job_payload(job: DeliveryJob) -> dict:
             "route_eta_minutes": job.route_eta_minutes if share_location else None,
             "route_eta_at": job.route_eta_at if share_location else None,
             "date": delivery.delivery_date, "slot": delivery.time_slot,
-            "status": delivery.status, "provider": delivery.provider, "recipient_name": delivery.recipient_name,
-            "recipient_phone": delivery.recipient_phone, "address": delivery.address,
+            "status": delivery.status, "provider": delivery.provider,
+            "recipient_name": delivery.recipient_name if share_recipient else None,
+            "recipient_phone": delivery.recipient_phone if share_recipient else None,
+            "address": delivery.address if share_recipient else None,
             "distance_km": delivery.distance_km, "eta_min": delivery.eta_min,
             "eta_max": delivery.eta_max,
-            "city": delivery.shipping_city, "district": delivery.shipping_district,
-            "latitude": delivery.recipient_latitude, "longitude": delivery.recipient_longitude,
+            "city": delivery.shipping_city if share_recipient else None,
+            "district": delivery.shipping_district if share_recipient else None,
+            "latitude": delivery.recipient_latitude if share_recipient else None,
+            "longitude": delivery.recipient_longitude if share_recipient else None,
             "photo_radius_meters": RECIPIENT_PHOTO_RADIUS_METERS if settings.commercial_live else None,
             "shop": {"id": shop.id, "name": shop.name, "address": shop.address,
                      "city": shop.city, "district": shop.district,
                      "latitude": shop.latitude, "longitude": shop.longitude} if shop else None,
-            "customer_id": order.customer_id if order else None,
+            "customer_id": order.customer_id if order and share_recipient else None,
         },
         "driver": ({"id": job.driver.id, "full_name": job.driver.full_name, "phone": job.driver.phone if share_location else "",
                     "vehicle_type": job.driver.vehicle_type, "vehicle_number": job.driver.vehicle_number,
@@ -366,7 +377,7 @@ def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bo
         _lock_job_order(db, job_id)
     stmt = select(DeliveryJob).where(DeliveryJob.id == job_id)
     if lock:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     job = db.scalar(stmt)
     if not job:
         raise HTTPException(404, "Delivery job not found")
@@ -377,19 +388,25 @@ def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bo
 def admin_create_driver(payload: DriverCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
+    if not bcrypt_input_supported(payload.password):
+        raise HTTPException(422, "Mật khẩu tối đa 72 byte UTF-8 và không chứa ký tự NUL.")
     email = str(payload.email).lower()
     if db.scalar(select(User.id).where(User.email == email)):
-        raise HTTPException(409, "Email is already registered")
+        raise HTTPException(409, "Email đã được đăng ký.")
     if db.scalar(select(DriverProfile.id).where(DriverProfile.phone == payload.phone)):
         raise HTTPException(409, "Phone is already registered")
     driver_user = User(full_name=payload.full_name, email=email, password_hash=hash_password(payload.password),
                        role="DRIVER", status="ACTIVE")
-    db.add(driver_user)
-    db.flush()
-    profile = DriverProfile(user_id=driver_user.id, full_name=payload.full_name, phone=payload.phone,
-                            vehicle_type=payload.vehicle_type, vehicle_number=payload.vehicle_number, status="OFFLINE")
-    db.add(profile)
-    db.commit()
+    try:
+        db.add(driver_user)
+        db.flush()
+        profile = DriverProfile(user_id=driver_user.id, full_name=payload.full_name, phone=payload.phone,
+                                vehicle_type=payload.vehicle_type, vehicle_number=payload.vehicle_number, status="OFFLINE")
+        db.add(profile)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Email hoặc số điện thoại đã được đăng ký.") from None
     db.refresh(profile)
     return {"id": profile.id, "user_id": profile.user_id, "full_name": profile.full_name,
             "phone": profile.phone, "status": profile.status}
@@ -416,7 +433,7 @@ def driver_jobs(history: bool = False, user: User = Depends(current_user), db: S
     else:
         stmt = select(DeliveryJob).where(DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}))
     jobs = db.scalars(stmt.order_by(DeliveryJob.updated_at.desc(), DeliveryJob.id.desc())).all()
-    result = [_driver_job_payload(job) for job in jobs]
+    result = [_driver_job_payload(job, driver_view=True) for job in jobs]
     if history and settings.commercial_live:
         archived = db.scalars(select(DeliveryEvent).where(
             DeliveryEvent.event_type == attempts.RETRY_EVENT,
@@ -437,13 +454,15 @@ def driver_job_detail(job_id: int, user: User = Depends(current_user), db: Sessi
     job = _get_driver_job(db, job_id)
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 @router.post("/drivers/jobs/{job_id}/accept")
 def driver_accept_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     try:
         accept_job(db, job, profile, user.id)
         db.commit()
@@ -451,13 +470,15 @@ def driver_accept_job(job_id: int, user: User = Depends(current_user), db: Sessi
         db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 @router.post("/drivers/jobs/{job_id}/reject")
 def driver_reject_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     try:
         next_driver = reject_job(db, job, profile, user.id, _road_distance_provider())
         if not next_driver and job.delivery:
@@ -474,6 +495,8 @@ def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, tar
                         delivery_status: str, event_type: str | None = None):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
     try:
@@ -503,7 +526,7 @@ def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, tar
         db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 @router.post("/drivers/jobs/{job_id}/arrived-shop")
@@ -526,6 +549,8 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
     """Require photo evidence and, for the commercial profile, customer confirmation by OTP."""
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
     try:
@@ -566,7 +591,7 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
             db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 @router.post("/drivers/jobs/{job_id}/failed-attempt")
@@ -574,6 +599,8 @@ def driver_report_failed_attempt(job_id: int, payload: FailedDeliveryAttemptIn,
                                  user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     try:
         report_failed_delivery(db, job, profile, user.id, payload.reason_code, payload.contact_outcome)
         db.commit()
@@ -581,13 +608,15 @@ def driver_report_failed_attempt(job_id: int, payload: FailedDeliveryAttemptIn,
         db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 @router.post("/drivers/jobs/{job_id}/complete-return")
 def driver_complete_failed_return(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     try:
         complete_failed_return(db, job, profile, user.id)
         parcel = job.delivery.seller_order if job.delivery else None
@@ -599,7 +628,7 @@ def driver_complete_failed_return(job_id: int, user: User = Depends(current_user
         db.rollback()
         raise HTTPException(exc.status_code, exc.message)
     _publish_delivery_update(job)
-    return _driver_job_payload(job)
+    return _driver_job_payload(job, driver_view=True)
 
 
 # ── Delivery photo storage ─────────────────────────────────────────────────────
@@ -608,6 +637,7 @@ _MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 _ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 _MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+_MAX_JOB_PHOTOS_PER_PHASE = 5
 _IMAGE_FORMATS = {"JPEG": ("image/jpeg", ".jpg"), "PNG": ("image/png", ".png"), "WEBP": ("image/webp", ".webp")}
 
 
@@ -690,6 +720,7 @@ def _count_current_cycle_pickup_photos(db: Session, job: DeliveryJob) -> int:
         1 for photo in photos
         if attempts.current_photo(job, photo) and _photo_phase(photo, job) == "PICKUP"
         and (job.assigned_at is None or photo.uploaded_at is not None and photo.uploaded_at >= job.assigned_at)
+        and (not settings.commercial_live or attempts.photo_bytes_available(photo))
     )
 
 
@@ -706,6 +737,7 @@ def _photo_payload(photo: DeliveryPhoto) -> dict:
         "uploaded_at": photo.uploaded_at.isoformat() if photo.uploaded_at else None,
         "driver_id": photo.driver_id,
         "phase": photo_phase,
+        "available": not settings.commercial_live or attempts.photo_bytes_available(photo),
     }
 
 
@@ -718,15 +750,30 @@ async def driver_upload_photo(
     phase: str | None = Form(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    request_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=8, max_length=80)] = None,
 ):
-    """Upload a proof-of-delivery photo. Requires at least MIN_DELIVERY_PHOTOS before /complete."""
+    """Upload proof for the current delivery attempt; serialize changes with job transitions."""
     profile = _require_driver(user, db)
+    data = await file.read(_MAX_PHOTO_SIZE_BYTES + 1)
     job = _get_driver_job(db, job_id, lock=True)
     if job.driver_id != profile.id:
-        raise HTTPException(404, "Delivery job not found")
+        raise HTTPException(404, "Không tìm thấy chuyến giao.")
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
+    ct, ext = _validated_photo(data, file.filename or "", (file.content_type or "").lower())
+    digest = hashlib.sha256(data).hexdigest() if request_key else None
+    requested_phase = (phase or ("PICKUP" if _is_pickup_upload(job) else "DELIVERY")).strip().upper()
+    if request_key:
+        prior = next((event.metadata_json for event in job.events if event.event_type == "PHOTO_UPLOADED"
+                      and event.metadata_json.get("request_key") == request_key), None)
+        if prior:
+            photo = db.get(DeliveryPhoto, prior["photo_id"])
+            if (not photo or not attempts.current_photo(job, photo) or photo.driver_id != profile.id
+                    or prior.get("sha256") != digest or phase and requested_phase != prior.get("phase")):
+                raise HTTPException(409, "Mã gửi ảnh đã dùng cho ảnh khác hoặc lần giao đã đóng.")
+            return _upload_result(db, job, photo, prior["phase"])
     if job.status not in {"ARRIVED_AT_SHOP", "PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "RETURN_PENDING"}:
         raise HTTPException(409, f"Chỉ được tải ảnh tại shop hoặc trong luồng giao hàng. Trạng thái hiện tại: {job.status}")
-    requested_phase = (phase or ("PICKUP" if _is_pickup_upload(job) else "DELIVERY")).strip().upper()
     allowed_phases = {
         "ARRIVED_AT_SHOP": {"PICKUP"},
         "PICKED_UP": {"DELIVERY"},
@@ -736,7 +783,11 @@ async def driver_upload_photo(
     }.get(job.status, set())
     if requested_phase not in allowed_phases:
         raise HTTPException(409, "Ảnh không đúng giai đoạn hiện tại của chuyến giao.")
-    is_pickup = requested_phase == "PICKUP"
+    if settings.commercial_live:
+        uploaded = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id)).all()
+        total = sum(1 for photo in uploaded if attempts.current_photo(job, photo) and _photo_phase(photo, job) == requested_phase)
+        if total >= _MAX_JOB_PHOTOS_PER_PHASE:
+            raise HTTPException(409, f"Mỗi bước được gửi tối đa {_MAX_JOB_PHOTOS_PER_PHASE} ảnh.")
     distance_meters = None
     if requested_phase == "DELIVERY":
         if not job.picked_up_at:
@@ -745,12 +796,8 @@ async def driver_upload_photo(
             distance_meters = _delivery_photo_distance(job, latitude, longitude)
         except GeofenceValidationError as exc:
             raise HTTPException(409, str(exc))
-    ct = (file.content_type or "").lower()
-    data = await file.read(_MAX_PHOTO_SIZE_BYTES + 1)
-    ct, ext = _validated_photo(data, file.filename or "", ct)
     fname = f"job{job_id}_drv{profile.id}_{secrets.token_hex(8)}{ext}"
     dest = _MEDIA_DIR / fname
-    dest.write_bytes(data)
     photo = DeliveryPhoto(
         delivery_job_id=job_id,
         driver_id=profile.id,
@@ -760,32 +807,46 @@ async def driver_upload_photo(
         file_size_bytes=len(data),
         uploaded_at=_legacy_utc_now(),
     )
-    db.add(photo)
-    db.flush()
-    db.add(DeliveryEvent(
-        delivery_id=job.delivery_id,
-        delivery_job_id=job.id,
-        event_type="PHOTO_UPLOADED",
-        from_status=job.status,
-        to_status=job.status,
-        actor_user_id=user.id,
-        metadata_json={"photo_id": photo.id, "phase": requested_phase,
-                       "latitude": float(latitude) if requested_phase == "DELIVERY" else None,
-                       "longitude": float(longitude) if requested_phase == "DELIVERY" else None,
-                       "distance_meters": round(distance_meters, 3) if distance_meters is not None else None,
-                       **(_delivery_photo_distance_limit() if requested_phase == "DELIVERY" else {}),
-                       "checked_at": photo.uploaded_at.isoformat()},
-    ))
+    try:
+        dest.write_bytes(data)
+        db.add(photo)
+        db.flush()
+        db.add(DeliveryEvent(
+            delivery_id=job.delivery_id,
+            delivery_job_id=job.id,
+            event_type="PHOTO_UPLOADED",
+            from_status=job.status,
+            to_status=job.status,
+            actor_user_id=user.id,
+            metadata_json={"photo_id": photo.id, "phase": requested_phase,
+                           **({"request_key": request_key, "sha256": digest} if request_key else {}),
+                           "latitude": float(latitude) if requested_phase == "DELIVERY" else None,
+                           "longitude": float(longitude) if requested_phase == "DELIVERY" else None,
+                           "distance_meters": round(distance_meters, 3) if distance_meters is not None else None,
+                           **(_delivery_photo_distance_limit() if requested_phase == "DELIVERY" else {}),
+                           "checked_at": photo.uploaded_at.isoformat()},
+        ))
+        db.flush()
+    except Exception:
+        db.rollback()
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Unable to remove uncommitted delivery photo for job %s", job_id)
+        raise
+    # A connection loss during COMMIT can leave an unknown outcome. Keep the
+    # bytes in that case, so a successfully committed proof stays readable.
+    db.expire(job, ["events"])
+    result = _upload_result(db, job, photo, requested_phase)
     db.commit()
-    db.refresh(photo)
-    # Return photo + current count
-    total = count_job_photos(db, job, requested_phase)
-    result = _photo_payload(photo)
-    result["total_photos"] = total
-    result["phase"] = requested_phase
-    result["min_required"] = 2 if requested_phase in {"PICKUP", "DELIVERY"} else 1
-    result["ready_to_complete"] = total >= result["min_required"]
     return result
+
+
+def _upload_result(db, job, photo, phase):
+    total = count_job_photos(db, job, phase)
+    minimum = MIN_DELIVERY_PHOTOS if phase in {"PICKUP", "DELIVERY"} else 1
+    return {**_photo_payload(photo), "total_photos": total, "phase": phase,
+            "min_required": minimum, "ready_to_complete": total >= minimum}
 
 
 @router.delete("/drivers/jobs/{job_id}/photos/{photo_id}", status_code=204)
@@ -796,11 +857,14 @@ def driver_delete_photo(
 ):
     """Delete a photo before completing delivery."""
     profile = _require_driver(user, db)
-    _lock_job_order(db, job_id)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if job.driver_id != profile.id:
+        raise HTTPException(404, "Không tìm thấy chuyến giao.")
+    if settings.commercial_live:
+        _require_driver(user, db, lock=True)
     photo = db.scalar(select(DeliveryPhoto).where(DeliveryPhoto.id == photo_id, DeliveryPhoto.delivery_job_id == job_id))
     if not photo or photo.driver_id != profile.id:
         raise HTTPException(404, "Photo not found")
-    job = _get_driver_job(db, job_id)
     if not attempts.current_photo(job, photo):
         raise HTTPException(409, "Ảnh thuộc lần giao đã đóng")
     if db.scalar(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job.id,
@@ -814,12 +878,14 @@ def driver_delete_photo(
         raise HTTPException(409, "Không thể xóa ảnh liên hệ sau khi đã bắt đầu trả hàng.")
     if photo_phase == "PICKUP" and job.picked_up_at:
         raise HTTPException(409, "Không thể xóa ảnh xác nhận hàng tại shop sau khi đã lấy hàng.")
-    try:
-        Path(photo.file_path).unlink(missing_ok=True)
-    except Exception:
-        pass
+    path = Path(photo.file_path).resolve()
     db.delete(photo)
     db.commit()
+    if path.parent == _MEDIA_DIR.resolve():
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Unable to remove unreferenced delivery photo %s", photo_id)
     return Response(status_code=204)
 
 
@@ -831,18 +897,22 @@ def driver_get_photos(job_id: int, user: User = Depends(current_user), db: Sessi
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id).order_by(DeliveryPhoto.uploaded_at)).all()
-    photos = [photo for photo in photos if attempts.current_photo(job, photo)]
+    photos = [photo for photo in photos if photo.driver_id == profile.id and attempts.current_photo(job, photo)]
     phase = {"ARRIVED_AT_SHOP": "PICKUP", "RETURN_PENDING": "RETURN_TO_SHOP"}.get(job.status, "DELIVERY")
-    phase_photos = [photo for photo in photos if _photo_payload(photo)["phase"] == phase]
+    payload = [_photo_payload(photo) for photo in photos]
+    counts = {key: sum(photo["phase"] == key and photo["available"] for photo in payload)
+              for key in ("PICKUP", "DELIVERY", "FAILED_CALL", "RETURN_TO_SHOP")}
+    minimum = MIN_DELIVERY_PHOTOS if phase in {"PICKUP", "DELIVERY"} else 1
     return {
-        "photos": [_photo_payload(p) for p in photos],
-        "total_photos": len(phase_photos),
-        "pickup_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "PICKUP"),
-        "delivery_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "DELIVERY"),
-        "failed_call_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "FAILED_CALL"),
-        "return_photos": sum(1 for photo in photos if _photo_payload(photo)["phase"] == "RETURN_TO_SHOP"),
-        "min_required": 2 if phase in {"PICKUP", "DELIVERY"} else 1,
-        "ready_to_complete": len(phase_photos) >= (2 if phase in {"PICKUP", "DELIVERY"} else 1),
+        "photos": payload,
+        "total_photos": counts[phase],
+        "pickup_photos": counts["PICKUP"],
+        "delivery_photos": counts["DELIVERY"],
+        "failed_call_photos": counts["FAILED_CALL"],
+        "return_photos": counts["RETURN_TO_SHOP"],
+        "min_required": minimum,
+        "max_per_phase": _MAX_JOB_PHOTOS_PER_PHASE if settings.commercial_live else None,
+        "ready_to_complete": counts[phase] >= minimum,
     }
 
 
@@ -903,10 +973,11 @@ def _require_cod_advance(job: DeliveryJob) -> None:
         raise HTTPException(409, "Cần ghi nhận tiền hoa đã ứng cho shop trước khi lấy hàng")
 
 
-async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, status="PENDING_ADMIN_REVIEW"):
+async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, status="PENDING_ADMIN_REVIEW", *,
+                           prefetched=None):
     if cod.report_state(job.events, event_type) in {"PENDING", "APPROVED"}:
         raise HTTPException(409, "Đã có chứng từ đang chờ duyệt hoặc đã được duyệt")
-    data = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1)
+    data = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1) if prefetched is None else prefetched
     media_type, extension = _validated_photo(data, evidence_file.filename or "", evidence_file.content_type or "")
     path = _MEDIA_DIR / f"cod_{job.id}_{secrets.token_hex(12)}{extension}"
     try:
@@ -919,17 +990,20 @@ async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, s
         db.add(event)
         db.flush()
         report_id = event.id
-        db.commit()
     except Exception:
         db.rollback()
         path.unlink(missing_ok=True)
         raise
+    db.commit()
     return {"report_id": report_id, "status": status}
 
 
 async def _driver_cod_handoff(job_id, amount, evidence_file, user, db, event_type):
     profile = _require_driver(user, db)
+    evidence = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if settings.commercial_live:
+        profile = _require_driver(user, db, lock=True)
     if job.driver_id != profile.id:
         raise HTTPException(404, "Delivery job not found")
     amounts = cod.job_cod(job)
@@ -950,7 +1024,7 @@ async def _driver_cod_handoff(job_id, amount, evidence_file, user, db, event_typ
         "kind": "DRIVER_ADVANCE" if advance else "DRIVER_COLLECTION", "outcome": "COLLECTED",
         "reason_code": "FULL_AMOUNT_COLLECTED", "amount": str(amount), "expected_amount": str(expected),
         "goods_amount": amounts["goods_amount"], "delivery_fee": amounts["delivery_fee"],
-    }, evidence_file)
+    }, evidence_file, prefetched=evidence)
 
 
 @router.post("/drivers/jobs/{job_id}/cod-advance", status_code=201)
@@ -1019,7 +1093,7 @@ async def seller_report_cod_collection(
     }, evidence_file)
 
 
-async def _return_advance(db, job, user, amount, evidence_file, *, confirm):
+async def _return_advance(db, job, user, amount, evidence_file, *, confirm, prefetched):
     if cod_failed_advance.direct_return_blocked(db, job.id):
         raise HTTPException(409, "Khoản ứng đang được Admin xử lý hoặc đã được Admin hoàn")
     state = cod.job_cod(job)
@@ -1036,7 +1110,8 @@ async def _return_advance(db, job, user, amount, evidence_file, *, confirm):
         receipt = next(e for e in job.events if e.event_type == cod.RETURN_PAID)
         metadata["seller_return_event_id"] = receipt.id
     return await _save_cod_report(db, job, user, cod.RETURN_RECEIVED if confirm else cod.RETURN_PAID,
-                                  metadata, evidence_file, "SETTLED" if confirm else "AWAITING_DRIVER")
+                                  metadata, evidence_file, "SETTLED" if confirm else "AWAITING_DRIVER",
+                                  prefetched=prefetched)
 
 
 @router.post("/seller/orders/{seller_order_id}/cod-advance-return", status_code=201)
@@ -1048,8 +1123,9 @@ async def seller_return_cod_advance(seller_order_id: int, amount: Decimal = Form
                        .where(SellerOrder.id == seller_order_id, SellerOrder.seller_id == seller.id))
     if job_id is None:
         raise HTTPException(404, "Không tìm thấy kiện của shop")
+    evidence = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
-    return await _return_advance(db, job, user, amount, evidence_file, confirm=False)
+    return await _return_advance(db, job, user, amount, evidence_file, confirm=False, prefetched=evidence)
 
 
 @router.post("/drivers/jobs/{job_id}/cod-advance-return-confirm", status_code=201)
@@ -1057,10 +1133,13 @@ async def driver_confirm_cod_advance_return(job_id: int, amount: Decimal = Form(
                                             evidence_file: UploadFile = File(...), user: User = Depends(current_user),
                                             db: Session = Depends(get_db)):
     driver = _require_driver(user, db)
+    evidence = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    if settings.commercial_live:
+        driver = _require_driver(user, db, lock=True)
     if job.driver_id != driver.id:
-        raise HTTPException(404, "Delivery job not found")
-    return await _return_advance(db, job, user, amount, evidence_file, confirm=True)
+        raise HTTPException(404, "Không tìm thấy chuyến giao.")
+    return await _return_advance(db, job, user, amount, evidence_file, confirm=True, prefetched=evidence)
 
 
 class FailedAdvanceAction(BaseModel):
@@ -1590,7 +1669,9 @@ def delivery_photo_content(photo_id: int, user: User = Depends(current_user), db
     allowed = user.role == "ADMIN"
     if user.role == "DRIVER":
         profile = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user.id))
-        allowed = bool(profile and job and job.driver_id == profile.id and attempts.current_photo(job, photo))
+        allowed = bool(profile and profile.status != "SUSPENDED" and job
+                       and job.driver_id == profile.id and photo.driver_id == profile.id
+                       and attempts.current_photo(job, photo))
     elif user.role == "CUSTOMER":
         order = db.scalar(select(Order).where(Order.id == seller_order.order_id)) if seller_order else None
         if order and order.customer_id == user.id and job and _photo_phase(photo, job) == "DELIVERY":
@@ -1648,18 +1729,19 @@ def _record_driver_location(db: Session, profile: DriverProfile, user: User,
 
 @router.post("/drivers/status")
 def driver_update_status(payload: DriverStatusIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    profile = _require_driver(user, db)
-    profile = db.scalar(select(DriverProfile).where(DriverProfile.id == profile.id).with_for_update())
+    profile = _require_driver(user, db, lock=True)
     active_jobs = db.scalar(select(func.count(DeliveryJob.id)).where(
         DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES)
     )) or 0
     if payload.status == "OFFLINE" and active_jobs:
-        raise HTTPException(409, "Cannot go offline while an active delivery is assigned")
+        raise HTTPException(409, "Không thể chuyển ngoại tuyến khi còn chuyến đang xử lý.")
     if payload.status == "AVAILABLE" and active_jobs:
-        raise HTTPException(409, "Cannot become available while an active delivery is assigned")
-    profile.status = payload.status
+        raise HTTPException(409, "Cần xử lý xong chuyến trước khi chuyển sang sẵn sàng.")
     if (payload.current_lat is None) != (payload.current_lng is None):
-        raise HTTPException(422, "Both current_lat and current_lng are required together")
+        raise HTTPException(422, "Cần gửi cả vĩ độ và kinh độ.")
+    if settings.commercial_live and payload.status == "OFFLINE" and payload.current_lat is not None:
+        raise HTTPException(422, "Không gửi vị trí khi chuyển sang ngoại tuyến.")
+    profile.status = payload.status
     active_jobs = []
     if payload.current_lat is not None:
         active_jobs = _record_driver_location(db, profile, user, payload.current_lat, payload.current_lng)
@@ -1680,8 +1762,9 @@ def driver_update_status(payload: DriverStatusIn, user: User = Depends(current_u
 
 @router.post("/drivers/location")
 def driver_update_location(payload: DriverLocationIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    profile = _require_driver(user, db)
-    profile = db.scalar(select(DriverProfile).where(DriverProfile.id == profile.id).with_for_update())
+    profile = _require_driver(user, db, lock=True)
+    if settings.commercial_live and profile.status not in {"AVAILABLE", "BUSY"}:
+        raise HTTPException(409, "Chỉ gửi vị trí khi sẵn sàng nhận chuyến hoặc đang giao.")
     active_jobs = _record_driver_location(db, profile, user, payload.latitude, payload.longitude)
     db.commit()
     for job in active_jobs:
@@ -2402,17 +2485,15 @@ def admin_release_driver(job_id: int, payload: AdminFailedReturnRefundIn,
                          user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN" or not settings.commercial_live:
         raise HTTPException(403, "Cần quyền Admin thương mại")
-    _lock_job_order(db, job_id)
-    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id).with_for_update())
-    if not job:
-        raise HTTPException(404, "Không tìm thấy chuyến")
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
     if job.status == "SEARCHING_DRIVER" and job.driver_id is None:
         if any(event.event_type == "ADMIN_DRIVER_RELEASED" for event in job.events):
             return _driver_job_payload(job)
     if (job.status not in {"DRIVER_ASSIGNED", "DRIVER_ACCEPTED"} or job.picked_up_at or not job.driver_id
             or job.delivery.provider == "GRABEXPRESS" or cod.open_cash_handoff(job)):
         raise HTTPException(409, "Chỉ đổi tài xế trước khi lấy hàng hoặc ứng tiền")
-    driver = db.scalar(select(DriverProfile).where(DriverProfile.id == job.driver_id).with_for_update())
+    driver = db.scalar(select(DriverProfile).where(DriverProfile.id == job.driver_id)
+                       .with_for_update().execution_options(populate_existing=True))
     other_active = db.scalar(select(DeliveryJob.id).where(DeliveryJob.driver_id == job.driver_id,
         DeliveryJob.id != job.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES)).limit(1))
     record_transition(db, job, "SEARCHING_DRIVER", user.id, "ADMIN_DRIVER_RELEASED",
@@ -2454,7 +2535,7 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
         select(DeliveryJob)
         .options(selectinload(DeliveryJob.driver), selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order))
         .where(DeliveryJob.id == job_id)
-        .with_for_update()
+        .with_for_update().execution_options(populate_existing=True)
     )
     if not job:
         raise HTTPException(404, "Delivery job not found")
@@ -2462,7 +2543,8 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
         raise HTTPException(409, "LEGACY_GRAB_RECONCILIATION_REQUIRED")
     if job.delivery and job.delivery.status == ROUTING_REVIEW:
         raise HTTPException(409, "PAYOS_ROUTING_REVIEW_REQUIRED")
-    driver = db.scalar(select(DriverProfile).where(DriverProfile.id == payload.driver_id).with_for_update())
+    driver = db.scalar(select(DriverProfile).where(DriverProfile.id == payload.driver_id)
+                       .with_for_update().execution_options(populate_existing=True))
     if not driver:
         raise HTTPException(404, "Driver not found")
     if job.status == "DRIVER_ASSIGNED" and job.driver_id == driver.id:
@@ -2501,7 +2583,7 @@ def admin_update_job_status(job_id: int, payload: AdminJobStatusIn, user: User =
             selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.seller_orders),
         )
         .where(DeliveryJob.id == job_id)
-        .with_for_update()
+        .with_for_update().execution_options(populate_existing=True)
     )
     if not job:
         raise HTTPException(404, "Delivery job not found")

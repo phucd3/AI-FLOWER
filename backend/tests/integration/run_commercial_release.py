@@ -450,6 +450,13 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         )
         assert b"PASS QA-05 PostgreSQL" in seller_inventory.stdout
         print(seller_inventory.stdout.decode().strip(), flush=True)
+        driver_delivery = container(
+            f"{api}-qa06-driver", api_image, "python", "-c",
+            'import runpy; runpy.run_path("/fixtures/driver_qa06_fixture.py")["run"]()',
+            values=env, flags=fixture + media_mount,
+        )
+        assert b"PASS QA-06 PostgreSQL" in driver_delivery.stdout
+        print(driver_delivery.stdout.decode().strip(), flush=True)
     finally:
         if rehearsal:
             docker("stop", "-t", "2", clone, check=False)

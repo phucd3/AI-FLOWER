@@ -22,6 +22,12 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - Chờ Owner quyết định phương án ngừng bán phụ kiện, quy trình chuyển tồn trực tiếp sang lô và chứng từ kiểm kê tồn trực tiếp. Commercial giữ nguyên các điều kiện phát hành đã ghi ở trên.
 
 
+## QA-06 Driver, Delivery và Tracking TEST
+
+- Nguồn QA-05 b1428db. Xem [BL-043–047](../BUSINESS_LOGIC_AUDIT.md), probe PostgreSQL và artifact giao diện tài xế 390/1440 px trong workflow TEST.
+- Các ca callback payOS và giao lại có hồi quy riêng hiện hữu. Cần chứng minh thêm callback đua trực tiếp với thay đổi trạng thái của cùng kiện và các tổ hợp tài xế bị thu hồi trong điều phối. Tọa độ trình duyệt là tín hiệu nghiệp vụ, có thể sai hoặc bị giả.
+- Owner quyết định nếu thay đổi chính sách cấp mật khẩu Driver lên 12 ký tự, quyền xem dữ liệu lịch sử theo hồ sơ mở hoặc quy trình dọn tệp orphan đã đối chiếu. Commercial tiếp tục BLOCKED.
+
 ## Phase 1 — P2 Commercial inventory release
 
 - [x] Supplier, per-lot cost, inventory receipt, evidence-linked adjustment, stock history and expiry policy implemented on `codex/mis-p2-test`.

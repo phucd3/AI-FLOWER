@@ -108,13 +108,13 @@ async function financeRequest(path, options, context) {
 }
 
 /** Upload file without Content-Type header (browser sets multipart boundary) */
-async function uploadFile(path, file, fields = {}, fileField = 'file') {
+async function uploadFile(path, file, fields = {}, fileField = 'file', headers) {
   const form = new FormData()
   form.append(fileField, file)
   Object.entries(fields).forEach(([key, value]) => {
     if (value !== null && value !== undefined) form.append(key, String(value))
   })
-  return request(path, { method: 'POST', body: form })
+  return request(path, { method: 'POST', body: form, headers })
 }
 
 export const api = {
@@ -285,8 +285,8 @@ export const api = {
   deliverySlots: (date, cartItemIds, deliveryType = 'STANDARD', suggestNext = false) => request(`/delivery-slots?delivery_date=${date}&delivery_type=${encodeURIComponent(deliveryType)}${suggestNext ? '&suggest_next=true' : ''}${cartItemIds && cartItemIds.length ? `&cart_item_ids=${cartItemIds.join(',')}` : ''}`),
   deliveryEstimate: (params, signal) => request(`/delivery-estimate?${new URLSearchParams(params)}`, { signal }),
   deliveryQuote: params => request(`/delivery-quote?${new URLSearchParams(params).toString()}`),
-  driverMe: () => request('/drivers/me'),
-  driverJobs: history => request(`/drivers/jobs${history ? '?history=true' : ''}`),
+  driverMe: signal => request('/drivers/me', { signal }),
+  driverJobs: (history, signal) => request(`/drivers/jobs${history ? '?history=true' : ''}`, { signal }),
   driverJob: id => request(`/drivers/jobs/${id}`),
   driverAccept: id => request(`/drivers/jobs/${id}/accept`,{method:'POST'}),
   driverReject: id => request(`/drivers/jobs/${id}/reject`,{method:'POST'}),
@@ -295,7 +295,8 @@ export const api = {
   driverArrivedCustomer: id => request(`/drivers/jobs/${id}/arrived-customer`,{method:'POST'}),
   driverComplete: (id, coordinates) => request(`/drivers/jobs/${id}/complete`,{method:'POST',body:JSON.stringify(coordinates || {})}),
   customerDeliveryOTP: id => request(`/orders/${id}/delivery-otp`),
-  driverUploadPhoto: (id, file, fields) => uploadFile(`/drivers/jobs/${id}/photos`, file, fields || {}),
+  driverUploadPhoto: (id, file, fields, key) => uploadFile(`/drivers/jobs/${id}/photos`, file, fields || {}, 'file',
+    key ? { 'Idempotency-Key': key } : undefined),
   driverCODAdvance: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-advance`, file, {amount}, 'evidence_file'),
   driverCODCollection: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-collection`, file, {amount}, 'evidence_file'),
   driverConfirmAdvanceReturn: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-advance-return-confirm`, file, {amount}, 'evidence_file'),
@@ -305,7 +306,7 @@ export const api = {
   driverGetPhotos: (id) => request(`/drivers/jobs/${id}/photos`),
   driverStatus: body => request('/drivers/status',{method:'POST',body:JSON.stringify(body)}),
   driverLocation: body => request('/drivers/location',{method:'POST',body:JSON.stringify(body)}),
-  driverEarnings: () => request('/drivers/earnings'),
+  driverEarnings: signal => request('/drivers/earnings', { signal }),
   driverWallet: () => request('/drivers/wallet'),
   driverAddBank: body => request('/drivers/wallet/bank-accounts', { method: 'POST', body: JSON.stringify(body) }),
   driverWithdraw: (body, key) => request('/drivers/wallet/withdrawals', {

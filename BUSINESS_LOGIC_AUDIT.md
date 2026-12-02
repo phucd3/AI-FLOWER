@@ -212,6 +212,26 @@ Kiểm tra tự rà soát trên TEST với fixture API và kho disposable. Bộ 
 
 Trên PostgreSQL disposable, phiên đặt đơn đọc lô còn 2 trước khi phiên kiểm kê giảm xuống 1. Khóa dòng lấy được bản mới nhưng ORM giữ thực thể đã nạp. Giữ 1 để lại tồn 1 thay vì 0. Làm mới biến thể/lô khi khóa và flush số lượng vừa hoàn trước khi xử lý dòng tiếp theo. Probe PostgreSQL kiểm giữ còn 0, kiểm kê tăng 4 rồi nhả 1 thành 5, và nhả tồn trực tiếp sau lượt giữ của phiên khác.
 
+### BL-043 · P1 · GPS vẫn ghi khi tài xế ngoại tuyến
+
+Baseline b1428db nhận vị trí qua API sau khi tài xế chuyển OFFLINE. Backend Commercial kiểm AVAILABLE/BUSY sau khi khóa và làm mới hồ sơ. Chặn hồ sơ SUSPENDED và payload OFFLINE kèm tọa độ. Hồi quy SQLite và probe PostgreSQL kiểm hồ sơ đã đọc trước khi phiên khác chuyển OFFLINE, vị trí và thời điểm cập nhật không đổi.
+
+### BL-044 · P1 · Bản ORM cũ trong khóa giao nhận và dữ liệu người nhận sau khi chuyến đóng
+
+Khóa đọc DeliveryJob và DriverProfile làm mới trạng thái khi có khả năng nạp trước. Giữ thứ tự khóa của đơn, chuyến và tài xế ở các luồng hiện có. Không ghi đè hồ sơ đã khóa khi xử lý hết hạn. API Driver ẩn tên, số điện thoại, địa chỉ và tọa độ người nhận sau khi chuyến đóng, đồng thời giữ mã đơn, phí, COD và hồ sơ đối soát. Probe PostgreSQL kiểm hai chuyến Standard hoàn tất cùng lúc, hai khoản thu nhập, COD còn PENDING, không tạo credit ví, cùng các cặp tranh chấp nhận/hết hạn và giao thành công/báo lỗi.
+
+### BL-045 · P1 · Tệp ảnh và trạng thái chuyến có thể không nhất quán
+
+Khóa cùng dòng chuyến khi upload/xóa và khi chuyển trạng thái. Xóa metadata thành công rồi mới dọn tệp trong đúng thư mục. Dọn tệp nếu ghi metadata thất bại trước COMMIT và giữ tệp để đối soát khi kết quả COMMIT chưa rõ. Commercial giữ trần 5 ảnh đã ghi trong ý định UI cũ, áp dụng mỗi giai đoạn của lần giao hiện tại. Trả lại cùng ảnh theo mã gửi idempotent. Ảnh mất tệp hoặc sai kích thước không đủ điều kiện làm chứng từ. Probe PostgreSQL kiểm replay, vượt trần, quyền người khác, GPS, OTP sai/hết hạn, xóa đối đầu hoàn tất và ảnh của chuyến đã đóng.
+
+### BL-046 · P2 · Cấp tài khoản Driver chấp nhận mật khẩu vượt phạm vi bcrypt
+
+Baseline nhận mật khẩu dài hơn 72 byte UTF-8. Backend từ chối trước khi băm và UI kiểm cùng điều kiện. Bảo toàn quy tắc cấp mới tối thiểu 8 ký tự cho Driver và luồng đăng nhập lịch sử. Sửa tên trường biển số từ license_plate thành vehicle_number. Kiểm dữ liệu fixture cho thấy không tạo User/DriverProfile khi mật khẩu sai.
+
+### BL-047 · P2 · Lỗi đọc thu nhập chặn công việc và thao tác chưa rõ kết quả có thể được gửi lại
+
+Driver hiển thị từng luồng đọc độc lập, ngăn polling lặp và phản hồi cũ ghi đè, yêu cầu đọc lại khi kết quả thao tác chưa rõ. Nút hoàn tất cần GPS hợp lệ cùng OTP và ảnh. Hộp thoại sự cố phân biệt đã ghi nhận nhưng refresh lỗi với chưa rõ kết quả. Playwright kiểm API thu nhập 503, ảnh vượt giới hạn, GPS ngoài vùng và mất phản hồi hoàn tất ở 390/1440 px. Bằng chứng trên fixture, tự rà soát.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

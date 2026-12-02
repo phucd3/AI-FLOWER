@@ -25,7 +25,7 @@ from app.services.routing_location_service import (
     original_pickup_revision, verified_payos_route,
 )
 from app.services.order_state_service import aggregate_order_status
-from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, rescheduled_express
+from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, photo_bytes_available, rescheduled_express
 from app.services.road_distance_service import MotorcycleRouteProvider, get_road_distance_km, RoadDistanceError, RoadDistanceProvider
 
 ACTIVE_JOB_STATUSES = {
@@ -47,7 +47,8 @@ def _utcnow() -> datetime:
 
 
 def _lock_driver(db: Session, driver: DriverProfile) -> DriverProfile:
-    return db.scalar(select(DriverProfile).where(DriverProfile.id == driver.id).with_for_update()) or driver
+    return db.scalar(select(DriverProfile).where(DriverProfile.id == driver.id)
+                     .with_for_update().execution_options(populate_existing=True)) or driver
 
 TRANSITIONS = {
     "CREATED": {"SEARCHING_DRIVER", "CANCELLED"},
@@ -501,14 +502,15 @@ def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | N
     jobs = db.scalars(select(DeliveryJob).where(
         DeliveryJob.status == "DRIVER_ASSIGNED", DeliveryJob.assigned_at < cutoff,
         ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"),
-    ).with_for_update(skip_locked=True)).all()
+    ).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
     reassigned = 0
     for job in jobs:
         if job.driver:
             locked_driver = _lock_driver(db, job.driver)
             active = db.scalar(select(func.count(DeliveryJob.id)).where(DeliveryJob.driver_id == job.driver_id,
                                         DeliveryJob.id != job.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES))) or 0
-            locked_driver.status = "BUSY" if active else "AVAILABLE"
+            if locked_driver.status == "BUSY":
+                locked_driver.status = "BUSY" if active else "AVAILABLE"
             rejected = list(job.rejected_driver_ids or [])
             if job.driver_id not in rejected:
                 rejected.append(job.driver_id)
@@ -522,6 +524,9 @@ def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | N
             reassigned += 1
         elif job.delivery:
             job.delivery.status = "WAITING_FOR_DRIVER"
+        # A following timeout can share this driver; persist in this transaction
+        # before selecting that driver again with populate_existing.
+        db.flush()
     return reassigned
 
 
@@ -590,7 +595,8 @@ def _photo_phase_from_events(job: DeliveryJob, photo: DeliveryPhoto) -> str:
 
 def count_job_photos(db: Session, job: DeliveryJob, phase: str) -> int:
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
-    return sum(1 for photo in photos if current_photo(job, photo) and _photo_phase_from_events(job, photo) == phase)
+    return sum(1 for photo in photos if current_photo(job, photo) and _photo_phase_from_events(job, photo) == phase
+               and (not settings.commercial_live or photo_bytes_available(photo)))
 
 
 def complete_job_with_photos(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:

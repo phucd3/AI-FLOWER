@@ -2,7 +2,7 @@ name: Checkout and location release regression
 
 on:
   push:
-    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test]
+    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -175,6 +175,7 @@ jobs:
       - name: PostgreSQL 16 and browser commercial integration
         env:
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
+          QA06_SCREENSHOTS: ${{ runner.temp }}/qa06-screenshots
           QA05_SCREENSHOTS: ${{ runner.temp }}/qa05-screenshots
           QA04_SCREENSHOTS: ${{ runner.temp }}/qa04-screenshots
           QA03_SCREENSHOTS: ${{ runner.temp }}/qa03-screenshots
@@ -208,6 +209,13 @@ jobs:
         with:
           name: qa05-browser-screenshots
           path: ${{ runner.temp }}/qa05-screenshots
+
+      - name: Upload QA-06 browser screenshots
+        if: always() && github.ref_name == 'codex/qa-06-driver-delivery-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa06-browser-screenshots
+          path: ${{ runner.temp }}/qa06-screenshots
 
       - name: PostgreSQL 16 payOS and voucher concurrency
         run: |

@@ -26,6 +26,15 @@ def current_photo(job, photo):
         and (event.metadata_json or {}).get("photo_id") == photo.id for event in job.events)
 
 
+def photo_bytes_available(photo):
+    try:
+        path = Path(photo.file_path).resolve()
+        return (path.parent == (settings.media_root / "delivery_photos").resolve()
+                and path.is_file() and path.stat().st_size == photo.file_size_bytes)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def rescheduled_express(job):
     return bool(job.delivery and job.delivery.delivery_type in {"EXPRESS", "FAST"}
                 and any(event.event_type == SCHEDULE_ACCEPTED for event in job.events))

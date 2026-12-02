@@ -278,8 +278,10 @@ class DecisionIn(BaseModel):
 
 @router.post("/admin/onboarding/{user_id}/decision")
 def decide(user_id: int, payload: DecisionIn, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    user = db.get(User, user_id, with_for_update=True)
-    record = db.get(Onboarding, user_id, with_for_update=True)
+    # Status/session changes do not modify the user key. Keep actor foreign-key
+    # checks compatible while this transaction waits for an active driver write.
+    user = db.get(User, user_id, with_for_update={"key_share": True}, populate_existing=True)
+    record = db.get(Onboarding, user_id, with_for_update=True, populate_existing=True)
     if not record or not user or user.role not in {"SELLER", "DRIVER"}:
         raise HTTPException(404, "Không tìm thấy hồ sơ.")
     status, reason = payload.status, (payload.reason or "").strip()
@@ -299,7 +301,8 @@ def decide(user_id: int, payload: DecisionIn, admin: User = Depends(admin_only),
             db.execute(update(Shop).where(Shop.seller_id == seller.id).values(status="INACTIVE"))
         seller.verification_status = "VERIFIED" if approved else "PENDING"
     else:
-        driver = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user_id).with_for_update())
+        driver = db.scalar(select(DriverProfile).where(DriverProfile.user_id == user_id)
+                           .with_for_update().execution_options(populate_existing=True))
         driver.status = "OFFLINE" if approved else "SUSPENDED"
     db.add(OnboardingDecision(user_id=user.id, admin_id=admin.id, previous_status=record.status,
                               status=status, reason=reason or None))

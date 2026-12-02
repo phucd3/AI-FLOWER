@@ -203,6 +203,10 @@ export default function AdminDashboard() {
       return
     }
     if (contactError('name', newDriverName) || contactError('phone', newDriverPhone)) return
+    if (newDriverPassword.length < 8 || new TextEncoder().encode(newDriverPassword).length > 72 || newDriverPassword.includes('\0')) {
+      setError('Mật khẩu cần ít nhất 8 ký tự, tối đa 72 byte UTF-8 và không chứa ký tự NUL.')
+      return
+    }
     setActionBusy(true)
     setError('')
     try {
@@ -212,7 +216,7 @@ export default function AdminDashboard() {
           full_name: newDriverName,
           phone: newDriverPhone,
           vehicle_type: newDriverVehicle,
-          license_plate: newDriverPlate,
+          vehicle_number: newDriverPlate.trim() || null,
       })
       setActionNotice('Thêm tài xế mới thành công!')
       setShowDriverForm(false)
