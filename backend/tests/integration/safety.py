@@ -256,6 +256,7 @@ def prepare_schema() -> None:
     """Run the existing schema upgrader only after this guard validates target."""
     verify_target()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from app import crm_models  # Register the same CRM tables as the API before preparing the disposable DB.
     from app.database import engine
     from app.schema_upgrade import upgrade_schema, verify_schema_ready
 
