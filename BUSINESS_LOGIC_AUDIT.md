@@ -283,8 +283,10 @@ Nguồn bằng chứng bổ sung gồm `test_crm_mis_qa09.py`, `test_crm_ai_post
 - **BL-072 · P1.** Phản hồi 422 Commercial ngoài các đường xác thực/tài chính có thể chứa input bị từ chối. Trả chẩn đoán cố định ở các đường này và giữ cấu trúc lỗi form xác thực đã chuẩn hóa. Caddy lọc thêm header phiên và xác thực tài chính khi ghi log.
 - **BL-073 · P2.** Tìm kiếm từ khóa nạp toàn bộ biến thể, phụ kiện và lô tồn trước khi lọc. Commercial đọc cột tìm kiếm theo lô rồi tải quan hệ của mã hàng khớp. So sánh JSON, số truy vấn và thời gian trên PostgreSQL 16 ở 1.000/10.000 sản phẩm. Danh mục toàn phần vẫn theo hợp đồng cũ.
 - **BL-074 · P2.** Lockfile chứa React Router 7.18.4, thuộc phạm vi hai advisory high của Framework/SSR. Bề mặt hiện tại là SPA BrowserRouter. Khóa bản vá tối thiểu 7.18.5 và quét lại npm. Báo cáo Python trong image ghi nhận các advisory của pip 25.0.1. Khóa bản đã vá pip 26.2 trong build Docker.
-- **BL-075 · P2.** Caddy trả HTTP 200 cho đường SPA không đăng ký. Commercial trả 404 với trang React cho URL lạ, đặt noindex mặc định, cho phép bật canonical/index riêng trang chủ trên host chính thức. Sitemap và HTTP status theo dữ liệu sản phẩm/shop đã ẩn còn mở.
+- **BL-075 · P2.** Caddy trả HTTP 200 cho đường SPA không đăng ký. Commercial trả 404 với trang React cho URL lạ, đặt noindex mặc định, cho phép bật canonical/index riêng trang chủ trên host chính thức. Giữ favicon và tài nguyên giao diện Google ở URL tĩnh. Test kiểm cả mã HTTP và kiểu nội dung. Sitemap và HTTP status theo dữ liệu sản phẩm/shop đã ẩn còn mở.
 - **BL-076 · P2.** Bổ sung liên kết bỏ qua điều hướng trong bốn workspace Commercial và tách tải các trang giao dịch ít dùng khỏi bundle vào trang. Kiểm bàn phím ở 320/390/1440 và dùng các suite viewport hiện có.
+
+Quét thăm dò axe-core 4.14.1 trên Vite production build với API fixture ở 320/390/1440 px ghi nhận vấn đề tương phản ở trang chủ, Seller và Driver, cùng thứ bậc tiêu đề ở trang chủ và cảnh báo landmark/region trên một số màn hình. Chưa đối chiếu thủ công từng node.
 
 Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture bởi Codex, không có kiểm toán độc lập. Cấu hình hạn mức tài khoản WebSocket, chuyển container sang UID không phải root và CSP tích hợp provider cần xác nhận vận hành trước khi thay đổi. Phạm vi WCAG, CTA, LCP/CLS và ma trận phân quyền đầy đủ còn chờ kiểm.
 

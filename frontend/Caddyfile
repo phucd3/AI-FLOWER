@@ -34,6 +34,10 @@
 
 (commercial_storefront) {
 	header Cache-Control "no-store"
+	@branding path /favicon.svg /favicon.ico /brand/google/*
+	handle @branding {
+		file_server
+	}
 	@registered path_regexp app_routes ^/(|search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
 	handle @registered {
 		rewrite * /index.html

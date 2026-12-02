@@ -40,12 +40,21 @@ export async function verifyQa10(browser, origin, port) {
     const asset = (await root.text()).match(/src="(\/assets\/[^"]+[.]js)"/)?.[1]
     assert(asset)
     assert.match((await probe(asset)).headers['cache-control'], /immutable/)
+    for (const [path, type] of [
+      ['/favicon.svg', /^image\/svg/],
+      ['/brand/google/g-logo.png', /^image\/png/],
+      ['/brand/google/google-sans-vietnamese-500.woff2', /woff2/],
+    ]) {
+      const resource = await probe(path)
+      assert.equal(resource.status, 200)
+      assert.match(resource.headers['content-type'], type)
+    }
     assert.match((await probe('/robots.txt')).body, /Disallow: \//)
     assert.equal((await probe('/qa10-unknown-route')).status, 404)
     assert.equal((await probe('/seller')).status, 200)
     assert.equal((await probe('/api/v1/products/2147483647')).status, 404)
     assert.equal(await declaredUpload(origin, port), 413)
-    console.log('PASS QA-10 Caddy noindex, HTTP 404, cache, headers and declared upload budget')
+    console.log('PASS QA-10 Caddy noindex, HTTP 404, cache, branding files, headers and declared upload budget')
   } finally {
     await edge.close()
   }
