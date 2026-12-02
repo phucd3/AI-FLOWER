@@ -196,7 +196,15 @@
   .app > header .actions .notificationTrigger { display: grid; }
   .app > header .notificationDropdown { right: 12px; }
   .notificationHead { flex-wrap: wrap; }
+  .app > header .actions .notificationError button {
+    width: auto;
+    min-height: 44px;
+    padding-inline: .75rem;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
   .app > header .actions .notificationHeadActions button {
+    display: inline-flex;
     width: auto;
     height: auto;
     border-radius: 8px;

@@ -36,7 +36,10 @@ export const STATUS_TONE = {
   PENDING_PAYMENT: 'pending',
 }
 
-const money = value => `${Number(value || 0).toLocaleString('vi-VN')}đ`
+const money = value => value == null || value === '' || !Number.isFinite(Number(value))
+  ? null : `${Number(value).toLocaleString('vi-VN')}đ`
+
+const schedule = order => [order.requested_delivery_date, order.requested_time_slot].filter(Boolean).join(' ')
 
 export function timeAgo(value) {
   if (!value) return ''
@@ -76,7 +79,7 @@ export function buildItems(role, payload) {
         title: `Đơn #${order.id} · ${STATUS_LABEL[order.status] || order.status}`,
         detail: order.status === 'CANCELLED'
           ? 'Đơn hàng đã được hủy.'
-          : `${order.recipient_name || 'Người nhận'} · ${money(order.total_amount)} · Giao ${order.requested_delivery_date || ''} ${order.requested_time_slot || ''}`.replace(/\s+/g, ' ').trim(),
+          : [order.recipient_name, money(order.total_amount), schedule(order)].filter(Boolean).join(' · ') || 'Xem chi tiết đơn hàng',
         at: order.created_at,
         to: `/orders/${order.id}`,
       })
@@ -89,7 +92,7 @@ export function buildItems(role, payload) {
         kind: 'seller-order',
         status: order.status,
         title: `Đơn shop #${order.order_id} · ${STATUS_LABEL[order.status] || order.status}`,
-        detail: `${order.customer_name || 'Khách hàng'} · Giao ${order.requested_delivery_date || ''} ${order.requested_time_slot || ''}`.replace(/\s+/g, ' ').trim(),
+        detail: [order.customer_name, schedule(order)].filter(Boolean).join(' · ') || 'Xem đơn hàng của shop',
         at: order.requested_delivery_date,
         to: '/seller?tab=orders',
       })

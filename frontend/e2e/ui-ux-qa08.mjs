@@ -65,7 +65,7 @@ export async function verifyQa08(browser, origin) {
       })
       const screenshot = async name => {
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name + ' overflows at ' + width)
-        if (directory) await page.screenshot({ path: join(directory, name + '-' + width + '.png') })
+        if (directory) await page.screenshot({ animations: 'disabled', path: join(directory, name + '-' + width + '.png') })
       }
       await page.goto(origin + '/messages?conversation=10')
       const price = page.getByRole('textbox', { name: 'Đơn giá VND gồm phụ kiện' })
@@ -125,6 +125,8 @@ export async function verifyQa08(browser, origin) {
       await page.getByRole('link', { name: /Đơn #8.*Đã hủy/ }).waitFor()
       await page.getByRole('link', { name: /tin nhắn mới từ Shop B/ }).waitFor()
       await page.getByText('Một số nguồn thông báo chưa cập nhật. Hãy thử lại.').waitFor()
+      assert(await page.getByRole('button', { name: 'Làm mới thông báo' }).isVisible())
+      assert.equal(await page.getByRole('link', { name: /Đơn #7.*0đ/ }).count(), 0)
       await screenshot('notification-partial-error')
       await page.keyboard.press('Escape')
       assert(await bell.evaluate(el => el === document.activeElement))
