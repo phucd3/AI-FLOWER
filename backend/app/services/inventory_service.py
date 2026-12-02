@@ -134,6 +134,7 @@ def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required
         )
         .order_by(*order)
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
     remaining = quantity
     for batch in batches:
@@ -235,7 +236,8 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
     """Return only stock actually reserved by this line."""
     if db is None or quantity <= 0:
         return
-    variant = db.scalar(select(ProductVariant).where(ProductVariant.id == variant_id).with_for_update())
+    variant = db.scalar(select(ProductVariant).where(ProductVariant.id == variant_id)
+                        .with_for_update().execution_options(populate_existing=True))
     if not variant:
         raise reconciliation_error()
     if allocation is None:
@@ -248,6 +250,7 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
             raise reconciliation_error()
         if not batches:
             variant.stock_quantity += quantity
+            db.flush()
             return
         lots = [{"batch_id": batches[0].id, "quantity": quantity}]
     else:
@@ -259,6 +262,7 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
             raise reconciliation_error()
         if source == "VARIANT":
             variant.stock_quantity += quantity
+            db.flush()
             return
         if source != "BATCH":
             raise reconciliation_error()
@@ -276,7 +280,8 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
     if sum(amounts.values()) != quantity:
         raise reconciliation_error()
     batches = db.scalars(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id,
-                         InventoryBatch.id.in_(amounts)).order_by(InventoryBatch.id).with_for_update()).all()
+                         InventoryBatch.id.in_(amounts)).order_by(InventoryBatch.id)
+                         .with_for_update().execution_options(populate_existing=True)).all()
     if len(batches) != len(amounts):
         raise reconciliation_error()
     for batch in batches:
@@ -291,6 +296,8 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
             batch.available_quantity += amount
             if batch.status == "DEPLETED":
                 batch.status = "ACTIVE"
+    # Another item in this order may release into the same lot before commit.
+    db.flush()
 
 
 def release_variant_capacity(db, variant_id: int, delivery_date: date, quantity: int = 1):

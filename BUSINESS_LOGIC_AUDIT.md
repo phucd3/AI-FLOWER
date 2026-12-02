@@ -208,6 +208,10 @@ Danh mục và đơn hàng tải độc lập. Kho giá vốn hiển thị đang
 
 Kiểm tra tự rà soát trên TEST với fixture API và kho disposable. Bộ kiểm tra luồng checkout trong `test_seller_inventory_qa05.py` và kiểm thử Playwright Seller ở 390/1440 px nằm trong workflow hiện hữu.
 
+### BL-042 · P1 · Giữ/nhả tồn lấy bản ORM cũ dù đã khóa dòng
+
+Trên PostgreSQL disposable, phiên đặt đơn đọc lô còn 2 trước khi phiên kiểm kê giảm xuống 1. Khóa dòng lấy được bản mới nhưng ORM giữ thực thể đã nạp. Giữ 1 để lại tồn 1 thay vì 0. Làm mới biến thể/lô khi khóa và flush số lượng vừa hoàn trước khi xử lý dòng tiếp theo. Probe PostgreSQL kiểm giữ còn 0, kiểm kê tăng 4 rồi nhả 1 thành 5, và nhả tồn trực tiếp sau lượt giữ của phiên khác.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

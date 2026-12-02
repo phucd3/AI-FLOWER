@@ -192,7 +192,40 @@ def prove_seller_inventory():
             assert error.status_code == 409
         else:
             raise AssertionError("Existing receipt key accepted a different lot")
-    print("PASS QA-05 PostgreSQL stale form keeps 10→7, competing edits and receipts, movement and unit cost")
+    from app.services.inventory_service import release_variant_stock
+
+    # Keep the old objects strongly referenced across a second transaction's
+    # stock change. A locked SELECT must refresh the ORM identity map as well.
+    with SessionLocal() as old, SessionLocal() as writer:
+        stale_batch = old.get(InventoryBatch, batch_id)
+        assert stale_batch.available_quantity == 2
+        user = writer.get(User, seller_id)
+        costing.adjust(shop_id, batch_id, costing.AdjustmentIn(
+            action="COUNT_OUT", quantity=1, evidence="Recount before reservation"), "qa05-recount-one", user, writer)
+        lot_allocation = {}
+        routes.reserve_variant_stock(old, lot_variant_id, 1, allocation=lot_allocation)
+        assert stale_batch.available_quantity == 0
+        old.commit()
+
+        assert stale_batch.available_quantity == 0
+        costing.adjust(shop_id, batch_id, costing.AdjustmentIn(
+            action="COUNT_IN", quantity=4, evidence="Recount before release"), "qa05-recount-two", user, writer)
+        release_variant_stock(old, lot_variant_id, 1, lot_allocation)
+        old.commit()
+        assert stale_batch.available_quantity == 5
+
+        stale_variant = old.get(ProductVariant, variant_id)
+        current_quantity = stale_variant.stock_quantity
+        second_allocation = {}
+        routes.reserve_variant_stock(writer, variant_id, 2, allocation=second_allocation)
+        writer.commit()
+        release_variant_stock(old, variant_id, 3, allocation)
+        assert stale_variant.stock_quantity == current_quantity + 1
+        release_variant_stock(old, variant_id, 2, second_allocation)
+        old.commit()
+        assert stale_variant.stock_quantity == current_quantity + 3
+
+    print("PASS QA-05 PostgreSQL stale form keeps 10→7, competing writes, refresh under lock and unit cost")
 
 
 def install():

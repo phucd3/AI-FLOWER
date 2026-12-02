@@ -18,7 +18,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 
 ## QA-05 Seller, Product và Inventory TEST
 
-- QA-05 nối tiếp QA-04. Xem [BL-038–041](../BUSINESS_LOGIC_AUDIT.md), hồi quy tồn trực tiếp, phiếu nhập và artifact Seller 390/1440 px.
+- QA-05 nối tiếp QA-04. Xem [BL-038–042](../BUSINESS_LOGIC_AUDIT.md), hồi quy tồn trực tiếp, phiếu nhập và artifact Seller 390/1440 px.
 - Chờ Owner quyết định phương án ngừng bán phụ kiện, quy trình chuyển tồn trực tiếp sang lô và chứng từ kiểm kê tồn trực tiếp. Commercial giữ nguyên các điều kiện phát hành đã ghi ở trên.
 
 
