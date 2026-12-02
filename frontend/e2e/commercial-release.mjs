@@ -8,6 +8,7 @@ import { verifyAuthForms } from './auth-qa02.mjs'
 import { verifyStorefront } from './storefront-qa03.mjs'
 import { verifyCheckoutExperience } from './checkout-qa04.mjs'
 import { verifySellerInventory } from './seller-qa05.mjs'
+import { verifyAdminFinance } from './finance-qa07.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
@@ -326,6 +327,7 @@ try {
   await verifyCheckoutExperience(browser, origin)
   await verifySellerInventory(browser, origin)
   await verifyDriverDelivery(browser, origin)
+  await verifyAdminFinance(browser, origin)
 
   page.on('requestfailed', request => {
     const target = new URL(request.url())

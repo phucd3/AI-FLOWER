@@ -178,7 +178,10 @@ class PayOSPayout:
     def query(self, payout_id: str, *, expected: dict) -> dict:
         if not isinstance(payout_id, str) or not PAYOUT_ID.fullmatch(payout_id):
             raise PaymentProtocolError('Invalid payOS payout identifier')
-        return self._response(self._request('GET', '/' + quote(payout_id, safe='')), expected)
+        result = self._response(self._request('GET', '/' + quote(payout_id, safe='')), expected)
+        if result['id'] != payout_id:
+            raise PaymentProtocolError('payOS payout identifier mismatch')
+        return result
 
 
 def order_code(reference: str) -> int:

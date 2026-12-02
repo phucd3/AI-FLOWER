@@ -150,7 +150,7 @@ export default function AdminDashboard() {
   const [photoErrors, setPhotoErrors] = useState({})
 
   const loadDeliveryPhotos = async (jobId) => {
-    if (deliveryPhotosCache[jobId]) { setViewingPhotosJobId(jobId); return }
+    setDeliveryPhotosCache(current => ({ ...current, [jobId]: undefined }))
     setPhotosLoading(current => ({ ...current, [jobId]: true }))
     setPhotoErrors(current => ({ ...current, [jobId]: '' }))
     setViewingPhotosJobId(jobId)

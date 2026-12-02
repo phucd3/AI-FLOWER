@@ -60,6 +60,15 @@ def test_operation_confirmation_requires_admin_and_binds_request(single):
     assert client.post("/api/v1" + path, content=b'{"amount":101}', headers=headers).status_code == 403
     assert client.post("/api/v1" + alternate, content=body, headers=headers).status_code == 403
     assert client.post("/api/v1" + path, content=body, headers=headers).json() == {"amount": 100}
+    assert client.post("/api/v1" + path, content=body,
+                       headers={**headers, "Idempotency-Key": "different-operation"}).status_code == 403
+    expected_key = "qa07-original-request"
+    keyed = client.post(approval_path, json={**payload, "idempotency_key": expected_key})
+    assert keyed.status_code == 200
+    keyed_headers = {"X-Finance-Confirmation": keyed.json()["confirmation"], "Idempotency-Key": expected_key}
+    assert client.post("/api/v1" + path, content=body, headers=keyed_headers).status_code == 200
+    changed = client.post("/api/v1" + path, content=body, headers={**keyed_headers, "Idempotency-Key": "other"})
+    assert changed.status_code == 403
     actor.session_version = "rotated"
     assert client.post("/api/v1" + path, content=body, headers=headers).status_code == 403
 
@@ -87,10 +96,29 @@ def test_same_admin_financial_case_is_audited_without_double_refund(single, meth
         Image.new("RGB", (8, 8), "#b3ffcc").save(output, format="PNG")
         base.update(movement_ref="bank-transfer-proof", transfer_image=base64.b64encode(output.getvalue()).decode())
     decision = seller_finance.CaseDecisionIn(status="APPLIED", **base)
+    if method == "PAYOS":
+        def fail_publish(*args):
+            raise OSError("TEST storage failure")
+        with monkeypatch.context() as fault:
+            fault.setattr(seller_finance.os, "link", fail_publish)
+            with pytest.raises(HTTPException) as error:
+                seller_finance.review_reconciliation(row.id, decision, actor, db)
+            assert error.value.status_code == 503
+        db.rollback()
+        assert row.status == "PENDING" and order.payment_status == "PAID" and not list(tmp_path.iterdir())
     for _ in range(2):
         result = seller_finance.review_reconciliation(row.id, decision, actor, db)
         assert result["status"] == "APPLIED"
         assert result["reviewed_by"] == result["submitted_by"] == actor.id
+    if method == "PAYOS":
+        proof_file, = tmp_path.iterdir()
+        proof_file.write_bytes(b"damaged TEST file")
+        with pytest.raises(HTTPException) as damaged:
+            seller_finance.reconciliation_evidence(row.id, actor, db)
+        assert damaged.value.status_code == 409
+        with pytest.raises(HTTPException) as mismatch:
+            seller_finance.review_reconciliation(row.id, decision, actor, db)
+        assert mismatch.value.status_code == 409 and proof_file.read_bytes() == b"damaged TEST file"
     assert order.payment_status == "REFUNDED"
     assert db.scalar(select(func.count()).select_from(WalletTransaction).where(
         WalletTransaction.tx_type == "REFUND")) == (1 if method == "WALLET" else 0)

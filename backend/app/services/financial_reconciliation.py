@@ -5,9 +5,10 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.models import FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
+from app.models import Delivery, FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
 from app.services import (cod_service as cod, commercial_loyalty, commercial_money, commercial_subsidies,
                           commercial_vouchers, finance_approval, cod_failed_advance)
 from app.services.wallet_service import get_or_create_wallet, total_refunded
@@ -25,11 +26,16 @@ def can_review(user):
 
 
 def lock_parcel(db, parcel_id):
+    db.flush()
     order_id = db.scalar(select(SellerOrder.order_id).where(SellerOrder.id == parcel_id))
-    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    order = db.scalar(select(Order).where(Order.id == order_id).options(selectinload(Order.payment)).with_for_update()
+                      .execution_options(populate_existing=True))
     if order is None:
         raise HTTPException(404, "Không tìm thấy kiện hàng")
-    return order, db.get(SellerOrder, parcel_id)
+    parcel = db.scalar(select(SellerOrder).where(SellerOrder.id == parcel_id)
+                       .options(selectinload(SellerOrder.delivery).selectinload(Delivery.job))
+                       .execution_options(populate_existing=True))
+    return order, parcel
 
 
 def active_cases(db, parcel_id, kind, statuses=("PENDING", "APPLIED")):

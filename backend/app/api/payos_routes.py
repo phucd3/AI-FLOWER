@@ -67,7 +67,8 @@ def wallet_fundings(response: Response, user: User = Depends(current_user), db: 
         'available': available and maximum >= funding.MIN_AMOUNT,
         'minimum_vnd': funding.MIN_AMOUNT,
         'maximum_vnd': maximum,
-        'fundings': [funding.view(db, row) for row in funding.recent(db, user.id)] if present else [],
+        'fundings': [{**funding.view(db, row), 'request_key': row['idempotency_key']}
+                     for row in funding.recent(db, user.id)] if present else [],
     }
 
 

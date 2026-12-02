@@ -232,6 +232,20 @@ Baseline nhận mật khẩu dài hơn 72 byte UTF-8. Backend từ chối trư�
 
 Driver hiển thị từng luồng đọc độc lập, ngăn polling lặp và phản hồi cũ ghi đè, yêu cầu đọc lại khi kết quả thao tác chưa rõ. Nút hoàn tất cần GPS hợp lệ cùng OTP và ảnh. Hộp thoại sự cố phân biệt đã ghi nhận nhưng refresh lỗi với chưa rõ kết quả. Playwright kiểm API thu nhập 503, ảnh vượt giới hạn, GPS ngoài vùng và mất phản hồi hoàn tất ở 390/1440 px. Bằng chứng trên fixture, tự rà soát.
 
+### QA-07 · Admin, rút tiền và đối soát · TEST từ c6f947f
+
+| ID | Mức | Bằng chứng trước sửa | Bản sửa và kiểm chứng |
+|---|---|---|---|
+| BL-048 | P1 | Chromium mở được tài khoản Seller ở PROCESSING nhưng hết thời gian chờ trường Thao tác. Quyền xem tài khoản đã che cả form chi. | API trả riêng quyền kết thúc thủ công và quyền xem. Kiểm Seller/Driver, Single Admin và người xử lý khác trong chế độ nhiều Admin. |
+| BL-049 | P1 | Khóa lập yêu cầu rút chỉ nằm trong component. Reload làm mất khóa. Lập hồ sơ đối soát và nạp ví Seller cấp khóa mới mỗi lần bấm. | Lưu ý định theo tài khoản và nghiệp vụ, khóa thao tác giữa các tab, giữ khóa khi kết quả chưa rõ. Lưu mã tham chiếu ngân hàng nội bộ cho phục hồi rút tiền. PostgreSQL kiểm hai kết nối, một khoản giữ 500.000đ, một bút toán chi. |
+| BL-050 | P0 | Khi provider nhận lệnh nhưng mất phản hồi, hàm tại baseline không lưu sự kiện gửi. Ca cạnh tranh trên PostgreSQL thất bại ở điều kiện chỉ gọi provider một lần. | Commit PAYOS_INTENT trước cuộc gọi. Khóa chi thủ công lẫn gửi mới. Đối soát chỉ đọc provider bằng mã lệnh, kiểm đúng lệnh, số tiền và người nhận. Fixture mất phản hồi giữ đủ tiền cho đến khi xác minh. |
+| BL-051 | P1 | Unit test nhận HTTP 200 khi thay khóa yêu cầu nhưng giữ nguyên xác nhận thao tác. | Xác nhận 90 giây gắn thêm khóa yêu cầu. Test kiểm đúng khóa, sai khóa, khác nội dung, phiên và quyền. |
+| BL-052 | P1 | UI chỉ lấy trang đầu của danh sách 100. Driver API thiếu offset. Hàng đợi có thể mất hồ sơ khỏi màn hình. | Đọc tiếp bằng offset. Kiểm 101 tài khoản trong PostgreSQL và chứng từ quyết toán thứ 101 trên Chromium. Công nợ lỗi tải được hiển thị riêng. |
+| BL-053 | P1 | Hàm khóa kiện dùng lại Order, SellerOrder và quan hệ đã nạp trong phiên. | Đọc lại đơn, giao dịch thanh toán, kiện, giao hàng và chuyến sau khóa đơn. Hai phiên PostgreSQL kiểm trạng thái đã được commit. |
+| BL-054 | P1 | Bằng chứng hoàn payOS được ghi trực tiếp vào tên cuối, replay chỉ kiểm file tồn tại. | Ghi file tạm, đồng bộ, công bố nguyên tử và kiểm SHA-256 khi đọc hoặc replay. Test lỗi lưu ảnh, rollback, file hỏng và bảo toàn chứng từ cũ. |
+
+Bằng chứng gồm `test_single_admin_finance.py`, `test_seller_finance_calendar.py`, `finance_qa07_fixture.py`, `finance-qa07.mjs` và `finance-qa07-postgres.mjs`. Tự review trên fixture. CI là nguồn kết quả theo SHA. Provider chưa cung cấp mã tra cứu hoặc mã vượt 100 ký tự cần tiếp tục giữ tiền để đối soát. Hồ sơ PROCESSING có từ trước bản sửa cần Owner so với sao kê trước khi chọn kênh chi. File hoàn chỉnh còn lại khi mất xác nhận COMMIT cần đối soát với hồ sơ trước khi xử lý.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

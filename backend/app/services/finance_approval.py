@@ -34,6 +34,7 @@ def enforce_limit(amount):
 class ConfirmOperationIn(BaseModel):
     password: SecretStr
     path: Annotated[str, Field(min_length=6, max_length=240, pattern=r"^/(?:admin|delivery-incidents)/[A-Za-z0-9/_-]+$")]
+    idempotency_key: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -52,6 +53,7 @@ def issue_confirmation(payload, user, response: Response):
     return {"confirmation": jwt.encode({
         "aud": AUDIENCE, "exp": datetime.now(timezone.utc) + timedelta(seconds=90),
         "sub": str(user.id), "session": session_marker(user.id, user.session_version),
+        "idempotency_key": payload.idempotency_key,
         "path": PREFIX + payload.path, "fingerprint": payload.fingerprint,
     }, _key(), algorithm="HS256")}
 
@@ -68,6 +70,7 @@ async def confirm_sensitive(request: Request, user: User = Depends(current_user)
         raw_body = await request.body()
         if (request.method != "POST" or claims["sub"] != str(user.id)
                 or claims.get("session") != session_marker(user.id, user.session_version)
+                or claims.get("idempotency_key") != request.headers.get("Idempotency-Key")
                 or claims.get("path") != request.url.path
                 or claims.get("fingerprint") != sha256(raw_body).hexdigest()):
             raise ValueError("invalid operation binding")

@@ -81,10 +81,7 @@ def credit_payos_funding(db, user_id, amount, funding_id):
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
     # Same parent lock as cancellation and failed-return refund.
-    order_id = db.scalar(select(SellerOrder.order_id).where(SellerOrder.id == parcel_id))
-    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
-    if order is None:
-        raise HTTPException(404, "Không tìm thấy kiện hàng")
+    order, parcel = reconciliation.lock_parcel(db, parcel_id)
     prior = db.get(SellerSettlement, parcel_id)
     if prior:
         if custody == "DIRECT":
@@ -98,7 +95,6 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             return prior
         raise HTTPException(409, "Kiện hàng đã được đối soát")
     commercial_money.require_whole_for_order(db, order.id, shipping_cost, confirmed_amount)
-    parcel = db.get(SellerOrder, parcel_id)
     delivery, payment = parcel.delivery, order.payment
     if (parcel.status != "DELIVERED" or not delivery or delivery.status != "DELIVERED"
             or not delivery.job or delivery.job.status != "DELIVERED" or not delivery.job.delivered_at):

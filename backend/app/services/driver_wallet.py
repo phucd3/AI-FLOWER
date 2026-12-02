@@ -46,12 +46,12 @@ def lock_driver(db, driver_id):
         raise HTTPException(409, "Ví tài xế chưa khả dụng")
 
 
-def banks(db, driver_id=None, *, pending=False):
+def banks(db, driver_id=None, *, pending=False, offset=0):
     return db.execute(text("""
         SELECT id, driver_id, bank_code, last_four, verified_at FROM public.driver_bank_accounts
         WHERE (CAST(:driver AS integer) IS NULL OR driver_id = :driver) AND (NOT :pending OR verified_at IS NULL)
-        ORDER BY id DESC LIMIT 100
-    """), {'driver': driver_id, 'pending': pending}).all()
+        ORDER BY id DESC LIMIT 100 OFFSET :offset
+    """), {'driver': driver_id, 'pending': pending, 'offset': offset}).all()
 
 
 def bank(db, bank_id, *, lock=False):
@@ -87,12 +87,12 @@ def create_withdrawal(db, driver, bank_id, amount, key, actor_id):
     return row
 
 
-def withdrawals(db, driver_id=None):
+def withdrawals(db, driver_id=None, *, offset=0):
     return db.execute(text("""
         SELECT * FROM public.driver_withdrawals
         WHERE CAST(:driver AS integer) IS NULL OR driver_id = :driver
-        ORDER BY created_at DESC, id DESC LIMIT 100
-    """), {'driver': driver_id}).all()
+        ORDER BY created_at DESC, id DESC LIMIT 100 OFFSET :offset
+    """), {'driver': driver_id, 'offset': offset}).all()
 
 
 def reserve_payout_evidence(db, reference, *, driver: bool):

@@ -33,7 +33,7 @@ export default function FinanceConfirmation() {
     return () => window.removeEventListener('flowerai-finance-confirmation', open)
   }, [])
   const close = () => {
-    entry?.reject(new Error('Đã hủy thao tác'))
+    entry?.reject(Object.assign(new Error('Đã hủy thao tác'), { beforeWrite: true }))
     dialog.current.close()
     setEntry(null)
   }
@@ -58,6 +58,7 @@ export default function FinanceConfirmation() {
     }}>
       <h3 id="finance-confirmation-title">Xác nhận nghiệp vụ tài chính</h3>
       <p>{entry.context?.title || 'Xác thực thao tác đã chọn'}{entry.context?.recipient && ` · ${entry.context.recipient}`}</p>
+      {entry.context?.reference && <p>Mã hồ sơ <strong>{entry.context.reference}</strong></p>}
       {entry.context?.amount != null && <p>Số tiền hồ sơ <strong>{money(entry.context.amount)}</strong></p>}
       <dl>{Object.entries(entry.body || {}).filter(([key, value]) => names[key] && value != null && value !== '')
         .map(([key, value]) => <div key={key}><dt>{names[key]}</dt>

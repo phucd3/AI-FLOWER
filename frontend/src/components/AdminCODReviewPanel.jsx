@@ -91,7 +91,11 @@ export default function AdminCODReviewPanel({ focusReport }) {
     setDecisionError(null)
     setNotice('')
     try {
-      await api.adminReviewCODCollection(reportId, { approved, reason })
+      const report = reports.find(item => item.report_id === reportId)
+      await api.adminReviewCODCollection(reportId, { approved, reason }, {
+        title: approved ? 'Duyệt chứng từ thu COD' : 'Từ chối chứng từ thu COD',
+        reference: '#' + reportId, amount: report.amount, recipient: 'Kiện #' + report.seller_order_id,
+      })
       setReports(current => current.map(row => row.report_id === reportId
         ? { ...row, status: approved ? 'APPROVED' : 'REJECTED', review_reason: reason } : row))
       setDrafts(current => ({ ...current, [reportId]: '' }))

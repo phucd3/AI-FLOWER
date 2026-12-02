@@ -62,7 +62,11 @@ async function request(path, options = {}) {
   const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
   if (probe || path === '/auth/login') delete headers[SESSION_HEADER]
   const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
-  const data = await res.json().catch(() => ({}))
+  let data
+  try { data = await res.json() } catch {
+    if (res.ok && res.status !== 204 && /finance|withdrawals|fundings|cod-failed-advance/.test(path)) throw new Error('Chưa đọc được phản hồi máy chủ. Hãy kiểm tra lại kết quả.')
+    data = {}
+  }
   if (!res.ok) {
     // Social linking uses 401 for an incorrect confirmation password. An absent
     // or expired storefront session on these endpoints is returned as 403.
@@ -92,7 +96,10 @@ async function request(path, options = {}) {
 
 async function financeRequest(path, options, context) {
   if (!COMMERCIAL_LIVE) return request(path, options)
-  const policy = await request('/admin/finance/approval-policy')
+  const policy = await request('/admin/finance/approval-policy').catch(error => {
+    error.beforeWrite = true
+    throw error
+  })
   if (!policy.single_admin) return request(path, options)
   const bytes = new TextEncoder().encode(options.body || '')
   const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -100,11 +107,32 @@ async function financeRequest(path, options, context) {
     window.dispatchEvent(new CustomEvent('flowerai-finance-confirmation', { detail: {
       resolve, reject, context, limit: policy.limit_vnd, body: options.body ? JSON.parse(options.body) : null,
       confirm: async password => (await request('/admin/finance/confirmation', {
-        method: 'POST', body: JSON.stringify({ password, path, fingerprint }),
+        method: 'POST', body: JSON.stringify({ password, path, fingerprint, idempotency_key: options.headers?.['Idempotency-Key'] }),
       })).confirmation,
     } }))
   })
   return request(path, { ...options, headers: { ...options.headers, 'X-Finance-Confirmation': confirmation } })
+}
+
+async function financePages(path) {
+  const rows = []
+  let offset = 0
+  while (true) {
+    const page = await request(offset ? path + (path.includes('?') ? '&' : '?') + 'offset=' + offset : path)
+    rows.push(...page)
+    if (page.length < 100) return rows
+    offset += page.length
+  }
+}
+
+async function driverFinancePages() {
+  const result = { banks: [], withdrawals: [] }
+  for (let offset = 0; ; offset += 100) {
+    const page = await request('/admin/finance/drivers' + (offset ? '?offset=' + offset : ''))
+    result.banks.push(...page.banks)
+    result.withdrawals.push(...page.withdrawals)
+    if (Math.max(page.banks.length, page.withdrawals.length) < 100) return result
+  }
 }
 
 /** Upload file without Content-Type header (browser sets multipart boundary) */
@@ -223,23 +251,23 @@ export const api = {
   sellerAddBank: body => request('/seller/finance/bank-accounts', {method:'POST', body:JSON.stringify(body)}),
   sellerWithdrawals: () => request('/seller/finance/withdrawals'),
   sellerWithdraw: (body, key) => request('/seller/finance/withdrawals', {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),
-  adminFinanceBanks: () => request('/admin/finance/bank-accounts'),
+  adminFinanceBanks: () => financePages('/admin/finance/bank-accounts'),
   adminVerifyFinanceBank: (id, body, context) => financeRequest(`/admin/finance/bank-accounts/${id}/verify`, {method:'POST', body:JSON.stringify(body)}, context),
-  adminSettlementCandidates: () => request('/admin/finance/settlements'),
-  adminSettlementHistory: () => request('/admin/finance/settlements/history'),
+  adminSettlementCandidates: () => financePages('/admin/finance/settlements'),
+  adminSettlementHistory: () => financePages('/admin/finance/settlements/history'),
   adminSettleParcel: (id, body, context) => financeRequest(`/admin/finance/settlements/${id}`, {method:'POST', body:JSON.stringify(body)}, context),
-  adminSellerWithdrawals: () => request('/admin/finance/withdrawals'),
+  adminSellerWithdrawals: () => financePages('/admin/finance/withdrawals'),
   adminReviewSellerWithdrawal: (id, body, context) => financeRequest(`/admin/finance/withdrawals/${id}/review`, {method:'POST', body:JSON.stringify(body)}, context),
   adminSellerPayoutBeneficiary: id => financeRequest(`/admin/finance/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   adminSellerBankBeneficiary: id => financeRequest(`/admin/finance/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   adminSellerFinance: id => request(`/admin/finance/sellers/${id}`),
   adminReconciliationCases: filters => {
     const query = new URLSearchParams(Object.fromEntries(Object.entries(filters || {}).filter(([, value]) => value)))
-    return request('/admin/finance/reconciliation' + (query.size ? `?${query}` : ''))
+    return financePages('/admin/finance/reconciliation' + (query.size ? `?${query}` : ''))
   },
   adminReconciliationCaseDetail: id => request(`/admin/finance/reconciliation/${id}`),
   adminRefundLines: id => request(`/admin/finance/parcels/${id}/refund-lines`),
-  adminReconciliationObligations: () => request('/admin/finance/obligations'),
+  adminReconciliationObligations: () => financePages('/admin/finance/obligations'),
   adminSubmitReconciliation: (parcelId, body, key) => request(`/admin/finance/parcels/${parcelId}/reconciliation`, {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),
   adminDecideReconciliation: (id, body, context) => financeRequest(`/admin/finance/reconciliation/${id}/decision`, {method:'POST', body:JSON.stringify(body)}, context),
   adminSellerLedgerIntegrity: id => request(`/admin/finance/sellers/${id}/ledger-integrity`),
@@ -264,7 +292,11 @@ export const api = {
     form.append('file', file)
     form.append('conversation', JSON.stringify(conversation))
     return fetch(`${API_BASE}/ai/image-search`, {method:'POST', body:form, headers: authHeaders()}).then(async res => {
-      const data = await res.json().catch(() => ({}))
+      let data
+  try { data = await res.json() } catch {
+    if (res.ok && res.status !== 204 && /finance|withdrawals|fundings|cod-failed-advance/.test(path)) throw new Error('Chưa đọc được phản hồi máy chủ. Hãy kiểm tra lại kết quả.')
+    data = {}
+  }
       if (!res.ok) throw new Error(data.detail || 'Không thể phân tích ảnh')
       return data
     })
@@ -312,14 +344,14 @@ export const api = {
   driverWithdraw: (body, key) => request('/drivers/wallet/withdrawals', {
     method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body),
   }),
-  adminDriverWallets: () => request('/admin/finance/drivers'),
+  adminDriverWallets: driverFinancePages,
   adminWalletFundings: () => request('/admin/wallet/fundings'),
   adminReconcileWalletFunding: id => financeRequest(`/admin/wallet/fundings/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }),
   adminVerifyDriverBank: (id, body, context) => financeRequest(`/admin/finance/drivers/bank-accounts/${id}/verify`, { method: 'POST', body: JSON.stringify(body) }, context),
   adminDriverBankBeneficiary: id => financeRequest(`/admin/finance/drivers/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   adminReviewDriverWithdrawal: (id, body, context) => financeRequest(`/admin/finance/drivers/withdrawals/${id}/review`, { method: 'POST', body: JSON.stringify(body) }, context),
   adminCreateDriverPayOSPayout: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos`, { method: 'POST' }),
-  adminReconcileDriverPayOSPayout: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos/reconcile`, { method: 'POST' }),
+  adminReconcileDriverPayOSPayout: (id, payoutId, context) => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/payos/reconcile`, { method: 'POST', body: payoutId ? JSON.stringify({ payout_id: payoutId }) : undefined }, context),
   adminDriverPayoutBeneficiary: id => financeRequest(`/admin/finance/drivers/withdrawals/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),
   customerDeliveryPhotos: (orderId) => request(`/orders/${orderId}/delivery-photos`),
   adminDeliveryPhotos: (jobId) => request(`/admin/delivery-jobs/${jobId}/photos`),
@@ -384,7 +416,7 @@ export const api = {
     method: "POST", body: JSON.stringify(body), headers: {"Idempotency-Key": key},
   }, context),
   adminCODCollectionReports: () => request('/admin/cod-collection/reports'),
-  adminReviewCODCollection: (reportId, body) => financeRequest(`/admin/cod-collection/reports/${reportId}/review`, {method:'POST',body:JSON.stringify(body)}),
+  adminReviewCODCollection: (reportId, body, context) => financeRequest(`/admin/cod-collection/reports/${reportId}/review`, {method:'POST',body:JSON.stringify(body)}, context),
   adminRefundFailedReturn: (id, reason) => financeRequest(`/admin/delivery-jobs/${id}/failed-return/refund`, { method:'POST', body:JSON.stringify({reason}) }),
   driverReceipt: id => request(`/drivers/jobs/${id}/receipt`),
   recordHandoff: (id, body) => request(`/drivers/jobs/${id}/receipt/handoffs`, {method:'POST', body:JSON.stringify(body)}),

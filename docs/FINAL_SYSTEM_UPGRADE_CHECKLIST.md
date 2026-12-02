@@ -97,3 +97,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 - [ ] Campaign conversion MIS remains open. Commercial release requires encrypted backup, independent restore, operational approval and a verified compatible rollback. After funded orders or loyalty holds exist, a Backend without these accounting paths may run only in recovery/read-only mode. Resume writes on a compatible version after reconciling holds, subsidy snapshots and refunds.
 - [ ] Owner approval remains required before activating RFM/Support policies and for consent purpose/retention. Do not apply policy drafts to LIVE.
 - [ ] Expand CRM MIS to repeat/retention cohorts, campaign conversion/cost, satisfaction score and data-qualified CLV; add Gemini-backed CRM product/voucher suggestions with evidence-backed data sources.
+
+### QA-07 · Admin và đối soát tài chính
+
+Nhánh `codex/qa-07-admin-finance-test` từ `c6f947f`. Xem BL-048–054, fixture tài chính PostgreSQL và artifact `qa07-browser-screenshots` của CI đúng SHA. Commercial vẫn BLOCKED chờ backup/restore thực tế, đối chiếu các lệnh chi cũ đang xử lý và phê duyệt Owner.

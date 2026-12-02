@@ -457,6 +457,20 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         )
         assert b"PASS QA-06 PostgreSQL" in driver_delivery.stdout
         print(driver_delivery.stdout.decode().strip(), flush=True)
+        finance = container(
+            f"{api}-qa07-finance", api_image, "python", "-c",
+            'import runpy; runpy.run_path("/fixtures/finance_qa07_fixture.py")["run"]()',
+            values=env, flags=fixture,
+        )
+        assert b"PASS QA-07 PostgreSQL" in finance.stdout
+        print(finance.stdout.decode().strip(), flush=True)
+        # Fresh runtime, same disposable database and the configured sole financial Admin.
+        docker("stop", "-t", "2", api)
+        api += "-finance"
+        env["FINANCIAL_RECONCILIATION_ENABLED"] = "true"
+        start_api()
+        subprocess.run(["node", str(ROOT / "frontend/e2e/finance-qa07-postgres.mjs"), port, browser],
+                       input=json.dumps(passwords), text=True, check=True, timeout=1050)
     finally:
         if rehearsal:
             docker("stop", "-t", "2", clone, check=False)

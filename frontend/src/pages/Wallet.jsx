@@ -1,3 +1,4 @@
+import { acknowledgeFinanceIntent, financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, X, Zap } from 'lucide-react';
@@ -80,6 +81,11 @@ export default function Wallet() {
   const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo' || import.meta.env.VITE_ACADEMIC_DEMO === 'true') && wallet?.demo_topup_enabled === true;
   const liveTopup = COMMERCIAL_LIVE && fundingOptions?.available === true;
   const activeFunding = fundingOptions?.fundings.find(funding => ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
+  useEffect(() => {
+    if (user && fundingOptions) for (const row of fundingOptions.fundings) {
+      acknowledgeFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), row.request_key)
+    }
+  }, [user, fundingOptions])
   const returnId = searchParams.get('funding');
   const returnedFunding = fundingOptions?.fundings.find(funding => funding.id === returnId);
   const displayedFunding = activeFunding || returnedFunding;
@@ -143,7 +149,8 @@ export default function Wallet() {
         pendingTopup.current = { amount, description, userId: user.id, key };
       }
       if (liveTopup) {
-        const funding = await api.createWalletFunding({ amount, idempotency_key: pendingTopup.current.key });
+        const funding = await submitFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), amount,
+          key => api.createWalletFunding({ amount, idempotency_key: key }));
         setFundingOptions(previous => ({
           ...previous, fundings: [funding, ...previous.fundings.filter(entry => entry.id !== funding.id)],
         }));

@@ -5,6 +5,9 @@ from binascii import Error as BinasciiError
 from hashlib import sha256
 import hmac
 import json
+import os
+import tempfile
+from pathlib import Path
 import re
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -58,6 +61,10 @@ class WithdrawalReviewIn(BaseModel):
     reason: Reason | None = None
     amount: PayoutAmount | None = None
     beneficiary_last_four: Annotated[str, StringConstraints(pattern=r"^[0-9]{4}$")] | None = None
+
+
+class PayoutLookupIn(BaseModel):
+    payout_id: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.:-]{6,100}$")]
 
 
 class SettlementIn(BaseModel):
@@ -220,6 +227,10 @@ def timeline(db, subject, subject_id, *, admin=False):
         SellerFinanceEvent.subject_type == subject, SellerFinanceEvent.subject_id == str(subject_id))
         .order_by(SellerFinanceEvent.id))
     return [audit_view(row, admin=admin) for row in events]
+
+
+def _can_finish_manual(user, row):
+    return row.status == "PROCESSING" and not finance_approval.requires_distinct(user.id, row.processing_by)
 
 
 def _can_view_payout_beneficiary(user, row):
@@ -490,10 +501,23 @@ def _driver_payout_expected(db, row):
             "bank": beneficiary}
 
 
-def _driver_payout_event(db, row):
+def _driver_payout_event(db, row, action="PAYOS_SENT"):
     return db.scalar(select(SellerFinanceEvent).where(
         SellerFinanceEvent.subject_type == "DRV_PAYOUT", SellerFinanceEvent.subject_id == row.id,
-        SellerFinanceEvent.action == "PAYOS_SENT"))
+        SellerFinanceEvent.action == action))
+
+
+def _apply_provider_payout(db, row, status, expected, actor_id):
+    if status["state"] not in {"SUCCEEDED", "FAILED"}:
+        return row
+    reference = status["id"]
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{5,99}", reference):
+        reference = "payos-" + sha256(reference.encode()).hexdigest()
+    payload = WithdrawalReviewIn(status="PAID" if status["state"] == "SUCCEEDED" else "FAILED",
+                                 evidence_ref=reference, amount=status["amount"],
+                                 beneficiary_last_four=expected["toAccountNumber"][-4:],
+                                 reason="BANK_REJECTED" if status["state"] == "FAILED" else None)
+    return driver_wallet.review(db, row.id, actor_id, payload)
 
 
 def _driver_payout_status(db, client, row, expected, payout_id, actor_id):
@@ -503,28 +527,37 @@ def _driver_payout_status(db, client, row, expected, payout_id, actor_id):
         raise HTTPException(503, "Chưa lấy được trạng thái payOS; khoản tiền vẫn đang được giữ") from None
     except PaymentProtocolError:
         raise HTTPException(502, "Phản hồi payOS chưa khớp; cần đối soát thủ công, khoản tiền vẫn được giữ") from None
-    if status["state"] in {"SUCCEEDED", "FAILED"}:
-        payload = WithdrawalReviewIn(status="PAID" if status["state"] == "SUCCEEDED" else "FAILED",
-                                     evidence_ref=status["id"], amount=status["amount"],
-                                     beneficiary_last_four=expected["toAccountNumber"][-4:],
-                                     reason="BANK_REJECTED" if status["state"] == "FAILED" else None)
-        row = driver_wallet.review(db, row.id, actor_id, payload)
-    return status, row
+    return status, _apply_provider_payout(db, row, status, expected, actor_id)
 
 
 @router.get("/admin/finance/drivers")
-def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def admin_driver_wallets(user: User = Depends(current_user), db: Session = Depends(get_db),
+                        offset: Annotated[int, Query(ge=0)] = 0):
     _require_driver_finance_admin(db, user)
-    driver_withdrawals = driver_wallet.withdrawals(db)
+    driver_withdrawals = driver_wallet.withdrawals(db, offset=offset)
+    events = db.execute(select(SellerFinanceEvent.subject_id, SellerFinanceEvent.action,
+                               SellerFinanceEvent.evidence_ref).where(
+        SellerFinanceEvent.subject_type == "DRV_PAYOUT",
+        SellerFinanceEvent.subject_id.in_([row.id for row in driver_withdrawals]),
+        SellerFinanceEvent.action.in_(("PAYOS_SENT", "PAYOS_INTENT")),
+    ))
+    intents = {}
+    for subject, action, evidence in events:
+        intents.setdefault(subject, {})[action] = evidence
+    withdrawals = []
+    for row in driver_withdrawals:
+        provider = intents.get(row.id, {})
+        allowed = _can_finish_manual(user, row)
+        withdrawals.append({**_driver_withdrawal_view(db, row, admin=True),
+                            "can_view_beneficiary": not provider and _can_view_payout_beneficiary(user, row),
+                            "can_payos_payout": bool(settings.payos_driver_payout_available and allowed),
+                            "can_finish_manual": allowed and not provider,
+                            "payos_intent": "PAYOS_INTENT" in provider,
+                            "payos_payout_id": provider.get("PAYOS_SENT")})
     return {
-        "banks": [{**bank_view(row), "driver_id": row.driver_id} for row in driver_wallet.banks(db, pending=True)],
-        "withdrawals": [{**_driver_withdrawal_view(db, row, admin=True),
-                         "can_view_beneficiary": _can_view_payout_beneficiary(user, row),
-                         "can_payos_payout": bool(settings.payos_driver_payout_available
-                             and row.status == "PROCESSING" and not finance_approval.requires_distinct(user.id, row.processing_by)),
-                         "payos_payout_id": (_driver_payout_event(db, row).evidence_ref
-                             if _driver_payout_event(db, row) else None)}
-                        for row in driver_withdrawals],
+        "banks": [{**bank_view(row), "driver_id": row.driver_id}
+                  for row in driver_wallet.banks(db, pending=True, offset=offset)],
+        "withdrawals": withdrawals,
     }
 
 
@@ -560,7 +593,7 @@ def review_driver_withdrawal(withdrawal_id: str, payload: WithdrawalReviewIn,
     if payload.status in {"PAID", "FAILED"}:
         row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
                          {"id": withdrawal_id}).one_or_none()
-        if row and _driver_payout_event(db, row):
+        if row and (_driver_payout_event(db, row) or _driver_payout_event(db, row, "PAYOS_INTENT")):
             db.rollback()
             raise HTTPException(409, "Đã gửi lệnh payOS; hãy đối soát trạng thái từ payOS để tránh chuyển trùng")
     row = commit_conflict_safe(db, lambda: driver_wallet.review(db, withdrawal_id, user.id, payload))
@@ -581,6 +614,17 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
     finance_approval.enforce_limit(row.amount)
     expected = _driver_payout_expected(db, row)
     prior = _driver_payout_event(db, row)
+    if not prior:
+        if _driver_payout_event(db, row, "PAYOS_INTENT"):
+            raise HTTPException(409, "Đã ghi nhận ý định chi. Đối soát mã lệnh từ payOS trước khi tiếp tục")
+        # Durable before the external call. A crash at either side of the call
+        # leaves the hold in place and closes both manual and duplicate sends.
+        finance.event(db, user.id, "DRV_PAYOUT", row.id, "PAYOS_INTENT")
+        db.commit()
+        row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
+                         {"id": withdrawal_id}).one()
+        if row.status != "PROCESSING" or _driver_payout_event(db, row):
+            raise HTTPException(409, "Trạng thái lệnh chi đã thay đổi. Tải lại hồ sơ")
     try:
         if prior:
             payout = client.query(prior.evidence_ref, expected=expected)
@@ -590,6 +634,8 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
                                    to_bin=expected["toBin"], account_number=expected["toAccountNumber"],
                                    account_name=expected["toAccountName"],
                                    idempotency_key="aiflower-driver-" + row.id)
+            if len(payout["id"]) > 100:
+                raise PaymentProtocolError("Identifier exceeds payout audit capacity")
             finance.event(db, user.id, "DRV_PAYOUT", row.id, "PAYOS_SENT", evidence=payout["id"])
     except PayOSUnavailable:
         db.rollback()
@@ -597,19 +643,14 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
     except PaymentProtocolError:
         db.rollback()
         raise HTTPException(502, "Phản hồi payOS chưa khớp người nhận hoặc số tiền; cần đối soát thủ công") from None
-    if payout["state"] in {"SUCCEEDED", "FAILED"}:
-        payload = WithdrawalReviewIn(status="PAID" if payout["state"] == "SUCCEEDED" else "FAILED",
-                                     evidence_ref=payout["id"], amount=payout["amount"],
-                                     beneficiary_last_four=expected["toAccountNumber"][-4:],
-                                     reason="BANK_REJECTED" if payout["state"] == "FAILED" else None)
-        row = driver_wallet.review(db, row.id, user.id, payload)
+    row = _apply_provider_payout(db, row, payout, expected, user.id)
     db.commit()
     return {**_driver_withdrawal_view(db, row, admin=True), "payos_state": payout["state"],
             "payos_payout_id": payout["id"]}
 
 
 @router.post("/admin/finance/drivers/withdrawals/{withdrawal_id}/payos/reconcile", dependencies=[Depends(finance_approval.confirm_sensitive)])
-def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_user),
+def reconcile_driver_payos_payout(withdrawal_id: str, payload: PayoutLookupIn | None = None, user: User = Depends(current_user),
                                   db: Session = Depends(get_db)):
     _require_driver_finance_admin(db, user)
     client = _driver_payout_client()
@@ -620,11 +661,16 @@ def reconcile_driver_payos_payout(withdrawal_id: str, user: User = Depends(curre
     if row.status != "PROCESSING" or finance_approval.requires_distinct(user.id, row.processing_by):
         raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được xác nhận trạng thái chi")
     prior = _driver_payout_event(db, row)
-    if not prior:
-        raise HTTPException(409, "Chưa có lệnh chi payOS cho yêu cầu này")
+    if prior and payload and prior.evidence_ref != payload.payout_id:
+        raise HTTPException(409, "Mã lệnh khác hồ sơ đã ghi nhận")
+    if not prior and not (payload and _driver_payout_event(db, row, "PAYOS_INTENT")):
+        raise HTTPException(409, "Cần mã lệnh payOS để đối soát ý định chi")
     expected = _driver_payout_expected(db, row)
-    payout, row = _driver_payout_status(db, client, row, expected, prior.evidence_ref, user.id)
-    if payout["state"] in {"SUCCEEDED", "FAILED"}:
+    payout, row = _driver_payout_status(db, client, row, expected,
+                                       prior.evidence_ref if prior else payload.payout_id, user.id)
+    if not prior:
+        finance.event(db, user.id, "DRV_PAYOUT", row.id, "PAYOS_SENT", evidence=payout["id"])
+    if not prior or payout["state"] in {"SUCCEEDED", "FAILED"}:
         db.commit()
     return {**_driver_withdrawal_view(db, row, admin=True), "payos_state": payout["state"],
             "payos_payout_id": payout["id"]}
@@ -637,6 +683,8 @@ def driver_payout_beneficiary(withdrawal_id: str, response: Response,
     row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
                      {"id": withdrawal_id}).one_or_none()
     bank = driver_wallet.bank(db, row.bank_account_id) if row else None
+    if row and (_driver_payout_event(db, row, "PAYOS_INTENT") or _driver_payout_event(db, row)):
+        raise HTTPException(409, "Khoản chi đang đối soát qua payOS")
     result = _payout_beneficiary(db, user, row, bank, "DRV_PAYOUT")
     db.commit()
     response.headers["Cache-Control"] = "no-store"
@@ -673,6 +721,7 @@ def admin_withdrawals(offset: Annotated[int, Query(ge=0)] = 0, user: User = Depe
                       .order_by(SellerWithdrawal.created_at.desc(), SellerWithdrawal.id.desc()).offset(offset).limit(100))
     return [{**withdrawal_view(row), "seller_id": row.bank_account.seller_id,
              "can_view_beneficiary": _can_view_payout_beneficiary(user, row),
+             "can_finish_manual": _can_finish_manual(user, row),
              "history": timeline(db, "WITHDRAWAL", row.id, admin=True)} for row in rows]
 
 
@@ -771,7 +820,7 @@ def case_view(row, seller_id, order_id, shop_id, db=None):
         lines = [line for line in commercial_vouchers.refund_lines(db, parcel) if line["id"] in selected]
         funding_return = {"seller_vnd": sum(line["seller_vnd"] or 0 for line in lines),
                           "platform_vnd": sum(line["platform_vnd"] or 0 for line in lines)}
-    return dict(id=row.id, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
+    return dict(id=row.id, request_key=row.request_key, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
                 shop_id=shop_id, shop_name=parcel.shop.name if parcel else None,
                 customer_name=customer.full_name if customer else None,
                 approved_by=approved.actor_id if approved else None, approved_at=approved.created_at if approved else None,
@@ -934,8 +983,26 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         proof = {"proof_sha256": digest, "proof_type": media_type, "proof_extension": extension}
         record = reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
                                             payload.evidence_ref, payload.movement_ref, amount, transfer_proof=proof)
-        if not path.exists():
-            path.write_bytes(data)
+        db.flush()
+        if path.is_file():
+            if sha256(path.read_bytes()).hexdigest() != digest:
+                raise HTTPException(409, "Nội dung ảnh đã lưu không khớp hồ sơ. Cần đối soát chứng từ")
+        else:
+            # Only publish complete bytes. The order lock serializes same-case writers.
+            # Keep the complete evidence if the commit acknowledgement is lost.
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=_MEDIA_DIR, delete=False) as output:
+                    temp = Path(output.name)
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.link(temp, path)
+            except OSError:
+                raise HTTPException(503, "Chưa lưu được chứng từ, cần kiểm tra lại hồ sơ") from None
+            finally:
+                if temp:
+                    temp.unlink(missing_ok=True)
         return record
     if payload.transfer_image:
         raise HTTPException(422, "Ảnh này chỉ dùng cho xác nhận hoàn payOS thủ công")
@@ -956,6 +1023,8 @@ def reconciliation_evidence(case_id: str, user: User = Depends(current_user), db
     path = (_MEDIA_DIR / f"finance_refund_{row.id}_{digest}{extension}").resolve()
     if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
         raise HTTPException(404, "Không tìm thấy ảnh chứng từ")
+    if sha256(path.read_bytes()).hexdigest() != digest:
+        raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
     return FileResponse(path, media_type=outcome["proof_type"],
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 

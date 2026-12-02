@@ -117,9 +117,11 @@ def test_cod_evidence_seller_credit_and_manual_withdrawal(cash, monkeypatch):
     processing_rows = call("GET", "admin/finance/withdrawals", "admin", 200)
     processing_row = next(item for item in processing_rows if item["id"] == row["id"])
     assert processing_row["can_view_beneficiary"] is True
+    assert processing_row["can_finish_manual"] is False
     other_row = next(item for item in call("GET", "admin/finance/withdrawals", "reviewer", 200)
                      if item["id"] == row["id"])
     assert other_row["can_view_beneficiary"] is False
+    assert other_row["can_finish_manual"] is True
     beneficiary_url = f"admin/finance/withdrawals/{row['id']}/beneficiary"
     call("POST", beneficiary_url, "reviewer", 404)
     revealed = call("POST", beneficiary_url, "admin", 200)

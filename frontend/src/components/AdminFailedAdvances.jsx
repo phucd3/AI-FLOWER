@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { acknowledgeFinanceIntent, financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
+import { useStore } from '../context/StoreContext'
 import { api } from '../services/api'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import AuthorizedDeliveryPhoto from './AuthorizedDeliveryPhoto'
@@ -28,12 +30,18 @@ function AdvanceCase({ row, refresh }) {
   const [action, setAction] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const key = useRef(null)
+  const { user } = useStore()
   const [showProof, setShowProof] = useState(false)
   const request = row.events[0]?.details
   const proof = request || row.proof
   const choices = (available[row.status] || []).filter(value => value !== 'RECOVERY_REPORT' || Number(row.seller_debt) > 0)
   const reported = row.events.at(-1)
+  useEffect(() => {
+    for (const entry of row.history || []) {
+      if (entry.actor_id === user.id) acknowledgeFinanceIntent(
+        financeIntentSlot(user.id, 'advance-' + row.job_id + '-' + entry.action), entry.request_key)
+    }
+  }, [row, user.id])
   const submit = async event => {
     event.preventDefault()
     if (busy) return
@@ -47,15 +55,14 @@ function AdvanceCase({ row, refresh }) {
       payload.reference = fields.reference
       payload.amount = fields.amount
     }
-    const signature = JSON.stringify(payload)
-    if (key.current?.signature !== signature) key.current = {signature, value: crypto.randomUUID()}
     setBusy(true)
     setError('')
     try {
-      await api.adminRecordFailedAdvance(row.job_id, payload, key.current.value, {
+      await submitFinanceIntent(financeIntentSlot(user.id, 'advance-' + row.job_id + '-' + action), payload,
+        key => api.adminRecordFailedAdvance(row.job_id, payload, key, {
         title: actions[action], recipient: row.driver_name || row.shop_name,
         amount: payload.amount || reported?.details.amount || proof?.principal,
-      })
+      }))
       setAction('')
       await refresh()
     } catch (err) { setError(err.message) }
