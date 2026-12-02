@@ -93,7 +93,7 @@ export function enrichProducts(rawProducts, conversation = []) {
 }
 
 
-export async function sendAIMessage({ message, conversation = [], maxProducts = 6 }) {
+export async function sendAIMessage({ message, conversation = [], maxProducts = 6, signal }) {
   const payload = {
     message: message || '',
     conversation,
@@ -110,15 +110,17 @@ export async function sendAIMessage({ message, conversation = [], maxProducts = 
       // Search can still explain that Express cannot be verified without a saved address.
     }
   }
+  signal?.throwIfAborted()
   let result
   try {
-    result = await api.aiSearch(payload)
+    result = await api.aiSearch(payload, signal)
   } catch (error) {
     // Older API deployments may not have Phase 6A yet; keep the existing chat flow.
-    if (![401, 403, 404, 405].includes(error.status)) throw error
-    result = await api.aiChat(payload)
+    if (signal?.aborted || ![404, 405].includes(error.status)) throw error
+    result = await api.aiChat(payload, signal)
   }
 
+  if (typeof result.reply !== "string") throw new Error("Phản hồi trợ lý không hợp lệ.")
   const products = enrichProducts(result.products, [...conversation, { role: 'user', content: message }])
 
   const shops = (result.shops || []).map(s => ({...s, rating: reviewRating(s)}))
@@ -138,8 +140,9 @@ export async function sendAIMessage({ message, conversation = [], maxProducts = 
 export const formatMoney = money
 
 
-export async function sendAIImage(file, conversation = []) {
-  const result = await api.aiImageSearch(file, conversation)
+export async function sendAIImage(file, conversation = [], signal) {
+  const result = await api.aiImageSearch(file, conversation, signal)
+  if (typeof result.reply !== "string") throw new Error("Phản hồi phân tích ảnh không hợp lệ.")
   const products = enrichProducts(result.products)
   return {text: result.reply, products, intent: result.intent, suggestions: result.suggestions || [],
     comparison: result.comparison || null, retrievalMode: result.retrieval_mode || 'color_fallback'}

@@ -168,8 +168,8 @@ export const api = {
   },
   adminFinanceMIS: params => request(`/admin/mis/finance?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
   adminCRMCustomers: params => request(`/admin/crm/customers?${new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null))}`),
-  adminCRMTickets: () => request('/admin/crm/tickets'),
-  adminCRMTicketAction: (id, body) => request(`/admin/crm/tickets/${id}/actions`, { method:'POST', body:JSON.stringify(body) }),
+  adminCRMTickets: (offset = 0) => request('/admin/crm/tickets?' + new URLSearchParams({ offset, limit: 25 })),
+  adminCRMTicketAction: (id, body, key) => request(`/admin/crm/tickets/${id}/actions`, { method:'POST', body:JSON.stringify(body), headers: { 'Idempotency-Key': key } }),
   adminCRMPolicies: () => request('/admin/crm/policies'),
   adminCRMCampaigns: () => request('/admin/crm/campaigns'),
   adminCRMCampaignDraft: body => request('/admin/crm/campaigns/drafts', { method:'POST', body:JSON.stringify(body) }),
@@ -244,8 +244,8 @@ export const api = {
   customerCRMConsents: () => request('/customer/crm/consents'),
   setCustomerCRMConsent: (body, idempotencyKey) => request('/customer/crm/consents', { method:'POST', headers:{'Idempotency-Key':idempotencyKey}, body:JSON.stringify(body) }),
   customerCRMLoyalty: () => request('/customer/crm/loyalty'),
-  customerCRMTickets: () => request('/customer/crm/tickets'),
-  createCustomerCRMTicket: body => request('/customer/crm/tickets', { method:'POST', body:JSON.stringify(body) }),
+  customerCRMTickets: (offset = 0) => request('/customer/crm/tickets?' + new URLSearchParams({ offset, limit: 25 })),
+  createCustomerCRMTicket: (body, key) => request('/customer/crm/tickets', { method:'POST', body:JSON.stringify(body), headers: { 'Idempotency-Key': key } }),
   sellerFinanceMISCSV: async params => {
     const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
     const response = await fetch(`${API_BASE}/seller/finance/mis?${query}`, { headers: authHeaders(), cache: 'no-store' })
@@ -293,21 +293,13 @@ export const api = {
   deleteSellerProduct: id => request(`/seller/products/${id}`,{method:'DELETE'}),
   shops: (city, q) => { const params = new URLSearchParams(); if (city) params.set('city', city); if (q) params.set('q', q); const qs = params.toString(); return request(`/shops${qs ? `?${qs}` : ''}`) },
   shop: id => request(`/shops/${id}`),
-  aiChat: body => request('/ai/chat',{method:'POST',body:JSON.stringify(body)}),
-  aiSearch: body => request('/ai/search',{method:'POST',body:JSON.stringify(body)}),
-  aiImageSearch: (file, conversation = []) => {
+  aiChat: (body, signal) => request('/ai/chat',{method:'POST',body:JSON.stringify(body),signal}),
+  aiSearch: (body, signal) => request('/ai/search',{method:'POST',body:JSON.stringify(body),signal}),
+  aiImageSearch: (file, conversation = [], signal) => {
     const form = new FormData()
     form.append('file', file)
     form.append('conversation', JSON.stringify(conversation))
-    return fetch(`${API_BASE}/ai/image-search`, {method:'POST', body:form, headers: authHeaders()}).then(async res => {
-      let data
-  try { data = await res.json() } catch {
-    if (res.ok && res.status !== 204 && /finance|withdrawals|fundings|cod-failed-advance/.test(path)) throw new Error('Chưa đọc được phản hồi máy chủ. Hãy kiểm tra lại kết quả.')
-    data = {}
-  }
-      if (!res.ok) throw new Error(data.detail || 'Không thể phân tích ảnh')
-      return data
-    })
+    return request('/ai/image-search', { method: 'POST', body: form, signal })
   },
   product: id => request(`/products/${id}`),
   reviews: productId => request(`/products/${productId}/reviews`),

@@ -253,6 +253,17 @@ def test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope(de
     csv_response = commercial_mis.admin_finance_mis(date(2026, 11, 1), date(2026, 12, 1), Response(),
                                                      format="csv", user=admin, db=db)
     assert b"Bloom House" in csv_response.body and b"Second Shop" in csv_response.body and b"mis-fixture" not in csv_response.body
+    from csv import DictReader
+    parsed = list(DictReader(csv_response.body.decode("utf-8-sig").splitlines()))
+    assert csv_response.headers["X-Report-Generated-At"].endswith("+07:00")
+    expected = {"GMV VND": 150000, "Thanh toán ghi nhận VND": 163500, "Thu ngoài ví VND": 163500,
+                "Hoàn tiền VND": 12000, "Phí giao ghi nhận VND": 15000,
+                "Chi phí giao xác minh VND": 7000, "COD chưa xác nhận VND": 0}
+    actual = {column: sum(Decimal(row[column] or "0") for row in parsed) for column in expected}
+    assert actual == expected
+    assert sum(Decimal(row["gmv_vnd"]) for row in report["trends"]) == actual["GMV VND"]
+    assert sum(Decimal(row["gmv_vnd"]) for row in report["top_shops"]) == actual["GMV VND"]
+    assert report["summary"]["settled_parcels"] == 1 and report["summary"]["seller_revenue_settled_vnd"] == "95000.00"
     order.payment.status = order.payment_status = "PARTIALLY_REFUNDED"
     db.flush()
     paid_products = commercial_mis.sold_products(db, Order.id == order.id)

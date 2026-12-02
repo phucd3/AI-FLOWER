@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2 } from 'lucide-react'
 import { sendAIMessage, sendAIImage, formatMoney } from '../services/aiService'
@@ -8,6 +8,8 @@ import './ai-assistant-ui.css'
 
 const HISTORY_KEY = 'flowerai_ai_history_v1'
 const MAX_HISTORY = 8
+let nextSession = 0
+const newSessionId = () => globalThis.crypto?.randomUUID?.() || `chat_${Date.now()}_${++nextSession}`
 const WELCOME = 'Xin chào 🌸 Mình là AI FLOWER Assistant. Hãy nói loại hoa, màu sắc, dịp tặng hoặc ngân sách. Mình sẽ tìm sản phẩm trực tiếp từ marketplace cho bạn.'
 const QUICK_QUESTIONS = ['Hoa tặng mẹ dưới 500.000 ₫', 'Gợi ý hoa sinh nhật màu hồng', 'Viết lời chúc sinh nhật']
 const loadHistory = () => {
@@ -29,7 +31,29 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   const [preview, setPreview] = useState(null)
   const [conversation, setConversation] = useState([])
   const [history, setHistory] = useState(() => loadHistory().filter(item => !standalone || item.accountId === user?.id))
-  const [sessionId, setSessionId] = useState(() => `chat_${Date.now()}`)
+  const [sessionId, setSessionId] = useState(() => newSessionId())
+  const pending = useRef(null)
+  useLayoutEffect(() => () => {
+    pending.current?.abort()
+    pending.current = null
+  }, [])
+  const cancelRequest = () => {
+    pending.current?.abort()
+    pending.current = null
+    setLoading(false)
+  }
+  const startRequest = () => {
+    const controller = new AbortController()
+    pending.current = controller
+    setLoading(true)
+    return controller
+  }
+  const finishRequest = controller => {
+    if (pending.current === controller) {
+      pending.current = null
+      setLoading(false)
+    }
+  }
   const fileRef = useRef(null)
   const objectURLs = useRef(new Set())
   const messagesEndRef = useRef(null)
@@ -56,38 +80,44 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     const item = { id: sessionId, ...(standalone ? { accountId: user?.id } : {}),
       title: firstUser.text.slice(0, 58) + (firstUser.text.length > 58 ? '…' : ''), updatedAt: new Date().toISOString(),
       messages: cleanMessages(nextMessages).slice(-40), conversation: nextConversation.slice(-40) }
-    const next = [item, ...history.filter(h => h.id !== sessionId)].slice(0, MAX_HISTORY)
+    const stored = loadHistory()
+    const accountHistory = standalone ? stored.filter(row => row.accountId === user?.id) : stored
+    const next = [item, ...accountHistory.filter(h => h.id !== sessionId)].slice(0, MAX_HISTORY)
     setHistory(next)
-    writeHistory(standalone ? [...next, ...loadHistory().filter(item => item.accountId !== user?.id)].slice(0, 32) : next)
+    writeHistory(standalone ? [...next, ...stored.filter(item => item.accountId !== user?.id)].slice(0, 32) : next)
   }
 
   const reset = (save = true) => {
-    if (save) saveSession(messages, conversation)
-    setSessionId(`chat_${Date.now()}`)
+    cancelRequest()
+    if (save && !loading) saveSession(messages, conversation)
+    setSessionId(newSessionId())
     setMessages([{ role: 'ai', text: 'Cuộc trò chuyện mới đã sẵn sàng 🌸 Bạn muốn tìm hoa cho dịp nào?' }])
     setConversation([]); removePreview(); setText(''); setRequestError(null)
   }
-  const loadChat = item => { setSessionId(item.id); setMessages(item.messages || [{ role: 'ai', text: WELCOME }]); setConversation(item.conversation || []); removePreview(); setText(''); setRequestError(null) }
-  const removeHistory = id => { setHistory(history.filter(h => h.id !== id)); writeHistory(loadHistory().filter(item => item.id !== id)) }
+  const loadChat = item => { cancelRequest(); setSessionId(item.id); setMessages(item.messages || [{ role: 'ai', text: WELCOME }]); setConversation(item.conversation || []); removePreview(); setText(''); setRequestError(null) }
+  const removeHistory = id => { if (id === sessionId) reset(false); setHistory(history.filter(h => h.id !== id)); writeHistory(loadHistory().filter(item => item.id !== id)) }
 
   const send = async (value = text) => {
     const message = String(value || '').trim()
-    if (!message || loading) return
+    if (!message || pending.current) return
     const previous = messages
     const before = [...previous, { role: 'user', text: message }]
     setRequestError(null)
-    setMessages(before); setText(''); setLoading(true)
+    setMessages(before); setText('')
+    const controller = startRequest()
     const nextConversation = [...conversation, { role: 'user', content: message }]
     try {
-      const result = await sendAIMessage({ message, conversation: conversation.slice(-40), maxProducts: full ? 6 : 3 })
+      const result = await sendAIMessage({ message, conversation: conversation.slice(-40), maxProducts: full ? 6 : 3, signal: controller.signal })
+      if (pending.current !== controller) return
       const finalConversation = [...nextConversation, { role: 'assistant', content: result.text, product_ids: (result.products || []).map(p => p.id) }]
       const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode, semanticEnabled: result.semanticEnabled }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation)
     } catch {
+      if (pending.current !== controller) return
       setMessages(previous)
       setRequestError({ text: message })
     }
-    finally { setLoading(false) }
+    finally { finishRequest(controller) }
   }
 
   const onFile = e => {
@@ -104,19 +134,21 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     setRequestError(null)
   }
   const sendImage = async () => {
-    if (!preview?.file || loading) return
+    if (!preview?.file || pending.current) return
     const before = [...messages, { role: 'user', image: preview.url, text: 'Tìm hoa tương tự ảnh này' }]
     setRequestError(null)
-    setLoading(true)
+    const controller = startRequest()
     try {
-      const result = await sendAIImage(preview.file, conversation.slice(-40))
+      const result = await sendAIImage(preview.file, conversation.slice(-40), controller.signal)
+      if (pending.current !== controller) return
       const finalConversation = [...conversation, { role: 'user', content: 'Tìm hoa tương tự ảnh này' }, { role: 'assistant', content: result.text, product_ids: (result.products || []).map(p => p.id) }]
       const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation); setPreview(null)
     } catch {
+      if (pending.current !== controller) return
       setRequestError({ image: true })
     }
-    finally { setLoading(false) }
+    finally { finishRequest(controller) }
   }
 
   const renderChatBody = () => (
@@ -157,7 +189,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>
           <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
-          <button className="iconButton" title="Cuộc trò chuyện mới" disabled={loading} onClick={() => reset(true)}><RotateCcw size={16}/></button>
+          <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
           {compact && <button className="continueChat" aria-label="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
           {compact && <button className="close" aria-label="Đóng trợ lý AI" onClick={() => setOpen(false)}><X size={18}/></button>}
         </div>

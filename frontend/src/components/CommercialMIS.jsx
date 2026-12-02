@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BarChart3, CalendarDays, Download, FileSpreadsheet, Filter, RefreshCw, Store } from 'lucide-react'
 import { api } from '../services/api'
 import './financialMIS.css'
@@ -24,13 +24,21 @@ export default function CommercialMIS({ onIncident, onCOD }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [exporting, setExporting] = useState(false)
+  const requestSequence = useRef(0)
   const request = async next => {
+    const sequence = ++requestSequence.current
     setBusy(true); setError('')
-    try { const data = await api.adminFinanceMIS(next); setReport(data); setApplied(next); return data }
-    catch (err) { setError(err.message || 'Không thể tải báo cáo tài chính.'); return null }
-    finally { setBusy(false) }
+    try {
+      const data = await api.adminFinanceMIS(next)
+      if (sequence !== requestSequence.current) return null
+      setReport(data); setApplied(next)
+      return data
+    } catch (err) {
+      if (sequence === requestSequence.current) setError(err.message || 'Không thể tải báo cáo tài chính.')
+      return null
+    } finally { if (sequence === requestSequence.current) setBusy(false) }
   }
-  useEffect(() => { request(filters) }, [])
+  useEffect(() => { request(filters); return () => { requestSequence.current++ } }, [])
   const [detail, setDetail] = useState(null)
   const [view, setView] = useState('overview')
   const show = (...groups) => groups.includes(view)
@@ -63,7 +71,7 @@ export default function CommercialMIS({ onIncident, onCOD }) {
       <label><span><CalendarDays size={14}/> Đến trước</span><input type="date" value={filters.end} onChange={e => change('end')(e.target.value)} required/></label>
       <label><span><Store size={14}/> Cửa hàng</span><select value={filters.shop_id} onChange={e => change('shop_id')(e.target.value)}><option value="">Tất cả cửa hàng</option>{report?.shops?.map(shop => <option key={shop.shop_id} value={shop.shop_id}>{shop.shop_name}</option>)}</select></label>
       <label><span><Filter size={14}/> Trạng thái kiện</span><select value={filters.parcel_status} onChange={e => change('parcel_status')(e.target.value)}><option value="">Tất cả</option>{['CONFIRMED','PREPARING','READY','DELIVERING','DELIVERED','CANCELLED','FAILED'].map(s => <option key={s} value={s}>{status(s)}</option>)}</select></label>
-      <label><span>Nguồn dữ liệu</span><select value={filters.source} onChange={e => change('source')(e.target.value)}><option value="">{report?.data_mode || 'Theo môi trường hiện tại'}</option><option value="LIVE">LIVE</option><option value="TEST">TEST</option></select></label>
+      <label><span>Nguồn dữ liệu</span><select value={filters.source} onChange={e => change('source')(e.target.value)}><option value="">{report?.data_mode || 'Theo môi trường hiện tại'}</option><option value="LIVE">LIVE · tất cả nguồn</option><option value="LIVE_OWNER_PILOT">LIVE · Owner pilot</option><option value="LIVE_CUSTOMER">LIVE · khách hàng</option><option value="LIVE_UNATTRIBUTED">LIVE · chưa xác định nguồn</option><option value="TEST">TEST</option></select></label>
       <label><span>Thanh toán</span><select value={filters.payment_method} onChange={e => change('payment_method')(e.target.value)}><option value="">Tất cả phương thức</option><option value="COD">COD</option><option value="PAYOS">payOS</option><option value="WALLET">Ví</option></select></label>
       <label><span>Đơn vị thời gian</span><select value={filters.bucket} onChange={e => change('bucket')(e.target.value)}><option value="day">Ngày</option><option value="week">Tuần</option><option value="month">Tháng</option></select></label>
       <BasisFilter value={filters.date_basis} onChange={e => change("date_basis")(e.target.value)}/>
@@ -72,10 +80,13 @@ export default function CommercialMIS({ onIncident, onCOD }) {
     <ReportMeta data={report} quick={period => { const next = { ...filters, ...period }; setFilters(next); request(next) }}/>
     <p className="financeMISProvenance"><FileSpreadsheet size={14}/> Nguồn {sourceText} · {report?.from || filters.start} đến trước {report?.to_exclusive || filters.end} (giờ Việt Nam). Phí giao thực tế và lãi gộp chỉ cộng từ kiện đã quyết toán.</p>
     {error && <p className="mis-error" role="alert">{error}</p>}
-    {busy && <p className="financeMISHint" role="status">Đang tổng hợp dữ liệu…</p>}
+    {busy && <p className="financeMISHint" role="status">Đang tổng hợp dữ liệu… {report && 'Báo cáo bên dưới thuộc lần tải trước.'}</p>}
+    {!busy && error && report && <p>Đang hiển thị báo cáo đã tải trước đó.</p>}
+    {report?.generated_at && <p>Ảnh chụp lúc {new Date(report.generated_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}. Báo cáo dùng trạng thái hiện tại. CSV tạo ảnh chụp mới khi xuất.</p>}
     {report && <>
       <section className="financeMISCard financeMISAlerts">
-        <h3>Cần xử lý</h3>
+        <h3>Cần xử lý trong phạm vi báo cáo</h3>
+        <p>Danh sách bám bộ lọc đang áp dụng. Xem mục công việc ở Tổng quan để xử lý ngoài kỳ.</p>
         <SLAAlerts rows={report.alerts} onSelect={onIncident || reveal}/>
         <ul className="financeMIRanking">
           {report.rows.filter(row => row.pending_incidents?.length || Number(row.failed_payment_due_vnd) > 0).map(row => <li key={row.seller_order_id}>
@@ -123,7 +134,7 @@ export default function CommercialMIS({ onIncident, onCOD }) {
         <section className="financeMISCard" hidden={!show("sales","reconciliation")}><h3>Cơ cấu thanh toán theo phương thức</h3>
           <BreakdownBars entries={report.payment_methods.map(method => [status(method.method) + ' · ' + method.orders + ' đơn', method.collected_vnd])}/>
         </section>
-        <section className="financeMISCard" hidden={!show("receivables","reconciliation")}><h3>Số dư và đối soát hiện tại</h3><div className="financeMISBalances"><p><span>Số dư ví Seller</span><b>{money(report.balances.seller_wallet_current_vnd)}</b></p><p><span>Ví Driver khả dụng</span><b>{report.balances.driver_wallet_available_vnd == null ? 'Chưa khả dụng' : money(report.balances.driver_wallet_available_vnd)}</b></p><p><span>COD báo thu chờ đối soát</span><b>{money(report.balances.cod_reported_waiting_reconciliation_vnd)}</b></p><p><span>Seller đang giữ để rút</span><b>{money(report.balances.seller_withdrawal_reserved_vnd)}</b></p><p><span>Seller đã chi</span><b>{money(report.balances.seller_paid_vnd)}</b></p><p><span>Chờ quyết toán</span><b>{money(report.balances.pending_settlement_estimate_vnd)}</b></p><p><span>Driver đang giữ / đã chi</span><b>{report.balances.driver_withdrawal_reserved_vnd == null ? 'Chưa khả dụng' : `${money(report.balances.driver_withdrawal_reserved_vnd)} / ${money(report.balances.driver_paid_vnd)}`}</b></p></div><small>Số dư và yêu cầu rút là ảnh chụp hiện tại, độc lập với bộ lọc kỳ. COD chờ đối soát chỉ gồm báo thu chưa có quyết định.</small></section>
+        <section className="financeMISCard" hidden={!show("receivables","reconciliation")}><h3>Số dư và đối soát hiện tại</h3><div className="financeMISBalances"><p><span>Số dư ví Seller</span><b>{money(report.balances.seller_wallet_current_vnd)}</b></p><p><span>Ví Driver khả dụng</span><b>{report.balances.driver_wallet_available_vnd == null ? 'Chưa khả dụng' : money(report.balances.driver_wallet_available_vnd)}</b></p><p><span>COD báo thu chờ đối soát trong kỳ</span><b>{money(report.balances.cod_reported_waiting_reconciliation_vnd)}</b></p><p><span>Seller đang giữ để rút</span><b>{money(report.balances.seller_withdrawal_reserved_vnd)}</b></p><p><span>Seller đã chi</span><b>{money(report.balances.seller_paid_vnd)}</b></p><p><span>Chờ quyết toán trong kỳ</span><b>{money(report.balances.pending_settlement_estimate_vnd)}</b></p><p><span>Driver đang giữ / đã chi</span><b>{report.balances.driver_withdrawal_reserved_vnd == null ? 'Chưa khả dụng' : `${money(report.balances.driver_withdrawal_reserved_vnd)} / ${money(report.balances.driver_paid_vnd)}`}</b></p></div><small>Số dư và yêu cầu rút là ảnh chụp hiện tại, độc lập với bộ lọc kỳ. COD chờ đối soát chỉ gồm báo thu chưa có quyết định.</small></section>
       </div>
       <section className="financeMISCard" hidden={!show("reconciliation","operations")}><h3>Thanh toán của kiện giao lỗi</h3>
         <p>{summary.failed_paid_unresolved_orders} đơn còn đối soát · {money(summary.failed_paid_outstanding_vnd)}</p>

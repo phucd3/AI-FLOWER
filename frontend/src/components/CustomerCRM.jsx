@@ -1,26 +1,46 @@
 import { useEffect, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
+import { useStore } from '../context/StoreContext'
+import { financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
 import './customer-crm.css'
 
 const textList = value => value.split(',').map(item => item.trim()).filter(Boolean).slice(0, 30)
 
 export default function CustomerCRM() {
+  const { user } = useStore()
   const [profile, setProfile] = useState(null)
   const [consents, setConsents] = useState({})
-  const [tickets, setTickets] = useState([])
+  const [ticketPage, setTicketPage] = useState({ tickets: [] })
+  const [ticketOffset, setTicketOffset] = useState(0)
+  const [ticketRevision, setTicketRevision] = useState(0)
+  const [ticketLoading, setTicketLoading] = useState(true)
+  const [ticketError, setTicketError] = useState('')
+  const tickets = ticketPage.tickets
   const [loyalty, setLoyalty] = useState(null)
   const [flowers, setFlowers] = useState(''); const [colors, setColors] = useState('')
   const [minimum, setMinimum] = useState(''); const [maximum, setMaximum] = useState('')
   const [subject, setSubject] = useState(''); const [description, setDescription] = useState('')
   const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const refresh = async () => {
-    const [p, c, t, l] = await Promise.all([api.customerCRMProfile(), api.customerCRMConsents(), api.customerCRMTickets(), api.customerCRMLoyalty()])
+    const [p, c, l] = await Promise.all([api.customerCRMProfile(), api.customerCRMConsents(), api.customerCRMLoyalty()])
     setProfile(p); setFlowers((p.preferred_flowers || []).join(', ')); setColors((p.preferred_colors || []).join(', '))
     setMinimum(p.budget_min_vnd || ''); setMaximum(p.budget_max_vnd || '')
     setConsents(Object.fromEntries((c.current || []).map(row => [row.channel, row.decision === 'GRANTED'])))
-    setTickets(t.tickets || []); setLoyalty(l)
+    setLoyalty(l)
   }
   useEffect(() => { if (COMMERCIAL_LIVE) refresh().catch(() => setError('Không tải được hồ sơ chăm sóc khách hàng.')) }, [])
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE) return
+    let current = true
+    setTicketLoading(true)
+    setTicketError('')
+    api.customerCRMTickets(ticketOffset).then(result => {
+      if (current) setTicketPage(result)
+    }).catch(() => {
+      if (current) setTicketError('Chưa tải được lịch sử yêu cầu.')
+    }).finally(() => { if (current) setTicketLoading(false) })
+    return () => { current = false }
+  }, [ticketOffset, ticketRevision])
   const save = async event => {
     event.preventDefault(); setBusy(true); setError(''); setMessage('')
     try {
@@ -37,7 +57,18 @@ export default function CustomerCRM() {
   }
   const createTicket = async event => {
     event.preventDefault(); setBusy(true); setError(''); setMessage('')
-    try { await api.createCustomerCRMTicket({ category:'GENERAL', subject, description }); setSubject(''); setDescription(''); await refresh(); setMessage('Đã gửi yêu cầu hỗ trợ.') }
+    try {
+      const body = { category: 'GENERAL', subject: subject.trim(), description: description.trim() }
+      if (body.subject.length < 3 || body.description.length < 5) {
+        throw new Error('Tiêu đề cần ít nhất 3 ký tự, nội dung cần ít nhất 5 ký tự.')
+      }
+      await submitFinanceIntent(financeIntentSlot(user.id, 'crm-ticket'), body, key => api.createCustomerCRMTicket(body, key))
+      setSubject('')
+      setDescription('')
+      setMessage('Đã gửi yêu cầu hỗ trợ.')
+      setTicketOffset(0)
+      setTicketRevision(value => value + 1)
+    }
     catch (e) { setError(e.message || 'Không gửi được yêu cầu.') } finally { setBusy(false) }
   }
   if (!COMMERCIAL_LIVE) return null
@@ -66,6 +97,12 @@ export default function CustomerCRM() {
     </>}
     <p>Điểm không quy đổi thành tiền mặt.</p>
     <h3>Gửi yêu cầu hỗ trợ</h3><form onSubmit={createTicket}><label>Tiêu đề<input required minLength="3" maxLength="160" value={subject} onChange={e=>setSubject(e.target.value)}/></label><label>Nội dung<textarea required minLength="5" maxLength="5000" value={description} onChange={e=>setDescription(e.target.value)}/></label><button type="submit" disabled={busy}>Gửi yêu cầu</button></form>
-    <div className="customerCrmTickets">{tickets.map(ticket=><article key={ticket.id}><strong>{ticket.subject}</strong><span>{ticket.status==='OPEN'?'Mới tiếp nhận':ticket.status==='IN_PROGRESS'?'Đang xử lý':ticket.status==='WAITING_CUSTOMER'?'Chờ bạn':ticket.status==='RESOLVED'?'Đã giải quyết':'Đã đóng'} · {new Date(ticket.created_at).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}</span><p>{ticket.description}</p></article>)}</div>
+    {ticketLoading && <p role="status">Đang tải yêu cầu hỗ trợ…</p>}
+    {ticketError && <p role="alert">{ticketError} <button type="button" onClick={() => setTicketRevision(n => n + 1)}>Tải lại yêu cầu</button></p>}
+    <div className="customerCrmTickets">{!ticketLoading && tickets.map(ticket=><article key={ticket.id}><strong>{ticket.subject}</strong><span>{ticket.status==='OPEN'?'Mới tiếp nhận':ticket.status==='IN_PROGRESS'?'Đang xử lý':ticket.status==='WAITING_CUSTOMER'?'Chờ bạn':ticket.status==='RESOLVED'?'Đã giải quyết':'Đã đóng'} · {new Date(ticket.created_at).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}</span><p>{ticket.description}</p></article>)}</div>
+    <div className="crmPager">
+      <button type="button" disabled={ticketLoading || !ticketOffset} onClick={() => setTicketOffset(n => Math.max(0, n - 25))}>Yêu cầu trước</button>
+      <button type="button" disabled={ticketLoading || !ticketPage.has_more} onClick={() => setTicketOffset(n => n + 25)}>Yêu cầu sau</button>
+    </div>
   </section>
 }

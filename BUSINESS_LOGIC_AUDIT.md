@@ -258,6 +258,21 @@ Bằng chứng gồm `test_single_admin_finance.py`, `test_seller_finance_calend
 
 Hồi quy QA-06 trên QA-08 tái hiện fixture nhận chuyến trả một lượt đọc `DRIVER_ASSIGNED` khi worker bỏ qua khóa bằng `SKIP LOCKED` và transaction nhận chuyến chưa commit. Fixture xác minh lại sau khi cả hai transaction kết thúc, kiểm người được gán và chuỗi sự kiện của đúng một bên thắng.
 
+## QA-09 · CRM, MIS, DSS và trợ lý AI
+
+- **BL-062 · P1.** Báo cáo CRM gán khách mua trước kỳ vào nhóm chưa từng mua và tính `rfm_available` theo trang. Tách lịch sử khỏi kỳ thanh toán, đánh giá theo một thời điểm trong mỗi snapshot và giữ trạng thái RFM khi đổi trang. Seller chỉ có khách thuộc phạm vi Seller.
+- **BL-063 · P1.** Seller CRM dùng trạng thái toàn đơn để chọn kiện và số hoàn thiếu hồ sơ hiện thành 0. Dùng kiện đã giao trong phạm vi Seller, gộp mỗi đơn một lần. Loại kiện được chứng minh đã hoàn đủ tiền hàng khỏi số giao dịch Seller. Giữ `null` cho khoản hoàn một phần chưa có hồ sơ và ghi độ bao phủ. Kiểm riêng số hoàn cho khách và phần Seller chịu.
+- **BL-064 · P1.** Ticket lưu nội dung rỗng sau trim và có thể ghi hai lần khi mất phản hồi. Dùng khóa gửi theo actor, nghiệp vụ và nội dung qua lịch sử ticket, serialization trên PostgreSQL và phân trang có thứ tự ổn định. Quy trình lưu bằng chứng trên schema hiện có. UI lưu mã và dấu vân tay, nội dung hỗ trợ vẫn ở form.
+- **BL-065 · P1.** Preview POTENTIAL không có khách vì nguồn chỉ chứa giao dịch hợp lệ. Cùng điều kiện có/chưa có mua hợp lệ theo phạm vi voucher. Preview đọc lựa chọn consent mới nhất, kể cả đã rút lại. Đếm đối tượng và consent; trạng thái duyệt chỉ nói về cấu hình.
+- **BL-066 · P1.** MIS đọc nhiều truy vấn ở các snapshot khác nhau, gán lại nhãn TEST nếu gặp trên LIVE và biểu đồ gộp ô thiếu số với 0. Dùng snapshot PostgreSQL read-only, giữ nguồn gốc, hiển thị số âm, 0 và dữ liệu thiếu riêng. CSV có thời điểm sinh báo cáo trong header. Cảnh báo ghi rõ phạm vi lọc, số dư hiện tại giữ nghĩa riêng.
+- **BL-067 · P1.** KPI AI 7 ngày dựa ngày tạo đơn và dùng cả khách chưa đủ theo dõi. Tính theo ngày ghi nhận thanh toán, cận trên nửa mở, khách duy nhất trong mẫu đủ 7 ngày. Fixture PostgreSQL có 3 khách tư vấn, 2 đủ theo dõi, 1 có thanh toán đúng cửa sổ. Chỉ số quan sát.
+- **BL-068 · P1.** CRM ghép kết quả ticket và khách hàng nên lỗi ticket che danh sách khách, đáp ứng lọc đến muộn có thể ghi đè. Hai lượt tải có trạng thái/lỗi riêng và bộ lọc mới chỉ hiện snapshot tương ứng. Chromium giữ đúng danh sách mới khi đáp ứng cũ đến sau.
+- **BL-069 · P1.** Trợ lý có thể ghi đáp ứng phiên cũ vào màn hình và lịch sử sau khi mở hội thoại mới. Hủy request, xác minh phiên trước khi cập nhật và giữ lịch sử Commercial theo tài khoản. Kiểm mock fallback, ảnh lỗi và ràng buộc catalog đã có. Provider thật chưa xác minh trong QA-09.
+
+Đối chiếu fixture hai shop trong `test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope`. Giá trị kỳ vọng/đo được lần lượt là 1/1 đơn, 2/2 kiện, GMV và AOV 150.000/150.000đ, thanh toán và thu ngoài ví 163.500/163.500đ, hoàn khách 12.000/12.000đ, phí giao ghi nhận 15.000/15.000đ, chi giao xác minh 7.000/7.000đ, Seller đã quyết toán 95.000/95.000đ, hoa hồng đã quyết toán 5.000/5.000đ, lãi gộp 8.000/8.000đ trước và 5.500/5.500đ sau điều chỉnh, SLA 1/2. Kiểm cộng CSV, chuỗi ngày và nhóm shop theo cùng fixture. 1 sản phẩm bán được xác minh; kiện hoàn một phần thiếu số lượng được đưa vào cờ cần kiểm tra.
+
+Nguồn bằng chứng bổ sung gồm `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py` và `crm-mis-ai-qa09.mjs`. Báo cáo kỳ dùng trạng thái hiện tại. Snapshot lịch sử as-of, quy tắc tiền giao trong chi tiêu Seller CRM và đối soát toàn bộ tổ hợp voucher/loyalty/giá vốn cần nghiệm thu riêng. Đợt này tự rà soát và dùng provider mock/quy tắc.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

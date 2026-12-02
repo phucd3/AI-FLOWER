@@ -1,13 +1,18 @@
 """Aggregate, read-only reporting for the commercial database."""
 
 import csv
+import json
+import re
+from hashlib import sha256
+from functools import wraps
+from inspect import signature
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from io import StringIO
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Numeric, and_, distinct, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
@@ -51,8 +56,45 @@ def source_breakdown(db, since, until):
         GROUP BY 1
     """), {"unattributed": "TEST" if mode == "TEST" else "LIVE_UNATTRIBUTED", "since": since, "until": until})
     for source, orders, placed, collected in result:
-        rows[source].update(orders=orders, placed_order_value_vnd=str(placed), gross_external_collections_vnd=str(collected))
+        if source in rows:
+            rows[source].update(orders=orders, placed_order_value_vnd=str(placed), gross_external_collections_vnd=str(collected))
     return list(rows.values())
+
+
+def _reporting_snapshot(endpoint):
+    parameters = signature(endpoint)
+
+    @wraps(endpoint)
+    def read(*args, **kwargs):
+        bound = parameters.bind(*args, **kwargs)
+        db = bound.arguments["db"]
+        if db.get_bind().dialect.name != "postgresql":
+            return endpoint(*args, **kwargs)
+        with db.get_bind().connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+            with Session(bind=connection) as reader:
+                reader.execute(text("SET TRANSACTION READ ONLY"))
+                bound.arguments["db"] = reader
+                return endpoint(*bound.args, **bound.kwargs)
+
+    return read
+
+
+def _ai_followup(db, since, until, observed_at):
+    return db.execute(text("""
+        WITH advice AS (
+            SELECT customer_id, created_at, gemini_used,
+                   created_at + interval '7 days' <= :observed_at AS complete
+            FROM public.commercial_ai_advice WHERE created_at >= :since AND created_at < :until
+        )
+        SELECT count(DISTINCT a.customer_id), count(DISTINCT a.customer_id) FILTER (WHERE a.complete),
+               count(DISTINCT a.customer_id) FILTER (WHERE a.complete AND EXISTS (
+                   SELECT 1 FROM public.orders o JOIN public.payments p ON p.order_id = o.id
+                   WHERE o.customer_id = a.customer_id AND p.paid_at >= a.created_at
+                       AND p.paid_at < a.created_at + interval '7 days'
+                       AND p.method IN ('COD','PAYOS','WALLET') AND p.status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED')
+               )), count(*) FILTER (WHERE a.gemini_used)
+        FROM advice a
+    """), {"since": since, "until": until, "observed_at": observed_at}).one()
 
 
 def report(db: Session, start: date, end: date):
@@ -132,18 +174,10 @@ def report(db: Session, start: date, end: date):
             + FinancialCase.details["freight"].as_string().cast(Numeric(14, 2)),
         ), 0)).where(window(FinancialCase.reviewed_at), FinancialCase.kind == "REFUND",
                     FinancialCase.status == "APPLIED", FinancialCase.details["channel"].as_string() != "WALLET"))
-    advice_users = assisted_buyers = gemini_queries = None
+    observed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    advice_users = mature_users = assisted_buyers = gemini_queries = None
     if is_postgres:
-        advice_users, assisted_buyers, gemini_queries = db.execute(text("""
-            SELECT count(DISTINCT a.customer_id),
-                   count(DISTINCT a.customer_id) FILTER (WHERE EXISTS (
-                       SELECT 1 FROM public.orders o JOIN public.payments p ON p.order_id = o.id
-                       WHERE o.customer_id = a.customer_id AND o.created_at >= a.created_at
-                           AND o.created_at < a.created_at + interval '7 days'
-                           AND p.method IN ('COD','PAYOS','WALLET') AND p.status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED')
-                   )), count(*) FILTER (WHERE a.gemini_used)
-            FROM public.commercial_ai_advice a WHERE a.created_at >= :since AND a.created_at < :until
-        """), {"since": since, "until": until}).one()
+        advice_users, mature_users, assisted_buyers, gemini_queries = _ai_followup(db, since, until, observed_at)
     seller_parcels = func.count(SellerOrder.id)
     sellers = db.execute(select(SellerOrder.seller_id, seller_parcels).join(orders, orders.c.id == SellerOrder.order_id)
                          .group_by(SellerOrder.seller_id).order_by(seller_parcels.desc(), SellerOrder.seller_id)
@@ -173,9 +207,12 @@ def report(db: Session, start: date, end: date):
             "sla_on_time_pct": round(100 * within_sla / deliveries, 2) if deliveries else None,
             "reviews_submitted": review_count, "avg_submitted_rating": round(float(avg_rating), 2) if review_count else None,
             "ai_advised_customers": advice_users, "ai_advised_customers_with_paid_order_within_7d": assisted_buyers,
-            "ai_advised_customer_paid_pct": round(100 * assisted_buyers / advice_users, 2) if advice_users else None,
+            "ai_advised_customers_with_complete_7d": mature_users,
+            "ai_advised_customer_paid_pct": round(100 * assisted_buyers / mature_users, 2) if mature_users else None,
             "ai_gemini_advice_queries": gemini_queries,
         },
+        "ai_followup": {"observed_at": _vn_timestamp(observed_at),
+            "definition": "Tỷ lệ quan sát trên khách đủ 7 ngày theo dõi. Khách được tính một lần theo ngày thanh toán. Không đo doanh số tăng thêm do AI."},
         "order_status_counts": by_status, "orders_by_day": by_day,
         "orders_by_source": source_breakdown(db, since, until) if is_postgres else [],
         "seller_parcels": [{"seller_id": key, "parcels": value} for key, value in sellers],
@@ -324,8 +361,8 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             remaining -= allocated
     for parcel, order, payment, shop, seller, owner, settlement, delivery in found:
         source = sources.get(order.id, "TEST" if mode == "TEST" else "LIVE_UNATTRIBUTED")
-        if source == "TEST" and mode == "LIVE":
-            source = "LIVE_UNATTRIBUTED"
+        if source not in ORDER_SOURCES[mode]:
+            continue
         funding = funding_by_parcel.get(parcel.id, commercial_subsidies.Funding())
         marketing_net = funding.platform - subsidy_returns.get(parcel.id, 0)
         commission_relief = subsidy_commission_relief.get(parcel.id, 0)
@@ -704,10 +741,12 @@ def _finance_csv(rows, response, filename, date_basis):
         writer.writerow([*values, date_basis])
     return Response(content="\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8", headers={
         "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Report-Generated-At": response.headers["X-Report-Generated-At"],
     })
 
 
 @router.get("/admin/mis/finance")
+@_reporting_snapshot
 def admin_finance_mis(start: date, end: date, response: Response,
                       shop_id: int | None = None, parcel_status: str | None = None, settlement_status: str | None = None,
                       payment_method: str | None = None, source: str | None = None,
@@ -721,7 +760,7 @@ def admin_finance_mis(start: date, end: date, response: Response,
         raise HTTPException(422, "Trạng thái kiện không hợp lệ")
     if payment_method and payment_method not in {"COD", "PAYOS", "WALLET"}:
         raise HTTPException(422, "Phương thức thanh toán không hợp lệ")
-    if source and source not in {"TEST", "LIVE"}:
+    if source and source not in {"TEST", "LIVE", *ORDER_SOURCES["LIVE"]}:
         raise HTTPException(422, "Nguồn dữ liệu không hợp lệ")
     if bucket not in {"day", "week", "month"} or format not in {"json", "csv"}:
         raise HTTPException(422, "Kiểu tổng hợp hoặc xuất dữ liệu không hợp lệ")
@@ -733,10 +772,12 @@ def admin_finance_mis(start: date, end: date, response: Response,
                                  parcel_status=parcel_status, payment_method=payment_method)
         return [row for row in selected if
                 (not settlement_status or row["settlement_status"] == settlement_status)
-                and (not source or (row["source"] == "TEST") == (source == "TEST"))]
+                and (not source or row["source"] in ORDER_SOURCES.get(source, (source,)))]
 
     rows = period_rows(start, end)
     summary = _finance_summary(rows)
+    generated_at = _vn_timestamp(datetime.now(timezone.utc))
+    response.headers["X-Report-Generated-At"] = generated_at
     if format == "csv":
         return _finance_csv(rows, response, "admin-finance-mis.csv", date_basis)
     previous = period_rows(start - (end - start), start)
@@ -775,7 +816,7 @@ def admin_finance_mis(start: date, end: date, response: Response,
         """)).mappings().one()
     response.headers["Cache-Control"] = "no-store"
     response_body = {"data_mode": settings.commercial_data_mode, "timezone": "Asia/Ho_Chi_Minh",
-        "from": start.isoformat(), "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis,
+        "from": start.isoformat(), "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis, "generated_at": generated_at,
         "updated_at": _vn_timestamp(datetime.now(timezone.utc)),
         "filters": {"shop_id": shop_id, "parcel_status": parcel_status, "settlement_status": settlement_status, "payment_method": payment_method, "source": source},
         "summary": summary, "rows": rows, "alerts": delivery_alerts(rows),
@@ -844,6 +885,7 @@ def seller_inventory(db, seller_id, shop_id=None):
 
 
 @router.get("/seller/finance/mis")
+@_reporting_snapshot
 def seller_finance_mis(start: date, end: date, response: Response, shop_id: int | None = None,
                        bucket: str = "day", format: str = "json", date_basis: str = "created",
                        user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -858,6 +900,8 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
         raise HTTPException(422, "Kiểu tổng hợp hoặc xuất dữ liệu không hợp lệ")
     rows = _finance_rows(db, start, end, date_basis=date_basis, shop_id=shop_id, seller_id=seller.id)
     summary = _finance_summary(rows)
+    generated_at = _vn_timestamp(datetime.now(timezone.utc))
+    response.headers["X-Report-Generated-At"] = generated_at
     if format == "csv":
         return _finance_csv(rows, response, "seller-finance-mis.csv", date_basis)
     since, until = (datetime.combine(day, time.min) - VN_OFFSET for day in (start, end))
@@ -874,7 +918,7 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
                         commission_debt=str(reconciliation.seller_obligation(db, seller.id, "COMMISSION")))
     response.headers["Cache-Control"] = "no-store"
     return {"data_mode": settings.commercial_data_mode, "timezone": "Asia/Ho_Chi_Minh", "from": start.isoformat(),
-        "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis,
+        "to_exclusive": end.isoformat(), "bucket": bucket, "date_basis": date_basis, "generated_at": generated_at,
         "updated_at": _vn_timestamp(datetime.now(timezone.utc)), "shop_id": shop_id,
         "summary": {**summary, "products_sold": sum(row["units"] for row in products)},
         "wallet": {**all_time, "funding_excluded_from_revenue_vnd": str(history or 0)},
@@ -885,9 +929,18 @@ def seller_finance_mis(start: date, end: date, response: Response, shop_id: int 
         "rows": rows}
 
 
+def _partial_refunds_without_cases(db, order_ids):
+    if not order_ids:
+        return set()
+    documented = set(db.scalars(select(SellerOrder.order_id).join(FinancialCase, FinancialCase.parcel_id == SellerOrder.id)
+        .where(SellerOrder.order_id.in_(order_ids), FinancialCase.kind == "REFUND",
+               FinancialCase.status == "APPLIED").distinct()))
+    return order_ids - documented
+
+
 def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
                        start: date | None = None, end: date | None = None, shop_id: int | None = None,
-                       customer_id: int | None = None):
+                       customer_id: int | None = None, evaluated_at: datetime | None = None):
     """Build an RFM fact set from paid and delivered orders in one snapshot.
 
     Customer refunds (goods + freight) are distinct from seller_share, which is
@@ -900,14 +953,16 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
         if not start or not end or not 0 < (end - start).days <= 366:
             raise HTTPException(422, "Khoảng thời gian phải từ 1 đến 366 ngày, ngày kết thúc không gồm")
         since, until = (datetime.combine(day, time.min) - VN_OFFSET for day in (start, end))
-    filters = [Order.status == "DELIVERED", Payment.status.in_(RFM_PAYMENT_STATUSES), Payment.paid_at.is_not(None)]
+    now = evaluated_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    filters = [Payment.status.in_(RFM_PAYMENT_STATUSES), Payment.paid_at.is_not(None),
+               Payment.method.in_(("PAYOS", "WALLET", "COD")), Payment.amount > 0]
     if customer_id is not None:
         filters.append(Order.customer_id == customer_id)
     if since is not None:
         filters.extend((Payment.paid_at >= since, Payment.paid_at < until))
     if seller_id is None:
         records = db.execute(select(Order, Payment, User).join(Payment, Payment.order_id == Order.id)
-            .join(User, User.id == Order.customer_id).where(*filters)
+            .join(User, User.id == Order.customer_id).where(Order.status == "DELIVERED", *filters)
             .order_by(Payment.paid_at.desc(), Order.id.desc())).all()
         selected_order_ids = [order.id for order, _, _ in records]
         parcel_rows = (db.execute(select(SellerOrder, Order).join(Order, Order.id == SellerOrder.order_id)
@@ -916,9 +971,10 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
         for parcel, order in parcel_rows:
             parcel_ids_by_order.setdefault(order.id, []).append(parcel.id)
     else:
-        parcel_filters = [SellerOrder.seller_id == seller_id]
+        parcel_filters = [SellerOrder.seller_id == seller_id, SellerOrder.status == "DELIVERED",
+                          Order.status.notin_(("CANCELLED", "FAILED", "PENDING_PAYMENT"))]
         if shop_id is not None:
-            parcel_filters.extend((SellerOrder.shop_id == shop_id, SellerOrder.status == "DELIVERED"))
+            parcel_filters.append(SellerOrder.shop_id == shop_id)
         records = db.execute(select(SellerOrder, Order, Payment, User)
             .join(Order, Order.id == SellerOrder.order_id).join(Payment, Payment.order_id == Order.id)
             .join(User, User.id == Order.customer_id)
@@ -935,6 +991,11 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
                 FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED")):
             refunds.setdefault(case.parcel_id, []).append(case.details or {})
 
+    order_payments = ((order, payment) for order, payment, _ in records) if seller_id is None else (
+        (order, payment) for _, order, payment, _ in records)
+    unallocated = _partial_refunds_without_cases(db, {
+        order.id for order, payment in order_payments if payment.status == "PARTIALLY_REFUNDED"
+    })
     transactions = {}
     for record in records:
         if seller_id is None:
@@ -965,8 +1026,18 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
                 "order_id": order.id, "paid_at": payment.paid_at, "gross": Decimal(0),
                 "customer_refund": Decimal(0), "seller_share": Decimal(0), "refund_known": True,
                 "seller_share_known": True})
-            tx["gross"] += Decimal(parcel.subtotal or 0)
-            for details in refunds.get(parcel.id, []):
+            scoped_refunds = refunds.get(parcel.id, [])
+            try:
+                returned_goods = sum((Decimal(str(details["goods"])) for details in scoped_refunds), Decimal(0))
+            except (ArithmeticError, KeyError, TypeError, ValueError):
+                returned_goods = None
+            parcel_goods = Decimal(parcel.subtotal or 0)
+            if returned_goods is not None and returned_goods.is_finite() and 0 < returned_goods == parcel_goods:
+                if not tx["gross"]:
+                    transactions.pop(key)
+                continue
+            tx["gross"] += parcel_goods
+            for details in scoped_refunds:
                 try:
                     if not {"goods", "freight"}.issubset(details):
                         tx["refund_known"] = False
@@ -981,13 +1052,20 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
 
     grouped = {}
     for tx in transactions.values():
+        if tx["order_id"] in unallocated:
+            tx["refund_known"] = tx["seller_share_known"] = False
+        if not tx["customer_refund"].is_finite() or tx["customer_refund"] < 0:
+            tx["refund_known"] = False
+            tx["customer_refund"] = Decimal(0)
+        if not tx["seller_share"].is_finite() or tx["seller_share"] < 0:
+            tx["seller_share_known"] = False
+            tx["seller_share"] = Decimal(0)
         item = grouped.setdefault(tx["customer_id"], {"customer_id": tx["customer_id"],
             "customer_name": tx["customer_name"], "orders": {}, "last_paid_at": tx["paid_at"]})
         item["orders"][tx["order_id"]] = tx
         if tx["paid_at"] and (item["last_paid_at"] is None or tx["paid_at"] > item["last_paid_at"]):
             item["last_paid_at"] = tx["paid_at"]
 
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
     cutoff_180 = now - timedelta(days=180)
     cutoff_365 = now - timedelta(days=365)
     result = []
@@ -1036,33 +1114,43 @@ def _crm_csv(rows, response, filename):
                   for value in values]
         writer.writerow(values)
     return Response(content="\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"'})
+                    headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"',
+                             "X-Report-Generated-At": response.headers.get("X-Report-Generated-At", _vn_timestamp(datetime.now(timezone.utc)))})
 
 
 def _crm_list_snapshot(db, *, admin: bool, seller_id: int | None, start: date | None, end: date | None,
                        search: str | None, segment: str, offset: int, limit: int):
     def build(reader):
-        rows = _crm_customer_rows(reader, seller_id=seller_id, start=start, end=end)
+        evaluated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        rows = _crm_customer_rows(reader, seller_id=seller_id, start=start, end=end, evaluated_at=evaluated_at)
         active_policy = reader.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
             CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
-        alltime = {row["customer_id"]: row for row in _crm_customer_rows(reader, seller_id=seller_id)} if active_policy else {}
-        if admin:
-            observed = {row["customer_id"] for row in rows}
-            for customer in reader.scalars(select(User).where(User.role == "CUSTOMER").order_by(User.id)):
-                if customer.id not in observed:
-                    rows.append({"customer_id": customer.id, "customer_name": customer.full_name,
-                        "transaction_count": 0, "last_purchase_at": None, "recency_days": None,
-                        "gross_purchase_vnd": "0", "customer_refunded_vnd": "0",
-                        "seller_refund_share_vnd": "0", "net_purchase_vnd": "0",
-                        "orders_180d": 0, "spend_365d_vnd": "0",
-                        "rfm_status": "NO_QUALIFYING_TRANSACTIONS"})
+        lifetime_rows = _crm_customer_rows(reader, seller_id=seller_id, evaluated_at=evaluated_at) if start else rows
+        alltime = {row["customer_id"]: row for row in lifetime_rows}
+        observed = {row["customer_id"] for row in rows}
+        scope = ((customer.id, customer.full_name)
+                 for customer in reader.scalars(select(User).where(User.role == "CUSTOMER").order_by(User.id))) if admin else (
+                    (row["customer_id"], row["customer_name"]) for row in alltime.values())
+        for cid, name in scope:
+            if cid not in observed:
+                rows.append({"customer_id": cid, "customer_name": name,
+                    "transaction_count": 0, "last_purchase_at": None, "recency_days": None,
+                    "gross_purchase_vnd": "0", "customer_refunded_vnd": "0",
+                    "seller_refund_share_vnd": "0", "net_purchase_vnd": "0",
+                    "orders_180d": 0, "spend_365d_vnd": "0",
+                    "rfm_status": "NO_QUALIFYING_TRANSACTIONS"})
         if active_policy:
             for row in rows:
-                row["segment"] = _crm_rfm_segment(alltime.get(row["customer_id"]), active_policy.policy_json)
+                row["segment"] = _crm_rfm_segment(alltime.get(row["customer_id"]), active_policy.policy_json, evaluated_at=evaluated_at)
         else:
             for row in rows:
                 row["segment"] = "UNCONFIGURED"
+        since = datetime.combine(start, time.min) - VN_OFFSET if start else None
+        first_purchases = {cid: min(fact["_paid_at_dates"]) for cid, fact in alltime.items() if fact["_paid_at_dates"]}
         for row in rows:
+            cid = row["customer_id"]
+            row["has_prior_purchase"] = bool(since and cid in first_purchases and datetime.fromisoformat(first_purchases[cid]) < since)
+            row["lifetime_qualifying_purchase"] = cid in alltime
             row.pop("_paid_at_dates", None)
             row.pop("_order_spend_dates", None)
         if search:
@@ -1074,19 +1162,28 @@ def _crm_list_snapshot(db, *, admin: bool, seller_id: int | None, start: date | 
                 raise HTTPException(409, "Chưa có chính sách RFM được Admin xác nhận")
             rows = [row for row in rows if row["segment"] == segment]
         count = len(rows)
+        unknown_refunds = sum(row["net_purchase_vnd"] is None for row in rows)
+        measured_net = str(sum((Decimal(row["net_purchase_vnd"]) for row in rows
+                                if row["net_purchase_vnd"] is not None), Decimal(0)))
         summary = {"customers": count, "qualifying_transactions": sum(row["transaction_count"] for row in rows),
             "repeat_customers": sum(row["transaction_count"] >= 2 for row in rows),
             "new_customers": sum(row["transaction_count"] == 1 for row in rows),
-            "never_purchased_customers": sum(row["transaction_count"] == 0 for row in rows),
+            "never_purchased_customers": sum(not row["lifetime_qualifying_purchase"] for row in rows),
+            "no_purchase_in_period_customers": sum(row["transaction_count"] == 0 for row in rows),
+            "first_purchase_customers": sum(row["transaction_count"] > 0 and not row["has_prior_purchase"] for row in rows),
+            "returning_buyers_in_period": sum(row["transaction_count"] > 0 and row["has_prior_purchase"] for row in rows),
             "dormant_90d_customers": sum(row["recency_days"] is not None and row["recency_days"] > 90 for row in rows),
             "gross_purchase_vnd": str(sum((Decimal(row["gross_purchase_vnd"]) for row in rows), Decimal(0))),
-            "customer_refunded_vnd": str(sum((Decimal(row["customer_refunded_vnd"] or 0) for row in rows), Decimal(0))),
-            "net_purchase_vnd": str(sum((Decimal(row["net_purchase_vnd"] or 0) for row in rows), Decimal(0))),
+            "customer_refunded_vnd": None if unknown_refunds else str(sum(
+                (Decimal(row["customer_refunded_vnd"]) for row in rows), Decimal(0))),
+            "net_purchase_vnd": None if unknown_refunds else measured_net,
+            "measured_net_purchase_vnd": measured_net,
             "measured_net_customers": sum(row["net_purchase_vnd"] is not None and row["transaction_count"] > 0 for row in rows),
-            "unknown_refund_allocations": sum(row["net_purchase_vnd"] is None for row in rows),
+            "unknown_refund_allocations": unknown_refunds,
+            "lifetime_qualifying_customers": sum(row["lifetime_qualifying_purchase"] for row in rows),
             "segment_counts": {value: sum(row["segment"] == value for row in rows)
                 for value in ("NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL", "UNCONFIGURED")}}
-        return rows[offset:offset + limit], count, summary, active_policy
+        return rows[offset:offset + limit], count, summary, active_policy, _vn_timestamp(evaluated_at)
 
     if db.get_bind().dialect.name == "postgresql":
         with db.get_bind().connect().execution_options(isolation_level="REPEATABLE READ") as connection:
@@ -1105,7 +1202,7 @@ def _validate_crm_query(format: str, offset: int, limit: int, segment: str):
         raise HTTPException(422, "Nhóm RFM không hợp lệ")
 
 
-def _crm_rfm_segment(row: dict | None, policy: dict) -> str:
+def _crm_rfm_segment(row: dict | None, policy: dict, *, evaluated_at: datetime | None = None) -> str:
     if not row or row["transaction_count"] == 0:
         return "POTENTIAL"
     recency = row.get("recency_days")
@@ -1115,13 +1212,14 @@ def _crm_rfm_segment(row: dict | None, policy: dict) -> str:
         return "INACTIVE"
     if recency >= policy["at_risk_days"]:
         return "AT_RISK"
-    vip_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=policy["vip_window_days"])
+    now = evaluated_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    vip_cutoff = now - timedelta(days=policy["vip_window_days"])
     vip_facts = [fact for fact in row.get("_order_spend_dates", []) if datetime.fromisoformat(fact["paid_at"]) >= vip_cutoff]
     vip_spend_known = all(fact["net_vnd"] is not None for fact in vip_facts)
     vip_spend = sum((Decimal(fact["net_vnd"]) for fact in vip_facts if fact["net_vnd"] is not None), Decimal(0))
     if vip_spend_known and vip_spend >= Decimal(str(policy["vip_spend_min_vnd"])):
         return "VIP"
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=policy["loyal_window_days"])
+    cutoff = now - timedelta(days=policy["loyal_window_days"])
     orders_in_window = sum(datetime.fromisoformat(value) >= cutoff for value in row.get("_paid_at_dates", []))
     if orders_in_window >= policy["loyal_order_count_min"]:
         return "LOYAL"
@@ -1144,18 +1242,19 @@ def admin_crm_customers(response: Response, format: str = "json", start: date | 
         raise HTTPException(403, "Admin role required")
     _validate_crm_query(format, offset, limit, segment)
     _validate_crm_search(search)
-    rows, total, summary, policy = _crm_list_snapshot(db, admin=True, seller_id=None, start=start, end=end,
+    rows, total, summary, policy, evaluated_at = _crm_list_snapshot(db, admin=True, seller_id=None, start=start, end=end,
                                                search=search, segment=segment, offset=offset, limit=limit)
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Report-Generated-At"] = evaluated_at
     if format == "csv":
         return _crm_csv(rows, response, "admin-crm-customers.csv")
-    return {"updated_at": _vn_timestamp(datetime.now(timezone.utc)), "from": start.isoformat() if start else None,
+    return {"updated_at": evaluated_at, "rfm_evaluated_at": evaluated_at, "from": start.isoformat() if start else None,
             "to_exclusive": end.isoformat() if end else None, "timezone": "Asia/Ho_Chi_Minh",
             "offset": offset, "limit": limit, "total": total, "summary": summary, "transaction_definition":
             "Đơn đã giao và có thanh toán được ghi nhận; loại trừ đơn hủy, giao lỗi và chưa thanh toán.",
             "segmentation_status": "ACTIVE" if policy else "UNCONFIGURED", "segmentation_version": policy.version if policy else None,
             "segmentation_note": "Phân nhóm dùng phiên bản đã Admin xác nhận; kỳ doanh thu vẫn lọc theo ngày thanh toán.",
-            "rfm_available": any(row["transaction_count"] > 0 for row in rows), "customers": rows}
+            "rfm_available": summary["lifetime_qualifying_customers"] > 0, "customers": rows}
 
 
 @router.get("/seller/crm/customers")
@@ -1170,19 +1269,20 @@ def seller_crm_customers(response: Response, format: str = "json", start: date |
         raise HTTPException(403, "Seller profile required")
     _validate_crm_query(format, offset, limit, segment)
     _validate_crm_search(search)
-    rows, total, summary, policy = _crm_list_snapshot(db, admin=False, seller_id=seller.id, start=start, end=end,
+    rows, total, summary, policy, evaluated_at = _crm_list_snapshot(db, admin=False, seller_id=seller.id, start=start, end=end,
                                                search=search, segment=segment, offset=offset, limit=limit)
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Report-Generated-At"] = evaluated_at
     if format == "csv":
         return _crm_csv(rows, response, "seller-crm-customers.csv")
-    return {"updated_at": _vn_timestamp(datetime.now(timezone.utc)), "seller_id": seller.id,
+    return {"updated_at": evaluated_at, "rfm_evaluated_at": evaluated_at, "seller_id": seller.id,
             "from": start.isoformat() if start else None, "to_exclusive": end.isoformat() if end else None,
             "timezone": "Asia/Ho_Chi_Minh", "offset": offset, "limit": limit, "total": total, "summary": summary,
             "transaction_definition": "Kiện đã giao thuộc shop của nhà bán và có thanh toán ghi nhận.",
             "segmentation_status": "ACTIVE" if policy else "UNCONFIGURED", "segmentation_version": policy.version if policy else None,
             "segmentation_note": "Phân nhóm dùng phiên bản CRM đã Admin xác nhận.",
             "pii_policy": "Ẩn email, số điện thoại và địa chỉ; mỗi khách hàng chỉ hiện trong phạm vi nhà bán.",
-            "rfm_available": any(row["transaction_count"] > 0 for row in rows), "customers": rows}
+            "rfm_available": summary["lifetime_qualifying_customers"] > 0, "customers": rows}
 
 
 def _crm_profile_snapshot(reader, customer_id: int, *, seller_id: int | None):
@@ -1229,8 +1329,12 @@ def _crm_profile_snapshot(reader, customer_id: int, *, seller_id: int | None):
                         item["seller_share"] += Decimal(str(details["seller_share"]))
                 except (ArithmeticError, TypeError, ValueError):
                     item["refund_known"] = item["seller_share_known"] = False
+    unallocated = _partial_refunds_without_cases(reader, {item["order_id"] for item in orders.values()
+                                                          if item["payment_status"] == "PARTIALLY_REFUNDED"})
     order_rows = []
     for item in orders.values():
+        if item["order_id"] in unallocated:
+            item["refund_known"] = item["seller_share_known"] = False
         order_rows.append({**item, "shops": sorted(item["shops"]), "gross_vnd": str(item["gross"]),
             "customer_refunded_vnd": str(item["customer_refund"]) if item["refund_known"] else None,
             "seller_refund_share_vnd": str(item["seller_share"]) if item["seller_share_known"] else None,
@@ -1262,7 +1366,14 @@ def _crm_profile_snapshot(reader, customer_id: int, *, seller_id: int | None):
             SellerOrder.seller_id == seller_id)
     tickets = [_ticket_json(reader, ticket) for ticket in reader.scalars(
         ticket_query.order_by(CRMSupportTicket.created_at.desc()).limit(100))]
+    evaluated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    lifetime = _crm_customer_rows(reader, seller_id=seller_id, customer_id=customer.id, evaluated_at=evaluated_at)
+    policy = reader.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
+        CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()).limit(1))
     return {"customer_id": customer.id,
+        "rfm": {"version": policy.version if policy else None, "evaluated_at": _vn_timestamp(evaluated_at),
+                "segment": _crm_rfm_segment(lifetime[0] if lifetime else None, policy.policy_json,
+                                            evaluated_at=evaluated_at) if policy else "UNCONFIGURED"},
         "customer_name": customer.full_name if seller_id is None else f"Khách hàng #{customer.id}",
         "seller_pii_policy": "Không cung cấp thông tin liên hệ trong CRM Seller.",
         "preferences": _crm_profile_json(profile) if seller_id is None else None,
@@ -1320,15 +1431,28 @@ class CRMConsentIn(BaseModel):
 class CRMTicketCreate(BaseModel):
     order_id: int | None = Field(default=None, ge=1)
     parcel_id: int | None = Field(default=None, ge=1)
-    category: str = Field(min_length=1, max_length=40)
+    category: str = Field(pattern="^(GENERAL|ACCOUNT|PRIVACY|ORDER|DELIVERY|PAYMENT|REFUND|PRODUCT)$")
     subject: str = Field(min_length=3, max_length=160)
     description: str = Field(min_length=5, max_length=5000)
+
+    @field_validator("category", "subject", "description", mode="before")
+    @classmethod
+    def normalize_ticket_input(cls, value, info):
+        if isinstance(value, str):
+            value = value.strip()
+            return value.upper() if info.field_name == "category" else value
+        return value
 
 
 class CRMTicketAction(BaseModel):
     status: str = Field(pattern="^(IN_PROGRESS|WAITING_CUSTOMER|RESOLVED|CLOSED)$")
     message: str = Field(min_length=2, max_length=5000)
     priority: str | None = Field(default=None, pattern="^(URGENT|HIGH|NORMAL|LOW)$")
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def normalize_message(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class CRMPolicyDraftIn(BaseModel):
@@ -1501,9 +1625,33 @@ def _crm_sla_due(start_utc: datetime, minutes: int, business_hours: dict) -> dat
     raise HTTPException(422, "Không tính được hạn SLA từ lịch làm việc")
 
 
+def _ticket_request(db, key, body, *, actor_id, event_type, ticket_id=None):
+    if key is None:
+        return None, None
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", key):
+        raise HTTPException(422, "Mã chống gửi trùng không hợp lệ")
+    prefix = f"crm:{key}:"
+    reference = prefix + sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
+    filters = [CRMSupportTicketEvent.actor_id == actor_id, CRMSupportTicketEvent.event_type == event_type,
+               func.substr(CRMSupportTicketEvent.evidence_ref, 1, len(prefix)) == prefix]
+    if ticket_id is not None:
+        filters.append(CRMSupportTicketEvent.ticket_id == ticket_id)
+    previous = db.scalar(select(CRMSupportTicketEvent).where(*filters))
+    if previous is not None and previous.evidence_ref != reference:
+        raise HTTPException(409, "Mã yêu cầu đã dùng với nội dung khác")
+    return reference, previous
+
+
 @router.post("/customer/crm/tickets")
-def create_crm_ticket(body: CRMTicketCreate, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_crm_ticket(body: CRMTicketCreate, user: User = Depends(current_user), db: Session = Depends(get_db),
+                      idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     _crm_customer(user)
+    if isinstance(idempotency_key, str):
+        db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    key = idempotency_key if isinstance(idempotency_key, str) else None
+    evidence, replay = _ticket_request(db, key, body, actor_id=user.id, event_type="CREATED")
+    if replay:
+        return _ticket_json(db, db.get(CRMSupportTicket, replay.ticket_id))
     order = db.get(Order, body.order_id) if body.order_id else None
     parcel = db.get(SellerOrder, body.parcel_id) if body.parcel_id else None
     if body.order_id and (not order or order.customer_id != user.id):
@@ -1530,36 +1678,52 @@ def create_crm_ticket(body: CRMTicketCreate, user: User = Depends(current_user),
     db.add(ticket)
     db.flush()
     db.add(CRMSupportTicketEvent(ticket_id=ticket.id, actor_id=user.id, event_type="CREATED",
-        status="OPEN", message="Khách hàng gửi yêu cầu"))
+        status="OPEN", message="Khách hàng gửi yêu cầu", evidence_ref=evidence))
     db.commit()
     db.refresh(ticket)
     return _ticket_json(db, ticket)
 
 
+def _ticket_page(db, query, offset, limit):
+    if offset < 0 or not 1 <= limit <= 200:
+        raise HTTPException(422, "Phân trang yêu cầu hỗ trợ không hợp lệ")
+    rows = list(db.scalars(query.offset(offset).limit(limit + 1)))
+    return {"tickets": [_ticket_json(db, ticket) for ticket in rows[:limit]],
+            "offset": offset, "limit": limit, "has_more": len(rows) > limit}
+
+
 @router.get("/customer/crm/tickets")
-def crm_customer_tickets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def crm_customer_tickets(user: User = Depends(current_user), db: Session = Depends(get_db),
+                         offset: int = 0, limit: int = 100):
     _crm_customer(user)
-    return {"tickets": [_ticket_json(db, ticket) for ticket in db.scalars(select(CRMSupportTicket)
-        .where(CRMSupportTicket.customer_id == user.id).order_by(CRMSupportTicket.created_at.desc()).limit(100))]}
+    query = select(CRMSupportTicket).where(CRMSupportTicket.customer_id == user.id).order_by(
+        CRMSupportTicket.created_at.desc(), CRMSupportTicket.id.desc())
+    return _ticket_page(db, query, offset, limit)
 
 
 @router.get("/admin/crm/tickets")
-def admin_crm_tickets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def admin_crm_tickets(user: User = Depends(current_user), db: Session = Depends(get_db),
+                      offset: int = 0, limit: int = 200):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
-    return {"tickets": [_ticket_json(db, ticket) for ticket in db.scalars(select(CRMSupportTicket)
-        .where(CRMSupportTicket.status.notin_(("RESOLVED", "CLOSED")))
-        .order_by(CRMSupportTicket.sla_due_at, CRMSupportTicket.created_at).limit(200))]}
+    query = select(CRMSupportTicket).where(CRMSupportTicket.status.notin_(("RESOLVED", "CLOSED"))).order_by(
+        CRMSupportTicket.sla_due_at.asc().nulls_last(), CRMSupportTicket.created_at, CRMSupportTicket.id)
+    return _ticket_page(db, query, offset, limit)
 
 
 @router.post("/admin/crm/tickets/{ticket_id}/actions")
 def admin_crm_ticket_action(ticket_id: int, body: CRMTicketAction,
-                            user: User = Depends(current_user), db: Session = Depends(get_db)):
+                            user: User = Depends(current_user), db: Session = Depends(get_db),
+                            idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
     ticket = db.scalar(select(CRMSupportTicket).where(CRMSupportTicket.id == ticket_id).with_for_update())
     if not ticket:
         raise HTTPException(404, "Không tìm thấy yêu cầu hỗ trợ")
+    key = idempotency_key if isinstance(idempotency_key, str) else None
+    evidence, replay = _ticket_request(db, key, body, actor_id=user.id, event_type="ADMIN_ACTION", ticket_id=ticket.id)
+    if replay:
+        return _ticket_json(db, ticket)
     if ticket.status in {"RESOLVED", "CLOSED"}:
         raise HTTPException(409, "Yêu cầu đã kết thúc")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1576,7 +1740,7 @@ def admin_crm_ticket_action(ticket_id: int, body: CRMTicketAction,
     ticket.first_response_at = ticket.first_response_at or now
     ticket.resolved_at = now if body.status in {"RESOLVED", "CLOSED"} else None
     db.add(CRMSupportTicketEvent(ticket_id=ticket.id, actor_id=user.id, event_type="ADMIN_ACTION",
-        status=body.status, message=body.message.strip()))
+        status=body.status, message=body.message, evidence_ref=evidence))
     db.commit()
     db.refresh(ticket)
     return _ticket_json(db, ticket)
@@ -1757,6 +1921,7 @@ def list_crm_campaigns(user: User = Depends(current_user), db: Session = Depends
 
 
 @router.get("/admin/crm/campaigns/{campaign_id}/preview")
+@_reporting_snapshot
 def preview_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
@@ -1767,12 +1932,17 @@ def preview_crm_campaign(campaign_id: int, user: User = Depends(current_user), d
         CRMPolicyVersion.policy_type == "RFM", CRMPolicyVersion.status == "APPROVED")):
         raise HTTPException(409, "Chính sách RFM chưa được xác nhận")
     shop = db.get(Shop, campaign.shop_id) if campaign.shop_id else None
-    customers = _crm_customer_rows(db, seller_id=shop.seller_id, shop_id=shop.id) if shop else _crm_customer_rows(db)
+    evaluated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    customers = _crm_customer_rows(db, seller_id=shop.seller_id if shop else None,
+                                  shop_id=shop.id if shop else None, evaluated_at=evaluated_at)
     policy = db.scalar(select(CRMPolicyVersion).where(CRMPolicyVersion.policy_type == "RFM",
         CRMPolicyVersion.status == "APPROVED").order_by(CRMPolicyVersion.version.desc()))
-    matched = [row for row in customers if campaign.target_segment == "ALL" or
-        (policy and _crm_rfm_segment(row, policy.policy_json) == campaign.target_segment)]
-    ids = [row["customer_id"] for row in matched]
+    if campaign.target_segment == "POTENTIAL":
+        purchased = {row["customer_id"] for row in customers}
+        ids = [cid for cid in db.scalars(select(User.id).where(User.role == "CUSTOMER")) if cid not in purchased]
+    else:
+        ids = [row["customer_id"] for row in customers if campaign.target_segment == "ALL" or
+            (policy and _crm_rfm_segment(row, policy.policy_json, evaluated_at=evaluated_at) == campaign.target_segment)]
     latest = {}
     if ids:
         for event in db.scalars(select(CRMMarketingConsentEvent).where(CRMMarketingConsentEvent.customer_id.in_(ids))
@@ -1780,7 +1950,7 @@ def preview_crm_campaign(campaign_id: int, user: User = Depends(current_user), d
             latest.setdefault((event.customer_id, event.channel), event.decision)
     consented = {channel: sum(latest.get((customer_id, channel)) == "GRANTED" for customer_id in ids)
         for channel in ("EMAIL", "SMS", "PUSH")}
-    return {"status": "DRAFT_PREVIEW", "campaign_id": campaign.id, "audience_count": len(matched),
+    return {"status": "DRAFT_PREVIEW", "campaign_id": campaign.id, "audience_count": len(ids), "rfm_evaluated_at": _vn_timestamp(evaluated_at),
         "consented_by_channel": consented, "budget_vnd": str(campaign.budget_vnd),
         "message": "Xem trước không gửi marketing; khi gửi phải lọc lại consent hiện hành."}
 

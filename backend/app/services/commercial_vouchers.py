@@ -1,6 +1,7 @@
 """Commercial voucher eligibility and budget, using existing checkout redemptions."""
 
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -67,10 +68,11 @@ def require_segment(db, voucher, terms, customer_id):
     shop = db.get(Shop, voucher.shop_id) if voucher.scope == "SHOP" else None
     if voucher.scope == "SHOP" and not shop:
         raise HTTPException(400, "Voucher không còn áp dụng cho cửa hàng này")
-    rows = _crm_customer_rows(db, customer_id=customer_id,
+    evaluated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = _crm_customer_rows(db, evaluated_at=evaluated_at, customer_id=customer_id,
                               seller_id=shop.seller_id if shop else None, shop_id=shop.id if shop else None)
     fact = rows[0] if rows else None
-    if _crm_rfm_segment(fact, policy.policy_json) != terms["target_segment"]:
+    if _crm_rfm_segment(fact, policy.policy_json, evaluated_at=evaluated_at) != terms["target_segment"]:
         raise HTTPException(400, "Voucher không áp dụng cho tài khoản này")
 
 

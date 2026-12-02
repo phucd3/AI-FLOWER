@@ -131,7 +131,7 @@ export default function CRMCampaigns() {
           </> : <>
             <span>Lượt voucher đủ điều kiện · {details.result.redemptions ?? 'Chưa xác định'}</span>
             <span>Tiền hàng tại checkout · {vnd(details.result.goods_at_checkout_vnd)}</span>
-            <span>Chi phí giảm giá tại checkout · {vnd(details.result.discount_cost_vnd)}</span>
+            <span>Giảm giá ghi nhận tại checkout · {vnd(details.result.discount_cost_vnd)}</span>
             <span>Doanh thu ròng lịch sử · {vnd(details.result.historical_net_revenue_vnd)}</span>
             <small>{details.result.note}</small>
           </>}

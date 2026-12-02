@@ -55,18 +55,22 @@ export function TrendChart({ rows: fullRows, series, summary, previous, trimEmpt
     observer.observe(target)
     return () => observer.disconnect()
   }, [])
-  const hasAmounts = row => series.some(([key]) => Number(row[key] || 0) !== 0)
+  const amount = value => value == null || value === '' || !Number.isFinite(Number(value))
+    ? null : Number(value)
+  const hasAmounts = row => series.some(([key]) => amount(row[key]) !== 0)
   const first = fullRows.findIndex(hasAmounts)
   const last = fullRows.findLastIndex(hasAmounts)
   const rows = trimEmpty && first >= 0 ? fullRows.slice(first, last + 1) : fullRows
-  const values = rows.flatMap(row => series.map(([key]) => Number(row[key] || 0)))
+  const values = rows.flatMap(row => series.map(([key]) => amount(row[key]))).filter(value => value !== null)
   const high = Math.max(1, ...values)
   const low = Math.min(0, ...values)
   const step = Math.max(series.length * 11 + 10, viewportWidth / Math.max(1, rows.length))
   const width = step * Math.max(1, rows.length)
   const y = value => 12 + 130 * (high - value) / (high - low)
   const ticks = [high, 0, low < 0 ? low : high / 2]
+  const hasMissing = rows.some(row => series.some(([key]) => amount(row[key]) === null))
   return <div>
+    {hasMissing && <p className="financeMISHint">Dấu ? biểu thị chưa có số liệu.</p>}
     <div className="financeMISLegend">{series.map(([, label]) => <span key={label}>{label}</span>)}</div>
     <div className="financeMISChart">
       <svg width="90" height="173" aria-label="Trục tiền Việt Nam đồng">
@@ -78,9 +82,14 @@ export function TrendChart({ rows: fullRows, series, summary, previous, trimEmpt
           {ticks.map(value => <line key={value} x1="0" x2={width} y1={y(value)} y2={y(value)} stroke="#d7cdca"/>)}
           {rows.map((row, i) => <g key={row.date}>
             {series.map(([key, label], j) => {
-              const value = Number(row[key] || 0)
+              const value = amount(row[key])
+              const x = i * step + (step - series.length * 11) / 2 + j * 11
+              if (value === null) return <text key={key} tabIndex="0" x={x + 4} y="147" textAnchor="middle"
+                aria-label={row.date + ' ' + label + ' chưa có số liệu'}>?
+                <title>{row.date} · {label} · Chưa có số liệu</title>
+              </text>
               return value === 0 ? null : <rect key={key} tabIndex="0" aria-label={row.date + ' ' + label + ' ' + money(value)}
-                className={'misSeries' + j} x={i * step + (step - series.length * 11) / 2 + j * 11} width="9"
+                className={'misSeries' + j} x={x} width="9"
                 y={Math.min(y(value), y(0))} height={Math.abs(y(value) - y(0))}>
                 <title>{row.date} · {label} · {money(row[key])}</title>
               </rect>
