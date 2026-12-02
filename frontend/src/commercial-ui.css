@@ -158,3 +158,52 @@
   .commercial-ui .workDashboard :is(.admin-tabs,.sellerTabBar) { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .commercial-ui .codReportCard form { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Keep conversation controls reachable on narrow and enlarged layouts. */
+.messagesPage .messagesShell { grid-template-rows: minmax(0, 1fr); }
+.messagesPage .messagePanel { min-height: 0; }
+.messagesPage :is(.messageComposer input, .messageQuoteForm input) { min-width: 0; font-size: 1rem; }
+.messagesPage :is(.messagePanelHead, .sharedProductCard, .pinnedProductMeta, .messageQuoteForm) { overflow-wrap: anywhere; }
+.messagesPage .messageQuoteForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .75rem;
+  border-top: 1px solid var(--c-border);
+  background: var(--c-canvas);
+  max-height: 50%;
+  overflow: auto;
+}
+.messagesPage .messageQuoteForm :is(strong, p, label) { width: 100%; margin: 0; }
+.messagesPage .messageQuoteForm input { width: 100%; min-height: 44px; }
+.messagesPage :is(button, input):focus-visible, .notificationMenu :is(button, a):focus-visible {
+  outline: 2px solid #78434d;
+  outline-offset: -2px;
+}
+.messagesPage :is(.conversationText small, .conversationText em, .messagePanelHead small, .directMessage > small) {
+  color: #645650;
+  font-size: .75rem;
+}
+@media (max-width: 800px) {
+  .messagesPage .messagesShell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .messagesPage .conversationList { display: block; max-height: 9rem; border-right: 0; }
+  .messagesPage .conversationHeader { height: auto; padding: .5rem .75rem; }
+  .app > header .actions .notificationMenu { position: static; }
+  .app > header .actions .notificationTrigger { display: grid; }
+  .app > header .notificationDropdown { right: 12px; }
+  .notificationHead { flex-wrap: wrap; }
+  .app > header .actions .notificationHeadActions button {
+    width: auto;
+    height: auto;
+    border-radius: 8px;
+  }
+  .messagesPage :is(.conversationItem, .messageComposer button, .quoteBtn, .quoteAcceptBtn, .messageQuoteForm button),
+  .notificationMenu :is(.notificationTrigger, .notificationGhost) { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notificationTrigger i.isBumped { animation: none; }
+}

@@ -1,5 +1,6 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import re
 from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
@@ -756,12 +757,21 @@ class MessageCreateIn(BaseModel):
 class ProductMessageIn(BaseModel):
     product_id: int
     variant_id: int
-    quantity: int = Field(default=1, ge=1, le=99)
+    quantity: int = Field(default=1, strict=True, ge=1, le=99)
     option_ids: list[int] = Field(default_factory=list)
     note: str|None = Field(default=None, max_length=500)
 
 class QuoteCreateIn(ProductMessageIn):
-    unit_price: Decimal = Field(gt=0)
+    unit_price: Decimal = Field(gt=0, le=Decimal("9999999999.99"), decimal_places=2)
+
+    @field_validator("unit_price", mode="before")
+    @classmethod
+    def quote_price_format(cls, value):
+        if settings.commercial_live and (
+            type(value) not in (str, int) or not re.fullmatch(r"[0-9]{1,10}", str(value))
+        ):
+            raise ValueError("Giá báo phải là số nguyên VND từ 1 đến 9.999.999.999.")
+        return value
 
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)

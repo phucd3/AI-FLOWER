@@ -3,7 +3,7 @@ import { api, COMMERCIAL_LIVE } from '../services/api'
 
 const POLL_MS = 15000
 const SEEN_LIMIT = 200
-const CLOSED = ['DELIVERED', 'CANCELLED']
+const EMPTY = []
 
 export const STATUS_LABEL = {
   PENDING_PAYMENT: 'Chờ thanh toán',
@@ -18,6 +18,7 @@ export const STATUS_LABEL = {
   DELIVERING: 'Đang giao',
   DELIVERED: 'Giao thành công',
   CANCELLED: 'Đã hủy',
+  FAILED: 'Giao không thành công',
 }
 
 export const STATUS_TONE = {
@@ -68,14 +69,13 @@ export function buildItems(role, payload) {
   const items = []
   if (role === 'CUSTOMER') {
     payload.orders.forEach(order => {
-      if (CLOSED.includes(order.status)) return
       items.push({
         id: `order-${order.id}-${order.status}`,
         kind: 'order',
         status: order.status,
         title: `Đơn #${order.id} · ${STATUS_LABEL[order.status] || order.status}`,
         detail: order.status === 'CANCELLED'
-          ? 'Đơn đã bị hủy vì quá thời gian chuẩn bị hoặc giao hàng.'
+          ? 'Đơn hàng đã được hủy.'
           : `${order.recipient_name || 'Người nhận'} · ${money(order.total_amount)} · Giao ${order.requested_delivery_date || ''} ${order.requested_time_slot || ''}`.replace(/\s+/g, ' ').trim(),
         at: order.created_at,
         to: `/orders/${order.id}`,
@@ -84,7 +84,6 @@ export function buildItems(role, payload) {
   }
   if (role === 'SELLER') {
     payload.sellerOrders.forEach(order => {
-      if (CLOSED.includes(order.status)) return
       items.push({
         id: `seller-order-${order.id}-${order.status}`,
         kind: 'seller-order',
@@ -92,7 +91,7 @@ export function buildItems(role, payload) {
         title: `Đơn shop #${order.order_id} · ${STATUS_LABEL[order.status] || order.status}`,
         detail: `${order.customer_name || 'Khách hàng'} · Giao ${order.requested_delivery_date || ''} ${order.requested_time_slot || ''}`.replace(/\s+/g, ' ').trim(),
         at: order.requested_delivery_date,
-        to: '/seller',
+        to: '/seller?tab=orders',
       })
     })
   }
@@ -121,7 +120,7 @@ export function buildItems(role, payload) {
       title: `${unread} tin nhắn mới từ ${from || 'người dùng AI FLOWER'}`,
       detail: conversation.last_message || 'Mở hộp thư để xem nội dung',
       at: conversation.last_message_at,
-      to: '/messages',
+      to: '/messages?conversation=' + conversation.id,
     })
   })
   return items.sort((a, b) => new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime())
@@ -131,77 +130,85 @@ export function buildItems(role, payload) {
 export function useNotifications(user) {
   const role = user?.role
   const userId = user?.id
-  const [items, setItems] = useState([])
-  const [unreadMessages, setUnreadMessages] = useState(0)
-  const [meta, setMeta] = useState({ loading: false, error: '', updatedAt: null })
-  const [seenIds, setSeenIds] = useState(() => loadSeen(userId))
-  const [tick, setTick] = useState(0)
-
-  useEffect(() => { setSeenIds(loadSeen(userId)) }, [userId])
-
-  const refresh = useCallback(() => setTick(value => value + 1), [])
+  const [snapshot, setSnapshot] = useState(null)
+  const [seen, setSeen] = useState(null)
+  const source = useRef(null)
+  const refresh = useCallback(() => source.current?.(), [])
 
   useEffect(() => {
     if (!userId) {
-      setItems([])
-      setUnreadMessages(0)
-      setMeta({ loading: false, error: '', updatedAt: null })
-      return undefined
+      setSnapshot(null)
+      setSeen(null)
+      return
     }
+    setSeen({ userId, ids: loadSeen(userId) })
     let active = true
+    let running = false
+    let timer
+    let previous = [[], [], [], [], []]
+    let updatedAt = null
     const load = async () => {
-      setMeta(current => ({ ...current, loading: true }))
+      if (!active || running) return
+      clearTimeout(timer)
+      running = true
+      setSnapshot(current => ({
+        ...(current?.userId === userId ? current : { items: [], unreadMessages: 0, error: '', updatedAt: null }),
+        userId, loading: true,
+      }))
       const empty = Promise.resolve([])
-      const inbox = role === 'CUSTOMER' || role === 'SELLER'
       const results = await Promise.allSettled([
-        inbox ? api.conversations() : empty,
+        role === 'CUSTOMER' || role === 'SELLER' ? api.conversations() : empty,
         role === 'CUSTOMER' ? api.orders() : empty,
         role === 'SELLER' ? api.sellerOrders() : empty,
         role === 'ADMIN' ? api.shops() : empty,
         COMMERCIAL_LIVE ? api.deliveryIncidentNotifications() : empty,
       ])
+      running = false
       if (!active) return
-      const [conversations, orders, sellerOrders, shops, incidents] = results
-      const list = result => (result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : [])
-      const conversationsValue = list(conversations)
-      const failed = results.filter(result => result.status === 'rejected')
-      setItems([...buildItems(role, {
-        conversations: conversationsValue,
-        orders: list(orders),
-        sellerOrders: list(sellerOrders),
-        shops: list(shops),
-      }), ...list(incidents)].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)))
-      setUnreadMessages(conversationsValue.reduce((total, conversation) => total + Number(conversation.unread_count || 0), 0))
-      setMeta({
-        loading: false,
-        /* A single failing endpoint must never hide the rest of the bell. */
-        error: failed.length && !results.some(result => list(result).length) ? (failed[0].reason?.message || 'Không tải được thông báo') : '',
-        updatedAt: new Date().toISOString(),
+      const valid = result => result.status === 'fulfilled' && Array.isArray(result.value)
+      previous = results.map((result, index) => valid(result) ? result.value : previous[index])
+      const [conversations, orders, sellerOrders, shops, incidents] = previous
+      const failed = results.some(result => !valid(result))
+      if (!failed) updatedAt = new Date().toISOString()
+      setSnapshot({
+        userId, loading: false, updatedAt,
+        error: failed ? 'Một số nguồn thông báo chưa cập nhật. Hãy thử lại.' : '',
+        items: [...buildItems(role, { conversations, orders, sellerOrders, shops }), ...incidents]
+          .sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)),
+        unreadMessages: conversations.reduce((total, row) => total + Number(row.unread_count || 0), 0),
       })
+      timer = window.setTimeout(() => { if (!document.hidden) load() }, POLL_MS)
     }
+    source.current = load
     load()
-    const timer = window.setInterval(() => { if (!document.hidden) load() }, POLL_MS)
     const onVisible = () => { if (!document.hidden) load() }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onVisible)
     return () => {
       active = false
-      window.clearInterval(timer)
+      source.current = null
+      window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [userId, role, tick])
+  }, [userId, role])
 
   const markSeen = useCallback(ids => {
     if (!userId || !ids.length) return
-    setSeenIds(current => {
-      const next = Array.from(new Set([...current, ...ids])).slice(-SEEN_LIMIT)
+    setSeen(current => {
+      const prior = current?.userId === userId ? current.ids : loadSeen(userId)
+      const next = Array.from(new Set([...prior, ...ids])).slice(-SEEN_LIMIT)
       try { localStorage.setItem(`flowerai_notif_seen_${userId}`, JSON.stringify(next)) } catch { /* storage full or blocked */ }
-      return next
+      return { userId, ids: next }
     })
   }, [userId])
 
+  const current = snapshot?.userId === userId && snapshot
+  const items = current?.items || EMPTY
+  const seenIds = seen?.userId === userId && seen ? seen.ids : EMPTY
   const unseenItems = useMemo(() => items.filter(item => !seenIds.includes(item.id)), [items, seenIds])
 
-  return { items, unseenItems, unseenCount: unseenItems.length, unreadMessages, markSeen, refresh, ...meta }
+  return { items, unseenItems, unseenCount: unseenItems.length, markSeen, refresh,
+    unreadMessages: current?.unreadMessages, loading: current?.loading ?? Boolean(userId),
+    error: current?.error, updatedAt: current?.updatedAt }
 }

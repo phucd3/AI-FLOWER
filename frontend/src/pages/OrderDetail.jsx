@@ -1,5 +1,5 @@
 import { vietnamDateTime } from '../utils/vietnamTime'
-import { useEffect, useState } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { ArrowLeft, CheckCircle2, Clock3, CreditCard, MapPin, Package, Truck, AlertTriangle } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { COMMERCIAL_LIVE, COOKIE_SESSION, api, API_BASE, getToken } from '../services/api'
@@ -202,12 +202,17 @@ function ScheduleProposal({ orderId, onConfirmed }) {
   const [proposal, setProposal] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [loadError, setLoadError] = useState(false)
   useEffect(() => {
     let active = true
-    api.customerScheduleProposal(orderId).then(value => { if (active) setProposal(value) }).catch(() => {})
+    api.customerScheduleProposal(orderId).then(value => {
+      if (active) { setProposal(value); setLoadError(false) }
+    }).catch(() => { if (active) setLoadError(true) })
     return () => { active = false }
-  }, [orderId])
-  if (!proposal) return null
+  }, [orderId, attempt])
+  const retry = loadError && <p role="status">Chưa kiểm tra được đề xuất lịch giao. <button type="button" onClick={() => setAttempt(n => n + 1)}>Tải lại đề xuất</button></p>
+  if (!proposal) return retry
   const confirm = async () => {
     if (busy) return
     setBusy(true); setError('')
@@ -224,42 +229,68 @@ function ScheduleProposal({ orderId, onConfirmed }) {
     {proposal.extra_charge_vnd != null && <p>Thu thêm {money(proposal.extra_charge_vnd)}</p>}
     <p>{proposal.reason}</p>
     <button type="button" className="primary" disabled={busy} onClick={confirm}>Xác nhận lịch giao mới</button>
+    {retry}
     {error && <p role="alert">{error}</p>}
   </section>
 }
 
 export default function OrderDetail() {
   const { id } = useParams()
+  return <OrderTracking key={id} id={id} />
+}
+
+function OrderTracking({ id }) {
   const [order, setOrder] = useState(null)
   const [reviewRevision, setReviewRevision] = useState(0)
   const [error, setError] = useState('')
   const [deliveryPhotos, setDeliveryPhotos] = useState([])
   const [deliveryCodes, setDeliveryCodes] = useState([])
   const [realtime, setRealtime] = useState('connecting')
+  const refreshOrder = useRef(null)
 
   useEffect(() => {
     let live = true
+    let running = false
+    let requested = false
+    let timer
     const refresh = async () => {
+      if (!live) return
+      if (running) { requested = true; return }
+      clearTimeout(timer)
+      running = true
       try {
         const result = await api.order(id)
-        if (live) setOrder(result)
-        if (COMMERCIAL_LIVE) {
-          try {
-            const data = await api.customerDeliveryOTP(id)
-            if (live) setDeliveryCodes(data.jobs.filter(job => job.otp_code))
-          } catch (_) { if (live) setDeliveryCodes([]) }
+        if (!live) return
+        setOrder(result)
+        setError('')
+        const [codes, photos] = await Promise.allSettled([
+          COMMERCIAL_LIVE ? api.customerDeliveryOTP(id) : Promise.resolve(null),
+          result.seller_orders?.some(parcel => parcel.delivery?.job?.status === 'DELIVERED')
+            ? api.customerDeliveryPhotos(id) : Promise.resolve(null),
+        ])
+        if (!live) return
+        setDeliveryCodes(codes.status === 'fulfilled' ? (codes.value?.jobs || []).filter(job => job.otp_code) : [])
+        const data = photos.status === 'fulfilled' ? photos.value : null
+        setDeliveryPhotos(Array.isArray(data) ? data : (data?.photos || []))
+      } catch (err) {
+        if (live) {
+          setError(err.status === 404 ? 'Không tìm thấy đơn hàng.'
+            : [401, 403].includes(err.status) ? 'Bạn không có quyền xem đơn hàng này.' : 'Chưa tải được trạng thái đơn hàng.')
+          setDeliveryCodes([])
+          setDeliveryPhotos([])
+          if ([401, 403, 404].includes(err.status)) setOrder(null)
         }
-        if (getCustomerOrderProgress(result).isDelivered) {
-          try {
-            const photos = await api.customerDeliveryPhotos(id)
-            if (live) setDeliveryPhotos(Array.isArray(photos) ? photos : (photos?.photos || []))
-          } catch (_) { /* photos optional */ }
-        } else if (live) setDeliveryPhotos([])
-      } catch (err) { if (live) setError(err.message) }
+      } finally {
+        running = false
+        if (live) {
+          timer = setTimeout(refresh, requested ? 0 : 10000)
+          requested = false
+        }
+      }
     }
+    refreshOrder.current = refresh
     refresh()
-    const timer = window.setInterval(refresh, 10000)
-    return () => { live = false; window.clearInterval(timer) }
+    return () => { live = false; clearTimeout(timer); refreshOrder.current = null }
   }, [id])
 
   useEffect(() => {
@@ -305,7 +336,7 @@ export default function OrderDetail() {
         socket.onerror = () => { if (active) setRealtime('polling') }
         socket.onmessage = () => {
           if (!active) return
-          api.order(id).then(result => { if (active) setOrder(result) }).catch(() => { if (active) setRealtime('polling') })
+          refreshOrder.current?.()
         }
       } catch (err) {
         if (!active) return
@@ -329,11 +360,12 @@ export default function OrderDetail() {
     }
   }, [id])
 
-  if (error) return (
+  if (error && !order) return (
     <main className="page customerOrderPage" style={{ background: 'var(--c-canvas)' }}>
       <div style={{ maxWidth: 800, margin: '60px auto', padding: '0 24px' }}>
         <div style={{ padding: 20, background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 12, color: '#c53030' }}>
-          {error}
+          <p role="alert">{error}</p>
+          <button type="button" onClick={() => refreshOrder.current?.()}>Thử tải lại đơn hàng</button>
         </div>
       </div>
     </main>
@@ -395,7 +427,7 @@ export default function OrderDetail() {
         <div className="customerOrderProgressCard" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '20px 24px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', marginBottom: 24 }}>
           {COMMERCIAL_LIVE && order.seller_orders?.length === 1 &&
             ['CREATED','SEARCHING_DRIVER','FAILED'].includes(order.seller_orders[0].delivery?.job?.status) &&
-            <ScheduleProposal orderId={order.id} onConfirmed={async () => setOrder(await api.order(id))}/>}
+            <ScheduleProposal orderId={order.id} onConfirmed={() => refreshOrder.current?.()}/>}
           <OrderTimeline status={progress.timelineStatus} deliveryLabel={progress.deliveryLabel} />
           {deliveryCodes.length > 0 && <section aria-label="Mã xác nhận giao hàng">
             <p>Chỉ cung cấp mã cho tài xế sau khi đã kiểm tra kiện hàng.</p>
@@ -435,11 +467,16 @@ export default function OrderDetail() {
             {/* Realtime status indicator */}
             <div style={{ padding: '8px 14px', background: 'var(--c-canvas)', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.8rem', color: 'var(--c-muted)', display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ width: 8, height: 8, borderRadius: '50%', background: realtime === 'connected' ? '#38a169' : '#e2e8f0', animation: realtime === 'connected' ? 'pulse 2s infinite' : 'none' }} />
-              {realtime === 'connected' ? 'Đang cập nhật luồng trực tiếp (WebSocket)' : 'Theo dõi tự động · Polling dự phòng mỗi 10 giây'}
+              {error ? 'Đang xem trạng thái đã tải trước đó' : realtime === 'connected' ? 'Đã kết nối cập nhật trực tiếp' : 'Tự kiểm tra trạng thái mỗi 10 giây'}
+              {error && <button type="button" onClick={() => refreshOrder.current?.()}>Tải lại</button>}
             </div>
 
             {/* Seller sub-orders & Items */}
-            {order.seller_orders.map(sellerOrder => (
+            {order.seller_orders.map(sellerOrder => {
+              const parcelPhotos = deliveryPhotos.filter(photo =>
+                photo.delivery_job_id === sellerOrder.delivery?.job?.id && photo.available !== false
+              )
+              return (
               <div key={sellerOrder.id} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 24, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
                   <div>
@@ -454,21 +491,21 @@ export default function OrderDetail() {
                 <DeliveryCard delivery={sellerOrder.delivery} />
 
                 {/* Delivery photos (shown after DELIVERED) */}
-                {order.status === 'DELIVERED' && deliveryPhotos.length > 0 && (
+                {parcelPhotos.length > 0 && (
                   <section style={{ marginTop: 14, padding: 16, background: 'var(--c-canvas)', borderRadius: 12, border: '1px solid var(--c-border)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontWeight: 700, fontSize: '0.88rem', color: 'var(--c-text)' }}>
-                      📸 Bằng chứng giao hàng ({deliveryPhotos.length} ảnh)
+                      📸 Bằng chứng giao hàng ({parcelPhotos.length} ảnh)
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
-                      {deliveryPhotos.map(p => (
+                      {parcelPhotos.map(p => (
                         <AuthorizedDeliveryPhoto key={p.id} url={p.url}
                           style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8, border: '1px solid var(--c-border)' }}
                           alt="Bằng chứng giao hàng" />
                       ))}
                     </div>
-                    {deliveryPhotos[0]?.uploaded_at && (
+                    {parcelPhotos[0]?.uploaded_at && (
                       <p style={{ fontSize: '0.76rem', color: 'var(--c-muted)', marginTop: 6, marginBottom: 0 }}>
-                        Chụp lúc {vietnamDateTime(deliveryPhotos[0].uploaded_at)}
+                        Chụp lúc {vietnamDateTime(parcelPhotos[0].uploaded_at)}
                       </p>
                     )}
                   </section>
@@ -500,7 +537,8 @@ export default function OrderDetail() {
                   <b style={{ color: 'var(--c-text)' }}>{money(sellerOrder.subtotal)}</b>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
 
           {/* Right summary column */}
@@ -574,7 +612,7 @@ export default function OrderDetail() {
                     if (window.confirm('Bạn có chắc chắn muốn hủy đơn hàng này không?')) {
                       try {
                         const updated = await api.cancelOrder(order.id)
-                        setOrder(updated)
+                        await refreshOrder.current?.()
                         alert(updated.payment_status === 'REFUNDED'
                           ? 'Đã hủy đơn và hoàn tiền về Ví AI FLOWER.'
                           : 'Đã hủy đơn hàng.')

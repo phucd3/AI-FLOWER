@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { roleHome } from './utils/roleHome'
 import Layout from './components/Layout'
@@ -39,7 +39,7 @@ function RequireAuth({children, roles}){
  if(loading)return <SessionLoading/>
  if(!user)return <Navigate to="/login" replace state={{from:location.pathname + location.search}}/>
  if(user.approval_required)return <OnboardingStatus/>
- if(roles && !roles.includes(user.role))return <Navigate to={roleHome(user.role)} replace/>
+ if(roles && !roles.includes(user.role))return <RouteNotice denied/>
  return children
 }
 
@@ -56,4 +56,15 @@ function RedirectToEcommerceDemo(){
  return <main className="page"><div className="dataCard" style={{textAlign:'center',padding:40}}>Đang chuyển đến E-Commerce Demo...</div></main>
 }
 
-export default function App(){return <StoreProvider><BrowserRouter><Layout><Suspense fallback={<SessionLoading/>}><Routes>{COMMERCIAL_LIVE && <Route path="/terms" element={<CommercialTerms/>}/>}{!COMMERCIAL_LIVE && <Route path="/ecommerce-demo" element={<RedirectToEcommerceDemo/>}/>}<Route path="/" element={<StorefrontRoute><Home/></StorefrontRoute>}/><Route path="/search" element={<StorefrontRoute><SearchPage/></StorefrontRoute>}/><Route path="/product/:id" element={<StorefrontRoute><ProductDetail/></StorefrontRoute>}/><Route path="/cart" element={<RequireAuth roles={['CUSTOMER']}><Cart/></RequireAuth>}/><Route path="/checkout" element={<RequireAuth roles={['CUSTOMER']}><Checkout/></RequireAuth>}/><Route path="/wallet" element={<RequireAuth roles={['CUSTOMER']}><Wallet/></RequireAuth>}/><Route path="/login" element={<Login/>}/><Route path="/register" element={<Register/>}/><Route path="/forgot-password" element={<ForgotPassword/>}/><Route path="/orders/:id/payment" element={<RequireAuth roles={['CUSTOMER']}><PaymentResult/></RequireAuth>}/><Route path="/orders/:id" element={<RequireAuth roles={['CUSTOMER']}><OrderDetail/></RequireAuth>}/><Route path="/messages" element={<RequireAuth roles={['CUSTOMER','SELLER']}><Messages/></RequireAuth>}/><Route path="/sellers" element={<StorefrontRoute><Sellers/></StorefrontRoute>}/><Route path="/shop/:id" element={<ShopPage/>}/><Route path="/account" element={<RequireAuth roles={['CUSTOMER']}><Navigate to="/profile" replace/></RequireAuth>}/><Route path="/orders" element={<RequireAuth roles={['CUSTOMER']}><Navigate to="/profile?tab=orders" replace/></RequireAuth>}/><Route path="/profile" element={<RequireAuth roles={['CUSTOMER']}><Profile/></RequireAuth>}/><Route path="/settings" element={<RequireAuth roles={['CUSTOMER']}><Settings/></RequireAuth>}/><Route path="/ai" element={<RequireAuth roles={['CUSTOMER']}><AIPage/></RequireAuth>}/><Route path="/seller" element={<RequireAuth roles={['SELLER']}><SellerDashboard/></RequireAuth>}/><Route path="/driver" element={<RequireAuth roles={['DRIVER']}><DriverDashboard/></RequireAuth>}/><Route path="/admin" element={<RequireAuth roles={['ADMIN']}><AdminDashboard/></RequireAuth>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes></Suspense></Layout></BrowserRouter></StoreProvider>}
+function RouteNotice({ denied = false }) {
+ const { user, loading } = useStore()
+ if (loading) return <SessionLoading/>
+ return <main className="page">
+  <div className="empty">
+   <h1>{denied ? 'Bạn không có quyền truy cập trang này' : 'Không tìm thấy trang'}</h1>
+   <Link className="primary" to={roleHome(user?.role)}>Về trang chính</Link>
+  </div>
+ </main>
+}
+
+export default function App(){return <StoreProvider><BrowserRouter><Layout><Suspense fallback={<SessionLoading/>}><Routes>{COMMERCIAL_LIVE && <Route path="/terms" element={<CommercialTerms/>}/>}{!COMMERCIAL_LIVE && <Route path="/ecommerce-demo" element={<RedirectToEcommerceDemo/>}/>}<Route path="/" element={<StorefrontRoute><Home/></StorefrontRoute>}/><Route path="/search" element={<StorefrontRoute><SearchPage/></StorefrontRoute>}/><Route path="/product/:id" element={<StorefrontRoute><ProductDetail/></StorefrontRoute>}/><Route path="/cart" element={<RequireAuth roles={['CUSTOMER']}><Cart/></RequireAuth>}/><Route path="/checkout" element={<RequireAuth roles={['CUSTOMER']}><Checkout/></RequireAuth>}/><Route path="/wallet" element={<RequireAuth roles={['CUSTOMER']}><Wallet/></RequireAuth>}/><Route path="/login" element={<Login/>}/><Route path="/register" element={<Register/>}/><Route path="/forgot-password" element={<ForgotPassword/>}/><Route path="/orders/:id/payment" element={<RequireAuth roles={['CUSTOMER']}><PaymentResult/></RequireAuth>}/><Route path="/orders/:id" element={<RequireAuth roles={['CUSTOMER']}><OrderDetail/></RequireAuth>}/><Route path="/messages" element={<RequireAuth roles={['CUSTOMER','SELLER']}><Messages/></RequireAuth>}/><Route path="/sellers" element={<StorefrontRoute><Sellers/></StorefrontRoute>}/><Route path="/shop/:id" element={<ShopPage/>}/><Route path="/account" element={<RequireAuth roles={['CUSTOMER']}><Navigate to="/profile" replace/></RequireAuth>}/><Route path="/orders" element={<RequireAuth roles={['CUSTOMER']}><Navigate to="/profile?tab=orders" replace/></RequireAuth>}/><Route path="/profile" element={<RequireAuth roles={['CUSTOMER']}><Profile/></RequireAuth>}/><Route path="/settings" element={<RequireAuth roles={['CUSTOMER']}><Settings/></RequireAuth>}/><Route path="/ai" element={<RequireAuth roles={['CUSTOMER']}><AIPage/></RequireAuth>}/><Route path="/seller" element={<RequireAuth roles={['SELLER']}><SellerDashboard/></RequireAuth>}/><Route path="/driver" element={<RequireAuth roles={['DRIVER']}><DriverDashboard/></RequireAuth>}/><Route path="/admin" element={<RequireAuth roles={['ADMIN']}><AdminDashboard/></RequireAuth>}/><Route path="*" element={<RouteNotice/>}/></Routes></Suspense></Layout></BrowserRouter></StoreProvider>}

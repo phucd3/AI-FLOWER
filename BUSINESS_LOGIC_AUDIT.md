@@ -247,6 +247,15 @@ Driver hiển thị từng luồng đọc độc lập, ngăn polling lặp và 
 
 Bằng chứng gồm `test_single_admin_finance.py`, `test_seller_finance_calendar.py`, `finance_qa07_fixture.py`, `finance-qa07.mjs` và `finance-qa07-postgres.mjs`. Tự review trên fixture. CI là nguồn kết quả theo SHA. Provider chưa cung cấp mã tra cứu hoặc mã vượt 100 ký tự cần tiếp tục giữ tiền để đối soát. Hồ sơ PROCESSING có từ trước bản sửa cần Owner so với sao kê trước khi chọn kênh chi. File hoàn chỉnh còn lại khi mất xác nhận COMMIT cần đối soát với hồ sơ trước khi xử lý.
 
+## QA-08 · Tin nhắn, báo giá, theo dõi đơn và điều hướng
+
+- **BL-056 · P1.** Form dùng prompt và xóa ký tự nên làm đổi giá nhập. API baseline nhận `12.5`, `1e6` và giá vượt cột. Form mới giữ nguyên chuỗi nhập và Backend Commercial chỉ nhận VND nguyên trong giới hạn lưu trữ. TEST `test_messaging_qa08.py` kiểm các ca âm, lẻ, dạng khoa học, chữ và vượt giới hạn.
+- **BL-057 · P1.** Chấp nhận báo giá tạo dòng giỏ nhưng trả ID rỗng, bỏ qua tồn kho và vào checkout toàn giỏ. Lưu biên nhận có ID dòng trong tin nhắn hệ thống cùng transaction. Kiểm lại quyền, shop, biến thể, phụ kiện, số lượng cộng dồn và giới hạn tiền. Replay trả lại đúng dòng còn tồn tại. Checkout chặn nếu phí phụ kiện làm đổi giá trọn gói đã xác nhận.
+- **BL-058 · P1.** Phản hồi gửi hoặc đọc từ hội thoại cũ dùng chung state với hội thoại hiện tại. Phân phạm vi yêu cầu, bản nháp và sản phẩm ghim theo hội thoại. Hủy lượt đọc cũ, tuần tự hóa polling và giữ vị trí khi người dùng đọc lịch sử.
+- **BL-059 · P1.** API đơn phục hồi nhưng lỗi cũ còn chặn màn hình. Tách tải ban đầu, lỗi quyền và trạng thái cũ. Polling, WebSocket và nút tải lại dùng cùng luồng đọc. Ảnh bằng chứng chỉ xuất hiện ở kiện có đúng mã chuyến giao.
+- **BL-060 · P2.** Lỗi một API xóa thông báo từ lần đọc trước và đơn đã đóng bị lọc khỏi chuông. Giữ snapshot từng nguồn, báo dữ liệu chưa cập nhật, thêm trạng thái đóng có sẵn từ API và đưa tin nhắn vào đúng hội thoại. Danh sách mở bằng nút và có Escape trả focus.
+- **BL-061 · P2.** Chromium 320px tái hiện danh sách hội thoại bị ẩn hoàn toàn vì CSS mobile. CSS mobile cũng ẩn chuông vì selector áp dụng cho nút con đầu tiên. Bố cục mới giữ danh sách cuộn được và đưa chuông trở lại header. Đường dẫn thiếu có trang 404 và nút về workspace theo vai trò. ToastHost xuất hiện cả trong giao diện quản trị.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

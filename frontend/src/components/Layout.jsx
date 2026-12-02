@@ -123,6 +123,7 @@ export default function Layout({ children }) {
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
       <div className="backOfficeContent">{children}</div>
+      <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
   }

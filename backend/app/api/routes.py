@@ -5360,8 +5360,12 @@ def _product_for_conversation(conversation_id: int, user: User, product_id: int,
     conv = _conversation_access(conversation_id, user, db)
     product = db.scalar(select(Product).options(selectinload(Product.shop), selectinload(Product.variants), selectinload(Product.options)).where(Product.id == product_id))
     variant = db.get(ProductVariant, variant_id)
-    if not product or not variant or variant.product_id != product.id or product.shop_id != conv.shop_id or product.status != "ACTIVE" or not variant.is_active:
+    if not product or not variant or variant.product_id != product.id or product.shop_id != conv.shop_id:
         raise HTTPException(400, "Sản phẩm/biến thể không thuộc shop của cuộc trò chuyện hoặc đã ngừng bán")
+    try:
+        validate_commerce_status(product.shop, product, variant)
+    except DeliveryValidationError as exc:
+        raise HTTPException(409, exc.message)
     valid_options = db.scalars(select(ProductOption).where(ProductOption.product_id == product.id, ProductOption.id.in_(option_ids or [-1]))).all() if option_ids else []
     if len(valid_options) != len(set(option_ids or [])):
         raise HTTPException(400, "Có phụ kiện không hợp lệ cho sản phẩm này")
@@ -5401,13 +5405,15 @@ def _message_out(m: Message, db: Session, conv: Conversation | None = None):
         product_image=product_img,
         quantity=m.quantity, option_ids=m.option_ids or [],
         option_summary=", ".join(o.name for o in opts) or None,
-        unit_price=m.unit_price, quote_status=m.quote_status, quote_note=m.quote_note,
+        unit_price=m.unit_price, quote_status=m.quote_status, quote_note=m.quote_note if m.message_type == "QUOTE" else None,
         created_at=m.created_at, read_at=m.read_at
     )
 
 @router.post("/conversations/{conversation_id}/product", response_model=MessageOut, status_code=201)
 def share_product_in_conversation(conversation_id: int, payload: ProductMessageIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     conv, product, variant, opts = _product_for_conversation(conversation_id, user, payload.product_id, payload.variant_id, payload.option_ids, db)
+    if payload.note and (policy_error := _validate_product_chat_content(payload.note)):
+        raise HTTPException(400, policy_error)
     option_total = sum((o.price for o in opts), Decimal("0"))
     msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Gửi mẫu sản phẩm để trao đổi.", message_type="PRODUCT", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=variant.price + option_total)
     conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
@@ -5422,6 +5428,14 @@ def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: Use
     seller = db.scalar(select(Seller).where(Seller.user_id == user.id))
     if not seller or product.shop.seller_id != seller.id:
         raise HTTPException(403, "Bạn không có quyền báo giá cho sản phẩm của shop này")
+    if payload.unit_price < sum((o.price for o in opts), Decimal(0)):
+        raise HTTPException(422, "Giá báo phải bao gồm toàn bộ phụ kiện đã chọn")
+    if payload.unit_price * payload.quantity > _ORDER_AMOUNT_MAX:
+        raise HTTPException(422, "Thành tiền báo giá vượt giới hạn đơn hàng")
+    if variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(variant, _business_today()):
+        raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
+    if payload.note and (policy_error := _validate_product_chat_content(payload.note)):
+        raise HTTPException(400, policy_error)
     msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Shop gửi báo giá cho mẫu này.", message_type="QUOTE", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=payload.unit_price, quote_status="PENDING", quote_note=payload.note)
     conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
     msg.sender = user; msg.product = product; msg.variant = variant
@@ -5430,30 +5444,77 @@ def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: Use
 @router.post("/conversations/{conversation_id}/messages/{message_id}/accept-quote")
 def accept_quote(conversation_id: int, message_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER": raise HTTPException(403, "Chỉ khách hàng mới có thể xác nhận báo giá")
-    _acquire_sqlite_write_lock(db, "Quote acceptance is in progress")
-    db.execute(select(User.id).where(User.id == user.id).with_for_update()).scalar_one()
+    _lock_cart_writer(db, user.id)
     conv = _conversation_access(conversation_id, user, db)
-    msg = db.scalar(select(Message).options(selectinload(Message.product), selectinload(Message.variant)).where(Message.id == message_id, Message.conversation_id == conv.id).with_for_update())
-    if not msg or msg.message_type != "QUOTE": raise HTTPException(404, "Báo giá không tồn tại")
-    if msg.quote_status != "PENDING": raise HTTPException(400, "Báo giá này đã được xử lý")
-    if not msg.product or not msg.variant or msg.unit_price is None: raise HTTPException(400, "Báo giá không hợp lệ")
-    opts = db.scalars(select(ProductOption).where(ProductOption.product_id == msg.product_id, ProductOption.id.in_(msg.option_ids or [-1]))).all() if msg.option_ids else []
-    option_total = sum((o.price for o in opts), Decimal("0"))
-    custom_base = msg.unit_price - option_total
-    if custom_base < 0: raise HTTPException(400, "Giá báo không hợp lệ")
+    msg = db.scalar(select(Message).where(
+        Message.id == message_id, Message.conversation_id == conv.id,
+    ).with_for_update())
+    if not msg or msg.message_type != "QUOTE":
+        raise HTTPException(404, "Báo giá không tồn tại")
+    result = {"message": "Đã xác nhận báo giá và thêm sản phẩm vào giỏ.", "quote_message_id": msg.id}
+    if msg.quote_status == "ACCEPTED":
+        receipt = db.scalar(select(Message.quote_note).where(
+            Message.conversation_id == conv.id, Message.sender_id == user.id,
+            Message.message_type == "SYSTEM", Message.quote_note.like(f"quote-cart:%:{msg.id}"),
+        ))
+        cart_id = int(receipt.split(":")[1]) if receipt else None
+        item = db.get(CartItem, cart_id) if cart_id is not None else None
+        if not item or item.cart.user_id != user.id or item.product_id != msg.product_id or item.variant_id != msg.variant_id or sorted(item.option_ids or []) != sorted(msg.option_ids or []):
+            raise HTTPException(409, "Báo giá đã được xử lý và dòng hàng không còn trong giỏ")
+        return {**result, "cart_item_id": item.id}
+    if msg.quote_status != "PENDING" or msg.unit_price is None or not msg.quantity or msg.quantity > 99:
+        raise HTTPException(409, "Báo giá không còn hợp lệ")
+    _, product, variant, opts = _product_for_conversation(
+        conversation_id, user, msg.product_id, msg.variant_id, msg.option_ids, db,
+    )
+    custom_base = msg.unit_price - sum((o.price for o in opts), Decimal(0))
+    if custom_base < 0 or (settings.commercial_live and not commercial_money.is_whole(msg.unit_price)):
+        raise HTTPException(409, "Giá báo không còn hợp lệ. Vui lòng yêu cầu shop báo lại.")
     cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
     if not cart:
-        cart = Cart(user_id=user.id); db.add(cart); db.flush()
-    items = db.scalars(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.product_id == msg.product_id, CartItem.variant_id == msg.variant_id)).all()
+        cart = Cart(user_id=user.id)
+        db.add(cart)
+        db.flush()
+    items = db.scalars(select(CartItem).where(
+        CartItem.cart_id == cart.id, CartItem.product_id == product.id, CartItem.variant_id == variant.id,
+    )).all()
     option_ids = sorted(set(msg.option_ids or []))
-    item = next((x for x in items if sorted(x.option_ids or []) == option_ids and x.custom_unit_price == custom_base), None)
-    if item: item.quantity += msg.quantity or 1
-    else: db.add(CartItem(cart_id=cart.id, product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity or 1, option_ids=option_ids, custom_unit_price=custom_base))
+    item = next((row for row in items if sorted(row.option_ids or []) == option_ids
+                 and row.custom_unit_price == custom_base
+                 and _accepted_quote_price(db, row) in (None, msg.unit_price)), None)
+    quantity = (item.quantity if item else 0) + msg.quantity
+    if quantity > CART_INTEGER_MAX or msg.unit_price * quantity > _ORDER_AMOUNT_MAX:
+        raise HTTPException(409, "Tổng số lượng hoặc thành tiền vượt giới hạn giỏ hàng")
+    if variant.availability_type == "IN_STOCK" and quantity > sellable_stock(variant, _business_today()):
+        raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
+    if not item:
+        item = CartItem(cart_id=cart.id, product_id=product.id, variant_id=variant.id,
+                        option_ids=option_ids, custom_unit_price=custom_base)
+        db.add(item)
+    item.quantity = quantity
+    db.flush()
+    cart_item_id = item.id
     msg.quote_status = "ACCEPTED"
     conv.last_message_at = _legacy_utc_now()
-    confirmation = Message(conversation_id=conv.id, sender_id=user.id, content="Tôi đã xác nhận báo giá và thêm sản phẩm vào giỏ để thanh toán trên AI FLOWER.", message_type="SYSTEM", product_id=msg.product_id, variant_id=msg.variant_id, quantity=msg.quantity, option_ids=option_ids, unit_price=msg.unit_price)
-    db.add(confirmation); db.commit()
-    return {"message": "Đã xác nhận báo giá và thêm sản phẩm vào giỏ.", "cart_item_id": item.id if item else None, "quote_message_id": msg.id}
+    # Keep the cart receipt and all-in price in the existing system message.
+    db.add(Message(
+        conversation_id=conv.id, sender_id=user.id, message_type="SYSTEM", product_id=product.id,
+        variant_id=variant.id, quantity=msg.quantity, option_ids=option_ids, unit_price=msg.unit_price,
+        quote_note=f"quote-cart:{cart_item_id}:{msg.id}",
+        content="Tôi đã xác nhận báo giá và thêm sản phẩm vào giỏ để thanh toán trên AI FLOWER.",
+    ))
+    db.commit()
+    return {**result, "cart_item_id": cart_item_id}
+
+
+def _accepted_quote_price(db, item):
+    if item.custom_unit_price is None:
+        return None
+    return db.scalar(select(Message.unit_price).where(
+        Message.sender_id == item.cart.user_id, Message.message_type == "SYSTEM",
+        Message.quote_note.like(f"quote-cart:{item.id}:%"),
+        Message.product_id == item.product_id, Message.variant_id == item.variant_id,
+    ).order_by(Message.id.desc()).limit(1))
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageOut])
 def conversation_messages(conversation_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -5567,7 +5628,9 @@ def get_cart(user: User = Depends(current_user), db: Session = Depends(get_db)):
     rows=[]; total=Decimal("0")
     for item in cart.items:
         opts=db.scalars(select(ProductOption).where(ProductOption.product_id==item.product_id, ProductOption.id.in_(item.option_ids or [-1]))).all() if item.option_ids else []
-        option_total=sum((o.price for o in opts),Decimal("0")); unit=item.custom_unit_price if item.custom_unit_price is not None else item.variant.price; line=(unit+option_total)*item.quantity; total += line
+        option_total=sum((o.price for o in opts),Decimal("0")); unit=item.custom_unit_price if item.custom_unit_price is not None else item.variant.price; quoted_unit = _accepted_quote_price(db, item)
+        quote_price_changed = quoted_unit is not None and quoted_unit != unit + option_total
+        line=(unit+option_total)*item.quantity; total += line
 
         shop=item.product.shop
         variant_img = item.variant.image_urls[0] if (item.variant and item.variant.image_urls) else None
@@ -5582,6 +5645,8 @@ def get_cart(user: User = Depends(current_user), db: Session = Depends(get_db)):
             commerce_issue = "SHOP_INACTIVE"
         elif commerce_issue is None and len(opts) != len(set(item.option_ids or [])):
             commerce_issue = "OPTION_UNAVAILABLE"
+        if quote_price_changed:
+            commerce_issue = "QUOTE_PRICE_CHANGED"
         rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"commerce_issue":commerce_issue,"availability_type":item.variant.availability_type,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
     return {"id":cart.id,"items":rows,"total":total,"delivery_fee_configured":False}
 
@@ -5839,7 +5904,11 @@ def _checkout_line(db, item):
     if len(options) != len(set(item.option_ids or [])):
         raise HTTPException(400, f"Invalid product option for {item.product.name}")
     base_unit = item.custom_unit_price if item.custom_unit_price is not None else item.variant.price
-    unit = base_unit + sum((option.price for option in options), Decimal("0"))
+    option_total = sum((option.price for option in options), Decimal("0"))
+    quoted_unit = _accepted_quote_price(db, item)
+    unit = base_unit + option_total
+    if quoted_unit is not None and quoted_unit != unit:
+        raise HTTPException(409, "Giá phụ kiện đã thay đổi. Hãy yêu cầu shop báo giá lại.")
     if not base_unit.is_finite() or not unit.is_finite() or base_unit < 0 or unit < 0 or item.quantity < 1:
         raise HTTPException(409, "Giá hoặc số lượng sản phẩm không hợp lệ. Vui lòng cập nhật giỏ hàng.")
     amount = commercial_money.round_amount(unit * item.quantity, commercial_money.quantum())

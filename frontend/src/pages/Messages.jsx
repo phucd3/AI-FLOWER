@@ -4,7 +4,7 @@ import { MessageCircle, RefreshCw, Send, Store, UserRound, Package, BadgeDollarS
 import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 
-const fmtTime = value => value ? new Date(value).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
+const fmtTime = value => value ? new Date(value).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : ''
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
 const CHAT_POLICY = 'Chỉ trao đổi về sản phẩm/dịch vụ hoa. Không gửi địa chỉ shop, số điện thoại, email, mạng xã hội, link liên hệ hoặc thanh toán ngoài hệ thống.'
 
@@ -70,13 +70,13 @@ function ProductMessageCard({ m, user, onQuote, onAccept, accepting, onPin, stor
           {m.quote_status === 'PENDING' ? 'Đang chờ khách xác nhận' : m.quote_status === 'ACCEPTED' ? 'Đã xác nhận' : 'Đã xử lý'}
         </div>
       )}
-      {quote && user.role === 'CUSTOMER' && m.quote_status === 'PENDING' && (
+      {quote && user.role === 'CUSTOMER' && ['PENDING', 'ACCEPTED'].includes(m.quote_status) && (
         <button className="primary quoteAcceptBtn" disabled={accepting === m.id} onClick={() => onAccept(m)}>
-          {accepting === m.id ? 'Đang xử lý...' : '✓ Xác nhận báo giá & thêm vào giỏ'}
+          {accepting === m.id ? 'Đang xử lý…' : m.quote_status === 'ACCEPTED' ? 'Mở dòng hàng đã xác nhận' : 'Xác nhận và thêm vào giỏ'}
         </button>
       )}
       {!quote && user.role === 'SELLER' && (
-        <button className="secondary quoteBtn" onClick={() => onQuote(m)}>
+        <button className="secondary quoteBtn" onClick={event => onQuote(m, event.currentTarget)}>
           <BadgeDollarSign size={15} /> Báo giá mẫu này
         </button>
       )}
@@ -85,6 +85,11 @@ function ProductMessageCard({ m, user, onQuote, onAccept, accepting, onPin, stor
 }
 
 export default function Messages() {
+  const { user } = useStore()
+  return <Inbox key={user?.id ?? 'guest'} />
+}
+
+function Inbox() {
   const { user, refreshCart, products } = useStore()
   const [searchParams] = useSearchParams()
   const nav = useNavigate()
@@ -92,7 +97,15 @@ export default function Messages() {
   const [conversations, setConversations] = useState([])
   const [activeId, setActiveId] = useState(null)
   const [messages, setMessages] = useState([])
-  const [text, setText] = useState('')
+  const [drafts, setDrafts] = useState({})
+  const text = drafts[activeId] || ''
+  const setText = value => setDrafts(prev => ({ ...prev, [activeId]: value }))
+  const [quoteForm, setQuoteForm] = useState(null)
+  const quoteTrigger = useRef(null)
+  const [quotePrice, setQuotePrice] = useState('')
+  const [quoteError, setQuoteError] = useState('')
+  const [quoting, setQuoting] = useState(false)
+  const [acceptedLine, setAcceptedLine] = useState(null)
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -103,10 +116,37 @@ export default function Messages() {
   const [pinnedProduct, setPinnedProduct] = useState(null)
 
   const bottomRef = useRef(null)
-  const sharedRef = useRef('')
+  const sharedRef = useRef(new Set())
+  const activeScope = useRef({ id: null })
+  const mounted = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const messagesRevision = useRef(0)
+  const pendingSends = useRef(new Set())
+  const stickToEnd = useRef(true)
+  const listing = useRef(0)
+  const selectConversation = id => {
+    if (activeScope.current.id === id) return
+    activeScope.current = { id }
+    stickToEnd.current = true
+    setMessages([])
+    setError('')
+    setSending(pendingSends.current.has(id))
+    setSharing(false)
+    setAccepting(null)
+    setAcceptedLine(null)
+    setPinnedProduct(null)
+    setQuoteForm(null)
+    setQuoting(false)
+    setActiveId(id)
+  }
+  const appendMessage = message => {
+    messagesRevision.current++
+    setMessages(prev => prev.some(row => row.id === message.id) ? prev : [...prev, message])
+  }
 
   const isSeller = user?.role === 'SELLER'
   const shopParam = searchParams.get('shop')
+  const conversationParam = searchParams.get('conversation')
   const active = useMemo(() => conversations.find(x => x.id === activeId) || null, [conversations, activeId])
 
   const shareRequested = searchParams.get('share_product') === '1'
@@ -118,7 +158,7 @@ export default function Messages() {
 
   // Load pinned product details whenever URL pin parameters change
   useEffect(() => {
-    if (!pinProductParam || isSeller) {
+    if (!pinProductParam || isSeller || !shopParam || active?.shop_id !== Number(shopParam)) {
       return
     }
     let alive = true
@@ -130,7 +170,7 @@ export default function Messages() {
         if (!p) {
           p = await api.product(pId)
         }
-        if (!alive || !p) return
+        if (!alive || !p || p.shop_id !== Number(shopParam)) return
 
         const vId = pinVariantParam ? Number(pinVariantParam) : (p.variants?.[0]?.id || null)
         const selectedVar = p.variants?.find(v => v.id === vId) || p.variants?.[0] || null
@@ -157,7 +197,7 @@ export default function Messages() {
     }
     loadPinned()
     return () => { alive = false }
-  }, [pinProductParam, pinVariantParam, pinOptionsParam, products, isSeller])
+  }, [pinProductParam, pinVariantParam, pinOptionsParam, products, isSeller, shopParam, active?.shop_id])
 
   const unpinProduct = () => {
     setPinnedProduct(null)
@@ -188,35 +228,45 @@ export default function Messages() {
 
   const loadConversations = async (preferShop = false) => {
     if (!user) return
+    const request = ++listing.current
+    const scope = activeScope.current
     try {
       const rows = await api.conversations()
+      if (request !== listing.current) return
       setConversations(rows)
-      if (preferShop && user.role === 'CUSTOMER' && shopParam) {
+      if (scope !== activeScope.current) return
+      if (preferShop && conversationParam) {
+        const target = rows.find(row => row.id === Number(conversationParam))
+        if (target) selectConversation(target.id)
+        else setError('Không tìm thấy cuộc trò chuyện trong hộp thư của bạn.')
+      } else if (preferShop && user.role === 'CUSTOMER' && shopParam) {
         const shopId = Number(shopParam)
         if (shopId) {
           const existing = rows.find(x => x.shop_id === shopId)
           if (existing) {
-            setActiveId(existing.id)
+            selectConversation(existing.id)
           } else {
             const created = await api.createConversation(shopId)
+            if (request !== listing.current || scope !== activeScope.current) return
             setConversations(prev => [created, ...prev.filter(x => x.id !== created.id)])
-            setActiveId(created.id)
+            selectConversation(created.id)
           }
         }
       } else if (!activeId && rows[0]) {
-        setActiveId(rows[0].id)
+        selectConversation(rows[0].id)
       }
     } catch (e) {
-      setError(e.message)
+      if (request === listing.current && scope === activeScope.current) setError(e.message)
     } finally {
-      setLoading(false)
+      if (request === listing.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     setLoading(true)
     loadConversations(true)
-  }, [user?.id, shopParam])
+    return () => { listing.current++ }
+  }, [user?.id, shopParam, conversationParam])
 
   useEffect(() => {
     if (!activeId) {
@@ -224,61 +274,64 @@ export default function Messages() {
       return
     }
     let alive = true
-    let markingRead = false
+    let timer
+    const controller = new AbortController()
+    const scope = activeScope.current
+    const current = () => alive && activeScope.current === scope
     const load = async () => {
+      const revision = messagesRevision.current
       try {
-        const rows = await api.messages(activeId)
-        if (alive) {
+        const rows = await api.messages(activeId, controller.signal)
+        if (current() && revision === messagesRevision.current) {
           setMessages(rows)
-          if (!markingRead && rows.some(message => message.sender_id !== user?.id && !message.read_at)) {
-            markingRead = true
-            try {
-              await api.markConversationRead(activeId)
-              if (alive) loadConversations(false)
-            } finally {
-              markingRead = false
-            }
+          if (!document.hidden && rows.some(message => message.sender_id !== user?.id && !message.read_at)) {
+            await api.markConversationRead(activeId)
+            if (current()) loadConversations(false)
           }
         }
       } catch (e) {
-        if (alive) setError(e.message)
+        if (current()) setError(e.message)
+      } finally {
+        if (current()) timer = setTimeout(load, 3000)
       }
     }
     load()
-    const timer = setInterval(load, 3000)
-    return () => { alive = false; clearInterval(timer) }
+    return () => { alive = false; controller.abort(); clearTimeout(timer) }
   }, [activeId, user?.id])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages.length])
+    const body = bottomRef.current?.parentElement
+    if (body && stickToEnd.current) body.scrollTop = body.scrollHeight
+  }, [activeId, messages.length])
 
   // Legacy auto-share support when explicit share_product=1 is requested
   useEffect(() => {
     const run = async () => {
-      if (!activeId || !shareRequested || sharedRef.current === shareKey || user?.role !== 'CUSTOMER') return
+      if (!activeId || !shopParam || active?.shop_id !== Number(shopParam) || !shareRequested ||
+          sharedRef.current.has(shareKey) || user?.role !== 'CUSTOMER') return
+      const scope = activeScope.current
       const productId = Number(searchParams.get('product'))
       const variantId = Number(searchParams.get('variant'))
       const optionIds = (searchParams.get('options') || '').split(',').filter(Boolean).map(Number)
       if (!productId || !variantId) return
-      sharedRef.current = shareKey
+      sharedRef.current.add(shareKey)
       setSharing(true)
       try {
         const m = await api.shareProduct(activeId, { product_id: productId, variant_id: variantId, quantity: 1, option_ids: optionIds })
-        setMessages(prev => prev.some(x => x.id === m.id) ? prev : [...prev, m])
+        if (scope === activeScope.current) appendMessage(m)
       } catch (e) {
-        setError(e.message)
-        sharedRef.current = ''
+        if (scope === activeScope.current) setError(e.message)
       } finally {
-        setSharing(false)
+        if (scope === activeScope.current) setSharing(false)
       }
     }
     run()
-  }, [activeId, shareRequested, shareKey, user?.role])
+  }, [activeId, active?.shop_id, shareRequested, shareKey, user?.role])
 
   // Explicit share button on the pinned product banner
   const sharePinnedProduct = async () => {
     if (!activeId || !pinnedProduct || sharing) return
+    const scope = activeScope.current
     setSharing(true)
     setError('')
     try {
@@ -288,89 +341,113 @@ export default function Messages() {
         quantity: 1,
         option_ids: pinnedProduct.option_ids || []
       })
-      setMessages(prev => prev.some(x => x.id === m.id) ? prev : [...prev, m])
-      loadConversations(false)
+      if (scope === activeScope.current) { appendMessage(m); loadConversations(false) }
     } catch (err) {
-      setError(err.message)
+      if (scope === activeScope.current) setError(err.message)
     } finally {
-      setSharing(false)
+      if (scope === activeScope.current) setSharing(false)
     }
   }
 
   const send = async e => {
     e?.preventDefault()
     const value = text.trim()
-    if (!value || !activeId || sending) return
+    if (!value || !activeId || pendingSends.current.has(activeId)) return
     const policyError = localChatPolicyError(value)
     if (policyError) { setError(policyError); return }
+    pendingSends.current.add(activeId)
     setSending(true)
     setError('')
+    const scope = activeScope.current
     try {
-      // Auto-share pinned product if not yet shared in this conversation so seller knows the context
-      if (pinnedProduct && user?.role === 'CUSTOMER' && pinnedProduct.variant_id) {
-        const alreadyShared = messages.some(m => m.message_type === 'PRODUCT' && m.product_id === pinnedProduct.id)
-        if (!alreadyShared) {
-          try {
-            const pm = await api.shareProduct(activeId, {
-              product_id: pinnedProduct.id,
-              variant_id: pinnedProduct.variant_id,
-              quantity: 1,
-              option_ids: pinnedProduct.option_ids || []
-            })
-            setMessages(prev => prev.some(x => x.id === pm.id) ? prev : [...prev, pm])
-          } catch {
-            // Continue sending the message if the optional product share fails.
-          }
-        }
-      }
-
       const m = await api.sendMessage(activeId, value)
-      setMessages(prev => [...prev, m])
-      setText('')
-      loadConversations(false)
+      if (scope === activeScope.current) {
+        appendMessage(m)
+        loadConversations(false)
+      }
+      setDrafts(prev => prev[activeId]?.trim() === value ? { ...prev, [activeId]: '' } : prev)
     } catch (e) {
-      setError(e.message)
+      if (scope === activeScope.current) setError(e.status ? e.message : 'Chưa rõ tin nhắn đã gửi hay chưa. Kiểm tra cuộc trò chuyện trước khi gửi lại.')
     } finally {
-      setSending(false)
+      pendingSends.current.delete(activeId)
+      if (activeId === activeScope.current.id) setSending(false)
     }
   }
 
-  const onQuote = async m => {
-    const raw = window.prompt(`Nhập giá báo cho ${m.product_name} - ${m.variant_name} (đã gồm phụ kiện):`, String(Math.round(Number(m.unit_price || 0))))
-    if (raw === null) return
-    const price = Number(raw.replace(/[^0-9]/g, ''))
-    if (!price || price <= 0) {
-      setError('Giá báo phải lớn hơn 0.')
+  const onQuote = (m, trigger) => {
+    quoteTrigger.current = trigger
+    setQuotePrice('')
+    setQuoteError('')
+    setQuoteForm(m)
+  }
+
+  const closeQuote = () => {
+    setQuoteForm(null)
+    quoteTrigger.current?.focus()
+  }
+
+  const submitQuote = async event => {
+    event.preventDefault()
+    if (quoting) return
+    if (!/^[0-9]{1,10}$/.test(quotePrice) || Number(quotePrice) <= 0) {
+      setQuoteError('Nhập số nguyên VND từ 1 đến 9.999.999.999.')
       return
     }
+    const scope = activeScope.current
+    const m = quoteForm
+    setQuoting(true)
+    setQuoteError('')
     try {
-      const q = await api.createQuote(activeId, {
-        product_id: m.product_id,
-        variant_id: m.variant_id,
-        quantity: m.quantity || 1,
-        option_ids: m.option_ids || [],
-        unit_price: price,
-        note: `Shop báo giá ${money(price)}/sản phẩm.`
+      const row = await api.createQuote(activeId, {
+        product_id: m.product_id, variant_id: m.variant_id, quantity: m.quantity || 1,
+        option_ids: m.option_ids || [], unit_price: Number(quotePrice),
       })
-      setMessages(prev => [...prev, q])
-    } catch (e) {
-      setError(e.message)
+      if (scope === activeScope.current) {
+        appendMessage(row)
+        closeQuote()
+      }
+    } catch (error) {
+      if (scope === activeScope.current) {
+        if (error.status >= 400 && error.status < 500) setQuoteError(error.message)
+        else {
+          setQuoteForm(null)
+          setError('Chưa rõ báo giá đã gửi hay chưa. Kiểm tra cuộc trò chuyện trước khi lập lại.')
+        }
+      }
+    } finally {
+      if (scope === activeScope.current) setQuoting(false)
     }
+  }
+
+  const openAcceptedLine = async id => {
+    const scope = activeScope.current
+    const cart = await refreshCart()
+    if (!mounted.current || scope !== activeScope.current) return
+    if (cart?.some(line => line.cartId === id)) nav('/checkout?items=' + id)
+    else setError('Báo giá đã được xác nhận. Chưa tải được dòng hàng trong giỏ, hãy thử tải lại.')
   }
 
   const onAccept = async m => {
+    if (accepting !== null) return
+    const scope = activeScope.current
     setAccepting(m.id)
     setError('')
     try {
-      await api.acceptQuote(activeId, m.id)
-      await refreshCart()
+      const result = await api.acceptQuote(activeId, m.id)
+      if (!mounted.current || scope !== activeScope.current) return
+      const id = result.cart_item_id
+      if (!Number.isSafeInteger(id) || id < 1) {
+        setError('Máy chủ chưa xác nhận được dòng hàng của báo giá.')
+        return
+      }
+      setAcceptedLine(id)
+      messagesRevision.current++
       setMessages(prev => prev.map(x => x.id === m.id ? { ...x, quote_status: 'ACCEPTED' } : x))
-      alert('Đã thêm báo giá vào giỏ. Bạn có thể vào thanh toán để hoàn tất đơn.')
-      nav('/checkout')
-    } catch (e) {
-      setError(e.message)
+      await openAcceptedLine(id)
+    } catch (error) {
+      if (scope === activeScope.current) setError(error.message)
     } finally {
-      setAccepting(null)
+      if (scope === activeScope.current) setAccepting(null)
     }
   }
 
@@ -397,7 +474,7 @@ export default function Messages() {
   return (
     <main className={`page messagesPage ${isSeller ? 'sellerMessages' : 'buyerMessages'}`}>
       <div className="pageHeader messagesHeader">
-        <span className="eyebrow">{isSeller ? 'SELLER INBOX' : 'CUSTOMER MESSAGES'}</span>
+        <span className="eyebrow">{isSeller ? 'HỘP THƯ NGƯỜI BÁN' : 'HỘP THƯ KHÁCH HÀNG'}</span>
         <h1>{isSeller ? 'Hộp thư khách hàng' : 'Tin nhắn với shop'}</h1>
         <p>
           {isSeller
@@ -451,7 +528,11 @@ export default function Messages() {
               <button
                 key={c.id}
                 className={`conversationItem ${activeId === c.id ? 'active' : ''}`}
-                onClick={() => setActiveId(c.id)}
+                onClick={() => {
+                  selectConversation(c.id)
+                  nav({ search: 'conversation=' + c.id })
+                }}
+                aria-pressed={activeId === c.id}
               >
                 <span className="conversationAvatar">{isSeller ? <UserRound size={16} /> : <Store size={16} />}</span>
                 <span className="conversationText">
@@ -476,7 +557,10 @@ export default function Messages() {
                 </div>
               </div>
 
-              <div className="messageBody">
+              <div className="messageBody" onScroll={event => {
+                const el = event.currentTarget
+                stickToEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
+              }}>
                 <div className="messageIntro">
                   <MessageCircle size={17} />
                   <span>
@@ -513,6 +597,21 @@ export default function Messages() {
                 <div ref={bottomRef} />
               </div>
 
+              {quoteForm && <form className="messageQuoteForm" onSubmit={submitQuote} aria-label="Báo giá riêng">
+                <strong>{quoteForm.product_name} · {quoteForm.variant_name}</strong>
+                <p>{quoteForm.option_summary || 'Không có phụ kiện'} · Số lượng {quoteForm.quantity || 1}</p>
+                <label>Đơn giá VND gồm phụ kiện
+                  <input autoFocus inputMode="numeric" value={quotePrice} aria-invalid={Boolean(quoteError)}
+                    aria-describedby={quoteError ? 'message-quote-error' : undefined}
+                    onChange={event => setQuotePrice(event.target.value)} />
+                </label>
+                {/^[0-9]{1,10}$/.test(quotePrice) && Number(quotePrice) > 0 &&
+                  <p>Thành tiền {money(Number(quotePrice) * (quoteForm.quantity || 1))}</p>}
+                {quoteError && <p id="message-quote-error" role="alert">{quoteError}</p>}
+                <button className="primary" disabled={quoting}>Gửi báo giá</button>
+                <button type="button" onClick={closeQuote} disabled={quoting}>Hủy</button>
+              </form>}
+              {acceptedLine && <button type="button" onClick={() => openAcceptedLine(acceptedLine)}>Tải lại dòng hàng đã xác nhận</button>}
               {/* Chat Composer with Pinned Product Banner */}
               <div className="messageComposerWrap">
                 {pinnedProduct && (
@@ -559,6 +658,7 @@ export default function Messages() {
 
                 <form className="messageComposer" onSubmit={send}>
                   <input
+                    aria-label="Nội dung tin nhắn"
                     value={text}
                     onChange={e => setText(e.target.value)}
                     placeholder={
@@ -570,7 +670,7 @@ export default function Messages() {
                     }
                     maxLength={4000}
                   />
-                  <button className="primary" disabled={sending || !text.trim()} title="Gửi tin nhắn">
+                  <button className="primary" disabled={sending || !text.trim()} title="Gửi tin nhắn" aria-label="Gửi tin nhắn">
                     <Send size={17} />
                   </button>
                 </form>

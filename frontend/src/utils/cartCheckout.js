@@ -23,6 +23,7 @@ export function cartLineStatus(item) {
     PRODUCT_UNAVAILABLE: 'Sản phẩm đã ngừng bán',
     VARIANT_UNAVAILABLE: 'Mẫu đã ngừng bán',
     OPTION_UNAVAILABLE: 'Tùy chọn đã ngừng bán',
+    QUOTE_PRICE_CHANGED: 'Giá phụ kiện đã thay đổi. Hãy yêu cầu shop báo giá lại.',
   }
   if (item.commerceIssue) return { label: reasons[item.commerceIssue] || 'Tạm chưa thể đặt', canCheckout: false, canIncrease: false }
   const variant = item.selectedVariant

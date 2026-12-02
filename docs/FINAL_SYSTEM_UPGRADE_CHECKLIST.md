@@ -101,3 +101,7 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 ### QA-07 · Admin và đối soát tài chính
 
 Nhánh `codex/qa-07-admin-finance-test` từ `c6f947f`. Xem BL-048–055, fixture tài chính PostgreSQL và artifact `qa07-browser-screenshots` của CI đúng SHA. Commercial vẫn BLOCKED chờ backup/restore thực tế, đối chiếu các lệnh chi cũ đang xử lý và phê duyệt Owner.
+
+### QA-08 · Tin nhắn, theo dõi đơn và accessibility
+
+Nhánh `codex/qa-08-ui-ux-test` từ `df9c3e5`. Xem BL-056–061, test Backend `test_messaging_qa08.py` và browser `ui-ux-qa08.mjs`. Kết quả replay đồng thời trong `test_messaging_postgres.py` được xác minh theo CI đúng SHA. Kiểm tra WCAG thủ công toàn bộ bốn workspace còn chờ. Commercial tiếp tục BLOCKED.
