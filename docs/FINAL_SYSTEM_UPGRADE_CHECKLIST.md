@@ -108,4 +108,4 @@ Nhánh `codex/qa-08-ui-ux-test` từ `df9c3e5`. Xem BL-056–061, test Backend `
 
 ### QA-09 · CRM, MIS, DSS và trợ lý AI
 
-Nhánh `codex/qa-09-mis-crm-ai-test` từ `5e1b184`. Xem BL-062–069, fixture đối chiếu tài chính, PostgreSQL snapshot/replay và artifact `qa09-browser-screenshots`. Còn chờ xác nhận định nghĩa chi tiêu Seller CRM, báo cáo lịch sử as-of và kiểm dữ liệu thiếu ở các tổ hợp tài trợ/loyalty/giá vốn. Commercial tiếp tục BLOCKED.
+Nhánh `codex/qa-09-mis-crm-ai-test` từ `5e1b184`. Xem BL-062–070, fixture đối chiếu tài chính, PostgreSQL snapshot/replay và artifact `qa09-browser-screenshots`. Còn chờ xác nhận định nghĩa chi tiêu Seller CRM, báo cáo lịch sử as-of và kiểm dữ liệu thiếu ở các tổ hợp tài trợ/loyalty/giá vốn. Commercial tiếp tục BLOCKED.

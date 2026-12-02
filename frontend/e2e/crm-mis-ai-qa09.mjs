@@ -81,6 +81,12 @@ export async function verifyQa09(browser, origin) {
       await late
       assert.equal(await page.getByText('Khách QA09 old', { exact: true }).count(), 0)
       await page.getByText(/Thiếu phân bổ hoàn tiền của 1 khách/).waitFor()
+      assert(await page.locator('.crmWorkspace').evaluate(section => {
+        const header = section.querySelector('.crmHeader')
+        const filters = section.querySelector('.crmFilters').getBoundingClientRect()
+        return getComputedStyle(header).position === 'static' &&
+          header.querySelector('button').getBoundingClientRect().bottom <= filters.top
+      }), 'CRM actions must remain above the filters')
       await search.scrollIntoViewIfNeeded()
       await snap('crm-filter')
 

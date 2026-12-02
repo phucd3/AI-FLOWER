@@ -2,3 +2,15 @@
 .crmTicketQueue{display:grid;gap:10px}.crmTicketQueue article{display:grid;gap:7px;padding:12px;border:1px solid #eee3e6;border-radius:10px;background:#fdfafb}.crmTicketQueue article span,.crmTicketQueue article p{margin:0;color:#71656a;font-size:.84rem}.crmTicketQueue article>div{display:grid;grid-template-columns:190px minmax(180px,1fr) auto;gap:8px}.crmTicketQueue input,.crmTicketQueue select{box-sizing:border-box;min-width:0;min-height:40px;padding:8px 10px;border:1px solid #ddcfd3;border-radius:8px;background:#fff;color:#34262b;font:inherit}.crmTicketQueue button{padding:8px 12px;border:0;border-radius:8px;background:#713a50;color:#fff;font:inherit;font-weight:650;cursor:pointer}@media(max-width:600px){.crmTicketQueue article>div{grid-template-columns:minmax(0,1fr)}.crmTicketQueue button{justify-self:start}}
 .crmFilters select{box-sizing:border-box;width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid #ddcfd3;border-radius:8px;background:#fff;color:#34262b;font:inherit}
 .crmWorkspace{width:100%;max-width:100%;box-sizing:border-box}.crmWorkspace>*{min-width:0;max-width:100%;box-sizing:border-box}.crmTicketQueue,.crmTicketQueue article,.crmTicketQueue article>div{min-width:0;max-width:100%;box-sizing:border-box}.crmTableWrap{width:100%;max-width:100%;overscroll-behavior-x:contain}
+
+/* CRM headings live inside the workspace, independently of the site header. */
+.crmWorkspace .crmHeader,
+.crmProfile > header {
+  position: static;
+  height: auto;
+  padding-inline: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+.crmWorkspace .crmHeader { border-bottom: 0; }
+.crmFilters form button { flex: 0 0 auto; white-space: nowrap; }

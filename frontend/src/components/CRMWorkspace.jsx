@@ -14,13 +14,15 @@ const orderStatus = value => ({ DELIVERED:'Đã giao', FAILED:'Giao thất bại
 const paymentStatus = value => ({ PAID:'Đã thanh toán', PARTIALLY_REFUNDED:'Đã hoàn một phần', REFUNDED:'Đã hoàn đủ', PENDING:'Chờ thanh toán', FAILED:'Thanh toán thất bại' }[value] || value || 'Chưa rõ')
 const segmentLabels = { NEW:'Mới', RETURNING:'Quay lại', LOYAL:'Thân thiết', VIP:'VIP', AT_RISK:'Nguy cơ rời bỏ',
   INACTIVE:'Không hoạt động', POTENTIAL:'Tiềm năng', UNCONFIGURED:'Chưa kích hoạt' }
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Ho_Chi_Minh' }).format(new Date())
-const daysAgo = days => { const d = new Date(`${today()}T12:00:00+07:00`); d.setDate(d.getDate() - days); return new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Ho_Chi_Minh' }).format(d) }
+const dateOffset = days => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+  return new Date(Date.parse(today) + days * 86400000).toISOString().slice(0, 10)
+}
 
 export default function CRMWorkspace({ role = 'ADMIN' }) {
   const isSeller = role === 'SELLER'
   const { user } = useStore()
-  const [start, setStart] = useState(daysAgo(89)); const [end, setEnd] = useState(today())
+  const [start, setStart] = useState(() => dateOffset(-89)); const [end, setEnd] = useState(() => dateOffset(1))
   const [search, setSearch] = useState(''); const [appliedSearch, setAppliedSearch] = useState('')
   const [segment,setSegment]=useState('ALL')
   const [offset, setOffset] = useState(0); const [snapshot, setSnapshot] = useState(null); const [profile, setProfile] = useState(null)
@@ -102,7 +104,7 @@ export default function CRMWorkspace({ role = 'ADMIN' }) {
   }
   return <section className="crmWorkspace" aria-label={isSeller ? 'CRM cửa hàng' : 'CRM khách hàng'}>
     <header className="crmHeader"><div><span className="eyebrow">CHĂM SÓC KHÁCH HÀNG</span><h2>{isSeller ? 'Khách hàng của shop' : 'Trung tâm khách hàng'}</h2><p>Giao dịch đã giao và thanh toán; kỳ theo ngày thanh toán, múi giờ Việt Nam.</p></div><button type="button" className="secondary" onClick={exportCsv} disabled={!data || busy}><Download size={16}/> Tải CSV trang này</button></header>
-    <div className="crmFilters"><label>Từ ngày<input type="date" value={start} max={end} onChange={e => {setOffset(0);setStart(e.target.value)}}/></label><label>Đến ngày (chưa gồm)<input type="date" value={end} min={start} max={today()} onChange={e => {setOffset(0);setEnd(e.target.value)}}/></label><label>Phân nhóm khách<select value={segment} onChange={e=>{setOffset(0);setSegment(e.target.value)}}><option value="ALL">Tất cả</option><option value="NEW">Khách mới</option><option value="RETURNING">Quay lại</option><option value="LOYAL">Thân thiết</option><option value="VIP">VIP</option><option value="AT_RISK">Nguy cơ rời bỏ</option><option value="INACTIVE">Không hoạt động</option><option value="POTENTIAL">Tiềm năng</option></select></label><form onSubmit={e => {e.preventDefault();setOffset(0);setAppliedSearch(search.trim())}}><label htmlFor="crm-search">Tìm khách hàng</label><div><Search size={16}/><input id="crm-search" value={search} maxLength={100} placeholder="Tên hoặc mã khách" onChange={e => setSearch(e.target.value)}/><button type="submit">Tìm</button></div></form></div>
+    <div className="crmFilters"><label>Từ ngày<input type="date" value={start} max={end} onChange={e => {setOffset(0);setStart(e.target.value)}}/></label><label>Đến ngày (chưa gồm)<input type="date" value={end} min={start} max={dateOffset(1)} onChange={e => {setOffset(0);setEnd(e.target.value)}}/></label><label>Phân nhóm khách<select value={segment} onChange={e=>{setOffset(0);setSegment(e.target.value)}}><option value="ALL">Tất cả</option><option value="NEW">Khách mới</option><option value="RETURNING">Quay lại</option><option value="LOYAL">Thân thiết</option><option value="VIP">VIP</option><option value="AT_RISK">Nguy cơ rời bỏ</option><option value="INACTIVE">Không hoạt động</option><option value="POTENTIAL">Tiềm năng</option></select></label><form onSubmit={e => {e.preventDefault();setOffset(0);setAppliedSearch(search.trim())}}><label htmlFor="crm-search">Tìm khách hàng</label><div><Search size={16}/><input id="crm-search" value={search} maxLength={100} placeholder="Tên hoặc mã khách" onChange={e => setSearch(e.target.value)}/><button type="submit">Tìm</button></div></form></div>
     {error && <p className="crmError" role="alert">{error} <button type="button" onClick={() => reload(n => n + 1)}>Tải lại khách hàng</button></p>}
     {!isSeller&&<CRMPolicySettings/>}
     {!isSeller&&<VoucherFunding/>}
