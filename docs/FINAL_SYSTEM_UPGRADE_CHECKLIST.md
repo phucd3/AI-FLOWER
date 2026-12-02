@@ -100,4 +100,4 @@ Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; auto
 
 ### QA-07 · Admin và đối soát tài chính
 
-Nhánh `codex/qa-07-admin-finance-test` từ `c6f947f`. Xem BL-048–054, fixture tài chính PostgreSQL và artifact `qa07-browser-screenshots` của CI đúng SHA. Commercial vẫn BLOCKED chờ backup/restore thực tế, đối chiếu các lệnh chi cũ đang xử lý và phê duyệt Owner.
+Nhánh `codex/qa-07-admin-finance-test` từ `c6f947f`. Xem BL-048–055, fixture tài chính PostgreSQL và artifact `qa07-browser-screenshots` của CI đúng SHA. Commercial vẫn BLOCKED chờ backup/restore thực tế, đối chiếu các lệnh chi cũ đang xử lý và phê duyệt Owner.

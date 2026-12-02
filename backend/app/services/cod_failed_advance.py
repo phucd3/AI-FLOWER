@@ -49,12 +49,20 @@ def direct_return_blocked(db, job_id):
     return summary(events(db, job_id))["status"] not in {"ELIGIBLE", "REJECT"}
 
 
-def exclude_duplicate_reference(db, reference, case_id=None):
+def exclude_duplicate_reference(db, reference, case_id=None, *, payout=False):
     if not reference:
         return
+    reference = reference.lower()
     if enabled(db):
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:reference,734895))"), {"reference": reference})
-        if case_id and db.scalar(text(
+        if db.scalar(text("SELECT EXISTS (SELECT 1 FROM seller_withdrawals WHERE lower(payout_reference)=:ref)"),
+                     {"ref": reference}) or (
+            db.scalar(text("SELECT to_regclass('public.driver_withdrawals') IS NOT NULL"))
+            and db.scalar(text("SELECT EXISTS (SELECT 1 FROM public.driver_withdrawals WHERE lower(payout_reference)=:ref)"),
+                          {"ref": reference})
+        ):
+            raise HTTPException(409, "Mã giao dịch đã dùng cho yêu cầu rút tiền")
+        if (case_id or payout) and db.scalar(text(
             "SELECT EXISTS (SELECT 1 FROM cod_failed_advance_events WHERE reference=:reference)"
         ), {"reference": reference}):
             raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ hoàn ứng")

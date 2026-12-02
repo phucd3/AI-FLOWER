@@ -610,7 +610,7 @@ def create_driver_payos_payout(withdrawal_id: str, user: User = Depends(current_
     if row is None:
         raise HTTPException(404, "Không tìm thấy yêu cầu rút")
     if row.status != "PROCESSING" or finance_approval.requires_distinct(user.id, row.processing_by):
-        raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được chi yêu cầu đang xử lý")
+        raise HTTPException(409, "Yêu cầu phải đang xử lý và người xác nhận phải đủ quyền theo chế độ phê duyệt")
     finance_approval.enforce_limit(row.amount)
     expected = _driver_payout_expected(db, row)
     prior = _driver_payout_event(db, row)
@@ -659,7 +659,7 @@ def reconcile_driver_payos_payout(withdrawal_id: str, payload: PayoutLookupIn | 
     if row is None:
         raise HTTPException(404, "Không tìm thấy yêu cầu rút")
     if row.status != "PROCESSING" or finance_approval.requires_distinct(user.id, row.processing_by):
-        raise HTTPException(409, "Chỉ Admin đối soát khác người xử lý mới được xác nhận trạng thái chi")
+        raise HTTPException(409, "Trạng thái hồ sơ hoặc người đối soát chưa đáp ứng chế độ phê duyệt")
     prior = _driver_payout_event(db, row)
     if prior and payload and prior.evidence_ref != payload.payout_id:
         raise HTTPException(409, "Mã lệnh khác hồ sơ đã ghi nhận")

@@ -133,6 +133,14 @@ def run():
         assert db.scalar(select(func.count()).select_from(WalletTransaction).where(
             WalletTransaction.tx_type == finance.PAYOUT, WalletTransaction.reference_id == one)) == 1
 
+    with SessionLocal.begin() as db:
+        try:
+            api.cod_failed_advance.exclude_duplicate_reference(db, "test-seller-qa07")
+        except HTTPException as error:
+            assert error.status_code == 409
+        else:
+            raise AssertionError("COD reimbursement accepted an existing withdrawal proof")
+
     class LostResponse:
         sends = 0
 

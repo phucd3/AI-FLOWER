@@ -18,7 +18,7 @@ async function login(email, role) {
     return !['http:', 'https:'].includes(url.protocol) || url.origin === origin ? route.continue() : route.abort()
   })
   const page = await context.newPage()
-  page.setDefaultTimeout(18000)
+  page.setDefaultTimeout(78000)
   await page.goto(origin + '/login')
   await page.locator('input[type=email]').fill(email)
   await page.locator('input[type=password]').fill(passwords[role])
@@ -50,6 +50,8 @@ try {
   const admin = await login('admin@example.org', 'ADMIN')
   for (const role of ['SELLER', 'DRIVER']) {
     const driver = role === 'DRIVER'
+    // Keep fixture setup and the second role in separate finance request windows.
+    if (driver) await delay(61000)
     const owner = await login('finance-' + role.toLowerCase() + '07@example.org', role)
     const funds = await wallet(owner, driver)
     const bankPath = driver ? '/drivers/wallet/bank-accounts' : '/seller/finance/bank-accounts'
@@ -81,19 +83,26 @@ try {
     const path = driver ? '/drivers/wallet/withdrawals' : '/seller/finance/withdrawals'
     const keys = []
     const ids = []
-    const network = await owner.context().newCDPSession(owner)
-    await network.send('Fetch.enable', { patterns: [{ urlPattern: origin + '/api/v1' + path, requestStage: 'Response' }] })
-    network.on('Fetch.requestPaused', async event => {
-      const id = event.requestId
-      if (event.request.method !== 'POST') return network.send('Fetch.continueRequest', { requestId: id })
-      assert.equal(event.responseStatusCode, 201, 'withdrawal committed before response drop')
-      const header = Object.entries(event.request.headers).find(([name]) => name.toLowerCase() === 'idempotency-key')
-      keys.push(header?.[1])
-      const body = await network.send('Fetch.getResponseBody', { requestId: id })
-      ids.push(JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString() : body.body).id)
-      if (ids.length === 1) await network.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' })
-      else await network.send('Fetch.continueRequest', { requestId: id })
-    })
+    // Drop only the application's first acknowledgement after an actual 201.
+    // The real POST, session, CSRF checks and ledger commit still run.
+    await owner.exposeFunction('recordWithdrawal', (key, id) => { keys.push(key); ids.push(id) })
+    const inject = endpoint => {
+      const original = window.fetch.bind(window)
+      window.fetch = async (url, options) => {
+        const response = await original(url, options)
+        if (new URL(response.url).pathname === endpoint && options?.method === 'POST' && response.status === 201) {
+          const saved = await response.clone().json()
+          await window.recordWithdrawal(new Headers(options.headers).get('Idempotency-Key'), saved.id)
+          if (!sessionStorage.getItem('qa07-response-dropped')) {
+            sessionStorage.setItem('qa07-response-dropped', '1')
+            throw new TypeError('Fixture response lost after server commit')
+          }
+        }
+        return response
+      }
+    }
+    await owner.addInitScript(inject, '/api/v1' + path)
+    await owner.evaluate(inject, '/api/v1' + path)
     await funds.locator('[name=bank_account_id]').selectOption(String(bank.id))
     await funds.getByLabel('Số tiền rút (VND)').fill('500000')
     await funds.getByRole('button', { name: 'Gửi yêu cầu rút' }).click()
@@ -117,6 +126,8 @@ try {
     const row = queue.locator('article.financeBox').filter({ has: admin.locator('p').filter({ hasText: /VCB .*9107/ }) })
     const select = row.locator('[name=status]')
     for (const target of ['APPROVED', 'PROCESSING', 'PAID']) {
+      // Each transition is followed by fresh account/queue reads.
+      await delay(61000)
       if (target === 'PAID') {
         await row.getByRole('button', { name: 'Xem thông tin chuyển khoản' }).click()
         await confirm(admin)

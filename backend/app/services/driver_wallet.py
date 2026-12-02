@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.config import settings
-from app.services import seller_finance_service as finance
+from app.services import cod_failed_advance, seller_finance_service as finance
 
 
 MINIMUM_VND = 50_000
@@ -97,6 +97,9 @@ def withdrawals(db, driver_id=None, *, offset=0):
 
 def reserve_payout_evidence(db, reference, *, driver: bool):
     if not schema_exists(db):
+        return
+    if cod_failed_advance.enabled(db):
+        cod_failed_advance.exclude_duplicate_reference(db, reference, payout=True)
         return
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:ref, 0))"), {'ref': 'payout:' + reference})
     other_table = 'seller_withdrawals' if driver else 'driver_withdrawals'

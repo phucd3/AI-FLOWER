@@ -55,7 +55,7 @@ export async function fetchAuthorizedDeliveryPhoto(url) {
   return response.blob()
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, retryRead = true) {
   const token = getToken()
   const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
   const probe = COMMERCIAL_LIVE && path === '/auth/me' && !options.method
@@ -85,6 +85,14 @@ async function request(path, options = {}) {
     if (retryAfter) {
       const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000
       if (Number.isFinite(seconds) && seconds > 0) error.retryAfterSeconds = Math.ceil(seconds)
+    }
+    if (COMMERCIAL_LIVE && retryRead && (!options.method || options.method === 'GET') &&
+        res.status === 429 && error.retryAfterSeconds > 0 && error.retryAfterSeconds <= 60 &&
+        /^\/(?:admin|seller\/finance|drivers\/wallet)/.test(path)) {
+      await new Promise(resolve => setTimeout(resolve, error.retryAfterSeconds * 1000 + 100))
+      if (browserSessionMarker() === marker && getToken() === token && !options.signal?.aborted) {
+        return request(path, options, false)
+      }
     }
     throw error
   }

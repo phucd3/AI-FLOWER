@@ -243,6 +243,7 @@ Driver hiển thị từng luồng đọc độc lập, ngăn polling lặp và 
 | BL-052 | P1 | UI chỉ lấy trang đầu của danh sách 100. Driver API thiếu offset. Hàng đợi có thể mất hồ sơ khỏi màn hình. | Đọc tiếp bằng offset. Kiểm 101 tài khoản trong PostgreSQL và chứng từ quyết toán thứ 101 trên Chromium. Công nợ lỗi tải được hiển thị riêng. |
 | BL-053 | P1 | Hàm khóa kiện dùng lại Order, SellerOrder và quan hệ đã nạp trong phiên. | Đọc lại đơn, giao dịch thanh toán, kiện, giao hàng và chuyến sau khóa đơn. Hai phiên PostgreSQL kiểm trạng thái đã được commit. |
 | BL-054 | P1 | Bằng chứng hoàn payOS được ghi trực tiếp vào tên cuối, replay chỉ kiểm file tồn tại. | Ghi file tạm, đồng bộ, công bố nguyên tử và kiểm SHA-256 khi đọc hoặc replay. Test lỗi lưu ảnh, rollback, file hỏng và bảo toàn chứng từ cũ. |
+| BL-055 | P1 | PostgreSQL cho phép dùng lại mã chuyển khoản rút Seller cho hoàn ứng COD. Hai phân hệ dùng hai miền khóa khác nhau. | Đối soát mã giao dịch chung dưới một khóa cho rút tiền Seller/Driver, hoàn ứng và hồ sơ tài chính. Test dùng mã đã chi và yêu cầu HTTP 409. |
 
 Bằng chứng gồm `test_single_admin_finance.py`, `test_seller_finance_calendar.py`, `finance_qa07_fixture.py`, `finance-qa07.mjs` và `finance-qa07-postgres.mjs`. Tự review trên fixture. CI là nguồn kết quả theo SHA. Provider chưa cung cấp mã tra cứu hoặc mã vượt 100 ký tự cần tiếp tục giữ tiền để đối soát. Hồ sơ PROCESSING có từ trước bản sửa cần Owner so với sao kê trước khi chọn kênh chi. File hoàn chỉnh còn lại khi mất xác nhận COMMIT cần đối soát với hồ sơ trước khi xử lý.
 
