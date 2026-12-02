@@ -273,6 +273,8 @@ Hồi quy QA-06 trên QA-08 tái hiện fixture nhận chuyến trả một lư�
 
 Đối chiếu fixture hai shop trong `test_financial_mis_reconciles_settled_shop_rows_and_enforces_seller_scope`. Giá trị kỳ vọng/đo được lần lượt là 1/1 đơn, 2/2 kiện, GMV và AOV 150.000/150.000đ, thanh toán và thu ngoài ví 163.500/163.500đ, hoàn khách 12.000/12.000đ, phí giao ghi nhận 15.000/15.000đ, chi giao xác minh 7.000/7.000đ, Seller đã quyết toán 95.000/95.000đ, hoa hồng đã quyết toán 5.000/5.000đ, lãi gộp 8.000/8.000đ trước và 5.500/5.500đ sau điều chỉnh, SLA 1/2. Kiểm cộng CSV, chuỗi ngày và nhóm shop theo cùng fixture. 1 sản phẩm bán được xác minh; kiện hoàn một phần thiếu số lượng được đưa vào cờ cần kiểm tra.
 
+Harness TEST đóng transaction đọc danh tính trên connection checkout trước khi SQLAlchemy thiết lập isolation. Kiểm bảo vệ danh tính khi checkout và trước bước ghi vẫn chạy. Scan giữ ngoại lệ đúng dấu vân tay lịch sử của mã fixture ticket; fixture mới sinh khóa lúc chạy.
+
 Nguồn bằng chứng bổ sung gồm `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py` và `crm-mis-ai-qa09.mjs`. Báo cáo kỳ dùng trạng thái hiện tại. Snapshot lịch sử as-of, quy tắc tiền giao trong chi tiêu Seller CRM và đối soát toàn bộ tổ hợp voucher/loyalty/giá vốn cần nghiệm thu riêng. Đợt này tự rà soát và dùng provider mock/quy tắc.
 
 ## Phạm vi theo dõi

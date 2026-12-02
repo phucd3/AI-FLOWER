@@ -221,6 +221,9 @@ def install_write_guard(engine) -> None:
                 identity = cursor.fetchone()
             finally:
                 cursor.close()
+            # Psycopg opens a transaction for the guard's SELECT. Release that
+            # transaction before SQLAlchemy sets the caller's isolation level.
+            dbapi_connection.rollback()
         except Exception as exc:
             raise UnsafeIntegrationTarget(
                 f"failed to verify database identity on connection checkout: {type(exc).__name__}"
