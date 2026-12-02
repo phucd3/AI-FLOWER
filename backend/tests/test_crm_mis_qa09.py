@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Response
@@ -67,8 +68,10 @@ def test_ticket_rejects_invalid_trimmed_fields(field, value):
 def test_ticket_replays_create_and_closed_action_and_paginates(demo_db):
     db, users = demo_db["db"], demo_db["users"]
     body = mis.CRMTicketCreate(category=" general ", subject=" Fixture subject ", description=" Fixture message ")
-    create = lambda payload: mis.create_crm_ticket(payload, user=users["customer"], db=db,
-                                                   idempotency_key="fixture-ticket-key-09")
+    create_key = uuid4().hex
+
+    def create(payload):
+        return mis.create_crm_ticket(payload, user=users["customer"], db=db, idempotency_key=create_key)
     first = create(body)
     assert first["id"] == create(body)["id"] and len(first["history"]) == 1
     with pytest.raises(HTTPException) as duplicate:
@@ -87,8 +90,9 @@ def test_ticket_replays_create_and_closed_action_and_paginates(demo_db):
     assert mis.admin_crm_tickets(**admin)["has_more"]
     assert len(mis.admin_crm_tickets(**admin, offset=200)["tickets"]) == 1
     close = mis.CRMTicketAction(status="RESOLVED", message="Reconciled fixture")
-    saved = mis.admin_crm_ticket_action(first["id"], close, **admin, idempotency_key="fixture-admin-action-09")
-    replay = mis.admin_crm_ticket_action(first["id"], close, **admin, idempotency_key="fixture-admin-action-09")
+    action_key = uuid4().hex
+    saved = mis.admin_crm_ticket_action(first["id"], close, **admin, idempotency_key=action_key)
+    replay = mis.admin_crm_ticket_action(first["id"], close, **admin, idempotency_key=action_key)
     assert len(saved["history"]) == len(replay["history"]) == 2
     assert replay["status"] == "RESOLVED"
 

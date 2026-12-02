@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from threading import Barrier
+from uuid import uuid4
 
 from sqlalchemy import func, select, text
 
@@ -42,13 +43,14 @@ def test_reporting_snapshot_and_concurrent_ticket_replay():
     with SessionLocal.begin() as db:
         uid = make_customer(db, "qa09-ticket")
     barrier = Barrier(2)
+    ticket_key = uuid4().hex
 
     def submit():
         with SessionLocal() as db:
             user = db.get(User, uid)
             barrier.wait(timeout=5)
             return mis.create_crm_ticket(mis.CRMTicketCreate(category="GENERAL", subject="Support ticket",
-                description="Fixture details"), user=user, db=db, idempotency_key="qa09-concurrent-ticket")
+                description="Fixture details"), user=user, db=db, idempotency_key=ticket_key)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = [pool.submit(submit) for _ in range(2)]
