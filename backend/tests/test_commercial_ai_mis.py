@@ -20,6 +20,7 @@ from app.services import academic_gemini
 from app.services.intent_model import IntentModelError
 from test_academic_gemini import demo_rose
 from test_commercial_runtime import commercial_settings
+from test_delivery_photo_security import _jpeg_bytes
 from test_full_demo_acceptance import demo_db  # pytest fixture
 
 
@@ -346,7 +347,7 @@ def test_incident_schedule_requests_require_customer_confirmation(demo_db, monke
     assert order.payment.status == "PAID" and job.status == "SEARCHING_DRIVER"
 
 
-def test_failed_wallet_queue_preserves_evidence_and_requires_separate_approval(demo_db, monkeypatch):
+def test_failed_wallet_queue_preserves_evidence_and_requires_separate_approval(demo_db, monkeypatch, tmp_path):
     from app.models import DeliveryEvent, DeliveryJob, DeliveryPhoto, WalletTransaction
     from app.schemas import AdminFailedReturnRefundIn
 
@@ -373,8 +374,13 @@ def test_failed_wallet_queue_preserves_evidence_and_requires_separate_approval(d
     job = DeliveryJob(delivery_id=delivery.id, status="FAILED")
     db.add(job)
     db.flush()
-    evidence = DeliveryPhoto(delivery_job_id=job.id, driver_id=1, file_path="fixture.jpg",
-                            original_filename="fixture.jpg", content_type="image/jpeg", file_size_bytes=10)
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    proof = tmp_path / "delivery_photos" / "fixture.jpg"
+    proof.parent.mkdir()
+    image = _jpeg_bytes()
+    proof.write_bytes(image)
+    evidence = DeliveryPhoto(delivery_job_id=job.id, driver_id=1, file_path=str(proof),
+                            original_filename=proof.name, content_type="image/jpeg", file_size_bytes=len(image))
     db.add(evidence)
     db.flush()
     db.add(DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id, event_type="PHOTO_UPLOADED",
@@ -755,12 +761,17 @@ def test_failed_payos_refund_has_explicit_freight_and_customer_channel(demo_db, 
     monkeypatch.setattr(settings, "app_env", "commercial_live")
     monkeypatch.setattr(settings, "seller_finance_enabled", True)
     monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
-    monkeypatch.setattr(routes, "_MEDIA_DIR", tmp_path)
+    media = tmp_path / "delivery_photos"
+    media.mkdir()
+    monkeypatch.setattr(settings, "media_root", tmp_path)
+    monkeypatch.setattr(routes, "_MEDIA_DIR", media)
     db = demo_db["db"]
     order, parcel, job, photo, buyer, seller, admin = _paid_incident_fixture(demo_db, failed=True, method="PAYOS")
-    proof = tmp_path / "return.jpg"
-    proof.write_bytes(b"test proof only")
+    proof = media / "return.jpg"
+    image = _jpeg_bytes()
+    proof.write_bytes(image)
     photo.file_path = str(proof)
+    photo.file_size_bytes = len(image)
     checker = User(id=101, email="refund-checker@example.org", full_name="Checker", password_hash="unused", role="ADMIN", status="ACTIVE")
     db.add(checker)
     db.commit()
