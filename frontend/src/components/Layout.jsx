@@ -13,6 +13,13 @@ import { COMMERCIAL_LIVE } from '../services/api'
 
 const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
 
+function focusMainContent(event) {
+  const target = document.getElementById('main-content')
+  if (!target) return
+  event.preventDefault()
+  target.focus()
+}
+
 const NAV_LINKS = [
   { to: '/', label: 'Trang chủ', end: true },
   { to: '/search', label: 'Khám phá' },
@@ -108,7 +115,7 @@ export default function Layout({ children }) {
 
   if (isBackOffice) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
-      {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content">Chuyển đến nội dung</a>}
+      {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
       <div className="backOfficeTopbar">
         <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
@@ -130,7 +137,7 @@ export default function Layout({ children }) {
   }
 
   return <div className={`app${commercialClass}`}>
-    {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content">Chuyển đến nội dung</a>}
+    {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
     <header className={scrolled ? 'isScrolled' : ''}>
       <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
       <nav className="mainNav" aria-label="Điều hướng chính">

@@ -59,6 +59,10 @@ export async function verifyQa10(browser, origin, port) {
     await edge.close()
   }
 
+  await verifyQa10Keyboard(browser, origin)
+}
+
+export async function verifyQa10Keyboard(browser, origin) {
   for (const width of [320, 390, 1440]) {
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width, height: 900 }, reducedMotion: 'reduce' })
     try {
@@ -68,19 +72,29 @@ export async function verifyQa10(browser, origin, port) {
         const path = new URL(route.request().url()).pathname.slice(7)
         if (path === '/auth/me') return route.fulfill({ json: { id: 7, role, full_name: 'Fixture' } })
         if (path === '/admin/summary') return route.fulfill({ json: { total_orders: 0, top_products: [] } })
+        if (path === '/admin/mis/finance') return route.fulfill({ json: {
+          data_mode: 'TEST', summary: { sla_counts: {} }, balances: {}, rows: [], trends: [], alerts: [],
+          shops: [], cod_evidence: [], top_shops: [], top_products: [], payment_methods: [],
+        } })
         if (path === '/seller/shop') return route.fulfill({ json: { id: 1, name: 'Fixture', status: 'ACTIVE' } })
+        if (path === '/drivers/me') return route.fulfill({ json: { id: 1, full_name: 'Fixture', status: 'APPROVED' } })
         if (path === '/cart') return route.fulfill({ json: { items: [] } })
         return route.fulfill({ json: [] })
       })
-      for (const [principal, path] of [['CUSTOMER', '/'], ['SELLER', '/seller'], ['DRIVER', '/driver'], ['ADMIN', '/admin']]) {
+      for (const [principal, path, content] of [
+        ['CUSTOMER', '/', '.routeView main'],
+        ['SELLER', '/seller', '.sellerCenter h1'],
+        ['DRIVER', '/driver', '.driverDashboard h1'],
+        ['ADMIN', '/admin', '.financeMISAlerts h3'],
+      ]) {
         role = principal
         await page.goto(origin + path)
-        if (principal !== 'CUSTOMER') await page.locator('.backOfficeContent').waitFor({ state: 'attached' })
+        await page.locator(content).first().waitFor()
         const link = page.getByRole('link', { name: 'Chuyển đến nội dung' })
-        await link.waitFor({ state: 'attached' })
-        await link.focus()
+        await page.keyboard.press('Tab')
+        assert.equal(await link.evaluate(node => document.activeElement === node), true, `Skip link is the first tab stop for ${role} at ${width}px`)
         await page.keyboard.press('Enter')
-        assert.equal(await page.evaluate(() => document.activeElement?.id), 'main-content')
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'main-content', `Focus the content for ${role} at ${width}px`)
       }
     } finally {
       await context.close()
