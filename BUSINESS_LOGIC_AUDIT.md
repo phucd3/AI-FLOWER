@@ -256,6 +256,8 @@ Bằng chứng gồm `test_single_admin_finance.py`, `test_seller_finance_calend
 - **BL-060 · P2.** Lỗi một API xóa thông báo từ lần đọc trước và đơn đã đóng bị lọc khỏi chuông. Giữ snapshot từng nguồn, báo dữ liệu chưa cập nhật, thêm trạng thái đóng có sẵn từ API và đưa tin nhắn vào đúng hội thoại. Danh sách mở bằng nút và có Escape trả focus.
 - **BL-061 · P2.** Chromium 320px tái hiện danh sách hội thoại bị ẩn hoàn toàn vì CSS mobile. CSS mobile cũng ẩn chuông vì selector áp dụng cho nút con đầu tiên. Bố cục mới giữ danh sách cuộn được và đưa chuông trở lại header. Đường dẫn thiếu có trang 404 và nút về workspace theo vai trò. ToastHost xuất hiện cả trong giao diện quản trị.
 
+Hồi quy QA-06 trên QA-08 tái hiện fixture nhận chuyến trả một lượt đọc `DRIVER_ASSIGNED` khi worker bỏ qua khóa bằng `SKIP LOCKED` và transaction nhận chuyến chưa commit. Fixture xác minh lại sau khi cả hai transaction kết thúc, kiểm người được gán và chuỗi sự kiện của đúng một bên thắng.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

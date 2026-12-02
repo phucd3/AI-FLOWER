@@ -16,7 +16,10 @@ from starlette.datastructures import Headers
 from app.api import routes
 from app.commercial_runtime import verify_provenance
 from app.database import SessionLocal, engine
-from app.models import Delivery, DeliveryJob, DeliveryPhoto, DriverEarning, DriverProfile, Order, Payment, SellerOrder, Shop, User
+from app.models import (
+    Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverEarning, DriverProfile, Order, Payment,
+    SellerOrder, Shop, User,
+)
 from app.schemas import DriverLocationIn, DriverStatusIn, FailedDeliveryAttemptIn
 from app.services.driver_service import _set_delivery_otp, customer_otp, reassign_timed_out_jobs
 
@@ -243,5 +246,21 @@ def run():
         return {"status": cached.status}
 
     result = race([lambda db, user: routes.driver_accept_job(timed_id, user, db), timeout])
-    assert result in (["DRIVER_TO_SHOP", "DRIVER_TO_SHOP"], [404, "SEARCHING_DRIVER"]), result
+    # SKIP LOCKED may let the worker finish its read before the accepting
+    # transaction commits. Check the winning state and events after both finish.
+    with SessionLocal() as db:
+        job = db.get(DeliveryJob, timed_id)
+        transitions = db.scalars(select(DeliveryEvent.event_type).where(
+            DeliveryEvent.delivery_job_id == timed_id,
+            DeliveryEvent.event_type.in_(("DRIVER_ACCEPTED", "DRIVER_TO_SHOP", "ASSIGNMENT_TIMEOUT")),
+        ).order_by(DeliveryEvent.id)).all()
+        if result[0] == "DRIVER_TO_SHOP":
+            assert result[1] in ("DRIVER_ASSIGNED", "DRIVER_TO_SHOP"), result
+            assert (job.status, job.driver_id) == ("DRIVER_TO_SHOP", did)
+            assert job.accepted_at is not None
+            assert transitions == ["DRIVER_ACCEPTED", "DRIVER_TO_SHOP"]
+        else:
+            assert result == [404, "SEARCHING_DRIVER"], result
+            assert (job.status, job.driver_id, job.accepted_at) == ("SEARCHING_DRIVER", None, None)
+            assert transitions == ["ASSIGNMENT_TIMEOUT"]
     print("PASS QA-06 PostgreSQL locked GPS and assignment, completion/return/delete races, OTP, COD and photo replay")
