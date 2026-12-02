@@ -31,20 +31,24 @@ async function wallet(page, driver) {
   if (driver) await page.locator('.driverTabs').getByRole('button', { name: 'Thu nhập', exact: true }).click()
   return page.locator(driver ? '.sellerFinancePanel' : '#seller-revenue-wallet')
 }
-const confirmations = []
 async function confirm(page) {
-  // Exercise the actual per-Admin limit. Wait before the next password check.
   const dialog = page.getByRole('dialog')
   await dialog.waitFor()
-  if (confirmations.length >= 5) {
-    await delay(Math.max(0, confirmations.shift() + 301000 - Date.now()))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await dialog.getByLabel('Mật khẩu Admin').fill(passwords.ADMIN)
+    const result = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/admin/finance/confirmation')
+    await dialog.getByRole('button', { name: 'Xác nhận thao tác' }).click()
+    const confirmation = await result
+    if (confirmation.status() === 429 && attempt === 0) {
+      const seconds = Number(await confirmation.headerValue('retry-after'))
+      assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 300)
+      await delay(seconds * 1000 + 200)
+      continue
+    }
+    assert.equal(confirmation.status(), 200, 'password confirmation')
+    await dialog.waitFor({ state: 'hidden' })
+    return
   }
-  await dialog.getByLabel('Mật khẩu Admin').fill(passwords.ADMIN)
-  const result = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/admin/finance/confirmation')
-  await dialog.getByRole('button', { name: 'Xác nhận thao tác' }).click()
-  assert.equal((await result).status(), 200, 'password confirmation')
-  confirmations.push(Date.now())
-  await dialog.waitFor({ state: 'hidden' })
 }
 try {
   const admin = await login('admin@example.org', 'ADMIN')

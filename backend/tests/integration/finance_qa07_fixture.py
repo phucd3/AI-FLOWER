@@ -6,6 +6,7 @@ from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import runpy
+from uuid import uuid4
 from threading import Barrier
 from unittest.mock import patch
 
@@ -16,13 +17,20 @@ from sqlalchemy import func, select, text
 
 from app.api import seller_finance as api
 from app.auth import hash_password
-from app.commercial_runtime import verify_provenance
+from app.commercial_runtime import verify_ledger, verify_provenance
 from app.config import settings
 from app.database import SessionLocal, engine
 from app.models import (DriverEarning, DriverProfile, Seller, SellerBankAccount, SellerFinanceEvent,
                         Shop, User, WalletTransaction)
-from app.services import driver_wallet, seller_finance_service as finance
+from app.services import driver_wallet, seller_finance_service as finance, wallet_funding
+from app.services.payment_providers import PaymentObservation, PaymentStatus
 from app.services.wallet_service import get_or_create_wallet
+
+
+def fund_seller(db, user_id):
+    row, created = wallet_funding.reserve(db, user_id, str(uuid4()), 1000000)
+    assert created
+    wallet_funding.apply_observation(db, row, PaymentObservation(PaymentStatus.PAID, uuid4().hex, uuid4().hex))
 
 
 def run():
@@ -36,7 +44,7 @@ def run():
         if not actor:
             actor = User(email="finance-qa07@example.org", role="ADMIN", full_name="Admin TEST", password_hash="fixture")
             db.add(actor)
-        seller = Seller(user=User(email="finance-seller07@example.org", role="SELLER", full_name="Seller TEST",
+        seller = Seller(user=User(email="ledger-seller07@example.org", role="SELLER", full_name="Seller TEST",
                                   email_verified_at=finance.utc_now(), password_hash=hash_password(os.environ["FIXTURE_SELLER_PASSWORD"])),
                         business_name="QA07", verification_status="VERIFIED")
         driver = DriverProfile(user=User(email="finance-driver07@example.org", role="DRIVER", full_name="Driver TEST",
@@ -50,7 +58,7 @@ def run():
         db.add(bank)
         db.flush()
         bank_id = bank.id
-        finance.credit_payos_funding(db, seller.user_id, 1000000, "test-qa07")
+        fund_seller(db, seller.user_id)
         job = new_job(db, driver.id, "DELIVERED")
         parcel_id = job.delivery.seller_order_id
         job.delivered_at = finance.utc_now()
@@ -180,5 +188,12 @@ def run():
             summary = driver_wallet.summary(db, driver_id)
             assert [summary[k] for k in ("available", "reserved", "withdrawn")] == [1000000, 0, 50000]
     with SessionLocal.begin() as db:
-        finance.credit_payos_funding(db, db.get(Seller, seller_id).user_id, 500000, "qa07-browser-credit")
+        browser_seller = Seller(user=User(email="finance-seller07@example.org", role="SELLER", full_name="Seller TEST",
+                                          email_verified_at=finance.utc_now(),
+                                          password_hash=hash_password(os.environ["FIXTURE_SELLER_PASSWORD"])),
+                                business_name="QA07 Browser", verification_status="VERIFIED")
+        db.add(Shop(seller=browser_seller, name="QA07 Browser Shop", city="Hà Nội", address="Fixture"))
+        db.flush()
+        fund_seller(db, browser_seller.user_id)
+    verify_ledger(engine)
     print("PASS QA-07 PostgreSQL: Seller 1000000/0 → 500000/500000 → 500000/0, one hold and payout; Driver lost provider response, one send, manual blocked, one reconciled payment")
