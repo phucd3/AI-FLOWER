@@ -215,3 +215,22 @@
 @media (prefers-reduced-motion: reduce) {
   .notificationTrigger i.isBumped { animation: none; }
 }
+
+.storefrontSkip {
+  position: fixed;
+  top: .5rem;
+  left: .5rem;
+  z-index: 1200;
+  padding: .75rem 1rem;
+  border-radius: .5rem;
+  background: #fff;
+  color: #563044;
+  font-weight: 700;
+  transform: translateY(-150%);
+}
+
+.storefrontSkip:focus {
+  transform: none;
+  outline: 3px solid #563044;
+  outline-offset: 2px;
+}

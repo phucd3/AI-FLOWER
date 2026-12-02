@@ -109,3 +109,7 @@ Nhánh `codex/qa-08-ui-ux-test` từ `df9c3e5`. Xem BL-056–061, test Backend `
 ### QA-09 · CRM, MIS, DSS và trợ lý AI
 
 Nhánh `codex/qa-09-mis-crm-ai-test` từ `5e1b184`. Xem BL-062–070, fixture đối chiếu tài chính, PostgreSQL snapshot/replay và artifact `qa09-browser-screenshots`. Còn chờ xác nhận định nghĩa chi tiêu Seller CRM, báo cáo lịch sử as-of và kiểm dữ liệu thiếu ở các tổ hợp tài trợ/loyalty/giá vốn. Commercial tiếp tục BLOCKED.
+
+### QA-10 · Bảo mật, hiệu năng, SEO và accessibility
+
+Nhánh `codex/qa-10-security-performance-test` từ `3f36019`. Xem BL-071–076, test `test_storefront_qa10.py`, benchmark PostgreSQL và suite Caddy/Chromium `storefront-qa10.mjs`. Registry audit và danh sách runtime lưu bằng artifact `qa10-dependency-evidence`. Quét image/OS, quyền volume khi đổi UID, sitemap/index động, Core Web Vitals và WCAG toàn hệ thống là các mục nghiệm thu riêng. Commercial tiếp tục BLOCKED.

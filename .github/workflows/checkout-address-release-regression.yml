@@ -2,7 +2,7 @@ name: Checkout and location release regression
 
 on:
   push:
-    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test]
+    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test, codex/qa-10-security-performance-test]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -179,6 +179,38 @@ jobs:
       - name: PostgreSQL CRM support concurrency and AI observation
         run: python backend/tests/integration/run_disposable.py --target test_crm_ai_postgres.py
 
+      - name: Dependency inventory and audit
+        if: github.ref_name == 'codex/qa-10-security-performance-test'
+        timeout-minutes: 4
+        run: |
+          evidence="$RUNNER_TEMP/qa10-dependencies"
+          mkdir -p "$evidence"
+          (cd frontend && npm sbom --sbom-format cyclonedx --package-lock-only) > "$evidence/frontend.cdx.json"
+          (cd frontend && npm audit --json --package-lock-only) > "$evidence/npm-audit.json" || true
+          docker run --rm --network none ai-flower-commercial-api:blockers python -m pip list --format=freeze > "$evidence/backend-runtime.txt"
+          for image in ai-flower-commercial-api:blockers ai-flower-commercial-web:blockers; do
+            docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} user={{json .Config.User}}' "$image"
+            docker run --rm --network none --entrypoint cat "$image" /etc/os-release
+          done > "$evidence/image-inventory.txt"
+          if python -m pip install --quiet pip-audit; then
+            rc=0
+            python -m pip_audit --strict --no-deps --disable-pip --format json -r "$evidence/backend-runtime.txt" > "$evidence/python-audit.json" || rc=$?
+            echo "pip-audit exit: $rc" >> "$evidence/image-inventory.txt"
+          else
+            echo "pip-audit unavailable" >> "$evidence/image-inventory.txt"
+          fi
+
+      - name: Upload QA-10 dependency evidence
+        if: always() && github.ref_name == 'codex/qa-10-security-performance-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa10-dependency-evidence
+          path: ${{ runner.temp }}/qa10-dependencies
+
+      - name: PostgreSQL catalog benchmark
+        if: github.ref_name == 'codex/qa-10-security-performance-test'
+        run: python backend/tests/integration/run_disposable.py --target test_catalog_qa10_postgres.py
+
       - name: Commercial migration from populated baseline and encrypted restore
         env:
           COMMERCIAL_TEST_HISTORY_API_IMAGE: ai-flower-commercial-api:history
@@ -187,6 +219,7 @@ jobs:
       - name: PostgreSQL 16 and browser commercial integration
         env:
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
+          QA10_STOREFRONT: ${{ github.ref_name == 'codex/qa-10-security-performance-test' && '1' || '' }}
           QA09_SCREENSHOTS: ${{ runner.temp }}/qa09-screenshots
           QA08_SCREENSHOTS: ${{ runner.temp }}/qa08-screenshots
           QA07_SCREENSHOTS: ${{ runner.temp }}/qa07-screenshots

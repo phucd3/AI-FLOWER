@@ -11,6 +11,7 @@ import { verifySellerInventory } from './seller-qa05.mjs'
 import { verifyAdminFinance } from './finance-qa07.mjs'
 import { verifyQa08 } from './ui-ux-qa08.mjs'
 import { verifyQa09 } from './crm-mis-ai-qa09.mjs'
+import { verifyQa10 } from './storefront-qa10.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
 
 const [port, apiContainer, executablePath] = process.argv.slice(2)
@@ -332,6 +333,7 @@ try {
   await verifyAdminFinance(browser, origin)
   if (process.env.QA08_SCREENSHOTS) await verifyQa08(browser, origin)
   if (process.env.QA09_SCREENSHOTS) await verifyQa09(browser, origin)
+  if (process.env.QA10_STOREFRONT) await verifyQa10(browser, origin)
 
   page.on('requestfailed', request => {
     const target = new URL(request.url())

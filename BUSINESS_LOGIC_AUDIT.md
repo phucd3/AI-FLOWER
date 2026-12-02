@@ -277,6 +277,17 @@ Harness TEST đóng transaction đọc danh tính trên connection checkout trư
 
 Nguồn bằng chứng bổ sung gồm `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py` và `crm-mis-ai-qa09.mjs`. Báo cáo kỳ dùng trạng thái hiện tại. Snapshot lịch sử as-of, quy tắc tiền giao trong chi tiêu Seller CRM và đối soát toàn bộ tổ hợp voucher/loyalty/giá vốn cần nghiệm thu riêng. Đợt này tự rà soát và dùng provider mock/quy tắc.
 
+## QA-10 · Bảo mật, hiệu năng, SEO và accessibility
+
+- **BL-071 · P1.** Các endpoint dùng `File(...)` nhận multipart trước bước kiểm giới hạn của endpoint. Commercial kiểm kích thước khai báo và tổng byte khi đọc stream, theo mức ảnh/video/COD/AI hiện có và phần bao biểu mẫu. Caddy có giới hạn ngoài 32 MiB cho các đường tải lên. Review giữ parser giới hạn riêng và chứng từ tiếp tục đi qua API có quyền.
+- **BL-072 · P1.** Phản hồi 422 Commercial ngoài các đường xác thực/tài chính có thể chứa input bị từ chối. Trả chẩn đoán cố định ở các đường này và giữ cấu trúc lỗi form xác thực đã chuẩn hóa. Caddy lọc thêm header phiên và xác thực tài chính khi ghi log.
+- **BL-073 · P2.** Tìm kiếm từ khóa nạp toàn bộ biến thể, phụ kiện và lô tồn trước khi lọc. Commercial đọc cột tìm kiếm theo lô rồi tải quan hệ của mã hàng khớp. So sánh JSON, số truy vấn và thời gian trên PostgreSQL 16 ở 1.000/10.000 sản phẩm. Danh mục toàn phần vẫn theo hợp đồng cũ.
+- **BL-074 · P2.** Lockfile chứa React Router 7.18.4, thuộc phạm vi hai advisory high của Framework/SSR. Bề mặt hiện tại là SPA BrowserRouter. Khóa bản vá tối thiểu 7.18.5 và quét lại npm.
+- **BL-075 · P2.** Caddy trả HTTP 200 cho đường SPA không đăng ký. Commercial trả 404 với trang React cho URL lạ, đặt noindex mặc định, cho phép bật canonical/index riêng trang chủ trên host chính thức. Sitemap và HTTP status theo dữ liệu sản phẩm/shop đã ẩn còn mở.
+- **BL-076 · P2.** Bổ sung liên kết bỏ qua điều hướng trong bốn workspace Commercial và tách tải các trang giao dịch ít dùng khỏi bundle vào trang. Kiểm bàn phím ở 320/390/1440 và dùng các suite viewport hiện có.
+
+Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture bởi Codex, không có kiểm toán độc lập. Cấu hình hạn mức tài khoản WebSocket, chuyển container sang UID không phải root và CSP tích hợp provider cần xác nhận vận hành trước khi thay đổi. Phạm vi WCAG, CTA, LCP/CLS và ma trận phân quyền đầy đủ còn chờ kiểm.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

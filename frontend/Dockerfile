@@ -22,5 +22,8 @@ RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO VITE_COMMERCIAL
     && if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then rm -rf /app/dist/academic /app/dist/mis-demo.html /app/dist/ecommerce-demo.html; fi
 
 FROM caddy:2.11-alpine
+ARG VITE_COMMERCIAL_LIVE=false
+ENV COMMERCIAL_BUILD=$VITE_COMMERCIAL_LIVE
 COPY Caddyfile /etc/caddy/Caddyfile
+RUN if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then sed -i 's/default_storefront}/commercial_storefront}/' /etc/caddy/Caddyfile; fi
 COPY --from=build /app/dist /srv

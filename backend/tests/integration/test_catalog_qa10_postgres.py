@@ -1,0 +1,89 @@
+"""Compare baseline and candidate selective catalog search on disposable PostgreSQL."""
+
+from datetime import timedelta
+from statistics import median
+from time import perf_counter
+
+from sqlalchemy import event, insert, select, text
+from sqlalchemy.orm import selectinload
+
+from app.api import routes
+from app.database import SessionLocal, engine
+from app.models import InventoryBatch, Product, ProductVariant, Seller, Shop, User
+
+
+def baseline_search(db, shop_id, term):
+    query = select(Product).join(Shop).options(
+        selectinload(Product.variants).selectinload(ProductVariant.inventory_batches),
+        selectinload(Product.options), selectinload(Product.shop),
+    ).where(Product.status == "ACTIVE", Shop.status == "ACTIVE", Product.shop_id == shop_id)
+    rows = db.scalars(query.order_by(Product.id.desc())).all()
+    terms = routes._norm_text(term).split()
+    return [routes._public_product(row) for row in rows if all(word in routes._norm_text(" ".join(filter(None, (
+        row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
+    )))) for word in terms)]
+
+
+def seed_catalog(db, shop_id, count):
+    ids = db.scalars(insert(Product).returning(Product.id), [
+        {"shop_id": shop_id, "name": "Mẫu Đỗ Quyên TEST" if i == 0 else f"Hoa mẫu {i}",
+         "description": "Mô tả hoa trong catalog TEST", "base_price": 40000, "status": "ACTIVE"}
+        for i in range(count)
+    ]).all()
+    variants = db.scalars(insert(ProductVariant).returning(ProductVariant.id), [
+        {"product_id": pid, "name": label, "price": 45000, "stock_quantity": 8}
+        for pid in ids for label in ("Cơ bản", "Cao cấp")
+    ]).all()
+    end = routes._business_today() + timedelta(days=10)
+    db.execute(insert(InventoryBatch), [
+        {"variant_id": vid, "batch_code": "FIXTURE", "expires_at": end, "quantity": 8, "available_quantity": 8}
+        for vid in variants
+    ])
+
+
+def test_selective_catalog_measurement(monkeypatch, capsys):
+    monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
+    for size in (1000, 10000):
+        with SessionLocal.begin() as db:
+            owner = User(email=f"qa10-{size}@example.org", full_name="Fixture Seller", role="SELLER", password_hash="unused")
+            shop = Shop(seller=Seller(user=owner, business_name="Fixture"), name=f"Fixture {size}")
+            db.add(shop)
+            db.flush()
+            shop_id = shop.id
+            seed_catalog(db, shop_id, size)
+
+        with SessionLocal() as db:
+            plan = db.scalars(text("EXPLAIN SELECT products.id, products.name FROM products JOIN shops "
+                                   "ON shops.id=products.shop_id WHERE products.shop_id=:shop "
+                                   "AND products.status='ACTIVE' AND shops.status='ACTIVE'"), {"shop":shop_id}).all()
+        with capsys.disabled():
+            print(f"QA10 EXPLAIN {size}: " + " | ".join(plan), flush=True)
+
+        calls = []
+        def count_queries(_conn, _cursor, statement, _params, _context, _many):
+            if statement.lstrip().upper().startswith("SELECT"):
+                calls.append(None)
+
+        def timed(fn):
+            attempts, counts, payload = [], [], None
+            for _ in range(5):
+                calls.clear()
+                before = perf_counter()
+                with SessionLocal() as db:
+                    payload = [row.model_dump_json() for row in fn(db)]
+                attempts.append((perf_counter() - before) * 1000)
+                counts.append(len(calls))
+            return (round(median(attempts), 1), round(max(attempts), 1), max(counts), payload)
+
+        event.listen(engine, "before_cursor_execute", count_queries)
+        try:
+            baseline = timed(lambda db: baseline_search(db, shop_id, "do quyen"))
+            candidate = timed(lambda db: routes.products("do quyen", shop_id=shop_id, db=db))
+        finally:
+            event.remove(engine, "before_cursor_execute", count_queries)
+        assert candidate[3] == baseline[3] and len(candidate[3]) == 1
+        assert candidate[2] < baseline[2]
+        with capsys.disabled():
+            print(f"QA10 CATALOG {size}: n=5 nearest-rank p95; p50/p95 ms + selects "
+                  f"baseline={baseline[:3]} candidate={candidate[:3]}; "
+                  f"response_bytes_each={len(candidate[3][0].encode())}", flush=True)

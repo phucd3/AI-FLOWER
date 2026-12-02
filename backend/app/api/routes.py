@@ -3834,17 +3834,36 @@ def shop_detail(shop_id: int, db: Session = Depends(get_db)):
 
 @router.get("/products", response_model=list[ProductOut])
 def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: int|None = None, city: str|None = None, db: Session = Depends(get_db)):
-    stmt = select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
-    if shop_id: stmt = stmt.where(Product.shop_id == shop_id)
+    query = select(Product).join(Shop).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
+    if shop_id:
+        query = query.where(Product.shop_id == shop_id)
     if city:
-        stmt = stmt.where(Shop.city.ilike(f"%{city}%"))
-    rows = db.scalars(stmt.order_by(Product.id.desc())).all()
+        query = query.where(Shop.city.ilike(f"%{city}%"))
     terms = _norm_text(q or "").split()
-    if terms:
+    if terms and settings.commercial_live:
+        # Match the same Unicode search text, but avoid hydrating every product
+        # and its relations for a selective search. No unaccent extension needed.
+        search_fields = query.with_only_columns(
+            Product.id, Product.name, Product.description, Product.flower_type,
+            Product.color, Product.occasion, Shop.name,
+        ).execution_options(yield_per=500)
+        matches = []
+        for product_id, *fields in db.execute(search_fields):
+            value = _norm_text(" ".join(filter(None, fields)))
+            if all(term in value for term in terms):
+                matches.append(product_id)
+        if not matches:
+            return []
+        query = query.where(Product.id.in_(matches))
+    query = query.options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches),
+                          selectinload(Product.options), selectinload(Product.shop))
+    rows = db.scalars(query.order_by(Product.id.desc())).all()
+    if terms and not settings.commercial_live:
         rows = [row for row in rows if all(term in _norm_text(" ".join(filter(None, (
             row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
         )))) for term in terms)]
-    return [_public_product(x) for x in rows]
+    return [_public_product(row) for row in rows]
+
 
 def _require_customer_role(user: User) -> None:
     if user.role != "CUSTOMER":

@@ -34,6 +34,7 @@ from app.api.seller_finance import router as seller_finance_router
 from app.api.social_auth import router as social_auth_router
 from app.database import SessionLocal
 from app.database import engine
+from app.upload_limits import CommercialUploadLimit
 from app.academic_limits import (
     READ_METHODS, WEBHOOKS, client_network, limit_request, proxy_authenticated, purge_rate_buckets,
     storefront_origin_matches,
@@ -146,6 +147,8 @@ api_app=FastAPI(
     openapi_url=None if settings.protected_storefront else "/openapi.json",
 )
 
+api_app.add_middleware(CommercialUploadLimit)
+
 @api_app.middleware("http")
 async def enforce_storefront_ingress(request, call_next):
     if not settings.protected_storefront or not request.url.path.startswith(("/api/", "/media/")):
@@ -203,6 +206,10 @@ async def validation_error(request, error: RequestValidationError):
     ):
         details = [{key: item[key] for key in ("type", "loc", "msg")} for item in error.errors()]
         return JSONResponse(status_code=422, content={"detail": details})
+    if settings.commercial_live:
+        # Pydantic includes rejected input and context by default. Return only
+        # a fixed diagnostic for Commercial requests outside the auth UX above.
+        return JSONResponse(status_code=422, content={"detail": "Dữ liệu gửi lên không hợp lệ"})
     return await request_validation_exception_handler(request, error)
 
 MEDIA_DIR = settings.media_root.resolve()

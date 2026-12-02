@@ -7,6 +7,11 @@
 			fields {
 				request>headers>X-Academic-Proxy-Key delete
 				request>headers>X-Commercial-Proxy-Key delete
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>Sec-WebSocket-Protocol delete
+				request>headers>X-Finance-Confirmation delete
+				resp_headers>Set-Cookie delete
 				request>uri query {
 					delete code
 					delete state
@@ -21,6 +26,27 @@
 	}
 }
 
+(default_storefront) {
+	header Cache-Control "no-cache"
+	try_files {path} /index.html
+	file_server
+}
+
+(commercial_storefront) {
+	header Cache-Control "no-store"
+	@registered path_regexp app_routes ^/(|search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
+	handle @registered {
+		rewrite * /index.html
+		file_server
+	}
+	handle {
+		rewrite * /index.html
+		file_server {
+			status 404
+		}
+	}
+}
+
 http://:{$PORT:8080} {
 	root * /srv
 	encode zstd gzip
@@ -32,12 +58,37 @@ http://:{$PORT:8080} {
 		Referrer-Policy strict-origin-when-cross-origin
 	}
 
+	@commercial expression `"{$COMMERCIAL_BUILD:false}" == "true"`
+	header @commercial Permissions-Policy "geolocation=(self), camera=(), microphone=()"
+	@noindex expression `"{$COMMERCIAL_BUILD:false}" == "true" && !("{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/")`
+	header @noindex X-Robots-Tag "noindex, nofollow"
+	@canonical_home expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/"`
+	header @canonical_home Link "<https://aiflower.id.vn/>; rel=canonical"
+
+	@robots_public expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/robots.txt"`
+	handle @robots_public {
+		respond "User-agent: *
+Disallow: /
+Allow: /$
+" 200
+	}
+	@robots_test expression `"{$COMMERCIAL_BUILD:false}" == "true" && {http.request.uri.path} == "/robots.txt"`
+	handle @robots_test {
+		respond "User-agent: *
+Disallow: /
+" 200
+	}
+
 	handle /frontend-health {
 		respond "ok" 200
 	}
 
 	@backend path /api /api/* /media /media/* /health /ready
 	handle @backend {
+		@commercial_upload expression `"{$COMMERCIAL_BUILD:false}" == "true" && {http.request.method} in ["POST", "PATCH", "PUT"] && {http.request.uri.path}.matches("^/api/v1/(seller/product-(image|video)|ai/image-search|(products/[0-9]+/reviews|reviews/[0-9]+)/with-images|drivers/jobs/[0-9]+/(photos|cod-advance|cod-collection|cod-advance-return-confirm)|seller/orders/[0-9]+/cod-(collection/report|advance-return)|admin/finance/reconciliation/[^/]+/decision)/?$")`
+		request_body @commercial_upload {
+			max_size 32MiB
+		}
 		reverse_proxy {$BACKEND_UPSTREAM} {
 			header_up X-Forwarded-Proto https
 			header_up -X-Forwarded-For
@@ -48,6 +99,12 @@ http://:{$PORT:8080} {
 	}
 
 	handle /assets/* {
+		@hashed expression `"{$COMMERCIAL_BUILD:false}" == "true" && {http.request.uri.path}.matches("^/assets/[^/]+-[A-Za-z0-9_-]{8}[.][a-z0-9]+$")`
+		header @hashed Cache-Control "public, max-age=31536000, immutable" {
+			match {
+				status 2xx
+			}
+		}
 		file_server
 	}
 	@standalone_demo path /mis-demo.html /ecommerce-demo.html
@@ -61,8 +118,6 @@ http://:{$PORT:8080} {
 	}
 
 	handle {
-		header Cache-Control "no-cache"
-		try_files {path} /index.html
-		file_server
+		import {$STOREFRONT_HANDLER:default_storefront}
 	}
 }

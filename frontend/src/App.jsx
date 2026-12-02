@@ -4,24 +4,24 @@ import { roleHome } from './utils/roleHome'
 import Layout from './components/Layout'
 import Home from './pages/Home'
 import SearchPage from './pages/Search'
-import ProductDetail from './pages/ProductDetail'
-import Cart from './pages/Cart'
-import Checkout from './pages/Checkout'
 import Sellers from './pages/Sellers'
-import Profile from './pages/Profile'
 import Settings from './pages/Settings'
 import Login from './pages/Login'
 import Register from './pages/Register'
 import ForgotPassword from './pages/ForgotPassword'
-import OrderDetail from './pages/OrderDetail'
-import Messages from './pages/Messages'
 import ShopPage from './pages/ShopPage'
-import Wallet from './pages/Wallet'
 import { StoreProvider, useStore } from './context/StoreContext'
 
 import { OnboardingStatus } from './components/Onboarding'
 import { COMMERCIAL_LIVE } from './services/api'
 
+const ProductDetail = lazy(() => import('./pages/ProductDetail'))
+const Cart = lazy(() => import('./pages/Cart'))
+const Checkout = lazy(() => import('./pages/Checkout'))
+const Profile = lazy(() => import('./pages/Profile'))
+const OrderDetail = lazy(() => import('./pages/OrderDetail'))
+const Messages = lazy(() => import('./pages/Messages'))
+const Wallet = lazy(() => import('./pages/Wallet'))
 const SellerDashboard = lazy(() => import('./pages/SellerDashboard'))
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard'))

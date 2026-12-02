@@ -108,6 +108,7 @@ export default function Layout({ children }) {
 
   if (isBackOffice) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
+      {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content">Chuyển đến nội dung</a>}
       <div className="backOfficeTopbar">
         <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
@@ -122,13 +123,14 @@ export default function Layout({ children }) {
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label="Điều hướng tài xế"><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
-      <div className="backOfficeContent">{children}</div>
+      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{children}</div>
       <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
   }
 
   return <div className={`app${commercialClass}`}>
+    {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content">Chuyển đến nội dung</a>}
     <header className={scrolled ? 'isScrolled' : ''}>
       <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
       <nav className="mainNav" aria-label="Điều hướng chính">
@@ -238,7 +240,7 @@ export default function Layout({ children }) {
       </button>
     </aside>
 
-    <div className="routeView" key={location.pathname}>{children}</div>
+    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{children}</div>
     {COMMERCIAL_LIVE ? <AIChat key={user?.id || 'guest'}
       full={location.pathname === '/ai' && user?.role === 'CUSTOMER' && !user?.approval_required}
       standalone hidden={Boolean(isAuthPage || ['/cart', '/checkout'].includes(location.pathname) ||
