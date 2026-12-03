@@ -105,6 +105,7 @@ jobs:
           npm run test:eligibility
           npm run test:mis-analytics
           npm run test:ecommerce-demo
+          node --test test/commercialTerms.test.js
           npm run build
 
       - name: Install Chromium for browser regression
@@ -334,6 +335,14 @@ jobs:
         with:
           name: qa09-browser-screenshots
           path: ${{ runner.temp }}/qa09-screenshots
+          if-no-files-found: error
+
+      - name: Upload PREP-03C browser evidence
+        if: always() && github.ref_name == 'codex/commercial-terms-v2-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prep03c-browser-evidence
+          path: ${{ runner.temp }}/qa0[2-9]-screenshots
           if-no-files-found: error
 
       - name: PostgreSQL 16 payOS and voucher concurrency
