@@ -50,6 +50,9 @@ export default function Layout({ children }) {
   // non-auth route as back office for them so redirects stay seamless.
   const isAuthPage = ['/login', '/register', '/forgot-password'].includes(location.pathname)
   const isBackOffice = Boolean(user && user.role !== 'CUSTOMER' && !isAuthPage)
+  const termsNotice = COMMERCIAL_LIVE && user && !isAuthPage && location.pathname !== '/terms'
+    ? <p className="commercialTermsNotice">Điều khoản đã cập nhật nội dung về bản đồ. <Link to="/terms">Xem nội dung cập nhật</Link></p>
+    : null
 
   useEffect(() => {
     setMenuOpen(false)
@@ -130,7 +133,7 @@ export default function Layout({ children }) {
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label={COMMERCIAL_LIVE ? 'Điều hướng tài khoản tài xế' : 'Điều hướng tài xế'}><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
-      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{children}</div>
+      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{termsNotice}{children}</div>
       <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
@@ -247,7 +250,7 @@ export default function Layout({ children }) {
       </button>
     </aside>
 
-    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{children}</div>
+    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{termsNotice}{children}</div>
     {COMMERCIAL_LIVE ? <AIChat key={user?.id || 'guest'}
       full={location.pathname === '/ai' && user?.role === 'CUSTOMER' && !user?.approval_required}
       standalone hidden={Boolean(isAuthPage || ['/cart', '/checkout'].includes(location.pathname) ||

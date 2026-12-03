@@ -27,6 +27,7 @@ from app.services.email_service import EmailDeliveryError, send_otp_email
 router = APIRouter()
 PURPOSE = "PUBLIC_VERIFY_EMAIL"
 TERMS_VERSION = "academic-2026-11"
+TERMS_RESTART = "Điều khoản đã thay đổi. Hãy đọc điều khoản mới và bắt đầu đăng ký lại."
 PUBLIC_SIGNUP_RESPONSE = {
     "message": "Nếu email có thể đăng ký, mã OTP sẽ được gửi. Nếu đã có tài khoản, hãy đăng nhập hoặc khôi phục mật khẩu.",
     "email_verification_required": True,
@@ -63,6 +64,11 @@ def email_signup_permitted(email, role):
     return owner_signup_permitted(email, role)
 
 
+def commercial_terms_match(payload):
+    version = current_terms_version()
+    return payload.terms_version == version and payload.terms_document_version == version
+
+
 def pending_terms_current(pending):
     if settings.commercial_live:
         return pending.details.get("terms_version") == current_terms_version()
@@ -92,6 +98,8 @@ def checked_details(payload: RegisterIn):
     password_error = new_password_error(payload.password, payload.confirm_password)
     if password_error:
         raise HTTPException(422, password_error)
+    if settings.commercial_live and not commercial_terms_match(payload):
+        raise HTTPException(422, TERMS_RESTART)
     if (len(payload.full_name.strip()) < 2 or not payload.accept_terms
             or payload.terms_version != current_terms_version() or any(len(value) < 2 for value in values.values())):
         raise HTTPException(422, "Vui lòng điền đầy đủ hồ sơ và đồng ý điều khoản hiện hành.")
@@ -168,9 +176,11 @@ def resend_registration(db, email, password):
     lock_email(db, email)
     pending = db.get(PendingRegistration, email)
     current = now()
-    if (pending and pending.expires_at > current and pending_terms_current(pending)
+    if (pending and pending.expires_at > current
             and email_signup_permitted(email, pending.details["role"])
             and password_matches(password, pending.password_hash)):
+        if not pending_terms_current(pending):
+            raise HTTPException(409, TERMS_RESTART)
         issue_otp(db, pending, current)
     return {"message": "Nếu yêu cầu còn hiệu lực, mã OTP sẽ được gửi lại."}
 
@@ -179,11 +189,16 @@ def verify_registration(db, email, code, password):
     email = canonical(email)
     lock_email(db, email)
     pending = db.get(PendingRegistration, email)
-    otp = latest_otp(db, email)
     current = now()
-    if (not pending or pending.expires_at <= current or not otp or otp.consumed_at is not None
-            or otp.expires_at <= current or not pending_terms_current(pending)
+    if (not pending or pending.expires_at <= current
             or not email_signup_permitted(email, pending.details["role"])):
+        raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
+    if not pending_terms_current(pending):
+        if password_matches(password, pending.password_hash):
+            raise HTTPException(409, TERMS_RESTART)
+        raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
+    otp = latest_otp(db, email)
+    if not otp or otp.consumed_at is not None or otp.expires_at <= current:
         raise HTTPException(400, "Mã OTP không tồn tại hoặc đã hết hạn.")
     if otp.attempts >= 5:
         raise HTTPException(429, "Bạn đã nhập sai OTP quá số lần cho phép.")

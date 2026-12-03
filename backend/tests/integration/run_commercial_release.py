@@ -150,8 +150,13 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             raise RuntimeError(f"Docker {args[0]} failed")
         return result
 
+    def terms_environment(image, values):
+        if image in {baseline_image, rollback_image, catalog_baseline} and "COMMERCIAL_TERMS_VERSION" in values:
+            return {**values, "COMMERCIAL_TERMS_VERSION": "public-registration-2026-11-v1"}
+        return values
+
     def container(name, image, *command, values=None, flags=(), network_name=network, check=True, data=None):
-        values = values or {}
+        values = terms_environment(image, values or {})
         environment = [flag for key in values for flag in ("--env", key)]
         return docker("run", "--rm", "--pull", "never", "--network", network_name, "--name", name,
                       *environment, *flags, image, *command, values=values, check=check, data=data)
@@ -169,7 +174,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         "EMAIL_PROVIDER": "resend", "EMAIL_FROM": "qa@example.org",
         "RESEND_API_KEY": "fixture-only", "SOCIAL_GOOGLE_ENABLED": "true", "SOCIAL_GOOGLE_PUBLIC_SIGNUP_ENABLED": "true",
         "SOCIAL_GOOGLE_CLIENT_ID": "fixture.apps.googleusercontent.com", "SOCIAL_GOOGLE_CLIENT_SECRET": "fixture-only",
-        "SOCIAL_GOOGLE_REDIRECT_ORIGIN": ORIGIN, "COMMERCIAL_TERMS_VERSION": "public-registration-2026-11-v1",
+        "SOCIAL_GOOGLE_REDIRECT_ORIGIN": ORIGIN, "COMMERCIAL_TERMS_VERSION": "public-registration-2026-12-v2",
         "COMMERCIAL_TERMS_URL": ORIGIN + "/terms",
         **{f"FIXTURE_{role}_PASSWORD": password for role, password in passwords.items()},
     }

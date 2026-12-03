@@ -356,8 +356,10 @@ class Settings(BaseSettings):
                     or terms.path in {"", "/"}):
                 raise ValueError("Commercial signup requires approved versioned terms on a storefront origin")
             if (self.public_registration_enabled and self.commercial_public_email_signup_enabled
-                    and self.commercial_terms_version != "public-registration-2026-11-v1"):
+                    and self.commercial_terms_version != "public-registration-2026-12-v2"):
                 raise ValueError("Public commercial email signup requires the public registration terms version")
+            if self.commercial_terms_version not in {"public-registration-2026-12-v2", "owner-pilot-2026-12-v2"}:
+                raise ValueError("Commercial signup requires a current terms publication")
             if (self.public_registration_enabled and self.commercial_public_email_signup_enabled
                     and self.commercial_public_signup_otp_daily_limit >= self.public_registration_otp_daily_limit):
                 raise ValueError("Public commercial email signup requires daily OTP capacity reserved for recovery")

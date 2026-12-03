@@ -16,7 +16,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.academic_limits import limit_identity
-from app.api.onboarding import canonical, current_terms_version, lock_email, owner_signup_permitted
+from app.api.onboarding import (
+    TERMS_RESTART, canonical, commercial_terms_match, current_terms_version, lock_email, owner_signup_permitted,
+)
 from app.onboarding_models import Onboarding
 from app.auth import (
     ACADEMIC_SESSION, SESSION_CHANGED, SESSION_HEADER, _session_from_token, create_token, current_user,
@@ -42,6 +44,8 @@ class StartIn(BaseModel):
     action: Literal['login', 'link', 'register'] = 'login'
     password: SecretStr | None = None
     terms_version: str | None = None
+    terms_document_version: str | None = None
+    accept_terms: bool = False
 
 
 class UnlinkIn(BaseModel):
@@ -141,6 +145,9 @@ def start(provider: Provider, payload: StartIn, request: Request, response: Resp
         confirm_password(user, payload.password)
     elif user is not None:
         raise HTTPException(409, 'Hãy đăng xuất trước khi đổi tài khoản')
+    if (payload.action == 'register' and settings.commercial_live
+            and not (payload.accept_terms and commercial_terms_match(payload))):
+        raise HTTPException(403, TERMS_RESTART)
     if payload.action == 'register' and (provider != 'google' or not settings.social_google_public_signup_enabled
                                          or payload.terms_version != current_terms_version()):
         raise HTTPException(403, 'Đăng ký Google yêu cầu đồng ý điều khoản hiện hành')
@@ -284,6 +291,9 @@ def callback(provider: Provider, request: Request, db: Session = Depends(get_db)
     attempt = consume_attempt(db, provider, config.client_id, request)
     if attempt is None:
         return redirect('/login?social=invalid', clear_cookie=False)
+    if (settings.commercial_live and attempt['registration_terms']
+            and attempt['registration_terms'] != current_terms_version()):
+        return redirect('/register?social=terms_changed')
     if attempt['user_id'] is not None:
         landing = settings_path(attempt['user_id'], db)
     else:

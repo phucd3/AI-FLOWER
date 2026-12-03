@@ -18,6 +18,7 @@ from app.onboarding_models import Onboarding, OnboardingDecision
 
 
 PASSWORD = "isolated-fixture-password"
+LEGACY_PUBLIC_TERMS = "public-registration-2026-11-v1"
 
 
 @pytest.fixture
@@ -60,8 +61,8 @@ def commercial(monkeypatch):
             Seller(user_id=ids["SELLER"], business_name="TEST Shop"),
             DriverProfile(user_id=ids["DRIVER"], full_name="TEST Driver", phone="0901112222", status="SUSPENDED"),
             Onboarding(user_id=ids["SELLER"], status="PENDING", details={"shop_address": "TEST address"},
-                       terms_version="TEST"),
-            Onboarding(user_id=ids["DRIVER"], status="PENDING", details={}, terms_version="TEST"),
+                       terms_version=LEGACY_PUBLIC_TERMS),
+            Onboarding(user_id=ids["DRIVER"], status="PENDING", details={}, terms_version=LEGACY_PUBLIC_TERMS),
         ])
     try:
         yield app, sessions, ids
@@ -79,8 +80,9 @@ def login(app, role):
     return client
 
 
-def test_closed_registration_keeps_review_sessions_and_audit(commercial):
+def test_closed_registration_keeps_review_sessions_and_audit(commercial, monkeypatch):
     app, sessions, ids = commercial
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
     admin, seller, driver, customer = (login(app, role) for role in ("ADMIN", "SELLER", "DRIVER", "CUSTOMER"))
     guest = TestClient(app, base_url="https://pilot.example.org")
     email = "new@example.org"
@@ -122,6 +124,7 @@ def test_closed_registration_keeps_review_sessions_and_audit(commercial):
                          "reason": "TEST only", "expected_status": "APPROVED"}).status_code == 200
     assert driver.get("/auth/me").status_code == 401
     with sessions() as db:
+        assert all(db.get(Onboarding, ids[role]).terms_version == LEGACY_PUBLIC_TERMS for role in ("SELLER", "DRIVER"))
         decisions = db.scalars(select(OnboardingDecision).order_by(OnboardingDecision.id)).all()
         assert [event.previous_status for event in decisions] == ["PENDING", "PENDING", "APPROVED"]
 
@@ -177,7 +180,7 @@ def test_public_commercial_email_onboarding_outside_owner_list(commercial, monke
     monkeypatch.setattr(settings, "commercial_owner_signup_roles", {})
     monkeypatch.setattr(settings, "commercial_public_email_signup_enabled", True)
     monkeypatch.setattr(settings, "public_registration_enabled", True)
-    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
     if sessions.kw["bind"].dialect.name == "sqlite":
         # PostgreSQL test retains the real advisory lock.
         monkeypatch.setattr(onboarding, "lock_email", lambda *_args: None)
@@ -193,8 +196,12 @@ def test_public_commercial_email_onboarding_outside_owner_list(commercial, monke
                    "service_area": "TEST area"},
     }.get(role, {})
     payload = dict(email=email, full_name="TEST New Account", role=role, password=password,
-                   confirm_password=password, accept_terms=True, terms_version=settings.commercial_terms_version, **profile)
+                   confirm_password=password, accept_terms=True, terms_version=settings.commercial_terms_version,
+                   terms_document_version=settings.commercial_terms_version, **profile)
     assert client.post("/auth/register", json={**payload, "role": "ADMIN"}).status_code == 422
+    # A cached bundle can echo the newest API version without displaying that document.
+    cached = {key: value for key, value in payload.items() if key != "terms_document_version"}
+    assert client.post("/auth/register", json=cached).status_code == 422
     assert client.post("/auth/register", json={**payload, "terms_version": "old"}).status_code == 422
     assert not sent
     registered = client.post("/auth/register", json=payload)
@@ -220,7 +227,7 @@ def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, m
     app, sessions, _ = commercial
     monkeypatch.setattr(settings, "public_registration_enabled", True)
     monkeypatch.setattr(settings, "commercial_public_email_signup_enabled", True)
-    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
     if sessions.kw["bind"].dialect.name == "sqlite":
         monkeypatch.setattr(onboarding, "lock_email", lambda *_args: None)
     monkeypatch.setattr(onboarding, "limit_otp_delivery", lambda *_args: None)
@@ -232,10 +239,13 @@ def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, m
     http = TestClient(app, base_url="https://pilot.example.org")
     email = "public-otp@example.org"
     password = "fixture-long-password1"
-    assert http.post("/auth/register", json={
+    monkeypatch.setattr(settings, "commercial_terms_version", LEGACY_PUBLIC_TERMS)
+    original = {
         "email": email, "password": password, "confirm_password": password, "full_name": "OTP Fixture",
-        "role": "CUSTOMER", "accept_terms": True, "terms_version": settings.commercial_terms_version,
-    }).status_code == 202
+        "role": "CUSTOMER", "accept_terms": True, "terms_version": LEGACY_PUBLIC_TERMS,
+        "terms_document_version": LEGACY_PUBLIC_TERMS,
+    }
+    assert http.post("/auth/register", json=original).status_code == 202
     resend = {"email": email, "password": password}
     assert http.post("/auth/resend-verification", json=resend).status_code == 429
     first = deliveries[-1]
@@ -254,15 +264,28 @@ def test_public_otp_retries_expire_and_cannot_cross_terms_versions(commercial, m
     assert http.post("/auth/verify-email", json={**resend, "code": second}).status_code == 400
     assert http.post("/auth/resend-verification", json=resend).status_code == 200
     third = deliveries[-1]
-    monkeypatch.setattr(settings, "commercial_terms_version", "owner-pilot-2026-11-v1")
-    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 400
-    assert http.post("/auth/resend-verification", json=resend).status_code == 200
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
+    stale = http.post("/auth/verify-email", json={**resend, "code": third})
+    assert (stale.status_code, stale.json()["detail"]) == (409, onboarding.TERMS_RESTART)
+    assert http.post("/auth/resend-verification", json=resend).status_code == 409
+    assert http.post("/auth/verify-email", json={**resend, "code": third, "password": "incorrect"}).status_code == 400
+    cached = {**original, "terms_version": "public-registration-2026-12-v2"}
+    cached.pop("terms_document_version")
+    assert http.post("/auth/register", json=cached).status_code == 422
+    assert http.post("/auth/register", json=original).status_code == 422
     assert len(deliveries) == 3
-    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
-    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 200
-    assert http.post("/auth/verify-email", json={**resend, "code": third}).status_code == 400
     with sessions() as db:
-        assert len(db.scalars(select(EmailOtp).where(EmailOtp.email == email)).all()) == 3
+        assert db.scalar(select(User).where(User.email == email)) is None
+    at[0] += timedelta(seconds=settings.otp_resend_seconds + 1)
+    assert http.post("/auth/register", json={**cached, "terms_document_version": "public-registration-2026-12-v2"}).status_code == 202
+    fourth = deliveries[-1]
+    assert fourth != third
+    assert http.post("/auth/verify-email", json={**resend, "code": fourth}).status_code == 200
+    assert http.post("/auth/verify-email", json={**resend, "code": fourth}).status_code == 400
+    with sessions() as db:
+        assert len(db.scalars(select(EmailOtp).where(EmailOtp.email == email)).all()) == 4
+        record = db.scalar(select(Onboarding).join(User, User.id == Onboarding.user_id).where(User.email == email))
+        assert record.terms_version == settings.commercial_terms_version
         assert len(db.scalars(select(User).where(User.email == email)).all()) == 1
 
 
@@ -278,7 +301,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
     monkeypatch.setattr(settings, "commercial_owner_pilot_only", True)
     monkeypatch.setattr(settings, "commercial_owner_signup_roles", {})
     monkeypatch.setattr(settings, "social_google_public_signup_enabled", True)
-    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
     if sessions.kw["bind"].dialect.name == "sqlite":
         monkeypatch.setattr(social_auth, "lock_email", lambda *_args: None)
 
@@ -294,7 +317,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
             social_auth.create_google_customer(db, profile, None)
         assert missing_terms.value.reason == "register_required"
 
-        created = social_auth.create_google_customer(db, profile, "public-registration-2026-11-v1")
+        created = social_auth.create_google_customer(db, profile, "public-registration-2026-12-v2")
         db.commit()
         assert created.role == "CUSTOMER" and created.status == "ACTIVE"
         assert created.email == "publicbuyer@gmail.com"
@@ -302,7 +325,7 @@ def test_public_google_customer_signup_works_when_pilot_gated_and_prevents_dupli
         assert db.scalar(select(Cart.id).where(Cart.user_id == created.id)) is not None
         assert db.get(Onboarding, created.id).status == "APPROVED"
 
-        for terms in (None, "public-registration-2026-11-v1"):
+        for terms in (None, "public-registration-2026-12-v2"):
             duplicate_profile = SimpleNamespace(
                 subject="google-public-sub-2",
                 email="PublicBuyer@gmail.com",
@@ -362,7 +385,7 @@ def test_google_login_signup_and_link_ux_routes(commercial, monkeypatch):
     monkeypatch.setattr(settings, "social_google_redirect_origin", "https://aiflower.id.vn")
     monkeypatch.setattr(settings, "social_google_enabled", True)
     monkeypatch.setattr(settings, "social_google_public_signup_enabled", True)
-    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-11-v1")
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
     monkeypatch.setattr(social_oauth, "credential", lambda provider: social_oauth.Credential("commercial-client.apps.googleusercontent.com", "secret") if provider == "google" else None)
     monkeypatch.setattr(social_auth, "limit_identity", lambda *_args: None)
     if sessions.kw["bind"].dialect.name == "sqlite":
@@ -374,6 +397,7 @@ def test_google_login_signup_and_link_ux_routes(commercial, monkeypatch):
         user = db.get(User, ids["CUSTOMER"])
         user.email = "existing-buyer@gmail.com"
         user.email_verified_at = social_auth.now()
+        db.add(Onboarding(user_id=user.id, status="APPROVED", details={}, terms_version=LEGACY_PUBLIC_TERMS))
 
     client = TestClient(app, base_url="https://aiflower.id.vn", follow_redirects=False)
 
@@ -384,12 +408,27 @@ def test_google_login_signup_and_link_ux_routes(commercial, monkeypatch):
         state = parse_qs(urlsplit(start.json()["authorization_url"]).query)["state"][0]
         return client.get(f"/auth/social/google/callback?code=authcode&state={state}")
 
+    registration = {"action": "register", "accept_terms": True, "terms_version": "public-registration-2026-12-v2",
+                    "terms_document_version": "public-registration-2026-12-v2"}
+    assert client.post("/auth/social/google/start", json={"action": "register",
+                       "terms_version": "public-registration-2026-12-v2"}).status_code == 403
+    monkeypatch.setattr(settings, "commercial_terms_version", LEGACY_PUBLIC_TERMS)
+    start = client.post("/auth/social/google/start", json={**registration, "terms_version": LEGACY_PUBLIC_TERMS,
+                        "terms_document_version": LEGACY_PUBLIC_TERMS})
+    assert start.status_code == 200
+    stale_state = parse_qs(urlsplit(start.json()["authorization_url"]).query)["state"][0]
+    monkeypatch.setattr(settings, "commercial_terms_version", "public-registration-2026-12-v2")
+    # No provider profile is configured yet, so exchange must never run for the stale state.
+    stale_path = f"/auth/social/google/callback?code=authcode&state={stale_state}"
+    assert client.get(stale_path).headers["location"] == "/register?social=terms_changed"
+    assert client.get(stale_path).headers["location"] == "/login?social=invalid"
+
     # 1. New Google user clicking Login at /login -> register_required (not signup_unavailable)
     r1 = oauth_roundtrip({"action": "login"}, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
     assert r1.status_code == 303 and r1.headers["location"] == "/login?social=register_required"
 
     # 2. Same new user clicking Signup at /register with accepted terms -> created CUSTOMER ACTIVE + logged in
-    r2 = oauth_roundtrip({"action": "register", "terms_version": "public-registration-2026-11-v1"}, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
+    r2 = oauth_roundtrip(registration, {"subject": "sub-new", "email": "brandnew@gmail.com", "email_verified": True, "hosted_domain": "", "name": "New Buyer"})
     assert r2.status_code == 303 and r2.headers["location"] == "/"
     assert ACADEMIC_SESSION in client.cookies
     client.cookies.pop(ACADEMIC_SESSION, None)
@@ -415,3 +454,8 @@ def test_google_login_signup_and_link_ux_routes(commercial, monkeypatch):
     r6 = oauth_roundtrip({"action": "login"}, {"subject": "sub-existing", "email": "existing-buyer@gmail.com", "email_verified": True, "hosted_domain": "", "name": "Existing Buyer"})
     assert r6.status_code == 303 and r6.headers["location"] == "/"
     assert client.get("/auth/me").json()["id"] == ids["CUSTOMER"]
+    with sessions() as db:
+        assert db.get(Onboarding, ids["CUSTOMER"]).terms_version == LEGACY_PUBLIC_TERMS
+        signup = db.scalar(select(Onboarding).join(User, User.id == Onboarding.user_id)
+                           .where(User.email == "brandnew@gmail.com"))
+        assert signup.terms_version == settings.commercial_terms_version

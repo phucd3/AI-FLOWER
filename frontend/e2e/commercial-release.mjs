@@ -343,8 +343,9 @@ try {
   })
   await page.goto(origin + '/terms')
   await page.getByRole('heading', { name: 'Điều khoản thương mại và quyền riêng tư' }).waitFor()
-  await page.locator('article[data-terms-version="public-registration-2026-11-v1"][data-terms-approved="true"]').waitFor()
+  await page.locator('article[data-terms-version="public-registration-2026-12-v2"][data-terms-approved="true"]').waitFor()
   await page.getByText(/VIETMAP xử lý các tọa độ/).waitFor()
+  await page.getByText(/OpenStreetMap.*OpenFreeMap.*địa chỉ IP.*ghim thủ công/).waitFor()
   for (const demo of ['/mis-demo.html', '/ecommerce-demo.html', '/academic/catalog/rose.webp']) {
     assert.equal(await page.evaluate(async path => (await fetch(path)).status, demo), 404)
   }
@@ -352,11 +353,11 @@ try {
   await page.getByRole('radio', { name: /Tài xế/ }).waitFor()
   await page.getByRole('button', { name: 'Tiếp tục với Google' }).waitFor()
   const options = await request(page, '/auth/social/registration')
-  assert.equal(options.data.terms_version, 'public-registration-2026-11-v1')
+  assert.equal(options.data.terms_version, 'public-registration-2026-12-v2')
   assert.equal(options.data.commercial_email_public, true)
   assert.equal(options.data.google_public, true)
   const forSignup = { full_name: 'Fixture Browser', email: 'browser-pilot@example.org', password: passwords.CUSTOMER,
-    confirm_password: passwords.CUSTOMER, role: 'CUSTOMER', accept_terms: true, terms_version: options.data.terms_version }
+    confirm_password: passwords.CUSTOMER, role: 'CUSTOMER', accept_terms: true, terms_version: options.data.terms_version, terms_document_version: options.data.terms_version }
   await page.getByLabel('Họ và tên').fill('Fixture 123')
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 })
@@ -367,7 +368,22 @@ try {
   await page.getByLabel('Số điện thoại').fill('abcdefgh')
   await page.getByText(/Số điện thoại cần là số Việt Nam/).waitFor()
   assert.equal((await request(page, '/auth/register', 'POST', { ...forSignup, full_name: 'Fixture 123' })).status, 422)
-  assert.equal((await request(page, '/auth/register', 'POST', forSignup)).status, 202)
+  const { terms_document_version: documentVersion, ...cachedSignup } = forSignup
+  const staleForm = await request(page, '/auth/register', 'POST', cachedSignup)
+  assert.equal(staleForm.status, 422)
+  assert.match(staleForm.data.detail, /điều khoản mới/i)
+  assert.equal(documentVersion, options.data.terms_version)
+  await page.getByRole('radio', { name: /Khách hàng/ }).check()
+  await page.getByLabel('Họ và tên').fill(forSignup.full_name)
+  await page.locator('input[type=email]').fill(forSignup.email)
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(forSignup.password)
+  await page.getByLabel('Xác nhận mật khẩu', { exact: true }).fill(forSignup.password)
+  await page.locator('#register-terms-checkbox').check()
+  const signupResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/register'))
+  await page.locator('form button.authSubmit').click()
+  const registered = await signupResponse
+  assert.equal(registered.status(), 202)
+  assert.equal(registered.request().postDataJSON().terms_document_version, documentVersion)
   const otp = execFileSync('docker', ['exec', apiContainer, 'cat', '/tmp/fixture-commercial-otp'], { encoding: 'utf8' }).trim()
   assert.match(otp, /^\d{6}$/)
   assert.equal((await request(page, '/auth/verify-email', 'POST', { email: forSignup.email, code: otp, password: forSignup.password })).status, 200)
@@ -379,6 +395,12 @@ try {
     const account = await accountContext.newPage()
     await browserLogin(account, `${role.toLowerCase()}@example.org`, passwords[role], role)
     accounts[role] = account
+  }
+  for (const account of [page, ...Object.values(accounts)]) {
+    const notice = account.locator('.commercialTermsNotice')
+    await notice.waitFor()
+    assert.equal(await notice.getByRole('link').getAttribute('href'), '/terms')
+    assert.equal(await notice.getByRole('button').count(), 0)
   }
   const driverCreator = accounts.ADMIN
   assert.equal((await request(driverCreator, '/admin/drivers', 'POST', {
@@ -988,7 +1010,8 @@ try {
   }
   const google = await browser.newPage({ ignoreHTTPSErrors: true })
   await google.goto(origin + '/register')
-  const registration = { action: 'register', terms_version: options.data.terms_version, role: 'ADMIN' }
+  const registration = { action: 'register', accept_terms: true, terms_version: options.data.terms_version,
+    terms_document_version: options.data.terms_version, role: 'ADMIN' }
   const callback = await oauthCallback(google, registration, 'fixture-google@gmail.com', 'commercial-fixture-1')
   await google.goto(callback.href)
   assert.equal(checked(await request(google, '/auth/me')).role, 'CUSTOMER')

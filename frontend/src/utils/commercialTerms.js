@@ -1,8 +1,10 @@
-export const PUBLIC_REGISTRATION_TERMS_VERSION = 'public-registration-2026-11-v1'
+export const PUBLIC_REGISTRATION_TERMS_VERSION = 'public-registration-2026-12-v2'
+export const OWNER_PILOT_TERMS_VERSION = 'owner-pilot-2026-12-v2'
+export const COMMERCIAL_TERMS_RESTART = 'Điều khoản đã thay đổi. Hãy đọc điều khoản mới và bắt đầu đăng ký lại.'
 
 export function commercialTermsVersion(env) {
   return env.VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS === 'true'
-    ? PUBLIC_REGISTRATION_TERMS_VERSION : 'owner-pilot-2026-11-v1'
+    ? PUBLIC_REGISTRATION_TERMS_VERSION : OWNER_PILOT_TERMS_VERSION
 }
 
 export function commercialTermsPublication(env) {
@@ -23,10 +25,14 @@ export function commercialTermsPublication(env) {
   return { operator, address, support, validSupport, periods, approved }
 }
 
+export function matchesCommercialTerms(options, env) {
+  return options?.terms_version === commercialTermsVersion(env) && commercialTermsPublication(env).approved
+}
+
 export function canShowPublicEmailSignup(options, env) {
   return options?.email_public === true && options.commercial_email_public === true &&
     options.terms_version === PUBLIC_REGISTRATION_TERMS_VERSION &&
-    commercialTermsVersion(env) === options.terms_version && commercialTermsPublication(env).approved
+    matchesCommercialTerms(options, env)
 }
 
 function retentionMonths(value) {

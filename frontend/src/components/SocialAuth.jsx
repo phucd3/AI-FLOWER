@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Check, Link2, LockKeyhole, ShieldCheck } from 'lucide-react'
 import PasswordField from './PasswordField'
-import { COOKIE_SESSION, api } from '../services/api'
+import { COMMERCIAL_LIVE, COOKIE_SESSION, api } from '../services/api'
+import { commercialTermsVersion, COMMERCIAL_TERMS_RESTART, matchesCommercialTerms } from '../utils/commercialTerms'
 import './socialAuth.css'
 
 const labels = { google: 'Google', facebook: 'Facebook' }
 const resultText = {
+  terms_changed: COMMERCIAL_TERMS_RESTART,
   linked: 'Đã liên kết tài khoản đăng nhập.',
   link_required: 'Hãy xác minh tài khoản AI FLOWER hiện có bằng email và mật khẩu, sau đó vào Cài đặt → Đăng nhập liên kết để thêm phương thức vừa chọn.',
   register_required: 'Email Google này chưa có tài khoản AI FLOWER. Hãy chuyển sang trang Đăng ký, đồng ý điều khoản và chọn Tiếp tục với Google để tạo tài khoản Khách hàng.',
@@ -21,7 +23,10 @@ const resultText = {
 }
 
 async function begin(provider, action, password, termsVersion) {
-  const result = await api.startSocial(provider, { action, password, terms_version: termsVersion })
+  const result = await api.startSocial(provider, {
+    action, password, terms_version: termsVersion,
+    ...(COMMERCIAL_LIVE && action === 'register' ? { accept_terms: true, terms_document_version: commercialTermsVersion(import.meta.env) } : {}),
+  })
   const url = new URL(result.authorization_url)
   const destination = provider === 'google'
     ? url.hostname === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth'
@@ -69,6 +74,9 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
         throw new Error('Vui lòng đồng ý điều khoản và chính sách bảo mật để đăng ký bằng Google.')
       }
       const action = registering && options?.google_public ? 'register' : 'login'
+      if (COMMERCIAL_LIVE && action === 'register' && !matchesCommercialTerms(options, import.meta.env)) {
+        throw new Error(COMMERCIAL_TERMS_RESTART)
+      }
       await begin(provider, action, undefined, action === 'register' ? options.terms_version : undefined)
     }
     catch (err) { setActive(''); setError(err.message) }

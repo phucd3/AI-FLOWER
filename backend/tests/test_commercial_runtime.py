@@ -131,7 +131,7 @@ def test_commercial_registration_requires_versioned_terms_and_reuses_onboarding(
              "resend_api_key": "fixture"}
     with pytest.raises(ValidationError, match="approved versioned terms"):
         commercial_settings(**email)
-    config = commercial_settings(**email, commercial_terms_version="pilot-fixture-v1",
+    config = commercial_settings(**email, commercial_terms_version="owner-pilot-2026-12-v2",
                                  commercial_terms_url="https://pilot.example.com/legal")
     monkeypatch.setattr(routes, "settings", config)
     monkeypatch.setattr(routes.onboarding, "begin_registration", lambda db, payload: "web flow reached")
@@ -154,7 +154,7 @@ def test_owner_only_live_and_indexed_order_sources():
 def test_owner_signup_admits_only_approved_email_and_role_before_otp(monkeypatch):
     options = dict(commercial_data_mode="LIVE", public_registration_enabled=True,
                    email_provider="resend", email_from="verified@example.org", resend_api_key="fixture",
-                   commercial_terms_version="owner-pilot-2026-11-v1", commercial_terms_url="https://pilot.example.com/terms")
+                   commercial_terms_version="owner-pilot-2026-12-v2", commercial_terms_url="https://pilot.example.com/terms")
     with pytest.raises(ValidationError, match="email-to-role"):
         commercial_settings(**options)
     with pytest.raises(ValidationError):
@@ -172,7 +172,7 @@ def test_public_email_signup_does_not_expand_checkout_or_google(monkeypatch):
     options = dict(commercial_data_mode="LIVE", public_registration_enabled=True,
                    commercial_public_email_signup_enabled=True, email_provider="resend",
                    email_from="verified@example.org", resend_api_key="fixture",
-                   commercial_terms_version="public-registration-2026-11-v1",
+                   commercial_terms_version="public-registration-2026-12-v2",
                    commercial_terms_url="https://pilot.example.com/terms")
     config = commercial_settings(**options)
     monkeypatch.setattr(routes.onboarding, "settings", config)

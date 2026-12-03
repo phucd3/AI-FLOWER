@@ -247,3 +247,20 @@
 .commercial-ui .driverGpsBanner:is(.gps-permission,.gps-error) {
   color: #852a22;
 }
+
+.commercial-ui .commercialTermsNotice {
+  width: min(100% - 24px, 1120px);
+  margin: 10px auto;
+  padding: 8px 12px;
+  border: 1px solid #ddcfda;
+  border-radius: 8px;
+  background: #fff7fc;
+  color: #542948;
+  font-size: 0.875rem;
+}
+
+.commercial-ui .commercialTermsNotice a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}

@@ -26,6 +26,7 @@ class RegisterIn(BaseModel):
     service_area: str | None = Field(default=None, max_length=255)
     accept_terms: bool = False
     terms_version: str | None = Field(default=None, max_length=32)
+    terms_document_version: str | None = Field(default=None, max_length=32)
 
     @field_validator("role", mode="before")
     @classmethod

@@ -66,8 +66,8 @@ export default function CommercialPinMap({ pin, center, zoom, disabled, onPin })
       if (cancelled || usingFallback) return
       usingFallback = true
       window.clearTimeout(timeout)
-      layer.off()
       layer.remove()
+      layer.off()
       setMapState('loading')
       setMapSource('openfreemap')
       timeout = window.setTimeout(() => setMapState('error'), 12000)
@@ -111,8 +111,8 @@ export default function CommercialPinMap({ pin, center, zoom, disabled, onPin })
     return () => {
       cancelled = true
       window.clearTimeout(timeout)
-      layer.off()
       layer.remove()
+      layer.off()
       if (fallbackLayer && instance.hasLayer(fallbackLayer)) fallbackLayer.remove()
     }
   }, [retry])

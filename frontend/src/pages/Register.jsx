@@ -12,7 +12,10 @@ import { roleHome } from '../utils/roleHome'
 import { useStore } from '../context/StoreContext'
 import { newPasswordError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { authMessage } from '../utils/authMessages'
-import { canShowPublicEmailSignup, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
+import {
+  canShowPublicEmailSignup, commercialTermsVersion, COMMERCIAL_TERMS_RESTART,
+  matchesCommercialTerms, PUBLIC_REGISTRATION_TERMS_VERSION,
+} from '../utils/commercialTerms'
 
 const RESEND_SECONDS = 60
 const TABS = [{ to: '/login', label: 'Đăng nhập' }, { to: '/register', label: 'Đăng ký' }]
@@ -52,8 +55,9 @@ export default function Register() {
   const publicEmail = Boolean(options?.email_public)
   const commercialPublicSignup = COMMERCIAL_LIVE && (options?.commercial_email_public ||
     options?.terms_version === PUBLIC_REGISTRATION_TERMS_VERSION)
+  const termsReady = !COMMERCIAL_LIVE || matchesCommercialTerms(options, import.meta.env)
   const emailRegistrationReady = !COMMERCIAL_LIVE ||
-    (publicEmail && (!commercialPublicSignup || canShowPublicEmailSignup(options, import.meta.env)))
+    (publicEmail && termsReady && (!commercialPublicSignup || canShowPublicEmailSignup(options, import.meta.env)))
   const needsTerms = publicEmail || Boolean(options?.google_public)
   const cooldown = options?.otp_resend_seconds || RESEND_SECONDS
   const minimumPassword = publicEmail ? 12 : 6
@@ -150,6 +154,7 @@ export default function Register() {
         business_name: form.role === 'SELLER' ? form.business_name.trim() : null,
         ...(publicEmail ? {
           confirm_password: form.confirm_password, accept_terms: form.accept_terms, terms_version: options.terms_version,
+          ...(COMMERCIAL_LIVE ? { terms_document_version: commercialTermsVersion(import.meta.env) } : {}),
           ...(form.role !== 'CUSTOMER' ? { phone: form.phone } : {}),
           ...(form.role === 'SELLER' ? { shop_address: form.shop_address } : {}),
           ...(form.role === 'DRIVER' ? { vehicle_type: form.vehicle_type, vehicle_number: form.vehicle_number, service_area: form.service_area } : {}),
@@ -158,6 +163,7 @@ export default function Register() {
       showOtpStep()
       if (commercialPublicSignup) setInfo(result.message)
     } catch (registrationError) {
+      if (restartIfTermsChanged(registrationError)) return
       if (!publicEmail && registrationError.message === 'Email already exists') {
         try {
           const result = await api.resendVerification(form.email.trim())
@@ -176,6 +182,16 @@ export default function Register() {
     }
   }
 
+  const restartIfTermsChanged = err => {
+    if (!COMMERCIAL_LIVE || err.message !== COMMERCIAL_TERMS_RESTART) return false
+    setStep('form')
+    set('accept_terms', false)
+    setOtp('')
+    api.registrationOptions().then(setOptions).catch(() => setOptions(null))
+    fail(COMMERCIAL_TERMS_RESTART)
+    return true
+  }
+
   const verify = async rawCode => {
     if (requestInProgress.current || otpLocked) return
     const code = String(rawCode ?? otp).replace(/\D/g, '')
@@ -191,6 +207,7 @@ export default function Register() {
       try {
         await api.verifyEmail(form.email.trim(), code, form.password)
       } catch (verificationError) {
+        if (restartIfTermsChanged(verificationError)) return
         setOtp('')
         if (verificationError.status === 429) setOtpLocked(true)
         fail(authMessage(verificationError))
@@ -220,6 +237,7 @@ export default function Register() {
       startResendCooldown()
       setInfo(result.message)
     } catch (resendError) {
+      if (restartIfTermsChanged(resendError)) return
       if (resendError.status === 429) startResendCooldown(resendError.retryAfterSeconds)
       fail(authMessage(resendError))
     } finally {
@@ -256,12 +274,14 @@ export default function Register() {
         <h1>{step === 'form' ? 'Tạo tài khoản' : 'Xác thực email'}</h1>
         <p>{step === 'form' ? 'Nhập email của bạn để nhận mã xác thực 6 số.' : 'Nhập mã 6 số trong email để xác thực tài khoản.'}</p>
       </div>
+      {COMMERCIAL_LIVE && (publicEmail || options?.google_public) && !termsReady &&
+        <p className="authNotice isInfo" role="status">Phiên bản điều khoản chưa đồng bộ. Hãy tải lại trang để tiếp tục đăng ký.</p>}
       {COMMERCIAL_LIVE && !emailRegistrationReady && <p className="authNotice isInfo" role="status">
         {options ? 'Đăng ký bằng email đang tạm đóng.' : 'Đang kiểm tra trạng thái đăng ký…'}
       </p>}
       {COMMERCIAL_LIVE && emailRegistrationReady && !options?.commercial_email_public && step === 'form' &&
         <p className="authNotice isInfo" role="status">Đăng ký hiện dành cho email đã được mời.</p>}
-      {step === 'form' && form.role === 'CUSTOMER' && <SocialLogin disabled={saving} registering options={options} acceptedTerms={form.accept_terms} />}
+      {step === 'form' && form.role === 'CUSTOMER' && <SocialLogin disabled={saving || (options?.google_public && !termsReady)} registering options={options} acceptedTerms={form.accept_terms} />}
       <div className={`authSteps${step === 'otp' ? ' isSecond' : ''}`}>
         <span className={`authStep${step === 'form' ? ' isActive' : ' isDone'}`}><i>{step === 'form' ? '1' : <Check size={11} />}</i>Thông tin</span>
         <span className="authStepTrack" aria-hidden="true"><i /></span>
@@ -364,7 +384,7 @@ export default function Register() {
             </div>}
           </div>
           {needsTerms && <section id="register-terms-section" className="authBlock">
-            {COMMERCIAL_LIVE ? <p><a href={options?.terms_url} target="_blank" rel="noopener noreferrer">Điều khoản và chính sách bảo mật</a></p> : <details>
+            {COMMERCIAL_LIVE ? <p><Link to="/terms" target="_blank" rel="noopener noreferrer">Điều khoản và chính sách bảo mật</Link></p> : <details>
               <summary>Điều khoản và chính sách bảo mật Academic Demo</summary>
               <p>AI FLOWER là website phục vụ học tập và bảo vệ đồ án. Đơn hàng và thanh toán ở chế độ DEMO.</p>
               <p>Chúng tôi dùng tên, email và thông tin hồ sơ để xác thực, quản lý tài khoản và xét duyệt vai trò. Quản trị viên có thể xem hồ sơ Seller và Driver. Không cung cấp giấy tờ định danh hoặc thông tin thanh toán thật.</p>

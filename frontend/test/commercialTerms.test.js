@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canShowPublicEmailSignup, commercialTermsPublication, commercialTermsVersion } from '../src/utils/commercialTerms.js'
+import { canShowPublicEmailSignup, commercialTermsPublication, commercialTermsVersion, matchesCommercialTerms } from '../src/utils/commercialTerms.js'
 
 const release = {
   VITE_COMMERCIAL_TERMS_APPROVED: 'true',
@@ -39,16 +39,18 @@ test('the approved operator displays the current brand with its original contact
 
 
 test('public registration terms have a separate version and explicit approval', () => {
-  assert.equal(commercialTermsVersion(release), 'owner-pilot-2026-11-v1')
+  assert.equal(commercialTermsVersion(release), 'owner-pilot-2026-12-v2')
+  assert.equal(matchesCommercialTerms({ terms_version: 'owner-pilot-2026-12-v2' }, release), true)
+  assert.equal(matchesCommercialTerms({ terms_version: 'owner-pilot-2026-11-v1' }, release), false)
   const publicDraft = { ...release, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS: 'true' }
-  assert.equal(commercialTermsVersion(publicDraft), 'public-registration-2026-11-v1')
+  assert.equal(commercialTermsVersion(publicDraft), 'public-registration-2026-12-v2')
   assert.equal(commercialTermsPublication(publicDraft).approved, false)
   assert.equal(commercialTermsPublication({ ...publicDraft,
     VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED: 'true' }).approved, true)
 })
 
 test('public registration waits for approved matching terms in the deployed browser build', () => {
-  const options = { email_public: true, commercial_email_public: true, terms_version: 'public-registration-2026-11-v1' }
+  const options = { email_public: true, commercial_email_public: true, terms_version: 'public-registration-2026-12-v2' }
   const draft = { ...release, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS: 'true' }
   const published = { ...draft, VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS_APPROVED: 'true' }
   assert.equal(canShowPublicEmailSignup(options, release), false)

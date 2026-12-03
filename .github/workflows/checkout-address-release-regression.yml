@@ -2,7 +2,7 @@ name: Checkout and location release regression
 
 on:
   push:
-    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test, codex/qa-10-security-performance-test, codex/qa-11-final-acceptance-test, codex/final-rc-closure-test]
+    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test, codex/qa-10-security-performance-test, codex/qa-11-final-acceptance-test, codex/final-rc-closure-test, codex/commercial-terms-v2-test]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -131,6 +131,16 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:5174/e2e/location-picker-harness.html >/dev/null
           node e2e/location-picker.mjs "$BROWSER_PATH"
+          VITE_COMMERCIAL_MAP_TILE_URL='https://maps.vietmap.vn/maps/tiles/st/{z}/{x}/{y}.png?apikey=fixture' \
+            VITE_COMMERCIAL_MAP_ATTRIBUTION='VIETMAP' npm run dev -- --host 127.0.0.1 --port 5176 --strictPort > /tmp/aiflower-map-vite.log 2>&1 &
+          map_pid=$!
+          trap 'kill "$vite_pid" "$map_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:5176/e2e/location-picker-harness.html >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:5176/e2e/location-picker-harness.html >/dev/null
+          node e2e/commercial-map-disclosure.mjs "$BROWSER_PATH" http://127.0.0.1:5174 http://127.0.0.1:5176
 
       - name: CRM Customer/Admin/Seller responsive browser regression
         working-directory: frontend
@@ -150,7 +160,7 @@ jobs:
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
           backend_dockerfile=backend/Dockerfile
-          if [[ "$GITHUB_REF_NAME" == codex/final-rc-closure-test ]]; then
+          if [[ "$GITHUB_REF_NAME" == codex/final-rc-closure-test || "$GITHUB_REF_NAME" == codex/commercial-terms-v2-test ]]; then
             backend_dockerfile=backend/Dockerfile.commercial
           fi
           evidence="$RUNNER_TEMP/qa10-dependencies"
@@ -175,7 +185,7 @@ jobs:
             docker build --tag ai-flower-commercial-api:history -
 
       - name: Bind RC scans and integration to immutable local image IDs
-        if: github.ref_name == 'codex/final-rc-closure-test'
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         run: |
           backend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-api:blockers)
           frontend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-web:blockers)
@@ -188,7 +198,7 @@ jobs:
             > "$RUNNER_TEMP/qa10-dependencies/build-contract.json"
 
       - name: Build the pinned QA-11 Backend for the HTTP comparison
-        if: github.ref_name == 'codex/final-rc-closure-test'
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         run: |
           git archive a9de3be36de9de765dcc545e1149c71aa74ddba6:backend |
             docker build --tag ai-flower-commercial-api:catalog-baseline -
@@ -206,7 +216,7 @@ jobs:
         run: python backend/tests/integration/run_disposable.py --target test_crm_ai_postgres.py
 
       - name: Dependency inventory and audit
-        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test"]'), github.ref_name)
+        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         timeout-minutes: 4
         run: |
           evidence="$RUNNER_TEMP/qa10-dependencies"
@@ -230,33 +240,33 @@ jobs:
           fi
 
       - name: Scan both candidate runtime images for OS CVEs
-        if: github.ref_name == 'codex/final-rc-closure-test'
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         timeout-minutes: 10
         continue-on-error: true
         run: bash .github/scripts/rc_security_scan.sh "$RUNNER_TEMP/qa10-dependencies"
 
       - name: Upload QA-10 dependency evidence
-        if: always() && contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test"]'), github.ref_name)
+        if: always() && contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         uses: actions/upload-artifact@v4
         with:
           name: qa10-dependency-evidence
           path: ${{ runner.temp }}/qa10-dependencies
 
       - name: PostgreSQL catalog benchmark
-        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test"]'), github.ref_name)
+        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         run: python backend/tests/integration/run_disposable.py --target test_catalog_qa10_postgres.py
 
       - name: Commercial migration from populated baseline and encrypted restore
         env:
-          FINAL_RC_CLOSURE: ${{ github.ref_name == 'codex/final-rc-closure-test' && '1' || '' }}
+          FINAL_RC_CLOSURE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name) && '1' || '' }}
           COMMERCIAL_TEST_HISTORY_API_IMAGE: ai-flower-commercial-api:history
         run: python backend/tests/integration/run_commercial_release.py --reuse-staging --rehearsal
 
       - name: PostgreSQL 16 and browser commercial integration
         env:
-          COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ github.ref_name == 'codex/final-rc-closure-test' && 'ai-flower-commercial-api:catalog-baseline' || '' }}
+          COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name) && 'ai-flower-commercial-api:catalog-baseline' || '' }}
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
-          QA10_STOREFRONT: ${{ contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test"]'), github.ref_name) && '1' || '' }}
+          QA10_STOREFRONT: ${{ contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name) && '1' || '' }}
           QA09_SCREENSHOTS: ${{ runner.temp }}/qa09-screenshots
           QA08_SCREENSHOTS: ${{ runner.temp }}/qa08-screenshots
           QA07_SCREENSHOTS: ${{ runner.temp }}/qa07-screenshots
@@ -331,11 +341,11 @@ jobs:
           python backend/tests/integration/run_disposable.py --payos-only
 
       - name: Enforce Final TEST RC security policy
-        if: always() && github.ref_name == 'codex/final-rc-closure-test'
+        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         run: python .github/scripts/rc_security_gate.py "$RUNNER_TEMP/qa10-dependencies"
 
       - name: Upload Final TEST RC security policy decision
-        if: always() && github.ref_name == 'codex/final-rc-closure-test'
+        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test"]'), github.ref_name)
         uses: actions/upload-artifact@v4
         with:
           name: rc-security-decision

@@ -1,5 +1,8 @@
 import { commercialTermsPublication, commercialTermsVersion, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
 
+const MAP_DISCLOSURE = 'Khi bạn mở bản đồ, trình duyệt tải các ô bản đồ cho khu vực đang xem. AI FLOWER dùng VIETMAP làm lớp bản đồ chính khi có cấu hình phù hợp. Nếu chưa có cấu hình phù hợp, lớp mặc định là OpenStreetMap. Khi lớp bản đồ đang dùng không tải được, bản đồ có thể chuyển sang OpenFreeMap, sử dụng dữ liệu OpenStreetMap và ghi công OpenMapTiles. Nhà cung cấp lớp bản đồ có thể nhận địa chỉ IP, thông tin kỹ thuật của yêu cầu và thông tin về khu vực bản đồ đang xem. Trình duyệt chỉ yêu cầu quyền truy cập vị trí thiết bị khi bạn chọn dùng vị trí hiện tại. Bạn có thể từ chối và ghim thủ công. Tọa độ đã chọn được lưu khi bạn lưu địa chỉ hoặc hồ sơ cửa hàng.'
+const DELIVERY_EVIDENCE = 'Driver và Admin có thẩm quyền dùng vị trí chuyến giao, OTP và ảnh chứng từ để xác minh giao nhận. Vui lòng chụp kiện hàng hoặc chứng từ cần thiết, tránh ghi hình người, giấy tờ tùy thân hoặc thông tin không liên quan.'
+
 const CONTENT = [
   ['Phạm vi Owner Pilot', [
     'AI FLOWER vận hành thương mại tại aiflower.id.vn. Trong giai đoạn Owner Pilot, chỉ các tài khoản do Owner kiểm soát và được cấp quyền mới tham gia. Đơn đủ điều kiện được xử lý như đơn thật. Người dùng cần cung cấp thông tin chính xác, bảo mật mật khẩu và chỉ cung cấp mã giao hàng khi đã kiểm tra kiện hàng.',
@@ -13,7 +16,9 @@ const CONTENT = [
   ]],
   ['Dữ liệu và mục đích sử dụng', [
     'AI FLOWER xử lý tên, email, thông tin vai trò, hồ sơ đăng ký và dữ liệu đăng nhập để xác thực, xét duyệt và quản lý quyền. Hệ thống dùng cookie phiên bảo mật để duy trì đăng nhập. Với Google, hệ thống dùng thông tin định danh tài khoản, hồ sơ cơ bản và trạng thái xác minh email cho đăng nhập hoặc liên kết. Resend xử lý địa chỉ email và nội dung thư để gửi mã xác thực hoặc khôi phục tài khoản.',
-    'Tên, điện thoại, địa chỉ và tọa độ giao nhận được dùng để báo giá, phân công và giao hàng. Nếu người dùng chọn tìm địa chỉ, VIETMAP xử lý nội dung địa chỉ để đưa ra gợi ý. VIETMAP cũng xử lý các điểm tọa độ cần thiết cho định tuyến. Khi mở bản đồ, trình duyệt tải ô bản đồ của OpenStreetMap cho khu vực đang xem. Vị trí thiết bị chỉ được yêu cầu khi người dùng chọn dùng vị trí hiện tại. Driver và Admin có thẩm quyền dùng vị trí chuyến giao, OTP và ảnh chứng từ để xác minh giao nhận. Vui lòng chụp kiện hàng hoặc chứng từ cần thiết, tránh ghi hình người, giấy tờ tùy thân hoặc thông tin không liên quan.',
+    'Tên, điện thoại, địa chỉ và tọa độ giao nhận được dùng để báo giá, phân công và giao hàng. Nếu người dùng chọn tìm địa chỉ, VIETMAP xử lý nội dung địa chỉ để đưa ra gợi ý. VIETMAP cũng xử lý các điểm tọa độ cần thiết cho định tuyến.',
+    MAP_DISCLOSURE,
+    DELIVERY_EVIDENCE,
     'AI FLOWER lưu trạng thái đơn, mã tham chiếu, số tiền, thông tin đối soát và hồ sơ hoàn tiền để vận hành và kiểm tra giao dịch. Khi chức năng rút doanh thu Seller khả dụng, bên vận hành dùng thông tin tài khoản nhận tiền để xác minh người thụ hưởng và đối soát chi trả. payOS xử lý yêu cầu và trạng thái thanh toán khi được bật. Tổng hợp MIS phân biệt giao dịch Owner Pilot và hoạt động khách độc lập.',
     'Khi bật Gemini, hệ thống gửi các thuộc tính hoa và sở thích đã chuẩn hóa cho chức năng tìm kiếm, tư vấn và lời chúc. Vision chỉ xử lý ảnh hoa đã duyệt cho tài khoản được phép. Vui lòng không nhập thông tin định danh vào nội dung tư vấn hoặc ảnh hoa. Kết quả AI là gợi ý, cần đối chiếu giá, tồn kho và lịch giao tại checkout.',
   ]],
@@ -42,9 +47,9 @@ export default function CommercialTerms() {
     ['Dữ liệu và mục đích sử dụng', [
       CONTENT[2][1][0],
       'Tên, điện thoại, địa chỉ và tọa độ giao nhận được dùng để lưu điểm giao nhận, báo giá, phân công và giao hàng. Khi người dùng nhập địa chỉ, AI FLOWER gửi nội dung trường địa chỉ và khu vực đến VIETMAP để gợi ý và xác định tọa độ. Tên người nhận và số điện thoại được nhập ở các trường riêng. VIETMAP xử lý các tọa độ cần thiết để tính tuyến xe máy, quãng đường và thời gian dự kiến.',
-      'Khi người dùng mở bản đồ, trình duyệt yêu cầu ô bản đồ OpenStreetMap cho khu vực đang xem. Nhà cung cấp bản đồ có thể nhận địa chỉ IP và thông tin kỹ thuật của yêu cầu. Trình duyệt chỉ yêu cầu quyền truy cập vị trí thiết bị khi người dùng chọn dùng vị trí hiện tại. Người dùng có thể từ chối và ghim thủ công. Tọa độ đã chọn được lưu khi người dùng lưu địa chỉ hoặc hồ sơ cửa hàng.',
-      'Driver và Admin có thẩm quyền dùng vị trí chuyến giao, OTP và ảnh chứng từ để xác minh giao nhận. Vui lòng chụp kiện hàng hoặc chứng từ cần thiết, tránh ghi hình người, giấy tờ tùy thân hoặc thông tin không liên quan.',
-      ...CONTENT[2][1].slice(2),
+      MAP_DISCLOSURE,
+      DELIVERY_EVIDENCE,
+      ...CONTENT[2][1].slice(4),
     ]],
     ...CONTENT.slice(3),
   ] : CONTENT
