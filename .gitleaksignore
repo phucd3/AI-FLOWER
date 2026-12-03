@@ -3,3 +3,6 @@
 
 # Historical false positive: a disposable CRM ticket idempotency fixture.
 083d5770c91a7df6509fd1737cafc5e86bac6100:backend/tests/test_crm_mis_qa09.py:generic-api-key:71
+
+# Historical false positive: a disposable QA-11 idempotency label, not a credential.
+39b35a437f25cb3a73d15fa4a89effbc3691ea3d:backend/tests/integration/commercial_history_rehearsal.py:generic-api-key:295

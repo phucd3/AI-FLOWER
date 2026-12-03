@@ -292,7 +292,7 @@ def verify_upgraded_wallet_checkout():
         private_input = "fixture-rejected-input"
         validation, _ = call("/drivers/wallet/withdrawals", 422, auth=driver, method="POST",
                              data={"bank_account_id": 1, "amount": private_input},
-                             extra={"Idempotency-Key": "qa11-invalid-amount"})
+                             extra={"Idempotency-Key": str(uuid4())})
         assert private_input not in json.dumps(validation)
         image = BytesIO()
         Image.new("RGB", (8, 8), "red").save(image, format="PNG")

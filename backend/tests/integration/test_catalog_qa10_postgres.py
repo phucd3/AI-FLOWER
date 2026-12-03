@@ -26,7 +26,7 @@ def baseline_search(db, shop_id, term):
 
 def seed_catalog(db, shop_id, count):
     ids = db.scalars(insert(Product).returning(Product.id), [
-        {"shop_id": shop_id, "name": "Mẫu Đỗ Quyên TEST" if i == 0 else f"Hoa mẫu {i}",
+        {"shop_id": shop_id, "name": "Mẫu Đỗ Quyên TEST" if i == 0 else f"Hoa mẫu trang trí {i}",
          "description": "Mô tả hoa trong catalog TEST", "base_price": 40000, "status": "ACTIVE"}
         for i in range(count)
     ]).all()
@@ -82,7 +82,7 @@ def test_selective_catalog_measurement(monkeypatch, capsys):
             broad = [
                 (term, timed(lambda db: baseline_search(db, shop_id, term)),
                  timed(lambda db: routes.products(term, shop_id=shop_id, db=db)))
-                for term in ("", "hoa mau")
+                for term in ("", "trang tri")
             ]
         finally:
             event.remove(engine, "before_cursor_execute", count_queries)
