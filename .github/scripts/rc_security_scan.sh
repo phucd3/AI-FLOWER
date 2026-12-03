@@ -15,11 +15,27 @@ cache="$work/cache"
 "$scanner" version --cache-dir "$cache" --format json > "$evidence/trivy-version.json"
 
 for component in backend frontend; do
-  if [[ "$component" == backend ]]; then image=ai-flower-commercial-api:blockers
-  else image=ai-flower-commercial-web:blockers
+  if [[ "$component" == backend ]]; then image=${COMMERCIAL_TEST_API_IMAGE:?missing Backend image ID}
+  else image=${COMMERCIAL_TEST_WEB_IMAGE:?missing Frontend image ID}
   fi
-  docker image inspect --format '{{.Id}}' "$image" > "$evidence/$component-os.id"
+  docker image inspect --format '{{.Id}}' "$image" | grep -Fx "$image"
   docker image save --output "$work/image.tar" "$image"
+  # Engine IDs can identify a manifest index. Trivy identifies the config
+  # of the single platform image exported from the same immutable ID.
+  python - "$work/image.tar" > "$evidence/$component-os.id" <<'PY'
+import hashlib
+import json
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r") as archive:
+    [manifest] = json.load(archive.extractfile("manifest.json"))
+    config = archive.extractfile(manifest["Config"]).read()
+    metadata = json.loads(config)
+    if (metadata["os"], metadata["architecture"]) != ("linux", "amd64"):
+        raise ValueError("unexpected Commercial RC image platform")
+    print("sha256:" + hashlib.sha256(config).hexdigest())
+PY
   status=0
   "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 2m \
     --skip-db-update --offline-scan --ignorefile /dev/null --scanners vuln --pkg-types os --list-all-pkgs \

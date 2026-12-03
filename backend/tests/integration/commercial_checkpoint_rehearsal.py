@@ -229,6 +229,7 @@ with engine.connect() as owner, engine.connect() as competitor:
           PAYOS_PILOT_CUSTOMER_IDS="[1]", **flags)
     if rc:
         print("PASS RC two-shop finance and permissions on the restored clone", flush=True)
+        print("PASS RC ticket ownership, role and session guards, and denied changes/provider calls", flush=True)
         print("RC expected=actual VND: goods 140000, freight 18000, paid 146999, refund 30000, "
               "settlement 62091/57025, post-settlement recovery 17367, debt 0, points 50->40->42, "
               "lots 5/5->3/3->4/3, waste 1, issued cost A 30000 and B unknown", flush=True)

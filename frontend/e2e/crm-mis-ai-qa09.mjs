@@ -26,6 +26,7 @@ export async function verifyQa09(browser, origin) {
       const page = await context.newPage()
       page.setDefaultTimeout(12000)
       let role = 'ADMIN'
+      let accountId = 7
       let aiCalls = 0
       const oldFilter = deferred()
       const oldAI = deferred()
@@ -33,7 +34,7 @@ export async function verifyQa09(browser, origin) {
         const url = new URL(route.request().url())
         const path = url.pathname.slice(7)
         const ok = data => route.fulfill({ json: data })
-        if (path === '/auth/me') return ok({ id: 7, role, full_name: 'Tài khoản TEST' })
+        if (path === '/auth/me') return ok({ id: accountId, role, full_name: 'Tài khoản TEST' })
         if (path === '/admin/summary') return ok({ total_orders: 1, top_products: [] })
         if (path === '/admin/mis/finance') return ok(report)
         if (path === '/admin/crm/tickets') return route.fulfill({ status: 503, json: { detail: 'Fixture lỗi API' } })
@@ -115,6 +116,25 @@ export async function verifyQa09(browser, origin) {
       await page.getByText('Tìm kiếm theo từ khóa và bộ lọc').waitFor()
       assert.equal(await page.getByText('Phản hồi phiên cũ QA09').count(), 0)
       await snap('ai-fallback')
+      const history = page.locator('.recentOpen')
+      const title = 'Hoa tặng mẹ dưới 500.000 ₫'
+      await history.filter({ hasText: title }).waitFor({ state: 'attached' })
+
+      // Keep the same browser storage and switch the authenticated customer.
+      accountId = 8
+      await page.reload()
+      await page.getByText('Các cuộc trò chuyện gần đây sẽ được lưu ở đây.').waitFor({ state: 'attached' })
+      assert.equal(await history.filter({ hasText: title }).count(), 0)
+      assert.equal(await page.getByText('Không tìm được hoa đủ điều kiện QA09').count(), 0)
+
+      accountId = 7
+      await page.reload()
+      await history.filter({ hasText: title }).waitFor({ state: 'attached' })
+      if (width === 1440) {
+        await history.filter({ hasText: title }).click()
+        await page.getByText('Không tìm được hoa đủ điều kiện QA09').waitFor()
+      }
+      assert.equal(aiCalls, 2, 'Opening history must stay local to the browser')
       console.log('PASS QA-09 split CRM errors, response ordering, missing/negative MIS, AI abort and fallback at ' + width)
     } finally { await context.close() }
   }

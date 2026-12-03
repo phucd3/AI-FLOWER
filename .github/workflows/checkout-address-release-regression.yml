@@ -149,10 +149,15 @@ jobs:
       - name: Build disposable integration images
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
-          docker build --tag ai-flower-commercial-api:blockers \
-            --build-arg COMMERCIAL_RUNTIME_SECURITY=${{ github.ref_name == 'codex/final-rc-closure-test' && 'true' || 'false' }} \
-            --file backend/Dockerfile backend
-          docker build --tag ai-flower-commercial-web:blockers \
+          backend_dockerfile=backend/Dockerfile
+          if [[ "$GITHUB_REF_NAME" == codex/final-rc-closure-test ]]; then
+            backend_dockerfile=backend/Dockerfile.commercial
+          fi
+          evidence="$RUNNER_TEMP/qa10-dependencies"
+          mkdir -p "$evidence"
+          docker build --metadata-file "$evidence/backend-build.json" \
+            --tag ai-flower-commercial-api:blockers --file "$backend_dockerfile" backend
+          docker build --metadata-file "$evidence/frontend-build.json" --tag ai-flower-commercial-web:blockers \
             --build-arg VITE_COMMERCIAL_LIVE=true \
             --build-arg VITE_COMMERCIAL_TERMS_APPROVED=true \
             --build-arg VITE_COMMERCIAL_PUBLIC_REGISTRATION_TERMS=true \
@@ -168,6 +173,19 @@ jobs:
             docker build --tag ai-flower-commercial-api:rollback -
           git archive a52312807d97a6578834ed420f06f7ac581498e5:backend |
             docker build --tag ai-flower-commercial-api:history -
+
+      - name: Bind RC scans and integration to immutable local image IDs
+        if: github.ref_name == 'codex/final-rc-closure-test'
+        run: |
+          backend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-api:blockers)
+          frontend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-web:blockers)
+          {
+            printf 'COMMERCIAL_TEST_API_IMAGE=%s\n' "$backend_id"
+            printf 'COMMERCIAL_TEST_WEB_IMAGE=%s\n' "$frontend_id"
+          } >> "$GITHUB_ENV"
+          jq -n --arg sha "$GITHUB_SHA" --arg backend "$backend_id" --arg frontend "$frontend_id" \
+            '{commit:$sha, backend:{dockerfile:"backend/Dockerfile.commercial",local_image_id:$backend}, frontend:{dockerfile:"frontend/Dockerfile",local_image_id:$frontend}}' \
+            > "$RUNNER_TEMP/qa10-dependencies/build-contract.json"
 
       - name: Build the pinned QA-11 Backend for the HTTP comparison
         if: github.ref_name == 'codex/final-rc-closure-test'
@@ -197,8 +215,8 @@ jobs:
           rc=0
           (cd frontend && npm audit --json --audit-level=high --package-lock-only) > "$evidence/npm-audit.json" || rc=$?
           echo "$rc" > "$evidence/npm-audit.exit"
-          docker run --rm --network none ai-flower-commercial-api:blockers python -m pip list --format=freeze > "$evidence/backend-runtime.txt"
-          for image in ai-flower-commercial-api:blockers ai-flower-commercial-web:blockers; do
+          docker run --rm --network none "${COMMERCIAL_TEST_API_IMAGE:-ai-flower-commercial-api:blockers}" python -m pip list --format=freeze > "$evidence/backend-runtime.txt"
+          for image in "${COMMERCIAL_TEST_API_IMAGE:-ai-flower-commercial-api:blockers}" "${COMMERCIAL_TEST_WEB_IMAGE:-ai-flower-commercial-web:blockers}"; do
             docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} user={{json .Config.User}}' "$image"
             docker run --rm --network none --entrypoint cat "$image" /etc/os-release
           done > "$evidence/image-inventory.txt"

@@ -1,21 +1,25 @@
 """Approved policies and real checkout on the migrated Commercial TEST clone."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
+from http.cookies import SimpleCookie
 import json
 import os
+from pathlib import Path
 from threading import Barrier
 from urllib.parse import urlencode
 from uuid import uuid4
 
+import jwt
 from sqlalchemy import func, select, text
 
 from app.api import commercial_mis, inventory_costing, routes
-from app.auth import hash_password
+from app.auth import ACADEMIC_SESSION, hash_password
 from app.commercial_runtime import verify_provenance
 from app.config import settings
+from app.crm_models import CRMSupportTicket, CRMSupportTicketEvent
 from app.database import SessionLocal, engine
 from app.models import (
     DeliveryEvent, DeliveryPhoto, DeliverySlot, DeliveryZone, DriverProfile, InventoryBatch, Order,
@@ -26,6 +30,93 @@ from app.services import (
     commercial_loyalty as loyalty, financial_reconciliation as recon,
     inventory_costing_service as costing, seller_finance_service as finance,
 )
+
+
+AI_PROVIDER_CALLS = Path("/tmp/final-rc-ai-provider-probe")
+
+
+def install_ai_fixture():
+    verify_provenance(engine, "TEST")
+    if not settings.commercial_live or settings.commercial_data_mode != "TEST":
+        raise RuntimeError("AI probe requires Commercial TEST")
+    AI_PROVIDER_CALLS.write_text("", encoding="ascii")
+
+    def advice_stub(result, _context):
+        with AI_PROVIDER_CALLS.open("a", encoding="ascii") as calls:
+            calls.write("called\n")
+        return result
+
+    routes.academic_gemini.commercial_advice = advice_stub
+
+
+def verify_support_access(call, customer, admin, seller, peer, buyer_id, order_id, first_id, second_id):
+    endpoint = "/customer/crm/tickets"
+    payload = {"order_id": order_id, "parcel_id": first_id, "category": "DELIVERY",
+               "subject": "RC fixture support", "description": "RC private shop A support message"}
+    created, _ = call(endpoint, 200, auth=customer, method="POST", data=payload)
+    ticket_id = created["id"]
+    action = f"/admin/crm/tickets/{ticket_id}/actions"
+    update = {"status": "IN_PROGRESS", "message": "RC fixture Admin response"}
+    ai = {"message": "Ý nghĩa hoa hồng"}
+    claim = SimpleCookie(customer["Cookie"])[ACADEMIC_SESSION].value
+    secret = settings.jwt_secret.get_secret_value()
+    token = jwt.encode({**jwt.decode(claim, secret, algorithms=["HS256"]),
+                        "exp": datetime.now(timezone.utc) - timedelta(seconds=1)}, secret, algorithm="HS256")
+
+    def state():
+        with SessionLocal() as db:
+            ticket = db.get(CRMSupportTicket, ticket_id)
+            counts = [db.scalar(select(func.count(table.id))) for table in
+                      (CRMSupportTicket, CRMSupportTicketEvent, Message)]
+            advice = db.scalar(text("SELECT count(*) FROM commercial_ai_advice"))
+            return ticket.status, counts, advice, AI_PROVIDER_CALLS.read_text(encoding="ascii")
+
+    before = state()
+    for auth, denied in ((None, 401), (seller, 403), (peer["DRIVER"], 403),
+                         ({"Cookie": f"{ACADEMIC_SESSION}={token}"}, 401)):
+        call(endpoint, denied, auth=auth)
+        call(endpoint, denied, auth=auth, method="POST", data=payload)
+        call(action, denied, auth=auth, method="POST", data=update)
+        call("/ai/search", denied, auth=auth, method="POST", data=ai)
+    call(endpoint, 404, auth=peer["CUSTOMER"], method="POST", data=payload)
+    call(endpoint, 404, auth=peer["CUSTOMER"], method="POST",
+         data={**payload, "order_id": None, "parcel_id": second_id})
+    call(action, 403, auth=peer["CUSTOMER"], method="POST", data=update)
+    other, _ = call(endpoint, 200, auth=peer["CUSTOMER"])
+    assert other["tickets"] == []
+    own, _ = call(endpoint, 200, auth=customer)
+    assert any(row["id"] == ticket_id and row["description"] == payload["description"] for row in own["tickets"])
+
+    profile = f"/seller/crm/customers/{buyer_id}"
+    same_shop, _ = call(profile, 200, auth=seller)
+    other_shop, _ = call(profile, 200, auth=peer["SELLER"])
+    assert ticket_id in {row["id"] for row in same_shop["tickets"]}
+    assert ticket_id not in {row["id"] for row in other_shop["tickets"]}
+    call(profile, 403, auth=peer["DRIVER"])
+
+    with SessionLocal.begin() as db:
+        db.get(User, buyer_id).status = "LOCKED"
+        peer_seller = db.scalar(select(User).where(User.email == "rc-seller@example.org"))
+        pending_seller_id = peer_seller.id
+        peer_seller.status = "PENDING_REVIEW"
+    for auth, denied in ((customer, 401), (peer["SELLER"], 403)):
+        call(endpoint, denied, auth=auth)
+        call(endpoint, denied, auth=auth, method="POST", data=payload)
+        call(action, denied, auth=auth, method="POST", data=update)
+        call("/ai/search", denied, auth=auth, method="POST", data=ai)
+    call(profile, 403, auth=peer["SELLER"])
+    with SessionLocal.begin() as db:
+        db.get(User, buyer_id).status = "ACTIVE"
+        db.get(User, pending_seller_id).status = "ACTIVE"
+    call("/ai/chat", 200, method="POST", data=ai)  # Public rules-based chat stays available.
+    assert state() == before
+
+    response, _ = call("/ai/search", 200, auth=customer, method="POST", data=ai)
+    assert response["intent"] in {"FLOWER_MEANING", "PRODUCT_SEARCH"}
+    reviewed, _ = call(action, 200, auth=admin, method="POST", data=update)
+    assert reviewed["status"] == update["status"]
+    assert [entry["message"] for entry in reviewed["history"]][-1] == update["message"]
+    assert AI_PROVIDER_CALLS.read_text(encoding="ascii") == before[3] + "called\n"
 
 
 def run(call, login, address, date, base_checkout):
@@ -372,3 +463,5 @@ def run(call, login, address, date, base_checkout):
             assert model["cogs_vnd"] is None and model["gross_profit_vnd"] is None
             assert csv_product["Giá vốn VND"] == ""
     call(f"/seller/inventory-costing/{shops[0]}/report?" + costing_period, 404, auth=peer["SELLER"])
+    verify_support_access(call, customer, admin, seller_session, peer, identity[0], order_id,
+                          first_id, second_id)

@@ -150,10 +150,12 @@ def request(path, data=None, headers=None):
 
 
 @contextmanager
-def serving(*, mock_providers=False):
+def serving(*, mock_providers=False, trace_ai=False):
     if mock_providers:
-        command = ["-c", "import runpy, uvicorn; "
-                   'runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
+        setup = 'runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
+        if trace_ai:
+            setup += 'runpy.run_path("/fixtures/rc_clone_finance.py")["install_ai_fixture"](); '
+        command = ["-c", "import runpy, uvicorn; " + setup +
                    'uvicorn.run("app.main:app", host="127.0.0.1", port=8000, access_log=False)']
     else:
         command = ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--no-access-log"]
@@ -408,5 +410,5 @@ def verify_upgraded_wallet_checkout():
         assert {code: db.get(Order, oid).total_amount for code, oid in legacy.items()} == historical_amounts
 
     if os.getenv("FINAL_RC_CLOSURE") == "1":
-        with serving(mock_providers=True):
+        with serving(mock_providers=True, trace_ai=True):
             runpy.run_path("/fixtures/rc_clone_finance.py")["run"](call, login, address, date, checkout)
