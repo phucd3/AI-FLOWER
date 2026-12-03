@@ -317,8 +317,13 @@ def verify_upgraded_wallet_checkout():
 
         call("/seller/product-image", 200, method="POST", auth=seller,
              data=upload_body(image.getvalue()), extra=multipart)
+        # Complete a real multipart request above the per-file cap but below
+        # the envelope cap, then exercise early rejection without a giant write.
         call("/seller/product-image", 413, method="POST", auth=seller,
-             data=upload_body(b"0" * (6 * 1024 * 1024)), extra=multipart)
+             data=upload_body(b"0" * (5 * 1024 * 1024 + 1)), extra=multipart)
+        call("/seller/product-image", 413, method="POST", auth=seller, extra={
+            **multipart, "Content-Length": str(6 * 1024 * 1024 + 1), "Expect": "100-continue",
+        })
         shop_path = f"/admin/routing-locations/shop/{shop_id}"
         location, _ = call(shop_path, 200, auth=admin)
         call(shop_path, 200, auth=admin, method="PUT", data={
