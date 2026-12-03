@@ -121,6 +121,7 @@ def run(call, login, address, date, base_checkout):
 
     customer = login("CUSTOMER")
     admin = login("ADMIN")
+    seller_session = login("SELLER")
     peer = {role: login(role, f"rc-{role.lower()}@example.org")
             for role in ("CUSTOMER", "SELLER", "DRIVER")}
     non_finance = login("ADMIN", "historical-maker@example.org")
@@ -283,7 +284,9 @@ def run(call, login, address, date, base_checkout):
     with SessionLocal.begin() as db:
         settlements = []
         for parcel_id, paid in ((first_id, 78499), (second_id, 68500)):
-            args = (db, parcel_id, identity[1], "PLATFORM", "RC confirmed capture", Decimal(9000), Decimal(paid))
+            # Each parcel needs its own unique evidence reference; a replay must keep it.
+            args = (db, parcel_id, identity[1], "PLATFORM", f"rc-capture-parcel-{parcel_id}",
+                    Decimal(9000), Decimal(paid))
             record = finance.reconcile_parcel(*args)
             assert finance.reconcile_parcel(*args).ledger_id == record.ledger_id
             assert db.get(WalletTransaction, record.ledger_id).amount == record.credit
@@ -297,6 +300,24 @@ def run(call, login, address, date, base_checkout):
         assert db.get(Wallet, buyer_wallet_id).balance == 142001
         ledger = loyalty.Ledger(db, identity[0]).account
         assert ledger.available == 42 and ledger.debt == ledger.held == 0
+        expected_entries = [
+            ("PAYMENT", str(order_id), 146999, 112001),
+            ("REFUND", f"order:{order_id}:finance-refund:{pre_case}", 10000, 122001),
+            ("REFUND", f"order:{order_id}:finance-refund:{post_case}", 20000, 142001),
+        ]
+        entries = db.execute(select(WalletTransaction.tx_type, WalletTransaction.reference_id,
+            WalletTransaction.amount, WalletTransaction.balance_after).where(
+            WalletTransaction.wallet_id == buyer_wallet_id,
+            WalletTransaction.reference_id.in_([entry[1] for entry in expected_entries]),
+            WalletTransaction.status == "COMPLETED").order_by(WalletTransaction.id)).all()
+        assert entries == expected_entries
+        recoveries = db.scalars(select(WalletTransaction.amount).where(
+            WalletTransaction.tx_type == finance.REFUND_RECOVERY,
+            WalletTransaction.reference_id.in_((pre_case, post_case)))).all()
+        assert recoveries == [17367]
+        for parcel_id in (first_id, second_id):
+            assert recon.obligation(db, parcel_id, "REFUND") == 0
+            assert recon.obligation(db, parcel_id, "COMMISSION") == 0
         owed = [finance.available(db, db.scalar(select(Wallet.id).where(Wallet.user_id == owner))) -
                 seller_wallet_before[shop] for shop, owner in zip(shops, owners)]
         assert owed == [44724, 57025]
@@ -323,7 +344,31 @@ def run(call, login, address, date, base_checkout):
     by_parcel = {int(row["Mã kiện"]):row for row in DictReader(StringIO(export))}
     selected = {row["seller_order_id"]:row for row in report["rows"] if row["order_id"] == order_id}
     assert set(selected) == {first_id, second_id}
-    assert {pid: Decimal(row["refund_vnd"]) for pid,row in selected.items()} == {first_id:30000, second_id:0}
+    def money_fields(row, *fields):
+        return tuple(Decimal(row[field]) for field in fields)
+
+    assert {pid: money_fields(row, "goods_vnd", "shipping_charge_vnd", "collected_allocated_vnd",
+                              "commission_vnd", "refund_vnd", "wallet_credit_vnd")
+            for pid, row in selected.items()} == {first_id: (69499, 9000, 78499, 3725, 30000, 62091),
+                                                second_id: (59500, 9000, 68500, 2975, 0, 57025)}
     for pid, row in selected.items():
         assert Decimal(by_parcel[pid]["Hoàn tiền VND"]) == Decimal(row["refund_vnd"])
         assert Decimal(by_parcel[pid]["GMV VND"]) == Decimal(row["goods_vnd"])
+
+
+    costing_period = urlencode({"start": today - timedelta(days=1), "end": today + timedelta(days=1)})
+    for shop, participant, sku, known in ((shops[0], seller_session, "RC-FLOWER-A", True),
+                                          (shops[1], peer["SELLER"], "RC-FLOWER-B", False)):
+        path = f"/seller/inventory-costing/{shop}/report"
+        model, _ = call(path + "?" + costing_period, 200, auth=participant)
+        data, _ = call(path + ".csv?" + costing_period, 200, auth=participant)
+        product = next(row for row in model["skus"] if row["sku"] == sku)
+        csv_product = next(row for row in DictReader(StringIO(data)) if row["Mã"] == sku)
+        assert product["sold_units"] == 2 and product["costed_units"] == (2 if known else 0)
+        assert product["known"] == known and product["returned_units"] == (2 if known else 0)
+        if known:
+            assert Decimal(product["cogs"]) == Decimal(csv_product["Giá vốn VND"]) == 15000
+        else:
+            assert model["cogs_vnd"] is None and model["gross_profit_vnd"] is None
+            assert csv_product["Giá vốn VND"] == ""
+    call(f"/seller/inventory-costing/{shops[0]}/report?" + costing_period, 404, auth=peer["SELLER"])

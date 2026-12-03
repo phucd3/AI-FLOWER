@@ -91,7 +91,7 @@ Nhánh `codex/final-rc-closure-test` từ `a9de3be36de9de765dcc545e1149c71aa74dd
 
 ### Kiểm toán số độc lập
 
-Expected là bảng tính sẵn của fixture. Actual được kiểm trong DB và in ở dòng `RC expected=actual VND` sau khi toàn bộ probe hoàn tất.
+Expected là bảng tính sẵn của fixture. Actual được kiểm trong DB và in ở dòng `RC expected=actual VND` sau khi toàn bộ probe hoàn tất. Lượt rehearsal LOCAL PostgreSQL 16 đã đạt các giá trị dưới đây, qua restore độc lập 71 bảng và 44 sequence. Kiểm từng dòng ledger thanh toán/hoàn, audit số dư, quyền Seller chéo shop và báo cáo giá vốn CSV trên cùng clone.
 
 | Khoản | Expected |
 | --- | --- |
@@ -99,7 +99,7 @@ Expected là bảng tính sẵn của fixture. Actual được kiểm trong DB v
 | Nguồn tài trợ | Coupon Seller mẫu 1.001/0 và Platform mẫu 0/1.001. Coupon đồng tài trợ 5.501 do Seller, 4.500 do sàn. 10 điểm chia 5/5. Hold COD 3 điểm được giải phóng khi hủy. 4 điểm hết hạn không tính vào khả dụng. |
 | Hoa hồng và Seller | A 3.725, B 2.975. Credit A 62.091 sau hoàn trước quyết toán và B 57.025. Hoàn sau quyết toán thu hồi thêm 17.367 từ ví A. Công nợ tăng 0. |
 | Hoàn và loyalty | Khách hoàn 10.000 rồi 20.000. Seller chịu tiền hàng 8.000 rồi 16.000, kèm thu hồi trợ giá theo snapshot. Giảm ngân sách voucher 2.375 Seller và 1.942 Platform. Ví khách 259.000 → 112.001 → 142.001. Điểm 50 → 40 → 42, không phát sinh khoản điểm phải thu hồi trong ca này. Ca thiếu điểm do đã tiêu có probe riêng từ QA-11. |
-| Tồn và MIS | Mỗi shop thực xuất 2. Tồn khả dụng 5/5 → 3/3 → 4/3, trả tốt một và hao hụt một tại A. A có giá vốn thực xuất 30.000, B thiếu giá vốn. MIS/CSV cùng mã kiện, GMV và khoản hoàn. |
+| Tồn và MIS | Mỗi shop thực xuất 2. Tồn khả dụng 5/5 → 3/3 → 4/3, trả tốt một và hao hụt một tại A. A có giá vốn thực xuất 30.000, trả tốt ghi giảm 15.000. B thiếu giá vốn, giữ giá vốn và lãi gộp ở null. MIS đối chiếu trực tiếp GMV kiện 69.499/59.500, tiền đã ghi nhận 78.499/68.500, hoa hồng, phí giao, hoàn và credit. CSV khớp với dòng báo cáo. |
 
 ### Phạm vi quyền tài nguyên
 
@@ -109,8 +109,10 @@ Expected là bảng tính sẵn của fixture. Actual được kiểm trong DB v
 | Seller A/B và Driver A/B | `/seller/products/{id}`, `/seller/finance`, `/drivers/jobs/{id}`, ảnh chứng từ. Clone kiểm sản phẩm vẫn ACTIVE khi người ngoài bị từ chối. Test QA-06/07 giữ bằng chứng GPS/ảnh, giữ tiền/rút tiền, thụ hưởng và COD. |
 | Admin tài chính và Admin thường | `/admin/finance/settlements`, `/admin/finance/confirmation` và POST quyết toán. Clone kiểm cả trường hợp có xác thực lại nhưng thiếu quyền nghiệp vụ, khoản quyết toán không được tạo. |
 | PENDING_REVIEW, LOCKED, expired, replaced | Clone kiểm tài khoản Seller chờ duyệt, ví của tài khoản khóa và cookie hết hạn. Regression bốn vai trò kiểm thay phiên và WebSocket. |
-| CRM, MIS, CSV, ticket, hội thoại/quote, lịch sử AI | Bằng chứng hiện có ở `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py`, `test_messaging_postgres.py`, `commercial-release.mjs`. Từng tổ hợp actor-tài nguyên chưa có ca rõ ràng thuộc NOT_CHECKED. |
+| CRM, MIS, CSV, ticket, hội thoại/quote, lịch sử AI | Clone đối chiếu `/admin/mis/finance?format=csv` với JSON, quyền truy cập báo cáo qua `/seller/inventory-costing/{shop_id}/report` và `report.csv`. Bằng chứng hiện có ở `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py`, `test_messaging_postgres.py`, `commercial-release.mjs`. Từng tổ hợp actor-tài nguyên chưa có ca rõ ràng thuộc NOT_CHECKED. |
 
 Mặc định **TEST RC NO-GO** khi thiếu điều kiện bắt buộc hoặc có Finding mức chặn chưa được xử lý. **Commercial NO-GO** thuộc giai đoạn vận hành riêng, bao gồm backup/restore Commercial thực tế, đối soát PROCESSING, callback, writer và duyệt Owner/DBA.
 
 Lượt scan đầu tiên `5787587` ghi 54 High và 9 Unknown theo dòng CVE/gói trên Debian 13.8, 7 High trên Alpine 3.24.4. Npm và Python không có finding. Thay đổi image chỉ nhắm `libzstd1` ở Backend, `busybox`, `busybox-binsh`, `ssl_client`, `libcrypto3` và `libssl3` ở Frontend, theo phiên bản đã xác minh trong kho distro. Bản dựng Commercial Backend của RC dùng `COMMERCIAL_RUNTIME_SECURITY=true`. Khả năng ảnh hưởng của các CVE còn lại cần đánh giá theo package/đường gọi thực tế; giá trị severity của scanner không tự chứng minh lỗ hổng trên ứng dụng. Gate vẫn chặn mọi finding thuộc chính sách. [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2026-124851) · [Alpine package index](https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/)
+
+Lượt đo sau vá runtime `079d6e4` ghi **Debian: 53 High, 9 Unknown, 0 Critical** và **Alpine: 0 High/Critical/Unknown**. Hai registry audit và Gitleaks đạt. Đây là số dòng CVE/gói trong artifact, có thể lặp CVE giữa các gói. Chưa có đánh giá khả năng ảnh hưởng hoặc ngoại lệ được duyệt cho Backend. [CI](https://github.com/phucd3/AI-FLOWER/actions/runs/47048127140) · [Kết quả scan](https://github.com/phucd3/AI-FLOWER/actions/runs/47048127140/artifacts/15691366645)

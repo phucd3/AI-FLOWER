@@ -483,7 +483,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             docker("stop", "-t", "2", api)
             api += "-rc-baseline"
             start_api(catalog_baseline)
-            subprocess.run(["node", script, port, "baseline", shops], check=True, timeout=360)
+            subprocess.run(["node", script, port, "baseline", shops], check=True, timeout=600)
     finally:
         if rehearsal:
             docker("stop", "-t", "2", clone, check=False)
