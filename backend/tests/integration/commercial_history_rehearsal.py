@@ -1,10 +1,11 @@
 """Synthetic pre-P2 history and provider observations for the Commercial clone."""
 
 from contextlib import contextmanager
+from csv import DictReader
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from http.cookies import SimpleCookie
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import os
@@ -221,6 +222,8 @@ def replay_late():
 def verify_upgraded_wallet_checkout():
     """Read legacy orders, then checkout and cancel on the very same restored database."""
     verify_provenance(engine, "TEST")
+    from app.api.routes import _business_today
+
     def call(path, expected, *, method="GET", data=None, auth=None, extra=None):
         headers = {
             "Host": "pilot.flower.test", "Origin": "https://pilot.flower.test",
@@ -237,9 +240,13 @@ def verify_upgraded_wallet_checkout():
         except HTTPError as error:
             response = error
         with response:
-            assert response.status == expected, (method, path, response.status, expected)
+            assert response.status == expected, f"qa11_http={response.status}/{expected}"
             payload = response.read()
-            return json.loads(payload) if payload else None, response.headers
+            if not payload:
+                return None, response.headers
+            if response.headers.get_content_type() == "text/csv":
+                return payload.decode("utf-8-sig"), response.headers
+            return json.loads(payload), response.headers
 
     def login(role):
         _, headers = call("/auth/login", 204, method="POST", data={
@@ -287,7 +294,12 @@ def verify_upgraded_wallet_checkout():
         call(f"/orders/{legacy['TEST-HISTORY-WALLET']}", 401)
         call(f"/orders/{legacy['TEST-HISTORY-WALLET']}", 404, auth=seller)
         call(f"/orders/{legacy['TEST-HISTORY-WALLET']}", 404, auth=driver)
-        call("/admin/mis/finance", 403, auth=customer)
+        day = _business_today()
+        report_path = "/admin/mis/finance?" + urlencode({
+            "start": (day - timedelta(days=1)).isoformat(), "end": (day + timedelta(days=1)).isoformat(),
+            "source": "TEST",
+        })
+        call(report_path, 403, auth=customer)
 
         private_input = "fixture-rejected-input"
         validation, _ = call("/drivers/wallet/withdrawals", 422, auth=driver, method="POST",
@@ -322,8 +334,7 @@ def verify_upgraded_wallet_checkout():
         call("/cart/items", 200, auth=customer, method="POST", data={
             "product_id": product_id, "variant_id": variant_id, "quantity": 1,
         })
-        from app.api.routes import _business_today
-        date = (_business_today() + timedelta(days=2)).isoformat()
+        date = (day + timedelta(days=2)).isoformat()
         query = urlencode({"address_id": address["id"], "delivery_date": date, "delivery_type": "STANDARD"})
         quote, _ = call("/delivery-quote?" + query, 200, auth=customer)
         assert quote["eligible"] and Decimal(quote["total_amount"]) == 189000
@@ -349,6 +360,15 @@ def verify_upgraded_wallet_checkout():
         cancelled, _ = call(cancel, 200, method="POST", auth=customer)
         assert cancelled["status"] == "CANCELLED"
         call(cancel, 409, method="POST", auth=customer)
+
+        dashboard, _ = call(report_path, 200, auth=admin)
+        export, _ = call(report_path + "&format=csv", 200, auth=admin)
+        rows = dashboard["rows"]
+        assert {row["order_id"] for row in rows} == {*legacy.values(), order_id}
+        codes = {row["seller_order_id"]: (row["order_code"], Decimal(row["goods_vnd"])) for row in rows}
+        exported = {int(row["Mã kiện"]): (row["Mã đơn"], Decimal(row["GMV VND"]))
+                    for row in DictReader(StringIO(export))}
+        assert exported == codes
 
         # Expiry and current account state must be enforced even for a real session.
         token = SimpleCookie(customer["Cookie"])[ACADEMIC_SESSION].value

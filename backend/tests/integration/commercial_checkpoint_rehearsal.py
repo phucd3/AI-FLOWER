@@ -25,6 +25,9 @@ def rehearse(docker, container, psql, source, clone, network, host, mount, media
             errors = result.stderr.decode(errors="replace").splitlines()
             safe_frames = [line.strip() for line in errors if 'File "/fixtures/' in line]
             error_type = errors[-1].split(":", 1)[0] if errors else "unknown"
+            http_detail = re.fullmatch(r"AssertionError: (qa11_http=[0-9]{3}/[0-9]{3})", errors[-1]) if errors else None
+            if http_detail:
+                error_type += f" ({http_detail[1]})"
             raise RuntimeError("Commercial fixture failed: " + error_type + " " + "; ".join(safe_frames))
 
     probe(source, baseline_image, 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()', media)
@@ -220,7 +223,7 @@ with engine.connect() as owner, engine.connect() as competitor:
     print("PASS signed payOS recovery 503 and replay 204; one late REVIEW, unchanged ledger, rollback refused atomically", flush=True)
     workflow = 'import runpy; runpy.run_path("/fixtures/commercial_history_rehearsal.py")["verify_upgraded_wallet_checkout"]()'
     probe(clone, candidate, workflow, restored_media, COMMERCIAL_PILOT_CUSTOMER_IDS="[1]", PAYOS_PILOT_CUSTOMER_IDS="[1]")
-    print("PASS QA11 upgraded clone: legacy Wallet/COD/payOS reads, Wallet checkout/replay/cancel, owner/RBAC/expiry, upload and validation",
+    print("PASS QA11 upgraded clone: legacy Wallet/COD/payOS reads, Wallet checkout/replay/cancel, MIS/CSV, owner/RBAC/expiry, upload and validation",
           flush=True)
     print("QA11 VND expected=actual: 180000 goods + 9000 freight = 189000; "
           "wallet 259000 -> 70000 -> 259000; one debit + one refund; lot 7 -> 6 -> 7", flush=True)
