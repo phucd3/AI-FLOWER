@@ -24,5 +24,9 @@ RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO VITE_COMMERCIAL
 FROM caddy:2.11-alpine
 ARG VITE_COMMERCIAL_LIVE=false
 ENV COMMERCIAL_BUILD=$VITE_COMMERCIAL_LIVE
+RUN if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then \
+      apk add --no-cache 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+        'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'; \
+    fi
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /app/dist /srv

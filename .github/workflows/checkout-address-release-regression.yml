@@ -149,7 +149,9 @@ jobs:
       - name: Build disposable integration images
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
-          docker build --tag ai-flower-commercial-api:blockers --file backend/Dockerfile backend
+          docker build --tag ai-flower-commercial-api:blockers \
+            --build-arg COMMERCIAL_RUNTIME_SECURITY=${{ github.ref_name == 'codex/final-rc-closure-test' && 'true' || 'false' }} \
+            --file backend/Dockerfile backend
           docker build --tag ai-flower-commercial-web:blockers \
             --build-arg VITE_COMMERCIAL_LIVE=true \
             --build-arg VITE_COMMERCIAL_TERMS_APPROVED=true \

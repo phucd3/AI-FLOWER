@@ -190,7 +190,7 @@ def run(call, login, address, date, base_checkout):
     with SessionLocal() as db:
         parcel_id = next(parcel.id for parcel in db.get(Order, order_id).seller_orders if parcel.shop_id == shops[0])
     path = f"/admin/finance/settlements/{parcel_id}"
-    settlement_data = {"custody":"PLATFORM", "evidence_ref":"RC denied payment proof",
+    settlement_data = {"custody":"PLATFORM", "evidence_ref":"RC-denied-payment-proof",
                        "shipping_cost":9000, "confirmed_amount":78499}
     confirmation, _ = call("/admin/finance/confirmation", 200, method="POST", auth=non_finance,
          data={"password": os.environ["FIXTURE_ADMIN_PASSWORD"], "path": path,

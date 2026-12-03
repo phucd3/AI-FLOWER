@@ -118,6 +118,17 @@ def test_selective_catalog_measurement(monkeypatch, capsys):
             assert request_page(db, q="trang tri", page=2) == (full_ids[24:48], "true")
             assert request_page(db, max_vnd=44999) == ([], "false")
             assert request_page(db, max_vnd=45000, sort="priceAsc") == (full_ids[:24], "true")
+            event.listen(engine, "before_cursor_execute", count_queries)
+            try:
+                for label, term in (("blank", ""), ("many", "trang tri"), ("one", "do quyen")):
+                    calls.clear()
+                    selected, _ = request_page(db, q=term)
+                    assert len(selected) == (1 if label == "one" else 24)
+                    with capsys.disabled():
+                        print(f"RC CATALOG SQL {size} {label}: {len(calls)} SELECTs for {len(selected)} rows", flush=True)
+            finally:
+                event.remove(engine, "before_cursor_execute", count_queries)
+
             featured = db.get(Shop, shop_id)
             featured.featured_product_ids = [full_ids[-1]]
             db.get(Product, full_ids[0]).status = "INACTIVE"
