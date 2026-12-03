@@ -647,6 +647,7 @@ class DeliveryOut(BaseModel):
     provider: str|None = None; provider_delivery_id: str|None = None; driver_name: str|None = None
     driver_phone: str|None = None; tracking_url: str|None = None
     job: DeliveryJobTrackingOut|None = None
+    dispatch_cutoff: dict | None = None
 
     @computed_field
     @property

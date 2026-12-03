@@ -798,6 +798,7 @@ export default function DriverDashboard() {
       return true
     } catch (error) {
       const uncertain = resultUncertain(error)
+      if (error.status === 409 || error.status === 404) await load(true)
       setNeedsReview(uncertain)
       setError(uncertain ? 'Chưa rõ kết quả thao tác. Hãy kiểm tra lại trạng thái trên máy chủ.' : error.message)
       return false

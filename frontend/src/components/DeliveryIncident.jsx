@@ -12,6 +12,7 @@ const kinds = {
   COD_ADVANCE: 'Xử lý khoản ứng tài xế', DAMAGED: 'Báo hàng hư hỏng',
 }
 const reasons = {
+  NO_DRIVER_AVAILABLE: 'Không có tài xế nhận trước hạn điều phối',
   ASSIGNMENT_TIMEOUT: 'Tài xế hết thời gian nhận chuyến', RECIPIENT_UNAVAILABLE: 'Khách chưa có mặt',
   ADDRESS_NOT_FOUND: 'Chưa tìm được địa chỉ', DELIVERY_REFUSED: 'Khách từ chối nhận',
   ACCESS_BLOCKED: 'Không vào được điểm giao', OTHER: 'Lý do khác',

@@ -8,7 +8,7 @@ const filters = [
   ['ALL', 'Tất cả'], ['PENDING', 'Chờ tiếp nhận'], ['WAIT_REVIEW', 'Chờ duyệt'],
   ['NEEDS_EVIDENCE', 'Cần bổ sung'], ['OVERDUE', 'Quá hạn'], ['FAILED', 'Giao thất bại'],
   ['REDELIVER', 'Giao lại'], ['CANCEL_REFUND', 'Hủy hoặc hoàn'], ['WAIT_REFUND', 'Chờ hoàn tiền'],
-  ['COD_ADVANCE', 'Hoàn ứng'], ['COMPLETED', 'Đã xử lý'], ['REJECTED', 'Từ chối'],
+  ['NO_DRIVER_AVAILABLE', 'Dừng giao do thiếu tài xế'], ['COD_ADVANCE', 'Hoàn ứng'], ['COMPLETED', 'Đã xử lý'], ['REJECTED', 'Từ chối'],
 ]
 
 export function useIncidentQueue(enabled) {
@@ -41,7 +41,7 @@ export default function IncidentQueue({ queue, admin = false, onDispatch }) {
         {rows.map(row => <button key={row.parcel_id} type="button" aria-pressed={current.parcel_id === row.parcel_id}
           onClick={() => select(row.parcel_id)}>
           <strong>{row.order_code}</strong><span>Kiện #{row.parcel_id} · {row.shop}</span>
-          <small>{status(row.job_status)} · {money(row.amount_vnd)}</small>
+          <small>{row.flags.includes('NO_DRIVER_AVAILABLE') ? 'Dừng giao do thiếu tài xế' : status(row.job_status)} · {money(row.amount_vnd)}</small>
         </button>)}
       </div>
       <DeliveryIncident key={current.parcel_id} parcelId={current.parcel_id} admin={admin} embedded

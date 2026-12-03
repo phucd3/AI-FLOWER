@@ -18,6 +18,7 @@ from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, Dis
 from app.services.location_service import calculate_distance_km, estimate_eta
 from app.services.driver_wallet import credit_prepaid_delivery
 from app.services.dispatch_service import dispatch_score
+from app.services import dispatch_cutoff
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
 from app.services.delivery_service import DELIVERY_SLA, delivery_sla_window
 from app.services.routing_location_service import (
@@ -51,7 +52,7 @@ def _lock_driver(db: Session, driver: DriverProfile) -> DriverProfile:
                      .with_for_update().execution_options(populate_existing=True)) or driver
 
 TRANSITIONS = {
-    "CREATED": {"SEARCHING_DRIVER", "CANCELLED"},
+    "CREATED": {"SEARCHING_DRIVER", "CANCELLED", "EXPIRED"},
     "SEARCHING_DRIVER": {"DRIVER_ASSIGNED", "CANCELLED", "EXPIRED"},
     "DRIVER_ASSIGNED": {"DRIVER_ACCEPTED", "SEARCHING_DRIVER", "CANCELLED", "EXPIRED"},
     "DRIVER_ACCEPTED": {"DRIVER_TO_SHOP", "SEARCHING_DRIVER", "CANCELLED"},
@@ -123,7 +124,7 @@ def _set_delivery_otp(job: DeliveryJob, ttl: timedelta = OTP_TTL) -> None:
 
 def ensure_delivery_job(db: Session, delivery: Delivery, actor_user_id: int | None = None,
                         *, pickup_revision: str | None = None, destination_revision: str | None = None,
-                        routing_address_id: int | None = None) -> DeliveryJob:
+                        routing_address_id: int | None = None, enroll_cutoff: bool = False) -> DeliveryJob:
     job = db.scalar(select(DeliveryJob).where(DeliveryJob.delivery_id == delivery.id).with_for_update())
     if job:
         return job
@@ -133,6 +134,8 @@ def ensure_delivery_job(db: Session, delivery: Delivery, actor_user_id: int | No
     proof = {"source": "checkout", "pickup_revision": pickup_revision, "destination_revision": destination_revision,
              "sla_started_at": delivery.sla_started_at.isoformat() if delivery.sla_started_at else None,
              "sla_deadline_at": delivery.sla_deadline_at.isoformat() if delivery.sla_deadline_at else None}
+    if enroll_cutoff:
+        proof[dispatch_cutoff.POLICY_MARKER] = True
     if routing_address_id is not None:
         proof.update(address_id=routing_address_id, shop_id=delivery.shop_id)
     db.add(DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id, event_type="CREATED",
@@ -358,7 +361,8 @@ def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, 
         DeliveryJob.driver_id == driver.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES),
         Delivery.delivery_type.in_(["STANDARD", "SCHEDULED"])).limit(1)))
     now = _utcnow()
-    if settings.commercial_live and (express_outside_window(job, now) or pending_cancellation(db, job)):
+    if settings.commercial_live and (express_outside_window(job, now) or pending_cancellation(db, job)
+                                     or dispatch_cutoff.dispatch_closed(delivery, now)):
         return False
     if isinstance(road_provider, MotorcycleRouteProvider):
         if (not prepared or prepared.driver_id != driver.id or now - prepared.calculated_at > ROUTE_PLAN_TTL
@@ -374,8 +378,16 @@ def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, 
         route = plan_standard_route(db, driver, job, _utcnow(), road_provider)
         if route is None:
             return False
+    # A route computation can outlive the dispatch cutoff. Recheck using a fresh clock.
+    assigned_at = _utcnow()
+    window = dispatch_cutoff.policy_window(delivery)
+    eta = (route.get(job.id) if route else delivery.eta_max) if window else None
+    if (dispatch_cutoff.dispatch_closed(delivery, assigned_at)
+            or (window and eta is not None
+                and assigned_at + timedelta(minutes=eta + STANDARD_ROUTE_BUFFER_MINUTES) > window[2])):
+        return False
     job.driver_id = driver.id
-    job.assigned_at = _utcnow()
+    job.assigned_at = assigned_at
     job.route_eta_minutes = route.get(job.id) if route else None
     job.route_eta_at = job.assigned_at + timedelta(minutes=job.route_eta_minutes) if job.route_eta_minutes is not None else None
     driver.status = "BUSY"
@@ -430,6 +442,8 @@ def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None
                  road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
     if job.status != "SEARCHING_DRIVER":
         return job.driver
+    if dispatch_cutoff.dispatch_closed(job.delivery):
+        return None
     if isinstance(road_provider, MotorcycleRouteProvider):
         # SEARCHING_DRIVER is durable work. A background pass will prepare
         # the network-dependent route after the caller commits this state.
@@ -467,7 +481,7 @@ def process_live_dispatch(db, provider):
     db.commit()
 
     job = db.get(DeliveryJob, job_id)
-    if job is None or job.status != "SEARCHING_DRIVER":
+    if job is None or job.status != "SEARCHING_DRIVER" or dispatch_cutoff.dispatch_closed(job.delivery):
         db.rollback()
         return None
     candidates = _dispatch_candidates(db, job)
@@ -477,7 +491,10 @@ def process_live_dispatch(db, provider):
     prepared = prepare_live_dispatch(db, job, candidates[0], provider)
     if prepared is None:
         return None
-    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id).with_for_update())
+    if settings.commercial_live:
+        dispatch_cutoff.lock_order_for_job(db, job_id)
+    job = db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id).with_for_update()
+                    .execution_options(populate_existing=True))
     driver = db.scalar(select(DriverProfile).where(DriverProfile.id == prepared.driver_id).with_for_update())
     if (job is None or job.status != "SEARCHING_DRIVER" or driver is None
             or prepared.driver_id in (job.rejected_driver_ids or ())
@@ -490,7 +507,7 @@ def process_live_dispatch(db, provider):
 
 def begin_driver_search(db: Session, job: DeliveryJob, actor_user_id: int | None,
                         road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
-    if job.delivery and job.delivery.provider == "GRABEXPRESS":
+    if job.delivery and (job.delivery.provider == "GRABEXPRESS" or dispatch_cutoff.dispatch_closed(job.delivery)):
         return None
     if job.status == "CREATED":
         record_transition(db, job, "SEARCHING_DRIVER", actor_user_id)
@@ -499,12 +516,27 @@ def begin_driver_search(db: Session, job: DeliveryJob, actor_user_id: int | None
 
 def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | None = None) -> int:
     cutoff = _utcnow() - ASSIGNMENT_TIMEOUT
-    jobs = db.scalars(select(DeliveryJob).where(
-        DeliveryJob.status == "DRIVER_ASSIGNED", DeliveryJob.assigned_at < cutoff,
-        ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"),
-    ).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
+    expired_offer = (DeliveryJob.status == "DRIVER_ASSIGNED", DeliveryJob.assigned_at < cutoff,
+                     ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"))
+    query = select(DeliveryJob).where(*expired_offer)
+    if settings.commercial_live:
+        orders = db.scalars(
+            select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
+            .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
+            .join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+            .where(*expired_offer).order_by(Order.id).with_for_update(of=Order, skip_locked=True)
+        ).all()
+        if not orders:
+            return 0
+        query = (query.join(Delivery, Delivery.id == DeliveryJob.delivery_id)
+                 .join(SellerOrder, SellerOrder.id == Delivery.seller_order_id)
+                 .where(SellerOrder.order_id.in_(orders)))
+    jobs = db.scalars(query.with_for_update(of=DeliveryJob, skip_locked=True)
+                      .execution_options(populate_existing=True)).all()
     reassigned = 0
     for job in jobs:
+        if dispatch_cutoff.dispatch_closed(job.delivery):
+            continue
         if job.driver:
             locked_driver = _lock_driver(db, job.driver)
             active = db.scalar(select(func.count(DeliveryJob.id)).where(DeliveryJob.driver_id == job.driver_id,
@@ -533,8 +565,16 @@ def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | N
 def accept_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
     if job.driver_id != driver.id or job.status != "DRIVER_ASSIGNED":
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
+    accepted_at = _utcnow()
+    window = dispatch_cutoff.policy_window(job.delivery)
+    eta = (job.route_eta_minutes if job.route_eta_minutes is not None else job.delivery.eta_max) if window else None
+    if dispatch_cutoff.dispatch_closed(job.delivery, accepted_at):
+        raise DriverWorkflowError(dispatch_cutoff.REASON, "Đã đến hạn dừng nhận kiện giao này.")
+    if (window and eta is not None
+            and accepted_at + timedelta(minutes=eta + STANDARD_ROUTE_BUFFER_MINUTES) > window[2]):
+        raise DriverWorkflowError("DELIVERY_ETA_OUT_OF_WINDOW", "Tuyến giao không còn đủ thời gian để đến đúng hạn.")
     record_transition(db, job, "DRIVER_ACCEPTED", actor_user_id)
-    job.accepted_at = _utcnow()
+    job.accepted_at = accepted_at
     record_transition(db, job, "DRIVER_TO_SHOP", actor_user_id)
     if job.delivery:
         job.delivery.status = "DRIVER_ASSIGNED"

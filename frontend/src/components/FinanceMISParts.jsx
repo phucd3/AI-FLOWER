@@ -148,7 +148,7 @@ export function ParcelTable({ rows, admin = false, onIncident }) {
     {rows.map(row => <tr key={row.seller_order_id}>
       <td>{onIncident && row.job_id
         ? <button type="button" className="incidentLink" onClick={() => onIncident(row.seller_order_id)}>{row.order_code}</button>
-        : <b>{row.order_code}</b>}<small>Kiện #{row.seller_order_id} · {status(row.parcel_status)}</small>
+        : <b>{row.order_code}</b>}<small>Kiện #{row.seller_order_id} · {status(row.parcel_status)}{row.dispatch_no_driver ? ' · Dừng giao do thiếu tài xế' : ''}</small>
         <small>Tạo {row.created_at?.slice(0, 10)}</small>
         {row.paid_at && <small>Thanh toán {row.paid_at.slice(0, 10)}</small>}</td>
       <td><b>{status(row.revenue_stage)}</b>{row.settled_at && <small>{row.settled_at.slice(0, 10)} · {status(row.ledger_status)} · {status(row.settlement_custody)}</small>}

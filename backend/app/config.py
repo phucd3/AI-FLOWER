@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -65,6 +65,20 @@ class Settings(BaseSettings):
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
     recovery_mode: bool = False
+    # Explicit activation date for new Commercial checkout only. Never backdate this value.
+    commercial_no_driver_from: AwareDatetime | None = None
+    no_driver_standard_warning_minutes: int = Field(default=60, gt=0, le=1440)
+    no_driver_standard_cutoff_minutes: int = Field(default=30, gt=0, le=1440)
+    no_driver_express_warning_minutes: int = Field(default=30, gt=0, le=1440)
+    no_driver_express_cutoff_minutes: int = Field(default=15, gt=0, le=1440)
+
+    @model_validator(mode="after")
+    def validate_no_driver_windows(self):
+        if (self.no_driver_standard_warning_minutes <= self.no_driver_standard_cutoff_minutes
+                or self.no_driver_express_warning_minutes <= self.no_driver_express_cutoff_minutes):
+            raise ValueError("No-driver warning must precede the cutoff")
+        return self
+
     academic_proxy_secret: SecretStr = SecretStr("")
     academic_signup_domain: str = ""
     public_registration_enabled: bool = False

@@ -22,7 +22,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Conversation, Delivery, DeliveryEvent, DeliveryJob, FinancialCase, InventoryBatch, Message, Order, OrderItem, Payment, Product, ProductVariant, Review, Seller, SellerOrder, SellerObligationEntry, SellerSettlement, SellerWithdrawal, Shop, User, Voucher, VoucherRedemption, Wallet, WalletTransaction
 from app.crm_models import CRMCustomerProfile, CRMMarketingConsentEvent, CRMLoyaltyLedger, CRMPolicyVersion, CRMSupportTicket, CRMSupportTicketEvent, CRMCampaign
-from app.services import cod_service as cod, commercial_loyalty, commercial_subsidies, financial_reconciliation as reconciliation, seller_finance_service
+from app.services import cod_service as cod, dispatch_cutoff, commercial_loyalty, commercial_subsidies, financial_reconciliation as reconciliation, seller_finance_service
 from app.services.delivery_service import DeliveryValidationError, delivery_window
 from app.services import finance_approval
 from app.services.delivery_attempts import RETRY_EVENT, SCHEDULE_ACCEPTED
@@ -452,6 +452,8 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "shipping_estimated_vnd": str(shipping_estimate),
             "external_receipts_vnd": str(approved_cod if payment.method == "COD" else collected if payment.method == "PAYOS" else 0),
             "pending_incidents": incident_by_parcel.get(parcel.id, []),
+            "dispatch_no_driver": bool(dispatch_cutoff.stopped_event(job)),
+            "dispatch_accepted": bool(job and job.accepted_at),
             "delivery_attempt_count": 1 + sum(event.event_type == RETRY_EVENT for event in job.events) if job else 0,
             "failed_attempt_count": sum(event.event_type == "FAILED_DELIVERY_RETURN_STARTED" for event in job.events) if job else 0,
             "prior_sla_breaches": sum(event.event_type == SCHEDULE_ACCEPTED and bool((event.metadata_json or {})
@@ -509,6 +511,7 @@ def parcel_sla(delivery, parcel_status, now):
             else:
                 stage = "ON_TIME"
         elif (end and parcel_status not in PARCEL_TERMINAL
+              and not dispatch_cutoff.stopped_event(delivery.job)
               and getattr(delivery, "status", None) != "RETURN_PENDING" and getattr(delivery.job, "status", None) != "RETURN_PENDING"):
             if now > end:
                 stage, minutes = "OVERDUE", (now - end).total_seconds() / 60
@@ -537,7 +540,11 @@ def delivery_rates(rows):
     for row in rows:
         statuses[row["sla_status"]] += 1
     measured = sum(statuses[key] for key in SLA_COMPLETED)
+    no_driver = sum(bool(row.get("dispatch_no_driver")) for row in rows)
+    dispatch_outcomes = sum(bool(row.get("dispatch_no_driver") or row.get("dispatch_accepted")) for row in rows)
     return {
+        "dispatch_no_driver_parcels": no_driver, "dispatch_outcomes": dispatch_outcomes,
+        "dispatch_no_driver_pct": round(100 * no_driver / dispatch_outcomes, 2) if dispatch_outcomes else None,
         "order_completion_pct": round(100 * complete / len(orders), 2) if orders else None,
         "completed_orders": complete, "order_denominator": len(orders),
         "delivery_progress_pct": round(100 * delivered / delivery_total, 2) if delivery_total else None,
@@ -559,7 +566,10 @@ def delivery_kpis(db, seller_id=None):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     rows = [{"order_id": order.id, "order_status": order.status, "parcel_status": parcel.status,
              "order_code": order.order_code or f"#{order.id}", "seller_order_id": parcel.id,
-             "goods_vnd": str(parcel.subtotal), **parcel_sla(delivery, parcel.status, now)}
+             "goods_vnd": str(parcel.subtotal),
+             "dispatch_no_driver": bool(delivery and dispatch_cutoff.stopped_event(delivery.job)),
+             "dispatch_accepted": bool(delivery and delivery.job and delivery.job.accepted_at),
+             **parcel_sla(delivery, parcel.status, now)}
             for parcel, order, delivery in db.execute(query)]
     return delivery_rates(rows), delivery_alerts(rows)
 

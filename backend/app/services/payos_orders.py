@@ -12,7 +12,7 @@ from app import commercial_runtime
 from app.models import Order
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
-from app.services import loyalty_checkout
+from app.services import dispatch_cutoff, loyalty_checkout
 from app.services.delivery_service import delivery_sla_window
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
@@ -92,7 +92,7 @@ def reserve_attempt(db: Session, order):
             or expires_at >= slot_start(order.requested_delivery_date, order.requested_time_slot)):
         raise PaymentProtocolError('Order is not eligible for a payOS link')
     delivery = order.seller_orders[0].delivery
-    if not delivery or not verified_payos_route(db, delivery, payos_routing_quote(db, order.id)):
+    if not delivery or dispatch_cutoff.dispatch_closed(delivery) or not verified_payos_route(db, delivery, payos_routing_quote(db, order.id)):
         raise PaymentProtocolError('Order requires verified routing before payOS link creation')
     return create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
                                 amount=whole_vnd(order.total_amount), expires_at=expires_at)
@@ -122,7 +122,10 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         elif not eligible_window:
             status = 'EXPIRED'
     routing_review = any(parcel.delivery and parcel.delivery.status == ROUTING_REVIEW for parcel in order.seller_orders)
-    can_create_link = can_create and attempt is None and pending_order and eligible_window
+    dispatch_review = any(dispatch_cutoff.dispatch_closed(parcel.delivery, now) for parcel in order.seller_orders)
+    if dispatch_review:
+        payable = False
+    can_create_link = can_create and attempt is None and pending_order and eligible_window and not dispatch_review
     if can_create_link and len(order.seller_orders) == 1:
         delivery = order.seller_orders[0].delivery
         routing_review = not delivery or not verified_payos_route(
@@ -133,7 +136,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         'can_create': can_create_link and len(order.seller_orders) == 1 and not routing_review,
         'checkout_url': attempt['checkout_url'] if payable and can_create else None,
         'qr_payload': attempt['qr_payload'] if payable and can_create else None,
-        'requires_review': has_review or routing_review or (pending_order and status == 'UNKNOWN'),
+        'requires_review': has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN'),
         'routing_review': routing_review,
     }
 
@@ -176,6 +179,7 @@ def apply_observation(db: Session, order, attempt, observation):
                       and attempt['status'] in ('PENDING', 'UNKNOWN') and on_time
                       and payment.amount == order.total_amount == attempt['amount_vnd']
                       and len(parcels) == 1 and parcels[0].status == 'PENDING' and parcels[0].delivery
+                      and not dispatch_cutoff.dispatch_closed(parcels[0].delivery, now)
                       and not payos_review_required(db, attempt['id']))
     if not record_payos_receipt(db, attempt, observation.transaction_id, 'APPLIED' if applicable else 'REVIEW'):
         return
@@ -197,8 +201,9 @@ def apply_observation(db: Session, order, attempt, observation):
     proof = payos_routing_quote(db, order.id)
     if not verified_payos_route(db, delivery, proof):
         delivery.status = ROUTING_REVIEW
-        ensure_delivery_job(db, delivery, order.customer_id)
+        ensure_delivery_job(db, delivery, order.customer_id, enroll_cutoff=dispatch_cutoff.enrolled(order))
         return
     delivery.status = 'WAITING_FOR_DRIVER' if delivery.delivery_type in ('FAST', 'EXPRESS') else 'SCHEDULED'
     ensure_delivery_job(db, delivery, order.customer_id, pickup_revision=proof['pickup_revision'],
-                        destination_revision=proof['destination_revision'], routing_address_id=proof['address_id'])
+                        destination_revision=proof['destination_revision'], routing_address_id=proof['address_id'],
+                        enroll_cutoff=dispatch_cutoff.enrolled(order))

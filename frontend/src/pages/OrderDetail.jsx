@@ -1,3 +1,4 @@
+import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { useRef, useEffect, useState } from 'react'
 import { ArrowLeft, CheckCircle2, Clock3, CreditCard, MapPin, Package, Truck, AlertTriangle } from 'lucide-react'
@@ -488,6 +489,9 @@ function OrderTracking({ id }) {
                   </span>
                 </div>
 
+                <DispatchCutoffNotice cutoff={sellerOrder.delivery?.dispatch_cutoff}
+                  products={[...new Map((order.items || []).filter(item => item.shop_id === sellerOrder.shop_id)
+                    .map(item => [item.product_id, item])).values()]}/>
                 <DeliveryCard delivery={sellerOrder.delivery} />
 
                 {/* Delivery photos (shown after DELIVERED) */}

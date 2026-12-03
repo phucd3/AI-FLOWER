@@ -144,6 +144,8 @@ export default function CommercialMIS({ onIncident, onCOD }) {
         </li>)}</ul>
       </section>
       <section className="financeMISCard" hidden={!show("operations")}><h3>Kết quả SLA</h3>
+        <p>Không tìm được tài xế · {summary.dispatch_no_driver_pct == null ? 'Chưa có mẫu' : summary.dispatch_no_driver_pct.toLocaleString('vi-VN') + '%'}
+          {' '}({summary.dispatch_no_driver_parcels ?? 0}/{summary.dispatch_outcomes ?? 0} kiện đã có kết quả điều phối)</p>
         <p>{summary.delivery_attempt_count} lần giao · {summary.failed_attempt_count} lần lỗi · {summary.prior_sla_breaches} hạn cũ đã vi phạm</p>
         <p>{['EARLY', 'ON_TIME', 'LATE', 'AT_RISK', 'OVERDUE'].map(key => status(key) + ' ' + (summary.sla_counts?.[key] ?? 0)).join(' · ')}</p>
       </section>

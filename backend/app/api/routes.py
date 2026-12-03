@@ -91,7 +91,7 @@ from app.services.vietmap_road_distance import configured_road_provider
 from app.services.image_search_service import MAX_IMAGE_BYTES, ImageSearchError, analyze_flower_image, analyze_flower_palette, color_keywords
 from app.services.email_service import EmailDeliveryError, send_otp_email
 from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
-from app.services import delivery_attempts as attempts
+from app.services import delivery_attempts as attempts, dispatch_cutoff
 from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver, standard_sla_window,
     complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
     _set_delivery_otp,
@@ -325,6 +325,7 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
         "driver_id": job.driver_id, "assigned_at": job.assigned_at, "accepted_at": job.accepted_at,
         "picked_up_at": job.picked_up_at, "delivered_at": job.delivered_at,
         "delivery": {
+            "dispatch_cutoff": dispatch_cutoff.projected_state(delivery),
             "type": delivery.delivery_type, "fee": delivery.delivery_fee,
             "sla_started_at": sla_start, "sla_deadline_at": sla_deadline,
             "sla_delivered_at": delivery.sla_delivered_at, "sla_breached": delivery.sla_breached,
@@ -366,10 +367,7 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
 
 def _lock_job_order(db: Session, job_id: int) -> None:
     _acquire_sqlite_write_lock(db, "Another delivery or payment update is in progress")
-    db.scalar(select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
-              .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
-              .join(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
-              .where(DeliveryJob.id == job_id).with_for_update(of=Order))
+    dispatch_cutoff.lock_order_for_job(db, job_id)
 
 
 def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bool = False) -> DeliveryJob:
@@ -433,6 +431,8 @@ def driver_jobs(history: bool = False, user: User = Depends(current_user), db: S
     else:
         stmt = select(DeliveryJob).where(DeliveryJob.driver_id == profile.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}))
     jobs = db.scalars(stmt.order_by(DeliveryJob.updated_at.desc(), DeliveryJob.id.desc())).all()
+    if not history and settings.commercial_live:
+        jobs = [job for job in jobs if job.status != "DRIVER_ASSIGNED" or not dispatch_cutoff.dispatch_closed(job.delivery)]
     result = [_driver_job_payload(job, driver_view=True) for job in jobs]
     if history and settings.commercial_live:
         archived = db.scalars(select(DeliveryEvent).where(
@@ -452,7 +452,7 @@ def driver_jobs(history: bool = False, user: User = Depends(current_user), db: S
 def driver_job_detail(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
     job = _get_driver_job(db, job_id)
-    if job.driver_id != profile.id:
+    if job.driver_id != profile.id or (job.status == "DRIVER_ASSIGNED" and dispatch_cutoff.dispatch_closed(job.delivery)):
         raise HTTPException(404, "Delivery job not found")
     return _driver_job_payload(job, driver_view=True)
 
@@ -460,7 +460,7 @@ def driver_job_detail(job_id: int, user: User = Depends(current_user), db: Sessi
 @router.post("/drivers/jobs/{job_id}/accept")
 def driver_accept_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
-    job = _get_driver_job(db, job_id, lock=True)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=settings.commercial_live)
     if settings.commercial_live:
         profile = _require_driver(user, db, lock=True)
     try:
@@ -476,7 +476,7 @@ def driver_accept_job(job_id: int, user: User = Depends(current_user), db: Sessi
 @router.post("/drivers/jobs/{job_id}/reject")
 def driver_reject_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = _require_driver(user, db)
-    job = _get_driver_job(db, job_id, lock=True)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=settings.commercial_live)
     if settings.commercial_live:
         profile = _require_driver(user, db, lock=True)
     try:
@@ -1945,13 +1945,19 @@ def delivery_incident_queue(user: User = Depends(current_user), db: Session = De
         sla = parcel_sla(delivery, parcel.status, _legacy_utc_now())
         is_failed = job.status in {"FAILED", "RETURN_PENDING"}
         cod_state = cod.job_cod(job)
-        if not events and not is_failed and sla["sla_status"] != "OVERDUE" and not (cod_state and cod_state["return_due"]):
+        stopped = dispatch_cutoff.stopped_event(job)
+        if not stopped and not events and not is_failed and sla["sla_status"] != "OVERDUE" and not (cod_state and cod_state["return_due"]):
             continue
         cases = _incident_case_views(db, parcel, user)
         refund = _admin_refund_preview(db, job)
         requests = _incident_requests(job, _incident_events(db, job.id), refund, _schedule_proposal(job), cases, user)
         active = [item for item in requests if item["status"] not in {"COMPLETED", "REJECTED", "SUPERSEDED"}]
         flags = set(item["status"] for item in requests)
+        if stopped:
+            flags.add(dispatch_cutoff.REASON)
+            if parcel.status != "CANCELLED" and stopped.metadata_json.get("outcome") == "REVIEW":
+                review_reason = stopped.metadata_json.get("reason")
+                flags.add("WAIT_REFUND" if review_reason in {"PAYOS_REFUND", "REFUND_EXISTS"} else "WAIT_REVIEW")
         if sla["sla_status"] == "OVERDUE":
             flags.add("OVERDUE")
         if is_failed:
@@ -1964,7 +1970,7 @@ def delivery_incident_queue(user: User = Depends(current_user), db: Session = De
         results.append({"parcel_id": parcel.id, "order_code": order.order_code or f"#{order.id}",
                         "shop": delivery.shop_name, "job_status": job.status, "parcel_status": parcel.status,
                         "amount_vnd": str(parcel.subtotal + delivery.delivery_fee), "flags": sorted(flags),
-                        "pending": bool(active or "OVERDUE" in flags or "WAIT_REFUND" in flags or "COD_ADVANCE" in flags),
+                        "pending": bool(active or flags.intersection({"OVERDUE", "WAIT_REFUND", "WAIT_REVIEW", "COD_ADVANCE"})),
                         "request_count": len(active)})
     return results
 
@@ -2001,7 +2007,8 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
         "customer": delivery.recipient_name if delivery else None,
         "cod": cod.job_cod(job) if job else None,
         "eta_minutes": job.route_eta_minutes if job and job.status in ACTIVE_JOB_STATUSES else None,
-        "reason_code": latest_failure or ("ASSIGNMENT_TIMEOUT" if timeouts else None),
+        "reason_code": (dispatch_cutoff.REASON if dispatch_cutoff.stopped_event(job)
+                        else latest_failure or ("ASSIGNMENT_TIMEOUT" if timeouts else None)),
         "failed_attempts": failed_attempts, "assignment_timeouts": timeouts,
         "goods_vnd": str(parcel.subtotal), "fee_vnd": str(delivery.delivery_fee) if delivery else None,
         "payment_method": payment.method if payment else None, "payment_status": payment.status if payment else None,
@@ -2011,6 +2018,7 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
         "can_finance_review": finance_reconciliation.can_review(user),
         "can_assign": bool(user.role == "ADMIN" and job and job.status in {"CREATED", "SEARCHING_DRIVER"}
                            and not attempts.pending_cancellation(db, job)
+                           and not dispatch_cutoff.dispatch_closed(delivery)
                            and not attempts.express_outside_window(job, _legacy_utc_now())
                            and delivery.provider != "GRABEXPRESS" and delivery.status != ROUTING_REVIEW),
         "can_release": bool(user.role == "ADMIN" and job and job.status in {"DRIVER_ASSIGNED", "DRIVER_ACCEPTED"}
@@ -2531,6 +2539,8 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
                 raise HTTPException(403, "Admin role required")
             if (user.status, user.session_version) != actor_session:
                 raise HTTPException(401, "Admin session changed. Sign in again.")
+    if settings.commercial_live:
+        _lock_job_order(db, job_id)
     job = db.scalar(
         select(DeliveryJob)
         .options(selectinload(DeliveryJob.driver), selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order))
@@ -2547,6 +2557,8 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
                        .with_for_update().execution_options(populate_existing=True))
     if not driver:
         raise HTTPException(404, "Driver not found")
+    if dispatch_cutoff.dispatch_closed(job.delivery):
+        raise HTTPException(409, "Đã đến hạn dừng phân công kiện giao này.")
     if job.status == "DRIVER_ASSIGNED" and job.driver_id == driver.id:
         return _driver_job_payload(job)
     if job.status not in {"CREATED", "SEARCHING_DRIVER"}:
@@ -2596,6 +2608,8 @@ def admin_update_job_status(job_id: int, payload: AdminJobStatusIn, user: User =
     now = _legacy_utc_now()
     if next_status in {"DELIVERED", "FAILED", "CANCELLED", "EXPIRED", "DRIVER_ASSIGNED"}:
         raise HTTPException(409, f"{next_status} must use its dedicated workflow; direct Admin status override is disabled")
+    if job.status in dispatch_cutoff.WAITING and dispatch_cutoff.dispatch_closed(job.delivery, now):
+        raise HTTPException(409, "Đã đến hạn dừng điều phối kiện giao này.")
     if next_status not in TRANSITIONS.get(job.status, set()):
         raise HTTPException(409, f"Invalid delivery transition: {job.status} -> {next_status}")
     if next_status == "PICKED_UP" and (
@@ -7263,6 +7277,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         distance = shop_distances.get(shop.id)
         delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
         delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_deadline,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
+        if (is_payos and delivery.delivery_type in dispatch_cutoff.STANDARD
+                and dispatch_cutoff.enrolled(order) and not delivery.sla_deadline_at):
+            starts, ends = delivery_window(delivery.delivery_date, delivery.time_slot)
+            delivery.sla_started_at, delivery.sla_deadline_at = starts.replace(tzinfo=None), ends.replace(tzinfo=None)
         db.add(delivery)
         db.flush()
         if shop.id in packing_by_shop:
@@ -7272,7 +7290,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             db.add(DeliveryAppointment(delivery_id=delivery.id, starts_at=starts_at, ends_at=ends_at))
         if not (is_payos or is_demo):
             ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
-                                destination_revision=destination_revision)
+                                destination_revision=destination_revision, enroll_cutoff=dispatch_cutoff.enrolled(order))
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
             net_line = line - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
@@ -8184,6 +8202,10 @@ def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current
         return {"message": "updated", "seller_order_id": seller_order_id, "status": "CANCELLED",
                 "order_status": result["order_status"]}
     so = _locked_parcel(db, seller_order_id, _seller_for_user(user, db))
+    if dispatch_cutoff.waiting(so.delivery.job if so.delivery else None) and dispatch_cutoff.dispatch_closed(so.delivery):
+        raise HTTPException(409, "Đã đến hạn dừng chuẩn bị và điều phối kiện này.")
+    if so.delivery and dispatch_cutoff.stopped_event(so.delivery.job):
+        raise HTTPException(409, "Kiện đã dừng giao và cần đối soát.")
     if so.order.payment and so.order.payment.method == "PAYOS" and so.order.payment.status != "PAID":
         raise HTTPException(409, "PAYOS_PAYMENT_REQUIRED")
     if so.order.payment and so.order.payment.method == "DEMO" and so.order.payment.status != "PAID":

@@ -549,6 +549,12 @@ class Payment(Base):
 
 class Delivery(Base):
     __tablename__ = "deliveries"
+
+    @property
+    def dispatch_cutoff(self) -> dict | None:
+        from app.services.dispatch_cutoff import projected_state
+
+        return projected_state(self)
     __table_args__ = (
         CheckConstraint("recipient_latitude IS NULL OR recipient_latitude BETWEEN -90 AND 90", name="ck_deliveries_recipient_latitude"),
         CheckConstraint("recipient_longitude IS NULL OR recipient_longitude BETWEEN -180 AND 180", name="ck_deliveries_recipient_longitude"),

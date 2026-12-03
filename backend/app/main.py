@@ -28,7 +28,7 @@ from app.api.catalog_admin import router as catalog_admin_router
 from app.api.address_search import router as address_search_router
 from app.api.commercial_mis import router as commercial_mis_router
 from app.api.inventory_costing import router as inventory_costing_router
-from app.api.routes import router
+from app.api.routes import _publish_delivery_update, router
 from app.api.review_images import router as review_images_router
 from app.api.seller_finance import router as seller_finance_router
 from app.api.social_auth import router as social_auth_router
@@ -41,6 +41,7 @@ from app.academic_limits import (
 )
 from starlette.concurrency import run_in_threadpool
 from app.services.driver_service import process_live_dispatch, reassign_timed_out_jobs
+from app.services.dispatch_cutoff import stop_due_jobs
 from app.services.road_distance_service import MotorcycleRouteProvider
 from app.services.location_retention_service import cleanup_expired_locations
 from app.services.inventory_service import InventoryReservationError
@@ -65,6 +66,11 @@ def _expire_driver_offers():
         return
     db = SessionLocal()
     try:
+        try:
+            stop_due_jobs(db, _publish_delivery_update)
+        except Exception:
+            db.rollback()
+            logger.exception("No-driver cutoff pass failed")
         provider = configured_road_provider(settings)
         count = reassign_timed_out_jobs(db, provider)
         db.commit()

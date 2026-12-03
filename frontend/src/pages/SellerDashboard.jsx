@@ -19,6 +19,7 @@ import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import InventoryCosting from '../components/InventoryCosting'
 import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
+import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { status as deliveryStatus } from '../components/FinanceMISParts'
 import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
@@ -1436,7 +1437,8 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
         ? <EmptyState icon={<ShoppingBag size={26} />} title="Không có đơn nào" text="Khi khách đặt hoa, đơn hàng sẽ hiện ở đây để bạn xác nhận và giao." />
         : <div className="sellerOrderList">{visible.map(order => {
           const legacyBooking = order.delivery?.provider === 'GRABEXPRESS'
-          const next = legacyBooking ? null : NEXT_STATUSES[order.status]
+          const cutoff = order.delivery?.dispatch_cutoff
+          const next = legacyBooking || (cutoff && cutoff.state !== 'WARNING') ? null : NEXT_STATUSES[order.status]
           const overdue = isOverdueOrder(order)
           return <article key={order.id} className={`premiumOrderCard${overdue ? ' overdueOrder' : ''}`}>
             <div className="orderCardTop">
@@ -1457,7 +1459,8 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
                 <span className={`sellerStatusBadge ${statusTone(order.status)}`}>{statusLabels[order.status] || order.status}</span>
               </div>
             </div>
-            {overdue && <div className="overdueBanner"><AlertTriangle size={13} /> Đơn đã quá khung giờ giao — ưu tiên xử lý ngay.</div>}
+            <DispatchCutoffNotice cutoff={cutoff} seller/>
+            {overdue && (!cutoff || cutoff.state === 'WARNING') && <div className="overdueBanner"><AlertTriangle size={13} /> Đơn đã quá khung giờ giao — ưu tiên xử lý ngay.</div>}
             <div className="sellerOrderItems">
               {(order.items || []).map((item, index) => <div key={index} className="dataRow">
                 <b>{item.quantity}×</b>
@@ -1641,6 +1644,27 @@ export default function SellerDashboard() {
   }, [])
 
   useEffect(() => { if (user) load() }, [user, load])
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE || !user || tab !== 'orders' || !ordersLoaded || needsShop) return undefined
+    let active = true
+    let pending = false
+    const timer = window.setInterval(async () => {
+      if (document.hidden || pending || loadInFlight.current) return
+      pending = true
+      try {
+        const rows = await api.sellerOrders()
+        if (active && !loadInFlight.current && Array.isArray(rows)) {
+          setOrders(rows)
+          setFeedErrors(errors => ({ ...errors, orders: false }))
+        }
+      } catch {
+        if (active) setFeedErrors(errors => ({ ...errors, orders: true }))
+      } finally {
+        pending = false
+      }
+    }, 30000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [user, tab, ordersLoaded, needsShop])
   const setTab = key => setSearchParams(key === 'overview' ? {} : { tab: key })
 
   const metrics = insights.data?.metrics
