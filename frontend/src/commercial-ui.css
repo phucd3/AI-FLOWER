@@ -234,3 +234,16 @@
   outline: 3px solid #563044;
   outline-offset: 2px;
 }
+
+/* Readable secondary text on the storefront and on workspace cards. */
+.commercial-ui :is(.mainNav,.backOfficeNav) a:not(.active),
+.commercial-ui .featureGrid p,
+.commercial-ui .empty p,
+.commercial-ui .sellerTabBar button[aria-selected="false"],
+.commercial-ui :is(.miniBarsEmpty,.driverEmpty,.driverStatCard small) {
+  color: #675a54;
+}
+
+.commercial-ui .driverGpsBanner:is(.gps-permission,.gps-error) {
+  color: #852a22;
+}

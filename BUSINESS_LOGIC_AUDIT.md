@@ -290,6 +290,10 @@ Quét thăm dò axe-core 4.14.1 trên Vite production build với API fixture �
 
 Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture bởi Codex, không có kiểm toán độc lập. Cấu hình hạn mức tài khoản WebSocket, chuyển container sang UID không phải root và CSP tích hợp provider cần xác nhận vận hành trước khi thay đổi. Phạm vi WCAG, CTA, LCP/CLS và ma trận phân quyền đầy đủ còn chờ kiểm.
 
+## QA-11 · Nghiệm thu tích hợp
+
+- **BL-077 · P2.** Axe-core 4.14.1 trên Chromium tái hiện chữ phụ khó đọc ở trang chủ, tab Seller, cảnh báo GPS và thẻ Driver. Trang chủ nhảy từ H1 sang H3. Hai điều hướng Driver trùng tên và topbar workspace ở ngoài landmark. Commercial nâng tương phản theo vùng, trả cấp H2 cho nhóm tính năng, gán banner cho topbar và đặt tên riêng cho điều hướng tài khoản. E2E kiểm heading, landmark và Tab/Enter đúng thứ tự. Phạm vi quét 320, 390, 1440 px với fixture. Xem [hồ sơ nghiệm thu](docs/FINAL_SYSTEM_ACCEPTANCE.md).
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

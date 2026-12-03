@@ -116,7 +116,7 @@ export default function Layout({ children }) {
   if (isBackOffice) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
       {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
-      <div className="backOfficeTopbar">
+      <div className="backOfficeTopbar" role={COMMERCIAL_LIVE ? 'banner' : undefined}>
         <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small></div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
           <Link to="/seller">Tổng quan</Link>
@@ -127,7 +127,7 @@ export default function Layout({ children }) {
           <Link to="/seller?tab=settings">Bảo mật</Link>
           <Link className={location.pathname.startsWith('/messages') ? 'active' : ''} to="/messages">Hộp thư</Link>
         </nav>}
-        {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label="Điều hướng tài xế"><Link to="/driver">Bảng điều khiển</Link></nav>}
+        {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label={COMMERCIAL_LIVE ? 'Điều hướng tài khoản tài xế' : 'Điều hướng tài xế'}><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
       <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{children}</div>

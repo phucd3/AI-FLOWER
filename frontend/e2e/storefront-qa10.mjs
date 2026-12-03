@@ -90,6 +90,12 @@ export async function verifyQa10Keyboard(browser, origin) {
         role = principal
         await page.goto(origin + path)
         await page.locator(content).first().waitFor()
+        if (role === 'CUSTOMER') {
+          assert.equal(await page.locator('.featureGrid').getByRole('heading', { level: 2 }).count(), 3)
+        } else {
+          assert.equal(await page.getByRole('banner').count(), 1)
+        }
+        if (role === 'DRIVER') assert.equal(await page.getByRole('navigation', { name: 'Điều hướng tài khoản tài xế' }).count(), 1)
         const link = page.getByRole('link', { name: 'Chuyển đến nội dung' })
         await page.keyboard.press('Tab')
         assert.equal(await link.evaluate(node => document.activeElement === node), true, `Skip link is the first tab stop for ${role} at ${width}px`)

@@ -549,7 +549,7 @@ nav a.active, .mainNav a.active {
   transform: scale(1.1) rotate(-3deg);
 }
 
-.featureGrid h3 {
+.featureGrid :is(h2,h3) {
   font-size: 17px;
   font-weight: 700;
   color: var(--c-botanical);
@@ -1739,7 +1739,7 @@ footer {
     margin-bottom: 0;
   }
 
-  .featureGrid h3 {
+  .featureGrid :is(h2,h3) {
     margin-bottom: 4px;
   }
 

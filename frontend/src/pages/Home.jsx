@@ -3,6 +3,9 @@ import { Search, Sparkles, Image, ArrowRight, Camera, WandSparkles, LoaderCircle
 import { useState } from 'react'
 import ProductCard from '../components/ProductCard'
 import { useStore } from '../context/StoreContext'
+import { COMMERCIAL_LIVE } from '../services/api'
+
+const FeatureHeading = COMMERCIAL_LIVE ? 'h2' : 'h3'
 
 export default function Home() {
   const [q, setQ] = useState('')
@@ -151,7 +154,7 @@ export default function Home() {
         {features.map((f, i) => (
           <div key={i}>
             <div className="featureIcon">{f.icon}</div>
-            <h3>{f.title}</h3>
+            <FeatureHeading>{f.title}</FeatureHeading>
             <p>{f.text}</p>
           </div>
         ))}

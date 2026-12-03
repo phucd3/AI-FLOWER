@@ -79,8 +79,20 @@ def test_selective_catalog_measurement(monkeypatch, capsys):
         try:
             baseline = timed(lambda db: baseline_search(db, shop_id, "do quyen"))
             candidate = timed(lambda db: routes.products("do quyen", shop_id=shop_id, db=db))
+            broad = [
+                (term, timed(lambda db: baseline_search(db, shop_id, term)),
+                 timed(lambda db: routes.products(term, shop_id=shop_id, db=db)))
+                for term in ("", "hoa mau")
+            ]
         finally:
             event.remove(engine, "before_cursor_execute", count_queries)
+        for term, original, revised in broad:
+            assert original[3] == revised[3] and len(revised[3]) == size - bool(term)
+            response_bytes = 1 + len(revised[3]) + sum(len(row.encode()) for row in revised[3])
+            with capsys.disabled():
+                print(f"QA11 CATALOG {size} {'many' if term else 'blank'}: n=5 sequential; "
+                      f"p50/p95 ms + selects baseline={original[:3]} candidate={revised[:3]}; "
+                      f"JSON array bytes={response_bytes}", flush=True)
         assert candidate[3] == baseline[3] and len(candidate[3]) == 1
         assert candidate[2] < baseline[2]
         with capsys.disabled():

@@ -2,7 +2,7 @@
 
 Target window: 2026-11-30 through 2026-12-07. The deadline is tracked here; automated goal tracking does not enforce calendar deadlines.
 
-## Integrated Commercial TEST release candidate
+## RC TEST lịch sử để đối chiếu
 
 - TEST branch `codex/commercial-rc-test`. Application merge `759bcd7aea090ff81d07a439e4437b7fc83bef8d` preserves both source commits `b4e8aef` (migration rehearsal) and `051cf09` (BL-024/025 validation) in Git ancestry. Baseline for deploy comparison is LIVE `a523128`. The release candidate CI attestation is bound to the exact branch HEAD that GitHub checks.
 - Schema revision remains `6a2c62b`. All 14 migration pairs match that revision byte for byte and retain manifest order. SHA-256 for the concatenated SQL in manifest order (up then down per pair, LF normalized) is `dc71a25ec1995da36ac4c55a385a546b5fa2347fe2923e271bfd4c5414681a2d`.
@@ -113,3 +113,7 @@ Nhánh `codex/qa-09-mis-crm-ai-test` từ `5e1b184`. Xem BL-062–070, fixture �
 ### QA-10 · Bảo mật, hiệu năng, SEO và accessibility
 
 Nhánh `codex/qa-10-security-performance-test` từ `3f36019`. Xem BL-071–076, test `test_storefront_qa10.py`, benchmark PostgreSQL và suite Caddy/Chromium `storefront-qa10.mjs`. Registry audit và danh sách runtime lưu bằng artifact `qa10-dependency-evidence`. Quét image/OS, quyền volume khi đổi UID, sitemap/index động, Core Web Vitals và WCAG toàn hệ thống là các mục nghiệm thu riêng. Commercial tiếp tục BLOCKED.
+
+### QA-11 · Nghiệm thu tích hợp cuối
+
+Theo dõi ứng viên `codex/qa-11-final-acceptance-test` trên SHA gắn với CI trong [hồ sơ nghiệm thu](FINAL_SYSTEM_ACCEPTANCE.md). Schema revision vẫn là `6a2c62b`. RC lịch sử `fceaba7` thiếu BL-050. Commercial vẫn BLOCKED chờ đủ release gate thực tế và phê duyệt riêng.
