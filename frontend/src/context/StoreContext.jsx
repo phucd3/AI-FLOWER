@@ -10,7 +10,7 @@ import { CART_INTEGER_MAX } from '../utils/cartCheckout'
 import { toast } from '../utils/toast'
 const StoreContext=createContext(null)
 const fallbackEmoji=['🌹','🌻','🌷','💐','🌸','🌺']
-const normalize=(p,i=0)=>({...p,image_url:absoluteMedia(p.image_url) || (ACADEMIC_DEMO ? academicCatalogImage(p) : p.image_url),image_urls:(p.image_urls||[]).map(absoluteMedia),video_urls:(p.video_urls||[]).map(absoluteMedia),shop:p.shop_name||'AI FLOWER Seller',emoji:p.emoji||fallbackEmoji[i%fallbackEmoji.length],rating:reviewRating(p),reviews:p.review_count||0,category:p.occasion||'Khác',variants:(p.variants||[]).map(v=>({...v,price:Number(v.price),image_urls:(v.image_urls||[]).map(absoluteMedia)})),options:(p.options||[]).map(o=>({...o,price:Number(o.price)}))})
+export const normalizeCatalogProduct=(p,i=0)=>({...p,image_url:absoluteMedia(p.image_url) || (ACADEMIC_DEMO ? academicCatalogImage(p) : p.image_url),image_urls:(p.image_urls||[]).map(absoluteMedia),video_urls:(p.video_urls||[]).map(absoluteMedia),shop:p.shop_name||'AI FLOWER Seller',emoji:p.emoji||fallbackEmoji[i%fallbackEmoji.length],rating:reviewRating(p),reviews:p.review_count||0,category:p.occasion||'Khác',variants:(p.variants||[]).map(v=>({...v,price:Number(v.price),image_urls:(v.image_urls||[]).map(absoluteMedia)})),options:(p.options||[]).map(o=>({...o,price:Number(o.price)}))})
 export function StoreProvider({children}){
  const [products,setProducts]=useState([]); const [cart,setCart]=useState([]); const [user,setUser]=useState(null); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [catalogLoading,setCatalogLoading]=useState(true); const [catalogAttempt,setCatalogAttempt]=useState(0)
  const [cartStatus, setCartStatus] = useState('loading')
@@ -41,7 +41,7 @@ export function StoreProvider({children}){
    setCatalogLoading(true)
    setError('')
    api.products().then(items => {
-     if (active) setProducts(items.map(normalize))
+     if (active) setProducts(items.map(normalizeCatalogProduct))
    }).catch(error => {
      if (active) setError(error.message || 'Không thể tải danh mục.')
    }).finally(() => { if (active) setCatalogLoading(false) })

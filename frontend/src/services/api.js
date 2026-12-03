@@ -55,7 +55,7 @@ export async function fetchAuthorizedDeliveryPhoto(url) {
   return response.blob()
 }
 
-async function request(path, options = {}, retryRead = true) {
+async function request(path, { catalogMetadata = false, ...options } = {}, retryRead = true) {
   const token = getToken()
   const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
   const probe = COMMERCIAL_LIVE && path === '/auth/me' && !options.method
@@ -99,7 +99,7 @@ async function request(path, options = {}, retryRead = true) {
   if (probe && browserSessionMarker() === marker && getToken() === token) {
     rememberSession(res.headers.get(SESSION_HEADER))
   }
-  return data
+  return catalogMetadata ? { items: data, hasMore: res.headers.get("X-Catalog-Has-More") === "true" } : data
 }
 
 async function financeRequest(path, options, context) {
@@ -292,7 +292,7 @@ export const api = {
   updateSellerProduct: (id, body) => request(`/seller/products/${id}`,{method:'PUT',body:JSON.stringify(body)}),
   deleteSellerProduct: id => request(`/seller/products/${id}`,{method:'DELETE'}),
   shops: (city, q) => { const params = new URLSearchParams(); if (city) params.set('city', city); if (q) params.set('q', q); const qs = params.toString(); return request(`/shops${qs ? `?${qs}` : ''}`) },
-  shop: id => request(`/shops/${id}`),
+  shop: (id, page) => request(`/shops/${id}${page ? `?page=${page}` : ''}`),
   aiChat: (body, signal) => request('/ai/chat',{method:'POST',body:JSON.stringify(body),signal}),
   aiSearch: (body, signal) => request('/ai/search',{method:'POST',body:JSON.stringify(body),signal}),
   aiImageSearch: (file, conversation = [], signal) => {
@@ -301,6 +301,7 @@ export const api = {
     form.append('conversation', JSON.stringify(conversation))
     return request('/ai/image-search', { method: 'POST', body: form, signal })
   },
+  catalogPage: (query, signal) => request(`/products?${query}`, { signal, catalogMetadata: true }),
   product: id => request(`/products/${id}`),
   reviews: productId => request(`/products/${productId}/reviews`),
   createReview: (productId, body) => request(`/products/${productId}/reviews`, {method:'POST', body:JSON.stringify(body)}),

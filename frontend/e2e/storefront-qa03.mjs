@@ -35,7 +35,16 @@ export async function verifyStorefront(browser, origin) {
         if (path.endsWith('/products')) {
           const failed = catalogFailure
           catalogFailure = false
-          return route.fulfill(failed ? { status: 503, json: { detail: 'Fixture outage' } } : { json: [product] })
+          const query = new URL(route.request().url()).searchParams
+          if (query.has('page')) {
+            assert.equal(query.get('q'), 'hong')
+            assert.equal(query.get('category'), 'Sinh nhật')
+            assert.equal(query.get('max_vnd'), '250000')
+            assert.equal(query.get('min_rating'), '4')
+          }
+          if (query.get('page') === '2') return route.fulfill({ json: [{ ...product, id: 102, name: 'Bó hồng đỏ trang sau' }], headers: { 'X-Catalog-Has-More': 'false' } })
+          return route.fulfill(failed ? { status: 503, json: { detail: 'Fixture outage' } }
+            : { json: [product], headers: { 'X-Catalog-Has-More': String(query.has('page')) } })
         }
         if (path.endsWith('/products/101')) {
           const failed = detailFailure
@@ -76,6 +85,12 @@ export async function verifyStorefront(browser, origin) {
       const search = '/search?q=hong&category=Sinh+nh%E1%BA%ADt&rating=4&max=250000&sort=priceAsc'
       await page.goto(origin + search)
       const result = page.getByRole('link', { name: 'Xem chi tiết Bó hồng đỏ' })
+      await result.waitFor()
+      await page.getByRole('button', { name: 'Trang sau' }).click()
+      await page.getByRole('link', { name: 'Xem chi tiết Bó hồng đỏ trang sau' }).waitFor()
+      assert.equal(new URL(page.url()).searchParams.get('page'), '2')
+      assert(await page.getByRole('button', { name: 'Trang sau' }).isDisabled())
+      await page.goBack()
       await result.waitFor()
       await page.getByRole('button', { name: 'Bộ lọc' }).click()
       const sort = page.getByLabel('Sắp xếp')

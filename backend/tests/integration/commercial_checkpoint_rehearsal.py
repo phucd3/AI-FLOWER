@@ -3,6 +3,7 @@
 from base64 import urlsafe_b64encode
 from difflib import unified_diff
 from hashlib import sha256
+import os
 import secrets
 from pathlib import Path
 import re
@@ -222,7 +223,15 @@ with engine.connect() as owner, engine.connect() as competitor:
     probe(clone, candidate, ready, restored_media, RECOVERY_MODE="true")
     print("PASS signed payOS recovery 503 and replay 204; one late REVIEW, unchanged ledger, rollback refused atomically", flush=True)
     workflow = 'import runpy; runpy.run_path("/fixtures/commercial_history_rehearsal.py")["verify_upgraded_wallet_checkout"]()'
-    probe(clone, candidate, workflow, restored_media, COMMERCIAL_PILOT_CUSTOMER_IDS="[1]", PAYOS_PILOT_CUSTOMER_IDS="[1]")
+    rc = os.getenv("FINAL_RC_CLOSURE") == "1"
+    flags = {"FINAL_RC_CLOSURE":"1", "FINANCIAL_RECONCILIATION_ENABLED":"true"} if rc else {}
+    probe(clone, candidate, workflow, restored_media, COMMERCIAL_PILOT_CUSTOMER_IDS="[1]",
+          PAYOS_PILOT_CUSTOMER_IDS="[1]", **flags)
+    if rc:
+        print("PASS RC two-shop finance and permissions on the restored clone", flush=True)
+        print("RC expected=actual VND: goods 140000, freight 18000, paid 146999, refund 30000, "
+              "settlement 62091/57025, post-settlement recovery 17367, debt 0, points 50->40->42, "
+              "lots 5/5->3/3->4/3, waste 1, issued cost A 30000 and B unknown", flush=True)
     print("PASS QA11 upgraded clone: legacy Wallet/COD/payOS reads, Wallet checkout/replay/cancel, MIS/CSV, owner/RBAC/expiry, upload and validation",
           flush=True)
     print("QA11 VND expected=actual: 180000 goods + 9000 freight = 189000; "

@@ -117,3 +117,8 @@ Nhánh `codex/qa-10-security-performance-test` từ `3f36019`. Xem BL-071–076,
 ### QA-11 · Nghiệm thu tích hợp cuối
 
 Theo dõi ứng viên `codex/qa-11-final-acceptance-test` trên SHA gắn với CI trong [hồ sơ nghiệm thu](FINAL_SYSTEM_ACCEPTANCE.md). Schema revision vẫn là `6a2c62b`. RC lịch sử `fceaba7` thiếu BL-050. Commercial vẫn BLOCKED chờ đủ release gate thực tế và phê duyệt riêng.
+
+
+### Final TEST RC Closure
+
+Ứng viên `codex/final-rc-closure-test` từ `a9de3be`. Gắn kết quả clone tài chính, ma trận quyền, security policy và benchmark HTTP với đúng SHA CI trong [hồ sơ nghiệm thu](FINAL_SYSTEM_ACCEPTANCE.md). Gate bảo mật giữ NO-GO nếu có finding mức chặn hoặc thiếu scan. Commercial tiếp tục NO-GO và chỉ xem xét trong giai đoạn vận hành đã duyệt.

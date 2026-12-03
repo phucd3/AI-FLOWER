@@ -294,6 +294,11 @@ Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture b�
 
 - **BL-077 · P2.** Axe-core 4.14.1 trên Chromium tái hiện chữ phụ khó đọc ở trang chủ, tab Seller, cảnh báo GPS và thẻ Driver. Trang chủ nhảy từ H1 sang H3. Hai điều hướng Driver trùng tên và topbar workspace ở ngoài landmark. Commercial nâng tương phản theo vùng, trả cấp H2 cho nhóm tính năng, gán banner cho topbar và đặt tên riêng cho điều hướng tài khoản. E2E kiểm heading, landmark và Tab/Enter đúng thứ tự. Phạm vi quét 320, 390, 1440 px với fixture. Xem [hồ sơ nghiệm thu](docs/FINAL_SYSTEM_ACCEPTANCE.md).
 
+## Final RC · Cổng phát hành TEST
+
+- **BL-078 · P1.** Quy trình QA-11 lưu JSON npm và exit code pip-audit, nhưng job vẫn có thể xanh khi có kết quả chặn hoặc không có báo cáo. Nhánh Final RC bắt buộc phân biệt PASS, FINDINGS và NOT_CHECKED, kèm báo cáo OS cho đúng hai image. Gate chặn npm High/Critical, mọi finding Python chưa có mức độ, và OS High/Critical/Unknown. Trivy được xác minh checksum và gate kiểm tuổi cơ sở dữ liệu. Không mở rộng ngoại lệ Gitleaks. Test policy kiểm báo cáo thiếu, sai digest và có finding.
+- **BL-079 · P2.** Benchmark 10.000 sản phẩm QA-11 ghi 8,25 MB JSON từ API danh mục. Commercial trả mặc định 24 và tối đa 100 sản phẩm cho danh sách. Query chọn ID sau điều kiện giá còn bán, đánh giá, từ khóa và phạm vi, rồi mới tải quan hệ của trang. Search dùng URL và trạng thái còn trang. Shop giữ một danh sách ghim riêng có giới hạn. Bộ gọi Python nội bộ hiện có và chế độ Academic giữ hợp đồng cũ.
+
 ## Phạm vi theo dõi
 
 - [ ] Tiền và thanh toán: đơn 0đ, biên làm tròn và phân bổ phần dư theo thuộc tính, chồng ưu đãi, thanh toán thiếu/thừa, replay và sự kiện sai thứ tự.

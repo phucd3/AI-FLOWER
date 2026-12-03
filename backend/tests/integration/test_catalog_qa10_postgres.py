@@ -4,6 +4,7 @@ from datetime import timedelta
 from statistics import median
 from time import perf_counter
 
+from fastapi import Response
 from sqlalchemy import event, insert, select, text
 from sqlalchemy.orm import selectinload
 
@@ -99,3 +100,30 @@ def test_selective_catalog_measurement(monkeypatch, capsys):
             print(f"QA10 CATALOG {size}: n=5 nearest-rank p95; p50/p95 ms + selects "
                   f"baseline={baseline[:3]} candidate={candidate[:3]}; "
                   f"response_bytes_each={len(candidate[3][0].encode())}", flush=True)
+
+
+        def request_page(session, **options):
+            response = Response()
+            rows = routes.public_products(response, shop_id=shop_id, db=session, **options)
+            return [row.id for row in rows], response.headers["X-Catalog-Has-More"]
+
+        with SessionLocal.begin() as db:
+            full_ids = list(db.scalars(select(Product.id).where(
+                Product.shop_id == shop_id).order_by(Product.id.desc())))
+            assert request_page(db) == (full_ids[:24], "true")
+            assert request_page(db, page=2, page_size=12) == (full_ids[12:24], "true")
+            assert request_page(db, q="Đỗ Quyên") == ([full_ids[-1]], "false")
+            assert request_page(db, q="do quyen") == ([full_ids[-1]], "false")
+            assert request_page(db, q="absent") == ([], "false")
+            assert request_page(db, q="trang tri", page=2) == (full_ids[24:48], "true")
+            assert request_page(db, max_vnd=44999) == ([], "false")
+            assert request_page(db, max_vnd=45000, sort="priceAsc") == (full_ids[:24], "true")
+            featured = db.get(Shop, shop_id)
+            featured.featured_product_ids = [full_ids[-1]]
+            db.get(Product, full_ids[0]).status = "INACTIVE"
+            db.flush()
+            assert request_page(db) == (full_ids[1:25], "true")
+            detail = routes.shop_detail(shop_id, db, page=1)
+            assert [row.id for row in detail["products"]] == full_ids[1:25]
+            assert [row.id for row in detail["featured_products"]] == [full_ids[-1]]
+            assert detail["has_more"]

@@ -38,6 +38,10 @@ export function searchQuery(raw) {
   return String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 200)
 }
 
+export function catalogPageNumber(raw) {
+  return /^\d{1,4}$/.test(raw || '') && Number(raw) > 0 && Number(raw) <= 5000 ? Number(raw) : 1
+}
+
 export function maxVnd(raw) {
   const value = String(raw ?? '').trim()
   return /^\d{1,15}$/.test(value) ? Number(value) : null

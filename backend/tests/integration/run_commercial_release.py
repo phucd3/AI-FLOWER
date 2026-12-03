@@ -138,6 +138,8 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         raise SystemExit("Rehearsal needs --reuse-staging and the a523128 fixture Backend image")
     web_image = os.getenv("COMMERCIAL_TEST_WEB_IMAGE", "ai-flower-commercial-web:blockers")
 
+    catalog_baseline = os.getenv("COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE")
+
     def docker(*args, values=None, data=None, check=True):
         result = subprocess.run(["docker", *args], input=data, capture_output=True,
                                 env={**os.environ, **(values or {})}, timeout=90)
@@ -346,8 +348,8 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             return
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
-        def start_api():
-            container(api, api_image, "python", "-c", command, values=env,
+        def start_api(image=api_image):
+            container(api, image, "python", "-c", command, values=env,
                       flags=("-d", "--network-alias", "api", *media_mount, *fixture))
             for _ in range(35):
                 probe = docker("exec", api, "python", "-c", "from urllib.request import urlopen,Request; "
@@ -471,6 +473,17 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         start_api()
         subprocess.run(["node", str(ROOT / "frontend/e2e/finance-qa07-postgres.mjs"), port, browser],
                        input=json.dumps(passwords), text=True, check=True, timeout=1050)
+        if catalog_baseline:
+            fixture_command = 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed_rc_catalog"]()'
+            seeded = container(f"{api}-rc-catalog", api_image, "python", "-c", fixture_command,
+                               values=env, flags=fixture)
+            shops = seeded.stdout.decode().strip()
+            script = str(ROOT / "frontend/e2e/rc-catalog-http.mjs")
+            subprocess.run(["node", script, port, "candidate", shops], check=True, timeout=360)
+            docker("stop", "-t", "2", api)
+            api += "-rc-baseline"
+            start_api(catalog_baseline)
+            subprocess.run(["node", script, port, "baseline", shops], check=True, timeout=360)
     finally:
         if rehearsal:
             docker("stop", "-t", "2", clone, check=False)

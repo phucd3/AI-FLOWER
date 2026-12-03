@@ -1,8 +1,9 @@
 import { reviewRating } from '../services/reviewRating'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Clock3, Loader2, MessageCircle, Pin, Sparkles, Star, Store, Truck } from 'lucide-react'
-import { api } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
+import { catalogPageNumber } from '../utils/storefrontSearch'
 import ProductCard from '../components/ProductCard'
 import { useStore } from '../context/StoreContext'
 
@@ -28,6 +29,8 @@ const normalizeProduct = (p, i = 0) => ({
 
 export default function ShopPage() {
   const { id } = useParams()
+  const [params, setParams] = useSearchParams()
+  const page = COMMERCIAL_LIVE ? catalogPageNumber(params.get('page')) : 1
   const { user } = useStore()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -39,17 +42,18 @@ export default function ShopPage() {
   useEffect(() => {
     let active = true
     setLoading(true); setError(null); setData(null)
-    api.shop(id)
+    api.shop(id, COMMERCIAL_LIVE ? page : undefined)
       .then(d => { if (active) setData(d) })
       .catch(e => { if (active) setError(e) })
       .finally(() => active && setLoading(false))
     return () => { active = false }
-  }, [id, attempt])
+  }, [id, page, attempt])
 
   const shop = data?.shop
   const products = useMemo(() => (data?.products || []).map(normalizeProduct), [data])
   const featuredIds = useMemo(() => shop?.featured_product_ids || [], [shop])
-  const featured = featuredIds.map(pid => products.find(p => p.id === pid)).filter(Boolean)
+  const candidates = data?.featured_products ? data.featured_products.map(normalizeProduct) : products
+  const featured = featuredIds.map(pid => candidates.find(p => p.id === pid)).filter(Boolean)
   const featuredSet = new Set(featured.map(p => p.id))
   const rest = products.filter(p => !featuredSet.has(p.id))
   const promos = (shop?.promo_banners || []).filter(b => b && b.title && (b.image_url || b.subtitle))
@@ -121,10 +125,16 @@ export default function ShopPage() {
     </section>}
 
     <section className="shopSection" id="shop-products">
-      <div className="sectionHeading"><div><h2>Tất cả sản phẩm</h2><span>{products.length} sản phẩm đang bán</span></div></div>
+      <div className="sectionHeading"><div><h2>Tất cả sản phẩm</h2><span>{COMMERCIAL_LIVE ? `Trang ${page}` : `${products.length} sản phẩm đang bán`}</span></div></div>
       {rest.length > 0
         ? <div className="grid marketplaceProductGrid">{rest.map(p => <ProductCard p={p} key={p.id} />)}</div>
-        : featured.length === 0 && <div className="empty"><div>💐</div><h2>Shop chưa đăng sản phẩm</h2><p>Quay lại sau nhé!</p></div>}
+        : featured.length === 0 && <div className="empty"><div>💐</div><h2>{page > 1 ? 'Trang này không còn sản phẩm' : 'Shop chưa đăng sản phẩm'}</h2>{page === 1 && <p>Quay lại sau nhé!</p>}</div>}
+      {COMMERCIAL_LIVE && (page > 1 || data.has_more) && (
+        <nav className="searchTips" aria-label="Phân trang sản phẩm của shop">
+          <button type="button" disabled={page === 1} onClick={() => setParams({ page: page - 1 })}>Trang trước</button>
+          <button type="button" disabled={!data.has_more || page >= 5000} onClick={() => setParams({ page: page + 1 })}>Trang sau</button>
+        </nav>
+      )}
     </section>
 
     <section className="shopInfoRow">

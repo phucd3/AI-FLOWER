@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import os
+import runpy
 import subprocess
 import sys
 import time
@@ -248,9 +249,9 @@ def verify_upgraded_wallet_checkout():
                 return payload.decode("utf-8-sig"), response.headers
             return json.loads(payload), response.headers
 
-    def login(role):
+    def login(role, email=None, password=None):
         _, headers = call("/auth/login", 204, method="POST", data={
-            "username": role.lower() + "@example.org", "password": os.environ[f"FIXTURE_{role}_PASSWORD"],
+            "username": email or role.lower() + "@example.org", "password": password or os.environ[f"FIXTURE_{role}_PASSWORD"],
         })
         session = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
         profile, meta = call("/auth/me", 200, auth=session)
@@ -405,3 +406,7 @@ def verify_upgraded_wallet_checkout():
         assert db.execute(text("SELECT data_mode,source,money_version FROM commercial_order_origin WHERE order_id=:id"),
                           {"id": order_id}).one() == ("TEST", "TEST", 1)
         assert {code: db.get(Order, oid).total_amount for code, oid in legacy.items()} == historical_amounts
+
+    if os.getenv("FINAL_RC_CLOSURE") == "1":
+        with serving(mock_providers=True):
+            runpy.run_path("/fixtures/rc_clone_finance.py")["run"](call, login, address, date, checkout)

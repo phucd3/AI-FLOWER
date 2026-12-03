@@ -1,18 +1,19 @@
 import { Search, SlidersHorizontal, Sparkles, LoaderCircle, X } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { useStore } from '../context/StoreContext'
-import { api } from '../services/api'
+import { normalizeCatalogProduct, useStore } from '../context/StoreContext'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 import ProductCard from '../components/ProductCard'
 import { productPrice } from '../utils/storefrontProduct'
-import { maxVnd, normVi, parseSearchQuery, searchQuery } from '../utils/storefrontSearch'
+import { catalogPageNumber, maxVnd, normVi, parseSearchQuery, searchQuery } from '../utils/storefrontSearch'
 
 const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'Tốt nghiệp', 'Giáng sinh', 'Khai trương']
 
 export default function SearchPage() {
-  const { products, catalogLoading, error, retryCatalog, user } = useStore()
+  const { products, catalogLoading: baseLoading, error: baseError, retryCatalog, user } = useStore()
   const [params, setParams] = useSearchParams()
   const activeQuery = searchQuery(params.get('q'))
+  const page = catalogPageNumber(params.get('page'))
   const category = params.get('category')
   const cat = CATEGORIES.find(value => normVi(value) === normVi(category)) || 'Tất cả'
   const sortParam = params.get('sort')
@@ -26,12 +27,15 @@ export default function SearchPage() {
   const [showFilters, setShowFilters] = useState(false)
   const [searching, setSearching] = useState(false)
   const [semanticState, setSemanticState] = useState({ query: '', ids: null, failed: false })
+  const [pageResult, setPageResult] = useState(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => { setQ(activeQuery) }, [activeQuery])
   useEffect(() => { setMaxPrice(priceLimit == null ? '' : String(priceLimit)) }, [priceLimit])
 
   const updateParams = patch => {
     const values = new URLSearchParams(params)
+    if (!Object.hasOwn(patch, 'page')) values.delete('page')
     for (const [key, value] of Object.entries(patch)) {
       if (!value || value === 'Tất cả' || value === 'relevance') values.delete(key)
       else values.set(key, value)
@@ -45,6 +49,7 @@ export default function SearchPage() {
     setSearching(true)
     try {
       const result = await api.aiSearch({ message: activeQuery, max_products: 12 })
+      if (page !== 1) updateParams({ page: null })
       setSemanticState({query: activeQuery, ids: result?.semantic_enabled && Array.isArray(result.products) && result.products.length
         ? result.products.map(p => p.id) : null, failed: false})
     } catch {
@@ -52,13 +57,38 @@ export default function SearchPage() {
     } finally { setSearching(false) }
   }
 
-  const prices = new Map(products.map(product => [product.id, productPrice(product)?.min ?? null]))
-  const priceOf = p => prices.get(p.id)
   const { queryMax, tokens, invalidBudget } = parseSearchQuery(activeQuery)
   const semanticIds = semanticState.query === activeQuery && semanticState.ids ? new Set(semanticState.ids) : null
   const semanticOrder = semanticIds ? new Map(semanticState.ids.map((id, idx) => [id, idx])) : null
 
-  const filtered = products.filter(p => {
+  const requestParams = new URLSearchParams({ page: String(page), sort })
+  if (tokens.length) requestParams.set('q', tokens.join(' '))
+  if (cat !== 'Tất cả') requestParams.set('category', cat)
+  if (minRating) requestParams.set('min_rating', minRating)
+  const cap = Math.min(priceLimit ?? Infinity, queryMax ?? Infinity)
+  if (cap < 10 ** 15) requestParams.set('max_vnd', String(cap))
+  for (const id of [...(semanticIds || [])].slice(0, 12)) requestParams.append('recommended', String(id))
+  const query = requestParams.toString()
+  const ready = pageResult?.query === query && pageResult?.attempt === attempt
+
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE || invalidBudget) return
+    const controller = new AbortController()
+    api.catalogPage(query, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      if (!Array.isArray(result.items)) throw new Error('Danh mục không hợp lệ.')
+      setPageResult({ query, attempt, ...result, items: result.items.map(normalizeCatalogProduct) })
+    }).catch(error => {
+      if (!controller.signal.aborted) setPageResult({ query, attempt, error })
+    })
+    return () => controller.abort()
+  }, [query, attempt, invalidBudget])
+
+  const catalogLoading = COMMERCIAL_LIVE ? !invalidBudget && !ready : baseLoading
+  const error = COMMERCIAL_LIVE ? !invalidBudget && ready && pageResult.error : baseError
+  const prices = new Map(products.map(product => [product.id, productPrice(product)?.min ?? null]))
+  const priceOf = p => prices.get(p.id)
+  const filtered = (COMMERCIAL_LIVE ? [] : products).filter(p => {
     if (invalidBudget) return false
     const catNorm = normVi(cat)
     const occasionHay = normVi(`${p.category || ''} ${p.occasion || ''}`)
@@ -73,7 +103,7 @@ export default function SearchPage() {
     return tokens.every(tok => hay.includes(tok))
   })
 
-  const list = [...filtered].sort((a, b) => {
+  const list = COMMERCIAL_LIVE ? (!invalidBudget && ready ? pageResult.items || [] : []) : [...filtered].sort((a, b) => {
     if (sort === 'priceAsc' || sort === 'priceDesc') {
       const first = priceOf(a), second = priceOf(b)
       if (first == null || second == null) return Number(first == null) - Number(second == null)
@@ -222,7 +252,7 @@ export default function SearchPage() {
       {/* Result meta toolbar */}
       <div className="resultToolbar">
         <p className="resultCount">
-          {catalogLoading ? 'Đang tải danh mục…' : searching ? 'Đang tìm theo ngữ nghĩa…' : `${list.length} sản phẩm`}
+          {catalogLoading ? 'Đang tải danh mục…' : searching ? 'Đang tìm theo ngữ nghĩa…' : `${list.length} sản phẩm${COMMERCIAL_LIVE ? ' trên trang này' : ''}`}
         </p>
         <span style={{ fontSize: 11, color: 'var(--c-muted)' }}>
           {semanticIds ? 'Tìm kiếm ngữ nghĩa AI' : sort === 'relevance' ? (activeQuery ? 'Kết quả theo từ khóa' : 'Danh mục sản phẩm') : 'Đã áp dụng sắp xếp'}
@@ -231,7 +261,7 @@ export default function SearchPage() {
 
       {/* Results */}
       {error ? (
-        <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={retryCatalog}>Thử lại</button></div>
+        <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={COMMERCIAL_LIVE ? () => setAttempt(n => n + 1) : retryCatalog}>Thử lại</button></div>
       ) : catalogLoading ? (
         <div className="empty" role="status">
           <LoaderCircle className="spin" size={28} />
@@ -255,6 +285,13 @@ export default function SearchPage() {
           <h3>Chưa tìm thấy bó hoa phù hợp</h3>
           <p>Thử từ khóa khác hoặc mở bộ lọc để điều chỉnh nhu cầu.</p>
         </div>
+      )}
+      {COMMERCIAL_LIVE && !error && !catalogLoading && (page > 1 || pageResult?.hasMore) && (
+        <nav className="searchTips" aria-label="Phân trang sản phẩm">
+          <button type="button" disabled={page === 1} onClick={() => updateParams({ page: page - 1 === 1 ? null : page - 1 })}>Trang trước</button>
+          <span>Trang {page}</span>
+          <button type="button" disabled={!pageResult?.hasMore || page >= 5000} onClick={() => updateParams({ page: page + 1 })}>Trang sau</button>
+        </nav>
       )}
     </main>
   )

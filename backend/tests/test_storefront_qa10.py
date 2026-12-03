@@ -98,3 +98,29 @@ def test_commercial_validation_omits_rejected_input(monkeypatch):
     response = asyncio.run(validation_error(request, error))
     assert response.status_code == 422
     assert b"fixture-private-input" not in response.body
+
+
+def test_commercial_catalog_filters_before_selecting_page(demo_db, monkeypatch):
+    from fastapi import Response
+
+    monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
+    db = demo_db["db"]
+    for pid, name, status, stock, price in (
+        (20, "Đỗ Quyên", "ACTIVE", 2, 50000),
+        (21, "Đỗ Quyên", "ACTIVE", 0, 20000),
+        (22, "Đỗ Quyên", "INACTIVE", 2, 10000),
+        (23, "Đỗ Quyên", "ACTIVE", 2, 40000),
+    ):
+        db.add(Product(id=pid, shop_id=1, name=name, status=status, base_price=price,
+                       occasion="Kỷ niệm", rating=4.5, review_count=2))
+        db.add(ProductVariant(id=pid, product_id=pid, name="Hoa", price=price, stock_quantity=stock))
+    db.commit()
+    for page, expected_id, more in ((1, 23, "true"), (2, 20, "false")):
+        response = Response()
+        rows = routes.public_products(response, q="do quyen", category="Kỷ niệm",
+                                      sort="priceAsc", max_vnd=50000, min_rating=4,
+                                      page=page, page_size=1, db=db)
+        assert [row.id for row in rows] == [expected_id]
+        assert response.headers["X-Catalog-Has-More"] == more
+    result = routes.shop_detail(1, db)
+    assert all(row.status == "ACTIVE" for row in result["products"])

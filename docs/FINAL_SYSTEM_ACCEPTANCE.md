@@ -76,3 +76,39 @@ MIS Seller CRM tiếp tục tuân theo quy tắc cước hiện có. Owner chưa
 3. Restore độc lập đúng PostgreSQL/pgvector, kiểm checksum, schema, owner/ACL, sequence, ledger, dữ liệu và media. Diễn tập migration/ứng dụng trên bản restore đó. Xác nhận execution LIVE riêng và giữ guard TEST của runner.
 4. Chốt RPO/RTO, điều kiện dừng và đường replay callback. Dừng khi sai đích, thiếu checkpoint/giải mã, còn writer, chưa xác minh chi, lệch ledger/media hoặc lỗi probe. Khi đã có lịch sử P2, giữ schema, chạy recovery/read-only và sửa tiến bằng ứng viên tương thích. Chỉ quyết định restore ngược LIVE sau khi đối soát đầy đủ phần phát sinh.
 5. Cần phê duyệt vận hành riêng. Kết quả restore và E2E synthetic của QA-11 chỉ phục vụ TEST. [Runbook](DEPLOYMENT_RUNBOOK.md) · [Diễn tập](COMMERCIAL_MIGRATION_REHEARSAL.md)
+
+
+## Final RC Closure
+
+Nhánh `codex/final-rc-closure-test` từ `a9de3be36de9de765dcc545e1149c71aa74ddba6`. Schema revision vẫn `6a2c62b` cùng 28 SQL trong 14 cặp migration và guard TEST. Đối chiếu `git rev-parse HEAD` với `head_sha` của [CI Final RC](https://github.com/phucd3/AI-FLOWER/actions/workflows/checkout-address-release-regression.yml?query=branch%3Acodex%2Ffinal-rc-closure-test). Các log dưới đây xác định kết quả ở đúng SHA ứng viên.
+
+| Cổng Final RC | Bằng chứng |
+| --- | --- |
+| Checkout nhiều shop trên clone đã nâng cấp | `PASS RC two-shop finance and permissions on the restored clone`. Cùng database QA-11 sau restore. Đặt/đọc/hủy qua HTTP, ghi nhận thực xuất và hoàn trả qua service/route trên các kiện nội bộ TEST. Chạy đồng thời hai lần duyệt cùng hồ sơ và đối chiếu đúng một kết quả. |
+| RBAC | Bảng phạm vi bên dưới và `rc_clone_finance.py`, `commercial_history_rehearsal.py`, `finance-qa07-postgres.mjs`, `driver_qa06_fixture.py`, `test_crm_ai_postgres.py`. |
+| Security | Job Gitleaks, artifact `qa10-dependency-evidence` và `rc-security-decision`. Trivy 0.76.2 quét OS từ tar của các image vừa build, báo Image ID, OS, package và CVE feed timestamp. Npm High/Critical, mọi finding Python và OS High/Critical/Unknown cần đánh giá hoặc xử lý. Thiếu dữ liệu hoặc lỗi scanner là NOT_CHECKED và gate thất bại. |
+| HTTP catalog | `RC CATALOG HTTP` từ Caddy HTTPS và Backend production build, cùng bộ dữ liệu TEST 1.000/10.000 sản phẩm, hai biến thể/lô, một lượt warm-up. 20 lượt tuần tự, 24 lượt ở mức song song 3. Log ghi status, p50/p95 gần nhất, JSON byte chưa nén và số dòng. SQL query lấy ở probe PostgreSQL riêng. Chưa đo CPU/RAM hoặc xác nhận công suất LIVE. |
+
+### Kiểm toán số độc lập
+
+Expected là bảng tính sẵn của fixture. Actual được kiểm trong DB và in ở dòng `RC expected=actual VND` sau khi toàn bộ probe hoàn tất.
+
+| Khoản | Expected |
+| --- | --- |
+| Đơn hai shop | Hàng 80.000 + 60.000, giao 9.000 + 9.000, giảm voucher 10.001 và giảm điểm 1.000, khách trả 146.999đ. |
+| Nguồn tài trợ | Coupon Seller mẫu 1.001/0 và Platform mẫu 0/1.001. Coupon đồng tài trợ 5.501 do Seller, 4.500 do sàn. 10 điểm chia 5/5. Hold COD 3 điểm được giải phóng khi hủy. 4 điểm hết hạn không tính vào khả dụng. |
+| Hoa hồng và Seller | A 3.725, B 2.975. Credit A 62.091 sau hoàn trước quyết toán và B 57.025. Hoàn sau quyết toán thu hồi thêm 17.367 từ ví A. Công nợ tăng 0. |
+| Hoàn và loyalty | Khách hoàn 10.000 rồi 20.000. Seller chịu tiền hàng 8.000 rồi 16.000, kèm thu hồi trợ giá theo snapshot. Giảm ngân sách voucher 2.375 Seller và 1.942 Platform. Ví khách 259.000 → 112.001 → 142.001. Điểm 50 → 40 → 42, không phát sinh khoản điểm phải thu hồi trong ca này. Ca thiếu điểm do đã tiêu có probe riêng từ QA-11. |
+| Tồn và MIS | Mỗi shop thực xuất 2. Tồn khả dụng 5/5 → 3/3 → 4/3, trả tốt một và hao hụt một tại A. A có giá vốn thực xuất 30.000, B thiếu giá vốn. MIS/CSV cùng mã kiện, GMV và khoản hoàn. |
+
+### Phạm vi quyền tài nguyên
+
+| Chủ thể | Route và giới hạn |
+| --- | --- |
+| Guest, Customer A/B | `/orders/{id}`, `/cancel`, `/delivery-otp`, `/delivery-photos`, `/delivery-photos/{id}/content`, `/wallet/me`, `/conversations/{id}/messages`. Clone xác minh dữ liệu chủ sở hữu, từ chối chéo, không thêm tin nhắn hoặc khoản hoàn. |
+| Seller A/B và Driver A/B | `/seller/products/{id}`, `/seller/finance`, `/drivers/jobs/{id}`, ảnh chứng từ. Clone kiểm sản phẩm vẫn ACTIVE khi người ngoài bị từ chối. Test QA-06/07 giữ bằng chứng GPS/ảnh, giữ tiền/rút tiền, thụ hưởng và COD. |
+| Admin tài chính và Admin thường | `/admin/finance/settlements`, `/admin/finance/confirmation` và POST quyết toán. Clone kiểm cả trường hợp có xác thực lại nhưng thiếu quyền nghiệp vụ, khoản quyết toán không được tạo. |
+| PENDING_REVIEW, LOCKED, expired, replaced | Clone kiểm tài khoản Seller chờ duyệt, ví của tài khoản khóa và cookie hết hạn. Regression bốn vai trò kiểm thay phiên và WebSocket. |
+| CRM, MIS, CSV, ticket, hội thoại/quote, lịch sử AI | Bằng chứng hiện có ở `test_crm_mis_qa09.py`, `test_crm_ai_postgres.py`, `test_messaging_postgres.py`, `commercial-release.mjs`. Từng tổ hợp actor-tài nguyên chưa có ca rõ ràng thuộc NOT_CHECKED. |
+
+Mặc định **TEST RC NO-GO** khi thiếu điều kiện bắt buộc hoặc có Finding mức chặn chưa được xử lý. **Commercial NO-GO** thuộc giai đoạn vận hành riêng, bao gồm backup/restore Commercial thực tế, đối soát PROCESSING, callback, writer và duyệt Owner/DBA.

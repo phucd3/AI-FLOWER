@@ -401,3 +401,21 @@ def prove_driver_wallet():
             assert data["available"] == Decimal(10000) and data["reserved"] == 0 and data["withdrawn"] == Decimal(50000)
             savepoint.rollback()
     print("PASS Driver wallet: COD excluded, WALLET and payOS credited once, withdrawal floor and SINGLE_ADMIN payout confirmation")
+
+def seed_rc_catalog():
+    guard()
+    import json
+
+    seed = runpy.run_path(str(Path(__file__).with_name("test_catalog_qa10_postgres.py")))["seed_catalog"]
+    shops = {}
+    with SessionLocal.begin() as db:
+        for size in (1000, 10000):
+            owner = User(email=f"rc-catalog-{size}@example.org", full_name="Catalog Fixture",
+                         role="SELLER", password_hash="unused", status="ACTIVE")
+            shop = Shop(seller=Seller(user=owner, business_name="Catalog Fixture"),
+                        name=f"HTTP catalog fixture {size}", status="ACTIVE")
+            db.add(shop)
+            db.flush()
+            seed(db, shop.id, size)
+            shops[size] = shop.id
+    print(json.dumps(shops), flush=True)
