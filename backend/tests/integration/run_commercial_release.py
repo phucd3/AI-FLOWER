@@ -373,15 +373,28 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         with tempfile.TemporaryDirectory(prefix="flower-commercial-caddy-") as tmp:
             caddy = Path(tmp) / "Caddyfile"
             cfg = (ROOT / "frontend/Caddyfile").read_text().replace("auto_https off", "auto_https disable_redirects", 1)
-            # The disposable HTTPS listener maps only TCP. Do not advertise HTTP/3
-            # on this synthetic host, which Chromium resolves to an ephemeral port.
-            cfg = cfg.replace("servers {", "servers {\n\t\tprotocols h1 h2", 1)
+            # Chromium remaps the synthetic HTTPS host to Docker's ephemeral
+            # loopback port. Use one transport for the probe and the browser.
+            cfg = cfg.replace("servers {", "servers {\n\t\tprotocols h1", 1)
             caddy.write_text(cfg.replace("http://:{$PORT:8080} {", f"{ORIGIN}:443 {{\n\ttls internal", 1), encoding="utf-8")
             container(web, web_image, values={"BACKEND_UPSTREAM": "http://api:8000", "COMMERCIAL_PROXY_SECRET": env["COMMERCIAL_PROXY_SECRET"]},
                       flags=("-d", "-p", "127.0.0.1::443", "--mount", f"type=bind,source={caddy},target=/etc/caddy/Caddyfile,readonly"),
                       network_name=edge)
             docker("network", "connect", network, web)
             port = docker("port", web, "443/tcp").stdout.decode().strip().rsplit(":", 1)[1]
+            def wait_browser_edge(expected_demo):
+                for _ in range(20):
+                    probe = subprocess.run([
+                        "curl", "--noproxy", "*", "--insecure", "--silent", "--fail", "--max-time", "2",
+                        "--connect-to", f"pilot.flower.test:443:127.0.0.1:{port}",
+                        f"{ORIGIN}/api/v1/storefront-mode",
+                    ], capture_output=True, timeout=4)
+                    if not probe.returncode and json.loads(probe.stdout).get("demo_read_only") is expected_demo:
+                        return
+                    time.sleep(.25)
+                raise RuntimeError("Disposable HTTPS edge did not return the expected storefront mode")
+
+            wait_browser_edge(verify_demo)
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             if verify_demo:
                 subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser, "--demo-read-only"],
@@ -390,6 +403,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
                     return
                 docker("rm", "-f", api)
                 start_api()
+                wait_browser_edge(False)
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
                            input=json.dumps(passwords), text=True, check=True, timeout=620)
         recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source || ':' || money_version FROM commercial_order_origin;").stdout.splitlines()

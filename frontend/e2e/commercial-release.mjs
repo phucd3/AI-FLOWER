@@ -95,6 +95,12 @@ if (mode === '--demo-read-only') {
       const context = await browser.newContext({ ignoreHTTPSErrors: true })
       try {
         const page = await context.newPage()
+        page.on('requestfailed', failed => {
+          const url = new URL(failed.url())
+          if (url.origin === origin && url.pathname.startsWith('/api/v1/')) {
+            console.error(`${role} fixture ${failed.method()} ${url.pathname}: ${failed.failure()?.errorText}`)
+          }
+        })
         await page.goto(origin + '/login')
         await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
         // Sign in through the actual same-origin request and cookie jar. The
