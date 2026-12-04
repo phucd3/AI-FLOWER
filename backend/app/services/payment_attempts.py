@@ -92,7 +92,10 @@ def payos_review_required(db: Session, attempt_id) -> bool:
 
 def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition: str,
                          *, amount_vnd: int | None = None) -> bool:
+    from app.services import financial_ledger_w03 as ledger
+
     amount = attempt['amount_vnd'] if amount_vnd is None else amount_vnd
+    ledger.validate_callback_binding(db, transaction_id, attempt['reference'], attempt['provider_link_id'], amount)
     values = dict(id=attempt['id'], transaction_id=transaction_id, amount=amount,
                   disposition=disposition)
     inserted = db.execute(text('''
@@ -102,6 +105,13 @@ def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition:
         RETURNING attempt_id
     '''), values).scalar_one_or_none()
     if inserted is not None:
+        if ledger.active(db):
+            owner_id = db.scalar(text("SELECT customer_id FROM public.orders WHERE id=:id"),
+                                 {"id":attempt["order_id"]})
+            ledger.post(db, "ORDER_COLLECTION" if disposition=="APPLIED" else "ORDER_PAYMENT_REVIEW",
+                        transaction_id, "PROVIDER_CLEARING",
+                        "ORDER_CLEARING" if disposition=="APPLIED" else "REVIEW_PAYABLE", amount,
+                        subject=owner_id,order_id=attempt["order_id"])
         return True
     previous = db.execute(text('''
         SELECT attempt_id, amount_vnd FROM public.external_payment_receipts

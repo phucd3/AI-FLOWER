@@ -1221,7 +1221,7 @@ def admin_failed_advances(user: User = Depends(current_user), db: Session = Depe
             result.append({"job_id": job.id, "parcel_id": job.delivery.seller_order_id,
                            "shop_name": job.delivery.seller_order.shop.name,
                            "driver_name": job.driver.full_name if job.driver else None,
-                           **cod_failed_advance.summary(rows), "proof": proof, "history": rows})
+                           **cod_failed_advance.summary_for_job(db, job.id, rows), "proof": proof, "history": rows})
     return result
 
 
@@ -1242,7 +1242,7 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
         value for value in (payload.amount, payload.failed_fee, payload.seller_fee, payload.driver_fee,
                             payload.platform_fee) if value is not None
     ))
-    state = cod_failed_advance.summary(rows)
+    state = cod_failed_advance.summary_for_job(db, job.id, rows)
     action = payload.action
     details = {"inputs": inputs}
     reference = None
@@ -1286,6 +1286,9 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
                 raise HTTPException(422, "Số tiền không khớp khoản ứng hoặc vượt công nợ")
             details["amount"] = str(payload.amount)
         if action in {"PAYMENT_VERIFY", "RECOVERY_VERIFY"}:
+            if (settings.financial_ledger_w03_test_enabled and action == "RECOVERY_VERIFY"
+                    and Decimal(current["details"]["amount"]) > Decimal(state["seller_debt"])):
+                raise HTTPException(409, "Công nợ COD đã được xử lý qua sổ vốn Seller")
             details["amount"] = current["details"]["amount"]
             details["movement_event_id"] = current["id"]
         details["request_id"] = request["id"]
@@ -1390,7 +1393,7 @@ def seller_failed_advances(user: User = Depends(current_user), db: Session = Dep
     """), {"seller": seller.id})
     result = []
     for job_id, parcel_id in jobs:
-        state = cod_failed_advance.summary(cod_failed_advance.events(db, job_id))
+        state = cod_failed_advance.summary_for_job(db, job_id)
         state.pop("events")
         result.append({**state, "job_id": job_id, "parcel_id": parcel_id})
     return result
@@ -7137,6 +7140,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     ):
         raise HTTPException(409, "CHECKOUT_TOTAL_CHANGED")
 
+    if settings.financial_ledger_w03_test_enabled:
+        from app.services import financial_ledger_w03
+
+        financial_ledger_w03.require_expansion(db)
     if settings.commercial_live:
         from app.commercial_runtime import pilot_capacity_available
 

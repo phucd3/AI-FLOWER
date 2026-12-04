@@ -249,6 +249,10 @@ allowed_origins = cors_allowed_origins(settings.app_env, settings.frontend_origi
 api_app.include_router(router,prefix="/api/v1")
 api_app.include_router(review_images_router, prefix="/api/v1")
 api_app.include_router(seller_finance_router, prefix="/api/v1")
+if settings.financial_ledger_w03_test_enabled:
+    from app.api.financial_w03 import router as financial_w03_router
+
+    api_app.include_router(financial_w03_router, prefix="/api/v1")
 api_app.include_router(social_auth_router, prefix="/api/v1")
 api_app.include_router(onboarding_router, prefix="/api/v1")
 if settings.commercial_live:

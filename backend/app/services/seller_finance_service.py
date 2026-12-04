@@ -136,6 +136,17 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             raise HTTPException(409, "Khoản COD đã ứng cho Seller cần đối soát ngoài số dư khả dụng")
     elif custody != "PLATFORM" or payment.amount != order.total_amount:
         raise HTTPException(409, "Thanh toán chưa khớp với số tiền nền tảng giữ")
+    elif settings.financial_ledger_w03_test_enabled:
+        if payment.method == "PAYOS":
+            from app.services.order_refund_w03 import validate_payos_receipt
+
+            validate_payos_receipt(db, order)
+        elif not db.scalar(select(WalletTransaction.id).join(Wallet).where(
+                Wallet.user_id==order.customer_id, WalletTransaction.tx_type=="PAYMENT",
+                WalletTransaction.status=="COMPLETED", WalletTransaction.reference_id==str(order.id),
+                WalletTransaction.amount==payment.amount
+        )):
+            raise HTTPException(409, "W03_SETTLEMENT_WALLET_DEBIT_NOT_VERIFIED")
     commission_debt = ZERO
     if custody == "DIRECT":
         if not hardening:
@@ -158,6 +169,13 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
     if credit > ZERO:
         wallet = locked_wallet(db, seller.user_id)
         ledger = movement(db, wallet, CREDIT, parcel_id, credit, available(db, wallet.id) + credit)
+        if settings.financial_ledger_w03_test_enabled:
+            from app.services import financial_ledger_w03
+
+            financial_ledger_w03.post(db,"SELLER_SETTLEMENT",parcel.id,
+                                      "ORDER_CLEARING" if custody=="PLATFORM" else "PLATFORM_SUBSIDY",
+                                      "SELLER_REVENUE",credit,subject=seller.user_id,order_id=order.id,
+                                      parcel_id=parcel.id,payment_id=payment.id,wallet_ledger_id=ledger.id,actor=actor)
     row = SellerSettlement(seller_order_id=parcel_id, goods=goods, commission=commission,
                            shipping_charge=shipping_charge, shipping_cost=shipping_cost, seller_net=seller_net,
                            credit=credit, custody=custody, evidence_ref=evidence, reviewed_by=actor,
@@ -312,12 +330,18 @@ def seller_summary(db, seller):
               AND t.wallet_id=(SELECT id FROM public.wallets WHERE user_id=:u)
               AND t.tx_type='SELLER_PAYOS_TOPUP' AND t.status='COMPLETED'
         """), {"u":seller.user_id})
+    restricted = classified
+    if settings.financial_ledger_w03_test_enabled:
+        from app.services import seller_capital_w03
+
+        classified = seller_capital_w03.verified_capital(db, seller.user_id)
+        restricted = classified - seller_capital_w03.spent_capital(db, seller.user_id)
     return {key: str(value) for key, value in {
         "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
         "available": max(ZERO, balance), "reserved": reserved, "withdrawn": paid,
         "refund_recovered": recovered,
         "funded": funded,
-        "restricted_funding": classified, "legacy_funding_unclassified": funded - classified,
+        "restricted_funding": restricted, "legacy_funding_unclassified": funded - classified,
         "reconciliation_difference": held - (max(ZERO, balance) + reserved + paid + recovered),
     }.items()}
 

@@ -13,7 +13,10 @@ TABLE = "public.cod_failed_advance_events"
 
 
 def enabled(db):
-    return (settings.commercial_live and not settings.recovery_mode
+    from app.services import payment_policy
+
+    test = settings.financial_ledger_w03_test_enabled and payment_policy.test_database(db)
+    return ((settings.commercial_live or test) and not settings.recovery_mode
             and db.get_bind().dialect.name == "postgresql"
             and db.scalar(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": TABLE}))
 
@@ -43,6 +46,19 @@ def summary(rows):
     }
 
 
+def summary_for_job(db, job_id, rows=None):
+    result = summary(events(db, job_id) if rows is None else rows)
+    if settings.financial_ledger_w03_test_enabled:
+        used = db.scalar(text("""
+            SELECT coalesce(sum(j.amount_vnd),0) FROM public.w03_journal j
+            JOIN public.w03_seller_capital_case c ON c.id::text=j.source_ref
+            WHERE j.event='SELLER_COD_RECOVERY' AND c.target=:target
+        """), {"target":str(job_id)})
+        result["seller_recovered"] = str(Decimal(result["seller_recovered"]) + used)
+        result["seller_debt"] = str(Decimal(result["seller_debt"]) - used)
+    return result
+
+
 def direct_return_blocked(db, job_id):
     if not enabled(db):
         return False
@@ -66,6 +82,10 @@ def exclude_duplicate_reference(db, reference, case_id=None, *, payout=False):
             "SELECT EXISTS (SELECT 1 FROM cod_failed_advance_events WHERE reference=:reference)"
         ), {"reference": reference}):
             raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ hoàn ứng")
+    if settings.financial_ledger_w03_test_enabled and db.scalar(text(
+        "SELECT EXISTS(SELECT FROM public.w03_external_proof WHERE movement_ref=:ref)"
+    ), {"ref":reference}):
+        raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ W03")
     if case_id is None and db.scalar(text(
         "SELECT EXISTS (SELECT 1 FROM financial_cases WHERE lower(movement_ref)=:reference)"
     ), {"reference": reference}):

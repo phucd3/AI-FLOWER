@@ -957,6 +957,7 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
     manual_payos = (case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
+                    and reconciliation.order_refund_w03.destination(db, case.details, case.id) == "ORIGINAL"
                     and not reconciliation.funding_only(case.details))
     if payload.status == "APPROVED":
         if not finance_approval.single_admin() or not manual_payos or case.status != "PENDING":

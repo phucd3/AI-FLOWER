@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 
 from app.config import settings
 from app.models import User, Wallet
-from app.services import payment_policy as policy
+from app.services import financial_ledger_w03 as ledger_control, payment_policy as policy
 from app.services.payos import PayOSCheckout, PayOSUnavailable
 from app.services.payos_description import WALLET_PREFIX, payment_description, payment_lookup_fields
 from app.services.payos_orders import LINK_LIFETIME
@@ -36,6 +36,8 @@ def can_create(db, user):
 def available_limits(db, user):
     if not can_create(db, user):
         return None, 0
+    if ledger_control.active(db) and ledger_control.custody_report(db)["problems"]:
+        return None, 0
     now = datetime.now(timezone.utc)
     limits = policy.limits_for(db, user, "FUNDING", "MOCK", now)
     if limits is None:
@@ -47,6 +49,12 @@ def available_limits(db, user):
 
 
 def has_open_funding(db, user_id):
+    if ledger_control.active(db):
+        rows = db.execute(text("""
+            SELECT id,status FROM public.customer_wallet_fundings WHERE customer_id=:owner
+        """), {"owner":user_id}).mappings()
+        return any(row["status"] in ('UNKNOWN','PENDING','REVIEW')
+                   or ledger_control.unresolved_review(db, row["id"]) for row in rows)
     return db.scalar(text("""
         SELECT EXISTS (SELECT FROM public.customer_wallet_fundings f WHERE f.customer_id=:owner AND
             (f.status IN ('UNKNOWN','PENDING','REVIEW') OR EXISTS
@@ -121,6 +129,7 @@ def reserve(db, customer_id, idempotency_key, amount):
         return previous, False
     wallet = get_or_create_wallet(db, customer_id, lock=True)
     policy.lock_exposure(db)
+    ledger_control.require_expansion(db)
     limits, maximum = available_limits(db, owner)
     if limits is None:
         raise HTTPException(409, 'PAYMENT_POLICY_REQUIRED')
@@ -141,7 +150,7 @@ def reserve(db, customer_id, idempotency_key, amount):
 
 def view(db, row, *, role=None):
     prefix = WALLET_PREFIX.get(role or db.scalar(select(User.role).where(User.id == row['customer_id'])))
-    review = db.scalar(text("""
+    review = ledger_control.unresolved_review(db, row['id']) if ledger_control.active(db) else db.scalar(text("""
         SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
             WHERE wallet_funding_id = :id AND disposition = 'REVIEW')
     """), {'id': row['id']})
@@ -174,6 +183,7 @@ def store_link(db, row, hosted):
 
 
 def record_receipt(db, row, transaction_id, amount, disposition):
+    ledger_control.validate_callback_binding(db, transaction_id, row['reference'], row['provider_link_id'], amount)
     values = {'id': row['id'], 'tx': transaction_id, 'amount': amount, 'disposition': disposition}
     added = db.scalar(text("""
         INSERT INTO public.external_payment_receipts
@@ -217,6 +227,8 @@ def review_locked(db, row, transaction_id, amount, link, reason, limits=None):
     if receipt_disposition(db, row, transaction_id, amount):
         return
     record_receipt(db, row, transaction_id, amount, 'REVIEW')
+    ledger_control.post(db, "FUNDING_REVIEW", transaction_id, "PROVIDER_CLEARING", "REVIEW_PAYABLE",
+                        amount, subject=row['customer_id'])
     if policy.test_database(db):
         db.execute(text("""
             INSERT INTO public.payment_funding_reviews(provider, transaction_id, reason, rule_ids)
@@ -253,6 +265,8 @@ def apply_observation(db, row, result: PaymentObservation):
         reason = 'LATE_OR_REVIEW'
     elif not policy.mock_reconciliation_available(db):
         reason = 'POLICY_DISABLED'
+    elif ledger_control.active(db) and ledger_control.custody_report(db)["problems"]:
+        reason = 'CUSTODY_REVIEW'
     elif (not policy.verification(db, owner) or owner.role != row.get('policy_owner_role')
           or wallet is None or not wallet.is_active or wallet.currency != 'VND'):
         reason = 'ACCOUNT_RESTRICTED'
@@ -274,6 +288,9 @@ def apply_observation(db, row, result: PaymentObservation):
         ledger = credit_payos_funding(db, owner.id, Decimal(amount), str(row['id']))
     else:
         ledger = record_payos_funding_credit(db, owner.id, Decimal(amount), str(row['id']))
+    ledger_control.post(db, "FUNDING", result.transaction_id, "PROVIDER_CLEARING",
+                        "SELLER_CAPITAL" if owner.role == "SELLER" else "CUSTOMER_WALLET", amount,
+                        subject=owner.id, wallet_ledger_id=ledger.id)
     _change(db, row, status='PAID', link=link, ledger_id=ledger.id)
     db.execute(text("""
         UPDATE public.customer_wallet_fundings SET policy_applied_at=:now WHERE id=:id

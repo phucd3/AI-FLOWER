@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     commercial_checkout_enabled: bool = False
     commercial_demo_read_only: bool = False
     payment_policy_test_enabled: bool = False
+    financial_ledger_w03_test_enabled: bool = False
+    w03_payos_wallet_refunds_test_enabled: bool = False
+    w03_cod_wallet_refunds_test_enabled: bool = False
     policy_customer_funding_enabled: bool = False
     policy_seller_funding_enabled: bool = False
     policy_wallet_spending_enabled: bool = False
@@ -337,9 +340,12 @@ class Settings(BaseSettings):
             self.policy_reconciliation_enabled, self.policy_refund_enabled,
             self.policy_withdrawal_enabled,
         )
+        if (self.w03_payos_wallet_refunds_test_enabled or self.w03_cod_wallet_refunds_test_enabled
+                ) and not self.financial_ledger_w03_test_enabled:
+            raise ValueError("W03 refund-source permissions require the isolated ledger program")
         if self.policy_provider_payout_enabled:
             raise ValueError("Provider payout is unavailable in W02")
-        if any(features) and not self.payment_policy_test_enabled:
+        if (any(features) or self.financial_ledger_w03_test_enabled) and not self.payment_policy_test_enabled:
             raise ValueError("W02 flags require the isolated payment policy program")
         if self.payment_policy_test_enabled and (
             self.app_env != "integration-test" or self.commercial_data_mode != "TEST"

@@ -13,19 +13,26 @@ MINIMUM_VND = 50_000
 
 
 def schema_exists(db):
-    return (settings.commercial_live and db.get_bind().dialect.name == 'postgresql'
+    return ((settings.commercial_live or (settings.financial_ledger_w03_test_enabled and payment_policy.test_database(db)))
+            and db.get_bind().dialect.name == 'postgresql'
             and db.scalar(text("SELECT to_regclass('public.driver_wallet_credits') IS NOT NULL")))
 
 
 def credit_prepaid_delivery(db, earning_id):
     if not schema_exists(db):
         return
-    db.execute(text("""
+    credit = db.execute(text("""
         INSERT INTO public.driver_wallet_credits (earning_id, driver_id, amount, payment_method, created_at)
         SELECT earning_id, driver_id, amount, payment_method, created_at
         FROM public.verified_driver_wallet_earnings WHERE earning_id = :id
-        ON CONFLICT (earning_id) DO NOTHING
-    """), {'id': earning_id})
+        ON CONFLICT (earning_id) DO NOTHING RETURNING driver_id,amount
+    """), {'id': earning_id}).one_or_none()
+    if credit and settings.financial_ledger_w03_test_enabled:
+        from app.services import financial_ledger_w03
+
+        owner = db.scalar(text("SELECT user_id FROM public.driver_profiles WHERE id=:id"), {"id":credit.driver_id})
+        financial_ledger_w03.post(db,"DRIVER_EARNING",earning_id,"ORDER_CLEARING","DRIVER_PAYABLE",
+                                  credit.amount,subject=owner)
 
 
 def summary(db, driver_id):
@@ -143,6 +150,8 @@ def reserve_payout_evidence(db, reference, *, driver: bool):
     if cod_failed_advance.enabled(db):
         cod_failed_advance.exclude_duplicate_reference(db, reference, payout=True)
         return
+    if settings.financial_ledger_w03_test_enabled:
+        cod_failed_advance.exclude_duplicate_reference(db, reference, payout=True)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:ref, 0))"), {'ref': 'payout:' + reference})
     other_table = 'seller_withdrawals' if driver else 'driver_withdrawals'
     if db.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.{other_table} WHERE payout_reference = :ref)"),

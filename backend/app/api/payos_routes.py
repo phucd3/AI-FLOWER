@@ -1,5 +1,7 @@
 """Authenticated order payment endpoints and the signed payOS webhook."""
 
+from dataclasses import replace
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -12,7 +14,7 @@ from app.auth import current_user
 from app.database import get_db
 from app.models import User
 from app.config import settings
-from app.services import finance_approval, payment_policy, payos_lookup
+from app.services import finance_approval, financial_ledger_w03, payment_policy, payos_lookup
 from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
@@ -242,6 +244,19 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
     return view
 
 
+def _keep_early_callback(db, adapter, body, data, intent):
+    if not financial_ledger_w03.active(db):
+        return
+    provisional = replace(intent, provider_link_id=data.get("paymentLinkId"))
+    try:
+        result = adapter.verify_notification(provisional, body)
+        ref, amount = result.transaction_id, intent.amount_vnd
+    except PayOSAmountMismatch as exc:
+        ref, amount = exc.transaction_id, exc.amount_vnd
+    financial_ledger_w03.retain_callback(db, ref, data["orderCode"], provisional.provider_link_id, amount)
+    db.commit()
+
+
 def _receive_notification(raw: bytes, db: Session):
     mock = payment_policy.mock_reconciliation_available(db)
     if mock:
@@ -256,13 +271,14 @@ def _receive_notification(raw: bytes, db: Session):
         if type(code) is not int:
             raise PaymentProtocolError('Invalid webhook orderCode')
         order_code(str(code))
-        hint = None if mock else payos_attempt_by_code(db, str(code))
+        hint = None if mock and not settings.financial_ledger_w03_test_enabled else payos_attempt_by_code(db, str(code))
         if hint is None:
             if (mock or settings.commercial_live) and funding.schema_exists(db):
                 row = funding.funding_by_code(db, code)
                 if row is not None:
                     if not row['provider_link_id']:
-                        raise HTTPException(503, 'payOS link requires reconciliation')
+                        _keep_early_callback(db, adapter, body, data, funding.intent_of(row))
+                        raise HTTPException(503, 'payOS link requires reconciliation', headers={'Retry-After': '60'})
                     try:
                         observation = adapter.verify_notification(funding.intent_of(row), body)
                     except PayOSAmountMismatch as error:
@@ -277,7 +293,8 @@ def _receive_notification(raw: bytes, db: Session):
         order = _payos_order(db, hint['order_id'])
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
-            raise HTTPException(503, 'payOS link requires reconciliation')
+            _keep_early_callback(db, adapter, body, data, intent_of(attempt))
+            raise HTTPException(503, 'payOS link requires reconciliation', headers={'Retry-After': '60'})
         try:
             observation = adapter.verify_notification(intent_of(attempt), body)
         except PayOSAmountMismatch as error:

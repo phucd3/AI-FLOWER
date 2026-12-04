@@ -104,6 +104,12 @@ def verify_ledger(engine):
         if connection.dialect.name == 'postgresql' and connection.scalar(text(
             "SELECT to_regclass('public.customer_wallet_fundings') IS NOT NULL"
         )):
+            w03_present = connection.scalar(text("SELECT to_regclass('public.w03_funding_resolution') IS NOT NULL"))
+            resolution_check = """
+                OR EXISTS (SELECT FROM public.w03_funding_resolution decision
+                           WHERE decision.ledger_id=ledger.id AND decision.status='RELEASED'
+                             AND decision.provider=receipt.provider AND decision.transaction_id=receipt.transaction_id)
+            """ if w03_present else ""
             unbound = connection.scalar(text("""
                 SELECT EXISTS (
                     SELECT FROM public.wallet_transactions ledger
@@ -113,7 +119,7 @@ def verify_ledger(engine):
                         JOIN public.external_payment_receipts receipt ON receipt.wallet_funding_id = funding.id
                         WHERE funding.ledger_id = ledger.id AND funding.customer_id = wallet.user_id
                           AND funding.status = 'PAID' AND ledger.status = 'COMPLETED'
-                          AND receipt.disposition = 'APPLIED'
+                          AND (receipt.disposition = 'APPLIED' """ + resolution_check + """)
                           AND receipt.amount_vnd = funding.amount_vnd AND ledger.amount = funding.amount_vnd
                     )
                 )

@@ -346,3 +346,13 @@ Công thức cũ cộng khoản nạp vào cùng thu nhập quyết toán. W02 t
 Nhánh PAID trước W02 ghi có khi link hết hạn nếu chưa có REVIEW, không tái kiểm policy sau khóa ví hoặc đổi trần. Trên TEST, W02 lưu receipt một lần và đưa tiền vào REVIEW. Đã kiểm khóa ví, giảm trần và hết hạn, callback trùng, sai tiền, reference dùng cho intent khác, tắt tạo mà vẫn nhận tiền hợp lệ. Chưa có quy trình thực thi hoàn khoản REVIEW ra ngân hàng.
 
 Đích kiểm là PostgreSQL disposable và provider mock. Xem [báo cáo W02](docs/W02_PAYMENT_POLICY.md). Toàn bộ CI và Commercial RC chưa chạy lại trên nhánh W02.
+
+## W03 · Ledger và hoàn tiền
+
+### BL-094 · P1 · Callback có chữ ký đến trước khi lưu link thiếu dấu vết đối soát
+
+W02 trả 503 khi link chưa bind, không giữ quan sát ngân hàng. W03 lưu inbox đã xác minh chữ ký và các định danh tối thiểu, duy trì retry và chỉ chuyển sang receipt khi bind khớp. TEST giả lập timeout, chữ ký sai, hai callback tới sớm và một lượt truy lại. Hai lần tới sớm tạo một inbox, receipt thay thế nghĩa vụ inbox đúng một lần.
+
+### BL-095 · P1 · Hoàn qua nhiều kênh cần trần thực trả chung
+
+W03 bổ sung consent gắn hồ sơ, kiểm nguồn thực nhận và loại bút toán hoàn qua ví khỏi tổng hoàn ngoài. TEST hoàn PAYOS sang ví và phần còn lại về nguồn, hoàn hai kiện đồng thời, chống trả lại cùng tham chiếu và giữ PENDING khi ví bị khóa. Chỉ thay đổi ở đích TEST. Xem [báo cáo W03](docs/W03_BACKEND_LEDGER.md).

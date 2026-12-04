@@ -12,6 +12,7 @@ from app.models import Delivery, FinancialCase, Order, Seller, SellerObligationE
 from app.services import (cod_service as cod, commercial_loyalty, commercial_money, commercial_subsidies,
                           commercial_vouchers, finance_approval, cod_failed_advance)
 from app.services.wallet_service import get_or_create_wallet, total_refunded
+from app.services import financial_ledger_w03 as w03, order_refund_w03
 
 ZERO = Decimal("0.00")
 DEBT_TYPES = {"REFUND_DEBT": "REFUND", "COMMISSION_DEBT": "COMMISSION"}
@@ -109,12 +110,13 @@ def exposure_blocks_payout(db, seller_id):
 
 
 def external_refunded(db, order_id):
-    if not enabled():
+    if not enabled() and not w03.active(db):
         return ZERO
     cases = db.scalars(select(FinancialCase).join(SellerOrder).where(
         SellerOrder.order_id == order_id, FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED"))
     return sum((Decimal(case.details["goods"]) + Decimal(case.details["freight"])
-                for case in cases if case.details["channel"] != "WALLET"), ZERO)
+                for case in cases if case.details["channel"] != "WALLET"
+                and not (case.outcome or {}).get("buyer_ledger_id")), ZERO)
 
 
 def external_pending(db, order_id):
@@ -127,8 +129,10 @@ def external_pending(db, order_id):
 
 
 def legacy_parcel_refs(order, parcel):
-    return [str(order.id), f"order:{order.id}:seller-cancel:{parcel.id}",
-            f"order:{order.id}:delivery:{parcel.delivery.job.id}"]
+    refs = [str(order.id), f"order:{order.id}:seller-cancel:{parcel.id}"]
+    if parcel.delivery and parcel.delivery.job:
+        refs.append(f"order:{order.id}:delivery:{parcel.delivery.job.id}")
+    return refs
 
 
 def funding_only(details):
@@ -289,6 +293,7 @@ def apply_refund(db, order, parcel, row, actor):
     from app.services import seller_finance_service as finance
 
     details = row.details
+    destination = order_refund_w03.destination(db, details, row.id)
     paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
     share = Decimal(details["seller_share"])
@@ -305,17 +310,24 @@ def apply_refund(db, order, parcel, row, actor):
 
         # Both sides can post in this transaction. Acquire their wallet locks
         # before the policy exposure lock shared with concurrent funding.
-        owners = {order.customer_id} if order.payment.method == "WALLET" else set()
+        owners = {order.customer_id} if destination == "WALLET" else set()
         if settled:
             owners.add(db.get(Seller, parcel.seller_id).user_id)
         wallets = {owner: get_or_create_wallet(db, owner, lock=True) for owner in sorted(owners)}
         buyer_wallet = wallets.get(order.customer_id)
+        if w03.active(db) and buyer_wallet is not None:
+            if not buyer_wallet.is_active or buyer_wallet.currency != "VND":
+                raise HTTPException(409, "W03_WALLET_RESTRICTED_REFUND_PENDING")
+            if details["channel"] != "WALLET":
+                order_refund_w03.validate_external_source(db, order, parcel, details)
+            payment_policy.lock_exposure(db)
+            w03.require_wallet_backing(db)
         policy_balance = buyer_wallet.balance + amount if buyer_wallet is not None else 0
         payment_policy.authorize_internal(db, order.customer_id, "REFUND",
                                           f"order:{order.id}:finance-refund:{row.id}", amount,
                                           balance_after=policy_balance,
-                                          liability_delta=amount if buyer_wallet is not None else 0)
-    if order.payment.method == "WALLET" and amount:
+                                          liability_delta=amount if buyer_wallet is not None and not w03.active(db) else 0)
+    if destination == "WALLET" and amount:
         wallet = get_or_create_wallet(db, order.customer_id, lock=True)
         wallet.balance += amount
         buyer_entry = WalletTransaction(wallet_id=wallet.id, tx_type="REFUND", amount=amount,
@@ -325,6 +337,9 @@ def apply_refund(db, order, parcel, row, actor):
         db.add(buyer_entry)
         db.flush()
         buyer_entry_id = buyer_entry.id
+        w03.post(db, "ORDER_REFUND", row.id, "ORDER_REFUND_PAYABLE", "CUSTOMER_WALLET", amount,
+                 subject=order.customer_id, order_id=order.id, parcel_id=parcel.id, payment_id=order.payment.id,
+                 refund_case_id=row.id, wallet_ledger_id=buyer_entry_id, actor=actor)
     withheld = debt = commission_reduced = ZERO
     if settled:
         # Direct Seller refunds already cover their cash share outside the wallet.
@@ -356,7 +371,7 @@ def apply_refund(db, order, parcel, row, actor):
 
         _cancel_parcel(db, order, parcel, actor, "ADMIN_PREPAID_CANCELLED", reason="Đã đối soát hoàn toàn bộ",
                        refund_already_recorded=True)
-    return {"amount": str(amount), "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
+    return {"amount": str(amount), "refund_destination": destination, "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
             "platform_subsidy_reversed_vnd": str(subsidy_reversed),
             "points_subsidy_reversed_vnd": str(points_reversed), "subsidy_commission_relief_vnd": str(subsidy_relief),
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
@@ -387,14 +402,21 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
         if movement_ref or verified_amount is not None:
             raise HTTPException(422, "Từ chối hồ sơ chưa thực hiện không được kèm giao dịch đã chi")
     elif row.kind == "REFUND":
-        external = row.details["channel"] != "WALLET" and not funding_only(row.details)
+        external = order_refund_w03.destination(db, row.details, row.id) == "ORIGINAL" and not funding_only(row.details)
         gross = Decimal(row.details["goods"]) + Decimal(row.details["freight"])
         finance_approval.enforce_limit(gross)
         if verified_amount != gross or bool(movement_ref) != external:
             raise HTTPException(409, "Thiếu số tiền xác minh hoặc chứng từ hoàn tiền đúng kênh")
         if movement_ref and order.payment.transaction_code and movement_ref == order.payment.transaction_code.lower():
             raise HTTPException(409, "Không dùng giao dịch thu tiền làm chứng từ hoàn")
+        if external and w03.active(db):
+            w03.claim_external_proof(db, movement_ref, "ORDER_REFUND", row.id)
         outcome.update(apply_refund(db, order, parcel, row, actor))
+        if external and w03.active(db):
+            w03.post(db,"ORDER_EXTERNAL_REFUND",row.id,"ORDER_REFUND_PAYABLE",
+                     "BANK" if row.details["funded_by"]=="PLATFORM" else "SELLER_CASH",
+                     gross,subject=order.customer_id,order_id=order.id,parcel_id=parcel.id,
+                     payment_id=order.payment.id,refund_case_id=row.id,actor=actor)
     elif row.kind in DEBT_TYPES:
         kind = DEBT_TYPES[row.kind]
         amount = Decimal(row.details["amount"])
@@ -451,7 +473,7 @@ def audit_seller_ledger(db, seller):
         buyer_id = row.outcome["buyer_ledger_id"]
         if funding_only(row.details) and buyer_id is not None:
             errors.append({"code": "UNEXPECTED_BUYER_REFUND_LINK", "reference": row.id})
-        elif row.details["channel"] == "WALLET" and not funding_only(row.details):
+        elif (row.details["channel"] == "WALLET" or row.outcome.get("refund_destination") == "WALLET") and not funding_only(row.details):
             order_id, buyer = db.execute(select(Order.id, Order.customer_id).join(SellerOrder)
                                          .where(SellerOrder.id == row.parcel_id)).one()
             entry = db.get(WalletTransaction, buyer_id) if buyer_id else None

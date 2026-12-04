@@ -138,6 +138,16 @@ def lock_exposure(db):
 
 
 def liability_upper_bound(db, excluding=None):
+    if settings.financial_ledger_w03_test_enabled:
+        from app.services import financial_ledger_w03 as ledger
+
+        net = ledger.custody_report(db)["known_net_vnd"]
+        pending = db.scalar(text("""
+            SELECT coalesce(sum(amount_vnd),0) FROM public.customer_wallet_fundings
+            WHERE status IN ('UNKNOWN','PENDING')
+              AND (CAST(:excluded AS uuid) IS NULL OR id <> CAST(:excluded AS uuid))
+        """), {"excluded":excluding})
+        return net + pending
     # Deliberately conservative. Seller and Driver credits are gross upper bounds
     # until verified cash-settlement projections are available. Review receipts
     # are liabilities even when the associated intent was cancelled.
@@ -206,6 +216,10 @@ def authorize_internal(db, owner_id, operation, reference, amount, *, balance_af
             or not 0 < amount <= TECHNICAL_MAX_VND or amount != int(amount)):
         raise HTTPException(422, "PAYMENT_AMOUNT_INVALID")
     lock_exposure(db)
+    if operation in ("WALLET_SPEND", "WITHDRAWAL") and settings.financial_ledger_w03_test_enabled:
+        from app.services import financial_ledger_w03 as ledger
+
+        ledger.require_expansion(db)
     params = {"op":operation,"ref":str(reference),"owner":owner_id,"amount":int(amount)}
     prior = db.execute(text("""
         SELECT subject_id, amount_vnd FROM public.payment_policy_activity WHERE operation=:op AND reference=:ref

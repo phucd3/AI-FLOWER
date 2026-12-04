@@ -165,6 +165,11 @@ def pay_with_wallet(
     )
     db.add(tx)
     db.flush()
+    if settings.financial_ledger_w03_test_enabled:
+        from app.services import financial_ledger_w03 as ledger
+
+        ledger.post(db, "ORDER_SPEND", order_id, "CUSTOMER_WALLET", "ORDER_CLEARING", amount,
+                    subject=user_id, order_id=order_id, wallet_ledger_id=tx.id)
     return tx
 
 
@@ -194,6 +199,8 @@ def refund_to_wallet(
     """Refund a cancelled parcel allocation or the remaining paid balance of an order."""
     if amount <= Decimal("0"):
         return None
+    if settings.financial_ledger_w03_test_enabled:
+        raise HTTPException(409, "W03_REFUND_CASE_REQUIRED")
 
     wallet = get_or_create_wallet(db, user_id, lock=True)
 
@@ -245,6 +252,8 @@ def refund_seller_order_to_wallet(
     """Refund one returned SellerOrder exactly once without exceeding the paid order total."""
     if amount <= Decimal("0") or maximum_amount <= Decimal("0") or amount > maximum_amount:
         raise HTTPException(400, "Refund amount is outside the eligible order amount")
+    if settings.financial_ledger_w03_test_enabled:
+        raise HTTPException(409, "W03_REFUND_CASE_REQUIRED")
     wallet = get_or_create_wallet(db, user_id, lock=True)
     idempotency_key = f"failed-return-refund:{delivery_job_id}"
     reference = f"order:{order_id}:delivery:{delivery_job_id}"
