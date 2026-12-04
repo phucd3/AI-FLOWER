@@ -95,7 +95,22 @@ if (mode === '--demo-read-only') {
       const context = await browser.newContext({ ignoreHTTPSErrors: true })
       try {
         const page = await context.newPage()
-        await browserLogin(page, `${role.toLowerCase()}@example.org`, passwords[role], role)
+        await page.goto(origin + '/login')
+        await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
+        const form = page.locator('form.authForm')
+        await form.locator('input[type=email]').fill(`${role.toLowerCase()}@example.org`)
+        await form.locator('input[type=password]').fill(passwords[role])
+        // Submit the real browser form after the asynchronous mode banner has
+        // settled so an intervening layout shift cannot misdirect a mouse click.
+        const [login] = await Promise.all([
+          page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login')),
+          form.evaluate(element => {
+            if (!element.checkValidity()) throw new Error('Invalid disposable login form')
+            element.requestSubmit()
+          }),
+        ])
+        assert.equal(login.status(), 204, role)
+        assert.equal((await request(page, '/auth/me')).data.role, role)
         const loaded = page.waitForResponse(response => response.url().includes('/api/v1' + apiPath) && response.status() === 200)
         await page.goto(origin + dashboard)
         await loaded
