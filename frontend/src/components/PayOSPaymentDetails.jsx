@@ -15,7 +15,7 @@ export default function PayOSPaymentDetails({ payment }) {
     }
   }
   return <div>
-    {code && <p>Mã giao dịch <strong>{code}</strong>{' '}
+    {code && <p>Mã tra cứu nội bộ <strong>{code}</strong>{' '}
       <button type="button" className="secondary smallBtn" onClick={copy}>Sao chép mã</button></p>}
     {description && <p>Nội dung trong VietQR <strong>{description}</strong></p>}
     {hasLink && <p>Dùng đúng VietQR đã cấp và giữ nguyên nội dung chuyển khoản.</p>}

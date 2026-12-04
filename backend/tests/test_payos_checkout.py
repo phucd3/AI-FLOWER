@@ -258,7 +258,8 @@ def pg(tmp_path_factory):
             conn.exec_driver_sql('''ALTER DEFAULT PRIVILEGES IN SCHEMA public
                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO flower_staging_api;
                 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO flower_staging_api;''')
-            Base.metadata.create_all(conn)
+            Base.metadata.create_all(conn, tables=[table for table in Base.metadata.sorted_tables
+                                                   if not table.name.startswith('crm_')])
         up = migration.MIGRATION_PATH.read_text()
         down = (migrations / '20261122_external_checkout.down.sql').read_text()
         connection.execute('ALTER TABLE public.orders OWNER TO postgres')
@@ -867,23 +868,35 @@ def test_payout_account_name_match_accepts_vietnamese_diacritic_variants():
 
 def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(pilot, pg, monkeypatch):
     import json
+    from fastapi import FastAPI
+    from app.auth import current_user
     from app.models import Wallet
+    from app.services.payment_attempts import bind_payos_link
     from app.services.seller_finance_service import available as seller_available
 
     sessions, key, (order_id, buyer_id, second_customer_id, admin_id) = pilot
     _, migration_connection, _ = pg
     migrations = Path(__file__).resolve().parents[1] / 'migrations'
-    migration_connection.execute((migrations / '20261129_customer_wallet_funding.up.sql').read_text())
+    for name in ('20261129_customer_wallet_funding', '20261201_crm_core',
+                 '20261204_commercial_loyalty_lots', '20261205_commercial_loyalty_checkout'):
+        migration_connection.execute((migrations / f'{name}.up.sql').read_text(encoding='utf-8'))
     amount = 125000
     with sessions.begin() as db:
         shop_id = db.get(Order, order_id).seller_orders[0].shop_id
         seller_id = db.scalar(select(Seller.user_id).join(Shop).where(Shop.id == shop_id))
+        names = {buyer_id: 'Khách thử Một', second_customer_id: 'Khách thử Hai', seller_id: 'Nhà bán thử'}
+        for owner_id, name in names.items():
+            db.get(User, owner_id).full_name = name
         second = Order(customer_id=second_customer_id, total_amount=amount, recipient_name='Fixture',
                        recipient_phone='0900000000', shipping_address='Synthetic order', requested_delivery_date=date.today(),
                        order_code='SYNTHETIC-SECOND-BUYER')
         db.add(second)
+        extra_users = [User(email=f'{secrets.token_hex(8)}@example.org', full_name='Fixture',
+                            password_hash='fixture', role=role) for role in ('DRIVER', 'ADMIN')]
+        db.add_all(extra_users)
         db.flush()
         second_order_id = second.id
+        driver_id, regular_admin_id = (actor.id for actor in extra_users)
 
     attempts = [("AFD", order_id), ("AFD", second_order_id), ("AFV", buyer_id),
                 ("AFV", second_customer_id), ("AFS", seller_id)]
@@ -910,7 +923,7 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
     monkeypatch.setattr(settings, 'financial_admin_user_ids', [admin_id])
     monkeypatch.setattr(payos_routes, '_require_ledger', lambda _: None)
     monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout('fixture', 'fixture', key))
-    links = {row['id']: uuid4().hex for row in (wallet, second_wallet, seller_wallet)}
+    links = {row['id']: uuid4().hex for row in (order, wallet, second_wallet, seller_wallet)}
 
     def notification(row, bank_ref, **updates):
         event = dict(orderCode=int(row['reference']), amount=amount, currency='VND',
@@ -923,13 +936,15 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
         notification(wallet, 'synthetic-early')
     assert early.value.status_code == 503
     with sessions.begin() as db:
-        for row in (wallet, second_wallet, seller_wallet):
+        order_link = links[order['id']]
+        bind_payos_link(db, order, order_link, checkout_url=f'https://pay.payos.vn/web/{order_link}', qr_payload=fixture_qr('AIFLOWER'))
+        for row, purpose in ((wallet, 'AI FLOWER'), (second_wallet, 'masked@example.org'), (seller_wallet, codes[4])):
             db.execute(text('''UPDATE public.customer_wallet_fundings
                 SET provider_link_id=:link, qr_payload=:qr, status=:status WHERE id=:id'''),
-                {'link': links[row['id']], 'id': row['id'], 'qr': fixture_qr('AI FLOWER'),
+                {'link': links[row['id']], 'id': row['id'], 'qr': fixture_qr(purpose),
                  'status': 'EXPIRED' if row is wallet else 'PENDING'})
 
-    for row, reference in ((seller_wallet, 'synthetic-seller'), (second_wallet, 'synthetic-customer-two'),
+    for row, reference in ((seller_wallet, 'synthetic-seller'), (order, 'synthetic-legacy-order'), (second_wallet, 'synthetic-customer-two'),
                            (wallet, 'synthetic-early'), (wallet, 'synthetic-early')):
         notification(row, reference)
     notification(wallet, 'synthetic-second-transfer')
@@ -957,21 +972,56 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
         assert sorted(pool.map(reuse, (True, False))) == [False, True]
     with sessions() as db:
         assert db.scalar(text('SELECT COUNT(*) FROM public.external_payment_receipts WHERE transaction_id=:ref'), {'ref': shared}) == 1
-        assert db.get(Order, order_id).status == db.get(Order, second_order_id).status == 'PENDING_PAYMENT'
+        assert db.get(Order, order_id).status == 'CONFIRMED'
+        assert db.get(Order, second_order_id).status == 'PENDING_PAYMENT'
         for owner in (buyer_id, second_customer_id, seller_id):
             account = db.scalar(select(Wallet).where(Wallet.user_id == owner))
             assert len(account.transactions) == 1 and account.transactions[0].amount == amount
             assert (seller_available(db, account.id) if owner == seller_id else account.balance) == amount
-        for code, (prefix, _) in zip(codes, attempts):
+        owner_ids = (buyer_id, second_customer_id, buyer_id, second_customer_id, seller_id)
+        for row, code, (prefix, identity), owner_id in zip(rows, codes, attempts, owner_ids):
             found = payos_lookup.lookup(db, 'code', code, include_funding=True)['rows']
             assert len(found) == 1 and found[0]['kind'] == prefix and found[0]['amount_vnd'] == amount
+            assert found[0]['flower_account'] == {
+                'id': owner_id, 'display_name': names[owner_id], 'role': 'SELLER' if prefix == 'AFS' else 'CUSTOMER',
+            }
             assert 'qr_payload' not in found[0]
+            assert found[0]['order_id'] == (identity if prefix == 'AFD' else None)
+            assert found[0]['funding_id'] == (None if prefix == 'AFD' else row['id'])
         found = payos_lookup.lookup(db, 'bank', 'synthetic-second-transfer', include_funding=True)['rows']
-        assert found[0]['verified'] and found[0]['requires_review']
+        assert found[0]['verified'] and found[0]['requires_review'] and found[0]['bank_reference_tail'] == 'ansfer'
+        assert found[0]['transfer_description'] == 'AI FLOWER' and found[0]['transaction_code'] == codes[2]
+        legacy = payos_lookup.lookup(db, 'bank', 'synthetic-legacy-order', include_funding=True)['rows'][0]
+        assert legacy['verified'] and legacy['order_id'] == order_id
+        assert legacy['transfer_description'] == 'AIFLOWER' and legacy['transaction_code'] == codes[0]
         found = payos_lookup.lookup(db, 'account', '6789', include_funding=True)['rows']
-        assert len(found) == 3 and all(item['account_tail'] == '6789' for item in found)
-        assert '0123456789' not in repr(found)
-        with pytest.raises(HTTPException) as forbidden:
-            payos_routes.admin_payos_lookup(payos_routes.PayOSLookupIn(kind='code', value=codes[0]),
-                                           Response(), db.get(User, buyer_id), db)
-        assert forbidden.value.status_code == 403
+        assert len(found) == 4 and all(item['account_tail'] == '6789' for item in found)
+        assert '0123456789' not in repr(found) and 'masked@example.org' not in repr(found)
+        hidden = next(item for item in found if item['transaction_code'] == codes[3])
+        assert hidden['transfer_description'] is None and hidden['transfer_description_withheld']
+        db.get(User, second_customer_id).full_name = 'legacy@example.org'
+        db.flush()
+        redacted = payos_lookup.lookup(db, 'code', codes[3], include_funding=True)['rows'][0]
+        assert redacted['flower_account']['display_name'] is None
+
+    api = FastAPI()
+    api.include_router(payos_routes.router)
+    actor_id = admin_id
+
+    def session():
+        with sessions() as db:
+            yield db
+
+    def actor():
+        with sessions() as db:
+            return db.get(User, actor_id)
+
+    api.dependency_overrides.update({get_db: session, current_user: actor})
+    with TestClient(api) as client:
+        url = '/admin/payments/payos/lookup'
+        lookup = {'kind': 'code', 'value': codes[4]}
+        allowed = client.post(url, json=lookup)
+        assert allowed.status_code == 200 and allowed.headers['Cache-Control'] == 'no-store'
+        assert allowed.json()['rows'][0]['flower_account']['id'] == seller_id
+        for actor_id in (buyer_id, seller_id, driver_id, regular_admin_id):
+            assert client.post(url, json=lookup).status_code == 403

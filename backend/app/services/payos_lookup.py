@@ -3,6 +3,7 @@ import re
 
 from sqlalchemy import text
 
+from app.contact_validation import person_name
 from app.services.payos_description import (
     payment_lookup_fields, qr_fields, reference_from_code,
 )
@@ -17,10 +18,12 @@ MATCHES = {
     "account": "strpos(source.qr_payload,:key) > 0",
 }
 
+LEGACY_PURPOSES = {"AIFLOWER", "AI FLOWER"}
+
 
 def lookup(db, kind: str, value: str, *, include_funding: bool) -> dict:
     key = value.strip()
-    args = {"key": key}
+    args = {"key": key, "bank_key": key if kind == "bank" else None}
     match = MATCHES[kind]
     if kind == "code":
         key = key.upper()
@@ -44,15 +47,15 @@ def lookup(db, kind: str, value: str, *, include_funding: bool) -> dict:
                CASE WHEN l.tx_type='SELLER_PAYOS_TOPUP' THEN 'AFS'
                     WHEN l.tx_type='PAYOS_TOPUP' THEN 'AFV'
                     WHEN u.role='SELLER' THEN 'AFS' ELSE 'AFV' END,
-               NULL, NULL, f.status, f.amount_vnd, f.created_at, f.qr_payload
+               NULL, NULL, f.customer_id, f.status, f.amount_vnd, f.created_at, f.qr_payload
         FROM public.customer_wallet_fundings f
         JOIN public.users u ON u.id=f.customer_id
         LEFT JOIN public.wallet_transactions l ON l.id=f.ledger_id
         WHERE f.provider='PAYOS'
     """ if include_funding else ""
     statement = text(f"""
-        WITH source(id,attempt_id,funding_id,reference,kind,order_id,order_code,status,amount_vnd,created_at,qr_payload) AS (
-            SELECT a.id,a.id,NULL::uuid,a.reference,'AFD',o.id,o.order_code,
+        WITH source(id,attempt_id,funding_id,reference,kind,order_id,order_code,owner_id,status,amount_vnd,created_at,qr_payload) AS (
+            SELECT a.id,a.id,NULL::uuid,a.reference,'AFD',o.id,o.order_code,o.customer_id,
                    a.status,a.amount_vnd,a.created_at,a.qr_payload
             FROM public.external_payment_attempts a JOIN public.orders o ON o.id=a.order_id
             WHERE a.provider='PAYOS'
@@ -61,12 +64,15 @@ def lookup(db, kind: str, value: str, *, include_funding: bool) -> dict:
             SELECT * FROM source WHERE {match}
             ORDER BY created_at DESC, kind, id LIMIT 101
         )
-        SELECT m.*,coalesce(receipt.verified,false) AS verified,coalesce(receipt.review,false) AS review,
+        SELECT m.*,owner.full_name AS owner_name,owner.role AS owner_role,
+               coalesce(receipt.verified,false) AS verified,coalesce(receipt.review,false) AS review,
                receipt.reference_tail
         FROM matched m
+        JOIN public.users owner ON owner.id=m.owner_id
         LEFT JOIN LATERAL (
             SELECT bool_or(r.disposition='APPLIED') AS verified,bool_or(r.disposition='REVIEW') AS review,
-                max(right(r.transaction_id,6)) FILTER (WHERE r.disposition='APPLIED') AS reference_tail
+                max(right(r.transaction_id,6)) FILTER (WHERE CASE WHEN CAST(:bank_key AS text) IS NULL
+                    THEN r.disposition='APPLIED' ELSE r.transaction_id=:bank_key END) AS reference_tail
             FROM public.external_payment_receipts r WHERE r.provider='PAYOS'
               AND (r.attempt_id=m.attempt_id OR r.wallet_funding_id=m.funding_id)
         ) receipt ON true
@@ -75,12 +81,23 @@ def lookup(db, kind: str, value: str, *, include_funding: bool) -> dict:
     candidates = db.execute(statement, args).mappings().all()
     result = []
     for row in candidates:
-        _, account = qr_fields(row["qr_payload"])
+        purpose, account = qr_fields(row["qr_payload"])
         if kind == "account" and (not account or account[-4:] != key):
             continue
-        fields = payment_lookup_fields(row["reference"], row["kind"], None)
+        code = payment_lookup_fields(row["reference"], row["kind"], None)["transaction_code"]
+        # Older accounts and provider remarks may contain free-form data.
+        # Only release a display name and VietQR purposes issued by AI FLOWER.
+        try:
+            display_name = person_name(row["owner_name"])
+        except ValueError:
+            display_name = None
+        disclosed_purpose = purpose if purpose in LEGACY_PURPOSES or purpose == code else None
         result.append({
-            "transaction_code":fields["transaction_code"],
+            "transaction_code":code,
+            "transfer_description":disclosed_purpose,
+            "transfer_description_withheld":purpose is not None and disclosed_purpose is None,
+            "flower_account":{"id":row["owner_id"], "display_name":display_name, "role":row["owner_role"]},
+            "funding_id":row["funding_id"],
             "kind":row["kind"], "order_id":row["order_id"], "order_code":row["order_code"],
             "amount_vnd":row["amount_vnd"], "status":row["status"], "created_at":row["created_at"],
             "verified":row["verified"], "requires_review":(row["review"] or row["status"] in ("UNKNOWN", "REVIEW")

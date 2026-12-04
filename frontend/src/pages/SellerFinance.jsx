@@ -725,7 +725,7 @@ export function AdminSellerFinance() {
         <h3>Đối soát nạp ví payOS</h3>
         {data.walletFundings === null ? <p>Chưa tải được dữ liệu đối soát nạp ví.</p> :
           data.walletFundings.length === 0 ? <p>Chưa có giao dịch nạp tiền.</p> :
-          <ul className="financeList">{data.walletFundings.map(row => <li key={row.id}>
+          <ul className="financeList">{data.walletFundings.map(row => <li key={row.id} id={`payos-funding-${row.id}`}>
             <strong>{row.role === 'SELLER' ? 'Seller' : 'Customer'} #{row.user_id} · {money(row.amount_vnd)}</strong>
             <small>{row.requires_review ? 'Cần đối soát' : ({
               PAID: 'Đã ghi có', PENDING: 'Chờ thanh toán', UNKNOWN: 'Chờ kiểm tra', EXPIRED: 'Đã hết hạn',
@@ -737,7 +737,7 @@ export function AdminSellerFinance() {
             </form>}
           </li>)}</ul>}
       </section>}
-      {COMMERCIAL_LIVE && <AdminPayOSLookup />}
+      {COMMERCIAL_LIVE && <AdminPayOSLookup walletFundings={data.walletFundings} />}
       <section className="financeBox">
         <h3>Kiểm tra sổ cái Seller</h3>
         <form className="financeForm" onSubmit={event => state.submit(event, async fields => {

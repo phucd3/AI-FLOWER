@@ -9,6 +9,7 @@ const threads = [
   { id: 10, shop_id: 1, customer_name: 'Khách A', shop_name: 'Shop A' },
   { id: 20, shop_id: 2, customer_name: 'Khách B', shop_name: 'Shop B', unread_count: 1 },
 ]
+const fundingId = '00000000-0000-0000-0000-000000000041'
 const barrier = () => {
   let release
   const wait = new Promise(resolve => { release = resolve })
@@ -30,6 +31,16 @@ export async function verifyQa08(browser, origin) {
         const method = route.request().method()
         const ok = json => route.fulfill({ json })
         if (path === '/auth/me') return ok({ id: 7, role, full_name: 'Tài khoản TEST' })
+        if (path === '/admin/summary') return ok({ gmv: 0, total_orders: 0, delivered_orders: 0, top_products: [] })
+        if (path === '/admin/mis/finance') return route.fulfill({ status: 503, json: { detail: 'Fixture offline' } })
+        if (path === '/admin/finance/drivers') return ok({ banks: [], withdrawals: [] })
+        if (path === '/admin/wallet/fundings') return ok([{ id: fundingId, user_id: 41, role: 'CUSTOMER', amount_vnd: 125000, status: 'PAID' }])
+        if (path === '/admin/payments/payos/lookup') {
+          assert.deepEqual(route.request().postDataJSON(), { kind: 'code', value: 'AFV000003' })
+          return ok({ truncated: false, rows: [{ kind: 'AFV', transaction_code: 'AFV000003', transfer_description: 'AI FLOWER',
+            flower_account: { id: 41, display_name: 'Khách thử', role: 'CUSTOMER' }, funding_id: fundingId, status: 'PAID',
+            verified: true, amount_vnd: 125000, created_at: '2026-12-04T01:00:00Z', account_tail: '6789' }] })
+        }
         if (path === '/conversations') return ok(threads)
         if (path === '/conversations/10/messages' && method === 'GET') {
           if (firstA) { const pending = firstA; firstA = null; await pending.wait }
@@ -157,6 +168,18 @@ export async function verifyQa08(browser, origin) {
       await screenshot('notification-partial-error')
       await page.keyboard.press('Escape')
       assert(await bell.evaluate(el => el === document.activeElement))
+
+      role = 'ADMIN'
+      await page.goto(origin + '/admin?tab=sellerFinance')
+      await page.getByLabel('Nội dung tra cứu').fill('AFV000003')
+      await page.getByRole('button', { name: 'Tra cứu', exact: true }).click()
+      await page.getByText('Tài khoản AI FLOWER · Khách hàng #41 · Khách thử').waitFor()
+      await page.getByText('Mã tra cứu nội bộ · AFV000003').waitFor()
+      await page.getByText('Nội dung VietQR đã cấp · AI FLOWER', { exact: true }).waitFor()
+      await page.getByText(/Danh tính người chuyển khoản ngân hàng chưa được xác minh/).waitFor()
+      await page.getByRole('link', { name: 'Mở hồ sơ đối soát nạp ví' }).click()
+      assert.equal(new URL(page.url()).hash, '#payos-funding-' + fundingId)
+      await screenshot('payos-admin-traceability')
 
       for (const [userRole, home] of [['CUSTOMER', '/'], ['SELLER', '/seller'], ['DRIVER', '/driver'], ['ADMIN', '/admin']]) {
         role = userRole
