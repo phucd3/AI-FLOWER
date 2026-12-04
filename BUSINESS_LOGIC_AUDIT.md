@@ -330,3 +330,19 @@ Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture b�
 - **BL-089 · P2.** Pydantic tự đổi epoch 1893456000 thành 2030-01-01 trên ngày giao và hạn lô. Các schema ghi checkout, tồn kho và voucher dùng định dạng lịch ISO cho request. Các schema đọc giữ nguyên. Hồi quy kiểm chuỗi epoch, số, kiểu sai, ngày không tồn tại, ngày ISO và thời điểm ISO có offset. [Test ngày](backend/tests/test_defense_hardening.py)
 - **BL-090 · P2.** Đường đăng ký tài khoản thụ hưởng chấp nhận tên chỉ có dấu chấm và từ chối tên tiếng Việt Unicode phân rã. Chuẩn hóa NFC, yêu cầu có chữ cái, từ chối ký tự điều khiển và thêm kiểm tra ở trường nhập. Giữ khả năng đối chiếu hồ sơ đã lưu. [Test thụ hưởng](backend/tests/test_defense_hardening.py)
 - **Giới hạn.** Tự rà theo diff và rào quyền. Kiểm tra chat dạng văn bản. Tên shop, mô tả, đánh giá, ảnh và QR người dùng có thể chứa thông tin ngoài sàn. Chưa đưa các bề mặt này vào bộ lọc hoặc nghiệm thu OCR. Mẫu QR và sao kê của tài khoản ngân hàng Commercial chưa được đối chiếu trong TEST.
+
+## W02 · Chính sách ví
+
+### BL-091 · P1 · Trần nạp cố định và không tách exposure
+
+W01 xác nhận validation, bộ kiểm nạp và CHECK đều chặn ở 1.000.000đ. W02 đưa trần nghiệp vụ vào rule version có bốn lớp và tách quota khỏi cap checkout pilot. PostgreSQL TEST và browser fixture chấp nhận 1.400.000đ/1.500.000đ trong policy, chặn sai kiểu, vượt trần và thiếu lớp. Migration TEST riêng giữ nguyên SQL lịch sử.
+
+### BL-092 · P1 · Khoản Seller tự nạp nằm trong khả dụng để rút
+
+Công thức cũ cộng khoản nạp vào cùng thu nhập quyết toán. W02 tách nhóm vốn nạp, chỉ tính doanh thu chưa chi vào số có thể rút và đánh dấu lịch sử thiếu snapshot. Fixture nạp Seller 1.600.000đ, doanh thu khả dụng 0đ, yêu cầu rút bị từ chối, audit kiểm được dòng nạp được ký khớp receipt.
+
+### BL-093 · P1 · Ghi có khoản nạp đến muộn hoặc không còn đủ điều kiện
+
+Nhánh PAID trước W02 ghi có khi link hết hạn nếu chưa có REVIEW, không tái kiểm policy sau khóa ví hoặc đổi trần. Trên TEST, W02 lưu receipt một lần và đưa tiền vào REVIEW. Đã kiểm khóa ví, giảm trần và hết hạn, callback trùng, sai tiền, reference dùng cho intent khác, tắt tạo mà vẫn nhận tiền hợp lệ. Chưa có quy trình thực thi hoàn khoản REVIEW ra ngân hàng.
+
+Đích kiểm là PostgreSQL disposable và provider mock. Xem [báo cáo W02](docs/W02_PAYMENT_POLICY.md). Toàn bộ CI và Commercial RC chưa chạy lại trên nhánh W02.

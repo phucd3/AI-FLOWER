@@ -424,6 +424,8 @@ def driver_wallet_view(user: User = Depends(current_user), db: Session = Depends
     data = driver_wallet.summary(db, driver.id)
     return {
         **{key: str(value) for key, value in data.items()},
+        "cod_custody": {key: str(value) if value is not None else None
+                        for key, value in driver_wallet.cod_custody(db, driver.id).items()},
         "minimum_vnd": driver_wallet.MINIMUM_VND, "maximum_vnd": settings.seller_withdrawal_max_vnd,
         "beneficiary_encryption_configured": bool(settings.seller_bank_encryption_key.get_secret_value()),
         "banks": [bank_view(row) for row in driver_wallet.banks(db, driver.id)],

@@ -66,6 +66,7 @@ media/
 !/docs/DEPLOYMENT_RUNBOOK.md
 !/docs/ROUTING_TEST_EVIDENCE.md
 !/docs/FINANCIAL_RECONCILIATION_READINESS.md
+!/docs/W02_PAYMENT_POLICY.md
 /browser_full_demo.mjs
 /comprehensive_audit_runner.mjs
 /test_cdp.mjs

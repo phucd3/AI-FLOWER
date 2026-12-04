@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
@@ -300,6 +300,21 @@ def apply_refund(db, order, parcel, row, actor):
         subsidy_relief = commercial_subsidies.refund_commission(db, parcel, prior_cases, subsidy_reversed, points_reversed)
         subsidy_reversed += points_reversed
     buyer_entry_id = None
+    if amount and settings.payment_policy_test_enabled:
+        from app.services import payment_policy
+
+        # Both sides can post in this transaction. Acquire their wallet locks
+        # before the policy exposure lock shared with concurrent funding.
+        owners = {order.customer_id} if order.payment.method == "WALLET" else set()
+        if settled:
+            owners.add(db.get(Seller, parcel.seller_id).user_id)
+        wallets = {owner: get_or_create_wallet(db, owner, lock=True) for owner in sorted(owners)}
+        buyer_wallet = wallets.get(order.customer_id)
+        policy_balance = buyer_wallet.balance + amount if buyer_wallet is not None else 0
+        payment_policy.authorize_internal(db, order.customer_id, "REFUND",
+                                          f"order:{order.id}:finance-refund:{row.id}", amount,
+                                          balance_after=policy_balance,
+                                          liability_delta=amount if buyer_wallet is not None else 0)
     if order.payment.method == "WALLET" and amount:
         wallet = get_or_create_wallet(db, order.customer_id, lock=True)
         wallet.balance += amount
@@ -444,7 +459,21 @@ def audit_seller_ledger(db, seller):
                     or entry.wallet.user_id != buyer or entry.reference_id != f"order:{order_id}:finance-refund:{row.id}"
                     or entry.amount != Decimal(row.outcome["amount"])):
                 errors.append({"code": "BUYER_REFUND_LINK", "reference": row.id})
+    from app.services import payment_policy
+    test_policy = payment_policy.test_database(db)
+    restricted_ids = set()
+    if wallet and test_policy:
+        for row in db.execute(text("""
+            SELECT f.id, f.amount_vnd, f.ledger_id
+            FROM public.customer_wallet_fundings f
+            JOIN public.external_payment_receipts r ON r.wallet_funding_id=f.id AND r.disposition='APPLIED'
+            WHERE f.customer_id=:owner AND f.policy_owner_role='SELLER' AND f.status='PAID'
+              AND r.amount_vnd=f.amount_vnd
+        """), {"owner":seller.user_id}):
+            expected[(finance.PAYOS_FUNDING, str(row.id))] = (row.amount_vnd, row.ledger_id)
+            restricted_ids.add(row.ledger_id)
     running = ZERO
+    funding_total = ZERO
     rows = list(db.scalars(select(WalletTransaction).where(
         WalletTransaction.wallet_id == wallet.id, WalletTransaction.tx_type.in_(finance.SELLER_MOVEMENTS))
         .order_by(WalletTransaction.id))) if wallet else []
@@ -454,6 +483,14 @@ def audit_seller_ledger(db, seller):
         if (not registered or registered[0] != entry.amount or (registered[1] is not None and registered[1] != entry.id)
                 or entry.status != "COMPLETED" or entry.amount <= ZERO or entry.idempotency_key != f"{key[0]}:{key[1]}"):
             errors.append({"code": "UNEXPECTED_MOVEMENT", "reference": str(entry.id)})
+        if entry.tx_type == finance.PAYOS_FUNDING and entry.id in restricted_ids:
+            funding_total += entry.amount
+            if funding_total != entry.balance_after:
+                errors.append({"code": "RESTRICTED_FUNDING_BALANCE", "reference": str(entry.id)})
+            continue
+        if entry.tx_type == finance.PAYOS_FUNDING:
+            errors.append({"code": "LEGACY_FUNDING_REVIEW", "reference": str(entry.id)})
+            continue
         if entry.tx_type in (finance.CREDIT, finance.RELEASE):
             running += entry.amount
         elif entry.tx_type in (finance.HOLD, finance.REFUND_RECOVERY):

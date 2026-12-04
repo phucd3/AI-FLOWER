@@ -6836,6 +6836,11 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
     if settings.commercial_live and not settings.commercial_checkout_available_for(user.id):
         raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
+    if settings.payment_policy_test_enabled:
+        from app.services import payment_policy
+
+        if not settings.policy_public_checkout_enabled or not payment_policy.test_database(db):
+            raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
     if idempotency_key is not None and isinstance(idempotency_key, str):
         idempotency_key = idempotency_key.strip()
         if not idempotency_key or len(idempotency_key) > 200:
@@ -7334,7 +7339,7 @@ def pay_order(order_id:int,user:User=Depends(current_user),db:Session=Depends(ge
 @router.get("/wallet/me", response_model=WalletOut)
 def get_my_wallet(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer_role(user)
-    if settings.demo_read_only:
+    if settings.commercial_live or settings.payment_policy_test_enabled:
         wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
         if wallet is None:
             return WalletOut(id=None, user_id=user.id, balance=Decimal("0"), is_active=False,

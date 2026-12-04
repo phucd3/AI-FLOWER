@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import User, Wallet, WalletTransaction
-from app.services import commercial_money
+from app.services import commercial_money, payment_policy
 
 
 class WalletError(Exception):
@@ -150,6 +150,8 @@ def pay_with_wallet(
             f"Số dư ví không đủ (hiện có: {wallet.balance:,.0f} đ, cần: {amount:,.0f} đ). Vui lòng nạp thêm tiền vào ví.",
         )
 
+    payment_policy.authorize_internal(db, user_id, "WALLET_SPEND", order_id, amount,
+                                      balance_after=wallet.balance - amount)
     wallet.balance -= amount
     tx = WalletTransaction(
         wallet_id=wallet.id,
@@ -213,6 +215,8 @@ def refund_to_wallet(
     if credit == 0:
         return None
     commercial_money.require_whole_for_order(db, order_id, credit)
+    payment_policy.authorize_internal(db, user_id, "REFUND", reference, credit,
+                                      balance_after=wallet.balance + credit, liability_delta=credit)
     wallet.balance += credit
     tx = WalletTransaction(
         wallet_id=wallet.id,
@@ -262,6 +266,8 @@ def refund_seller_order_to_wallet(
         raise HTTPException(409, "Refund would exceed the amount paid for this order")
 
     commercial_money.require_whole_for_order(db, order_id, amount)
+    payment_policy.authorize_internal(db, user_id, "REFUND", reference, amount,
+                                      balance_after=wallet.balance + amount, liability_delta=amount)
     wallet.balance += amount
     tx = WalletTransaction(
         wallet_id=wallet.id,

@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.config import settings
-from app.services import cod_failed_advance, seller_finance_service as finance
+from app.services import cod_failed_advance, payment_policy, seller_finance_service as finance
 
 
 MINIMUM_VND = 50_000
@@ -40,6 +40,44 @@ def summary(db, driver_id):
     """), {'id': driver_id}).mappings().one()
 
 
+def cod_custody(db, driver_id):
+    # A reported advance and the Seller acknowledgement may describe the same
+    # cash. Keep reported exposure separate from verified Driver earnings.
+    row = db.execute(text("""
+        WITH evidence AS (
+            SELECT e.id, e.delivery_job_id, e.event_type, e.metadata::jsonb AS details
+            FROM public.delivery_events e JOIN public.delivery_jobs j ON j.id=e.delivery_job_id
+            WHERE j.driver_id=:driver AND e.event_type IN (
+                'COD_DRIVER_ADVANCE','COD_SELLER_ADVANCE_RECEIPT','COD_ADVANCE_RETURN_RECEIVED',
+                'COD_ADMIN_ADVANCE_REIMBURSED','COD_COLLECTION_REPORTED','COD_COLLECTION_REVIEWED'
+            )
+        ), parsed AS (
+            SELECT *, CASE WHEN details->>'amount' ~ '^[0-9]{1,10}([.][0-9]{1,2})?$'
+                           THEN (details->>'amount')::numeric END AS amount
+            FROM evidence
+        ), advances AS (
+            SELECT p.delivery_job_id, max(p.amount) AS amount FROM parsed p
+            WHERE p.event_type IN ('COD_DRIVER_ADVANCE','COD_SELLER_ADVANCE_RECEIPT')
+              AND p.details->>'outcome'='COLLECTED' AND NOT EXISTS (
+                  SELECT FROM evidence r WHERE r.delivery_job_id=p.delivery_job_id
+                    AND r.event_type IN ('COD_ADVANCE_RETURN_RECEIVED','COD_ADMIN_ADVANCE_REIMBURSED')
+              )
+            GROUP BY p.delivery_job_id
+        ), collections AS (
+            SELECT DISTINCT ON (delivery_job_id) id, delivery_job_id, amount FROM parsed
+            WHERE event_type='COD_COLLECTION_REPORTED' AND details->>'kind'='DRIVER_COLLECTION'
+            ORDER BY delivery_job_id,id DESC
+        )
+        SELECT (SELECT sum(amount) FROM advances) AS reported_advance_vnd,
+               (SELECT sum(c.amount) FROM collections c WHERE NOT EXISTS (
+                   SELECT FROM evidence r WHERE r.delivery_job_id=c.delivery_job_id
+                     AND r.event_type='COD_COLLECTION_REVIEWED'
+                     AND r.details->>'report_event_id'=c.id::text AND r.details->>'approved'='true'
+               )) AS reported_collection_pending_vnd
+    """), {"driver":driver_id}).mappings().one()
+    return dict(row)
+
+
 def lock_driver(db, driver_id):
     status = db.scalar(text("SELECT status FROM public.driver_profiles WHERE id = :id FOR UPDATE"), {'id': driver_id})
     if status is None or status == 'SUSPENDED':
@@ -69,6 +107,7 @@ def create_withdrawal(db, driver, bank_id, amount, key, actor_id):
         if prior.bank_account_id != bank_id or prior.amount != amount:
             raise HTTPException(409, "Khóa yêu cầu đã được dùng với thông tin khác")
         return prior
+    payment_policy.require_action(db, "WITHDRAWAL")
     beneficiary = bank(db, bank_id)
     if beneficiary is None or beneficiary.driver_id != driver.id:
         raise HTTPException(404, "Không tìm thấy tài khoản nhận tiền")
@@ -76,9 +115,12 @@ def create_withdrawal(db, driver, bank_id, amount, key, actor_id):
         raise HTTPException(409, "Tài khoản nhận tiền đang chờ xác minh")
     if not MINIMUM_VND <= amount <= settings.seller_withdrawal_max_vnd:
         raise HTTPException(422, "Số tiền nằm ngoài hạn mức rút")
-    if summary(db, driver.id)['available'] < amount:
+    wallet = summary(db, driver.id)
+    if wallet['available'] < amount:
         raise HTTPException(409, "Số dư tài xế khả dụng không đủ")
     values['id'] = uuid4().hex
+    payment_policy.authorize_internal(db, actor_id, "WITHDRAWAL", values['id'], amount,
+                                      balance_after=wallet['available'], held_after=wallet['reserved'] + amount)
     row = db.execute(text("""
         INSERT INTO public.driver_withdrawals (id, driver_id, bank_account_id, amount, request_key, status)
         VALUES (:id, :driver, :bank, :amount, :key, 'PENDING') RETURNING *
@@ -118,6 +160,8 @@ def review(db, withdrawal_id, actor, terms):
     if finance.is_payout_review_replay(db, 'DRV_PAYOUT', row, beneficiary, actor, terms):
         return row
     finance.validate_payout_transition(row, beneficiary, actor, terms)
+    if terms.status in {"APPROVED", "PROCESSING"}:
+        payment_policy.require_action(db, "WITHDRAWAL")
     if target in ('APPROVED', 'PROCESSING'):
         lock_driver(db, row.driver_id)
     terminal_review = target in ('PAID', 'FAILED')

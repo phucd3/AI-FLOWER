@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.services import commercial_money, commercial_subsidies, finance_approval
+from app.services import commercial_money, commercial_subsidies, finance_approval, payment_policy
 from app.models import (
     Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
@@ -42,7 +42,7 @@ def event(db, actor, subject, subject_id, action, *, evidence=None, reason=None)
 
 def available_amount(wallet_id):
     movements = case(
-        (WalletTransaction.tx_type.in_((CREDIT, PAYOS_FUNDING, RELEASE)), WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_((CREDIT, RELEASE)), WalletTransaction.amount),
         (WalletTransaction.tx_type.in_((HOLD, REFUND_RECOVERY)), -WalletTransaction.amount),
         else_=ZERO,
     )
@@ -75,8 +75,12 @@ def locked_wallet(db, user_id):
 
 
 def credit_payos_funding(db, user_id, amount, funding_id):
-    wallet = get_or_create_wallet(db, user_id, lock=True)
-    return movement(db, wallet, PAYOS_FUNDING, funding_id, amount, available(db, wallet.id) + amount)
+    wallet = locked_wallet(db, user_id)
+    own_funding = db.scalar(select(func.coalesce(func.sum(WalletTransaction.amount), ZERO)).where(
+        WalletTransaction.wallet_id == wallet.id, WalletTransaction.tx_type == PAYOS_FUNDING,
+        WalletTransaction.status == "COMPLETED",
+    ))
+    return movement(db, wallet, PAYOS_FUNDING, funding_id, amount, own_funding + amount)
 
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
@@ -178,6 +182,7 @@ def request_withdrawal(db, seller, bank_id, amount, key):
         if prior.bank_account_id == bank_id and prior.amount == amount:
             return prior
         raise HTTPException(409, "Khóa yêu cầu đã được dùng với thông tin khác")
+    payment_policy.require_action(db, "WITHDRAWAL")
     bank = db.scalar(select(SellerBankAccount).where(SellerBankAccount.id == bank_id,
                                                    SellerBankAccount.seller_id == seller.id))
     if bank is None:
@@ -186,14 +191,19 @@ def request_withdrawal(db, seller, bank_id, amount, key):
         raise HTTPException(409, "Tài khoản thụ hưởng chưa xác minh")
     if not settings.seller_payout_minimum_vnd <= amount <= settings.seller_withdrawal_max_vnd:
         raise HTTPException(422, "Số tiền nằm ngoài hạn mức rút")
-    if Decimal(seller_summary(db, seller)["reconciliation_difference"]) != ZERO:
+    summary = seller_summary(db, seller)
+    if (Decimal(summary["reconciliation_difference"]) != ZERO
+            or Decimal(summary["legacy_funding_unclassified"]) > ZERO):
         raise HTTPException(409, "Ví doanh thu cần kiểm tra đối soát trước khi rút")
     if reconciliation.exposure_blocks_payout(db, seller.id):
         raise HTTPException(409, "Cần đối soát refund hoặc công nợ trước khi rút")
     balance = available(db, wallet.id)
     if balance < amount:
         raise HTTPException(409, "Số dư doanh thu khả dụng không đủ")
-    row = SellerWithdrawal(id=uuid4().hex, wallet_id=wallet.id, bank_account_id=bank_id,
+    withdrawal_id = uuid4().hex
+    payment_policy.authorize_internal(db, seller.user_id, "WITHDRAWAL", withdrawal_id, amount,
+                                      balance_after=balance, held_after=Decimal(summary["reserved"]) + amount)
+    row = SellerWithdrawal(id=withdrawal_id, wallet_id=wallet.id, bank_account_id=bank_id,
                            amount=amount, request_key=key, status="PENDING")
     db.add(row)
     movement(db, wallet, HOLD, row.id, amount, balance - amount)
@@ -245,6 +255,7 @@ def review_withdrawal(db, withdrawal_id, actor, terms):
     validate_payout_transition(row, row.bank_account, actor, terms)
     target = terms.status
     if target in {"APPROVED", "PROCESSING"}:
+        payment_policy.require_action(db, "WITHDRAWAL")
         if reconciliation.enabled():
             db.scalar(select(Wallet.id).where(Wallet.id == row.wallet_id).with_for_update())
             if reconciliation.exposure_blocks_payout(db, row.bank_account.seller_id):
@@ -291,12 +302,23 @@ def seller_summary(db, seller):
         select(credits.c.total, credits.c.held, pending_amount, available_amount(wallet_id),
                withdrawals.c.reserved, withdrawals.c.paid, refunds, funding).select_from(credits.join(withdrawals, true()))
     ).one()
+    classified = ZERO
+    if payment_policy.test_database(db):
+        from sqlalchemy import text
+        classified = db.scalar(text("""
+            SELECT coalesce(sum(t.amount),0) FROM public.customer_wallet_fundings f
+            JOIN public.wallet_transactions t ON t.id=f.ledger_id
+            WHERE f.customer_id=:u AND f.status='PAID' AND f.policy_rule_ids IS NOT NULL
+              AND t.wallet_id=(SELECT id FROM public.wallets WHERE user_id=:u)
+              AND t.tx_type='SELLER_PAYOS_TOPUP' AND t.status='COMPLETED'
+        """), {"u":seller.user_id})
     return {key: str(value) for key, value in {
         "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
-        "available": balance, "reserved": reserved, "withdrawn": paid,
+        "available": max(ZERO, balance), "reserved": reserved, "withdrawn": paid,
         "refund_recovered": recovered,
         "funded": funded,
-        "reconciliation_difference": held + funded - (balance + reserved + paid + recovered),
+        "restricted_funding": classified, "legacy_funding_unclassified": funded - classified,
+        "reconciliation_difference": held - (max(ZERO, balance) + reserved + paid + recovered),
     }.items()}
 
 

@@ -22,15 +22,32 @@ from app.config import settings
 from app.database import SessionLocal, engine
 from app.models import (DriverEarning, DriverProfile, Seller, SellerBankAccount, SellerFinanceEvent,
                         Shop, User, WalletTransaction)
-from app.services import driver_wallet, seller_finance_service as finance, wallet_funding
-from app.services.payment_providers import PaymentObservation, PaymentStatus
-from app.services.wallet_service import get_or_create_wallet
+from app.services import driver_wallet, seller_finance_service as finance
+from app.services.wallet_service import get_or_create_wallet, pay_with_wallet
 
 
-def fund_seller(db, user_id):
-    row, created = wallet_funding.reserve(db, user_id, str(uuid4()), 1000000)
-    assert created
-    wallet_funding.apply_observation(db, row, PaymentObservation(PaymentStatus.PAID, uuid4().hex, uuid4().hex))
+def settle_fixture_revenue(db, seller, driver_id, admin_id, new_job):
+    legacy_customer_credit = runpy.run_path(str(Path(__file__).with_name('wallet_history_fixture.py')))['legacy_customer_credit']
+
+    job = new_job(db, driver_id, "DELIVERED")
+    parcel = job.delivery.seller_order
+    order = parcel.order
+    parcel.shop = job.delivery.shop = seller.shops[0]
+    parcel.seller_id = seller.id
+    amount = Decimal(1000000)
+    parcel.subtotal = parcel.seller_payout = order.subtotal = order.total_amount = order.payment.amount = amount
+    parcel.commission_amount = job.delivery.delivery_fee = order.delivery_fee = Decimal(0)
+    order.status = parcel.status = job.delivery.status = "DELIVERED"
+    order.payment_status = order.payment.status = "PAID"
+    order.payment.method = "WALLET"
+    order.payment.paid_at = job.delivered_at = finance.utc_now()
+    order.payment.transaction_code = f"FIXTURE-WALLET-{order.id}"
+    legacy_customer_credit(db, order.customer_id, int(amount), f"QA07-funding-{order.id}")
+    pay_with_wallet(db, order.customer_id, amount, order.id)
+    db.flush()
+    settlement = finance.reconcile_parcel(db, parcel.id, admin_id, "PLATFORM",
+                                           f"QA07-settlement-{parcel.id}", Decimal(0), amount)
+    assert settlement.credit == amount
 
 
 def run():
@@ -58,7 +75,7 @@ def run():
         db.add(bank)
         db.flush()
         bank_id = bank.id
-        fund_seller(db, seller.user_id)
+        settle_fixture_revenue(db, seller, driver_id, admin_id, new_job)
         job = new_job(db, driver.id, "DELIVERED")
         parcel_id = job.delivery.seller_order_id
         job.delivered_at = finance.utc_now()
@@ -194,6 +211,6 @@ def run():
                                 business_name="QA07 Browser", verification_status="VERIFIED")
         db.add(Shop(seller=browser_seller, name="QA07 Browser Shop", city="Hà Nội", address="Fixture"))
         db.flush()
-        fund_seller(db, browser_seller.user_id)
+        settle_fixture_revenue(db, browser_seller, driver_id, admin_id, new_job)
     verify_ledger(engine)
     print("PASS QA-07 PostgreSQL: Seller 1000000/0 → 500000/500000 → 500000/0, one hold and payout; Driver lost provider response, one send, manual blocked, one reconciled payment")

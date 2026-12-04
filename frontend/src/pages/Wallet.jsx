@@ -82,7 +82,7 @@ export default function Wallet() {
   const topupDialog = useRef(null);
   const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo' || import.meta.env.VITE_ACADEMIC_DEMO === 'true') && wallet?.demo_topup_enabled === true;
   const liveTopup = COMMERCIAL_LIVE && fundingOptions?.available === true;
-  const activeFunding = fundingOptions?.fundings.find(funding => ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
+  const activeFunding = fundingOptions?.fundings.find(funding => funding.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
   useEffect(() => {
     if (user && fundingOptions) for (const row of fundingOptions.fundings) {
       acknowledgeFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), row.request_key)
@@ -91,9 +91,10 @@ export default function Wallet() {
   const returnId = searchParams.get('funding');
   const returnedFunding = fundingOptions?.fundings.find(funding => funding.id === returnId);
   const displayedFunding = activeFunding || returnedFunding;
-  const maxTopup = liveTopup ? fundingOptions.maximum_vnd : MAX_TOPUP;
+  const minTopup = COMMERCIAL_LIVE ? fundingOptions?.minimum_vnd : MIN_TOPUP;
+  const maxTopup = COMMERCIAL_LIVE ? fundingOptions?.maximum_vnd : MAX_TOPUP;
   const amount = Number(topupAmount);
-  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && amount >= MIN_TOPUP && amount <= maxTopup;
+  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && Number.isSafeInteger(minTopup) && Number.isSafeInteger(maxTopup) && amount >= minTopup && amount <= maxTopup;
 
   useEffect(() => {
     if (showTopup && topupDialog.current && !topupDialog.current.open) topupDialog.current.showModal();
@@ -158,6 +159,7 @@ export default function Wallet() {
         }));
         closeTopup();
         pendingTopup.current = null;
+        loadFundings().catch(() => {});
         return;
       }
       await api.topupWallet({ amount, description, idempotency_key: pendingTopup.current.key });
@@ -220,6 +222,10 @@ export default function Wallet() {
           <div role="status" style={{ padding: '12px 16px', background: '#f0fff4', border: '1px solid #9ae6b4', borderRadius: 10, color: '#276749', marginBottom: 16, fontSize: '0.9rem', fontWeight: 600 }}>
             ✓ {success}
           </div>
+        )}
+
+        {COMMERCIAL_LIVE && Number(fundingOptions?.pending_vnd) > 0 && (
+          <p role="status">Tiền nạp đang chờ xác nhận {money(fundingOptions.pending_vnd)}. Khoản này chưa khả dụng để thanh toán.</p>
         )}
 
         {/* Cards */}
@@ -377,9 +383,9 @@ export default function Wallet() {
               {/* Custom amount */}
               <div style={{ marginBottom: 16 }}>
                 <label htmlFor="wallet-topup-amount" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Số tiền nạp tùy chỉnh (VNĐ)</label>
-                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={MIN_TOPUP} max={maxTopup} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
+                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={minTopup ?? undefined} max={maxTopup ?? undefined} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
                   style={{ width: '100%', padding: '12px 16px', borderRadius: 10, border: '2px solid var(--c-border)', fontSize: '1.1rem', fontWeight: 700, color: 'var(--c-text)', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
-                <small id="wallet-topup-range">Nhập số nguyên từ {money(MIN_TOPUP)} đến {money(maxTopup)}.</small>
+                <small id="wallet-topup-range">Nhập số nguyên từ {money(minTopup)} đến {money(maxTopup)}.</small>
               </div>
 
               {/* Note */}

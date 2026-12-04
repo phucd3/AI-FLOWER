@@ -872,7 +872,6 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
     from app.auth import current_user
     from app.models import Wallet
     from app.services.payment_attempts import bind_payos_link
-    from app.services.seller_finance_service import available as seller_available
 
     sessions, key, (order_id, buyer_id, second_customer_id, admin_id) = pilot
     _, migration_connection, _ = pg
@@ -910,8 +909,14 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
                 row = create_payos_attempt(db, attempt_id=uuid4(), order_id=identity, amount=amount,
                                            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10))
             else:
-                row, was_created = wallet_funding.reserve(db, identity, uuid4(), amount)
-                assert was_created
+                # Rehearse callbacks from links issued before the W02 change.
+                row = db.execute(text("""
+                    INSERT INTO public.customer_wallet_fundings
+                        (id,customer_id,idempotency_key,provider,reference,amount_vnd,status,expires_at)
+                    VALUES (:id,:owner,:key,'PAYOS',nextval('public.external_payos_order_code'),
+                            :amount,'UNKNOWN',now()+interval '10 minutes')
+                    RETURNING *
+                """), {"id":uuid4(),"owner":identity,"key":uuid4(),"amount":amount}).mappings().one()
             return row
 
     with ThreadPoolExecutor(max_workers=len(attempts)) as pool:
@@ -974,10 +979,17 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
         assert db.scalar(text('SELECT COUNT(*) FROM public.external_payment_receipts WHERE transaction_id=:ref'), {'ref': shared}) == 1
         assert db.get(Order, order_id).status == 'CONFIRMED'
         assert db.get(Order, second_order_id).status == 'PENDING_PAYMENT'
-        for owner in (buyer_id, second_customer_id, seller_id):
-            account = db.scalar(select(Wallet).where(Wallet.user_id == owner))
-            assert len(account.transactions) == 1 and account.transactions[0].amount == amount
-            assert (seller_available(db, account.id) if owner == seller_id else account.balance) == amount
+        # These legacy links have no W02 policy snapshot. Retain signed funds
+        # for reconciliation without creating a new spendable credit.
+        for old_link in (wallet, second_wallet, seller_wallet):
+            assert db.scalar(text("""
+                SELECT count(*) FROM public.external_payment_receipts
+                WHERE wallet_funding_id=:id AND disposition='APPLIED'
+            """), {"id":old_link["id"]}) == 0
+            assert db.scalar(text("""
+                SELECT count(*) FROM public.external_payment_receipts
+                WHERE wallet_funding_id=:id AND disposition='REVIEW'
+            """), {"id":old_link["id"]}) >= 1
         owner_ids = (buyer_id, second_customer_id, buyer_id, second_customer_id, seller_id)
         for row, code, (prefix, identity), owner_id in zip(rows, codes, attempts, owner_ids):
             found = payos_lookup.lookup(db, 'code', code, include_funding=True)['rows']
@@ -989,7 +1001,7 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
             assert found[0]['order_id'] == (identity if prefix == 'AFD' else None)
             assert found[0]['funding_id'] == (None if prefix == 'AFD' else row['id'])
         found = payos_lookup.lookup(db, 'bank', 'synthetic-second-transfer', include_funding=True)['rows']
-        assert found[0]['verified'] and found[0]['requires_review'] and found[0]['bank_reference_tail'] == 'ansfer'
+        assert not found[0]['verified'] and found[0]['requires_review'] and found[0]['bank_reference_tail'] == 'ansfer'
         assert found[0]['transfer_description'] == 'AI FLOWER' and found[0]['transaction_code'] == codes[2]
         legacy = payos_lookup.lookup(db, 'bank', 'synthetic-legacy-order', include_funding=True)['rows'][0]
         assert legacy['verified'] and legacy['order_id'] == order_id

@@ -30,9 +30,11 @@ from app.database import SessionLocal, engine
 from app.models import (Cart, Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverProfile, FinancialCase,
                         InventoryBatch, Order, OrderItem, Payment, ProductVariant, SellerOrder, User,
                         Voucher, VoucherRedemption, Wallet, WalletTransaction)
-from app.services import cod_service as cod, payos_orders, seller_finance_service as finance, wallet_funding, wallet_service
-from app.services.payment_providers import PaymentObservation, PaymentStatus
+from app.services import cod_service as cod, payos_orders, seller_finance_service as finance, wallet_service
 from app.services.payment_attempts import bind_payos_link, payos_attempt
+
+
+legacy_customer_credit = runpy.run_path(str(Path(__file__).with_name('wallet_history_fixture.py')))['legacy_customer_credit']
 
 
 def seed_history():
@@ -60,9 +62,7 @@ def seed_history():
                           used_count=1, scope="SHOP", shop_id=shop.id)
         db.add(voucher)
         db.flush()
-        funding, created = wallet_funding.reserve(db, buyer.id, str(uuid4()), 10000)
-        assert created
-        wallet_funding.apply_observation(db, funding, PaymentObservation(PaymentStatus.PAID, "TEST-funding", uuid4().hex))
+        legacy_customer_credit(db, buyer.id, 10000, "TEST-funding")
 
         for channel in ("WALLET", "COD", "PAYOS"):
             paid = channel != "PAYOS"
@@ -276,10 +276,7 @@ def verify_upgraded_wallet_checkout():
         assert stock_before == 7
         if not db.scalar(select(Cart.id).where(Cart.user_id == buyer.id)):
             db.add(Cart(user_id=buyer.id))
-        funding, created = wallet_funding.reserve(db, buyer.id, str(uuid4()), 250000)
-        assert created
-        wallet_funding.apply_observation(db, funding, PaymentObservation(
-            PaymentStatus.PAID, "TEST-QA11-funding", uuid4().hex))
+        legacy_customer_credit(db, buyer.id, 250000, "TEST-QA11-funding")
         wallet = db.scalar(select(Wallet).where(Wallet.user_id == buyer.id))
         wallet_id = wallet.id
         assert wallet.balance == 259000

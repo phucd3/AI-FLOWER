@@ -556,7 +556,7 @@ def run():
             evidence="finance-fixture"), "finance-receipt", seller_user, db)
         batch = db.scalar(select(InventoryBatch).where(InventoryBatch.batch_code == "TEST-FINANCE"))
         from app.services import commercial_vouchers as vouchers, financial_reconciliation as recon
-        from app.services import seller_finance_service as finance, wallet_funding, wallet_service
+        from app.services import seller_finance_service as finance, wallet_service
         from app.services.payment_providers import PaymentObservation, PaymentStatus
         from uuid import uuid4
         for method in ("WALLET", "PAYOS", "COD"):
@@ -586,10 +586,9 @@ def run():
             db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=buyer.id, order_id=order.id,
                                      code=voucher.code, discount_amount=20))
             if method == "WALLET":
-                topup, created = wallet_funding.reserve(db, buyer.id, str(uuid4()), wallet_funding.MIN_AMOUNT)
-                assert created
-                wallet_funding.apply_observation(db, topup, PaymentObservation(
-                    PaymentStatus.PAID, f"TEST-funding-{order.id}", uuid4().hex))
+                from wallet_history_fixture import legacy_customer_credit
+
+                legacy_customer_credit(db, buyer.id, 10000, f"TEST-funding-{order.id}")
                 wallet_service.pay_with_wallet(db, buyer.id, Decimal(110), order.id)
             if method == "COD":
                 report = write_event(job, cod.COLLECTION, driver, {"outcome":"COLLECTED","amount":"110","seller_order_id":parcel.id})

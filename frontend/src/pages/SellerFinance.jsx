@@ -264,6 +264,12 @@ export function DriverWallet() {
         <div><dt>Đang giữ để rút</dt><dd>{money(summary.reserved)}</dd></div>
         <div><dt>Đã rút</dt><dd>{money(summary.withdrawn)}</dd></div>
       </dl>
+      {summary.cod_custody && <dl className="financeMetrics">
+        <div><dt>Khoản ứng COD chưa xác nhận hoàn</dt><dd>{summary.cod_custody.reported_advance_vnd == null
+          ? 'Chưa có số liệu xác nhận' : money(summary.cod_custody.reported_advance_vnd)}</dd></div>
+        <div><dt>COD đã báo thu, chờ đối soát</dt><dd>{summary.cod_custody.reported_collection_pending_vnd == null
+          ? 'Chưa có số liệu xác nhận' : money(summary.cod_custody.reported_collection_pending_vnd)}</dd></div>
+      </dl>}
       <p className="financeHint">Phí giao thuộc về tài xế của đơn trả trước được cộng khi giao xong. Tiền COD thu trực tiếp được đối soát theo từng chuyến.</p>
       <PayoutForms state={state} addBank={api.driverAddBank} requestWithdrawal={api.driverWithdraw} driver />
     </>}
@@ -281,7 +287,7 @@ function SellerFunding({ onCredit }) {
   useEffect(() => {
     if (data && user) for (const row of data.fundings) acknowledgeFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), row.request_key)
   }, [data, user])
-  const active = data?.fundings.find(row => ['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status))
+  const active = data?.fundings.find(row => row.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status))
   const returned = data?.fundings.find(row => row.id === params.get('funding'))
   const current = active || returned
   const check = async id => {
@@ -308,7 +314,7 @@ function SellerFunding({ onCredit }) {
     <Feedback state={state} />
     {data.available && !active && <>
       <h3>Nạp tiền vào ví Seller</h3>
-      <p className="financeHint">Nạp qua VietQR payOS. Khoản nạp hiển thị riêng với doanh thu đã đối soát.</p>
+      <p className="financeHint">Nạp qua VietQR payOS. Tiền tự nạp được theo dõi riêng và không dùng để rút doanh thu.</p>
       <form className="financeForm" onSubmit={event => state.submit(event, fields =>
         submitFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), Number(fields.funding_amount),
           key => api.createWalletFunding({ amount: Number(fields.funding_amount), idempotency_key: key })),
@@ -340,7 +346,8 @@ export function SellerFinance() {
         {[
           ['Doanh thu thuần đã đối soát', 'recognized_net'], ['Đã nhận ngoài nền tảng', 'recognized_outside_platform'],
           ['Chờ quyết toán (ước tính)', 'pending_estimate'], ['Khả dụng', 'available'],
-          ...(COMMERCIAL_LIVE && Number(data.summary.funded) ? [['Tổng đã nạp qua payOS', 'funded']] : []),
+          ...(Number(data.summary.restricted_funding) > 0 ? [['Tiền tự nạp chưa dùng', 'restricted_funding']] : []),
+          ...(Number(data.summary.legacy_funding_unclassified) > 0 ? [['Tiền nạp cũ cần đối soát', 'legacy_funding_unclassified']] : []),
           ['Đang giữ để rút', 'reserved'], ['Đã rút', 'withdrawn'],
         ].map(([title, key]) => <div key={key} className={key === 'available' ? 'financeAvailable' : undefined}>
           <dt>{title}</dt><dd>{money(data.summary[key])}</dd>
@@ -730,7 +737,7 @@ export function AdminSellerFinance() {
             <small>{row.requires_review ? 'Cần đối soát' : ({
               PAID: 'Đã ghi có', PENDING: 'Chờ thanh toán', UNKNOWN: 'Chờ kiểm tra', EXPIRED: 'Đã hết hạn',
             }[row.status] || labels[row.status] || row.status)} · {row.id}</small>
-            {['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status) && <form
+            {row.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status) && <form
               onSubmit={event => state.submit(event, () => api.adminReconcileWalletFunding(row.id),
                 'Đã kiểm tra trạng thái giao dịch từ payOS.')}>
               <button type="submit" className="secondary smallBtn" disabled={state.busy}>Kiểm tra trạng thái payOS</button>

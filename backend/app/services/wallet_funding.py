@@ -1,6 +1,6 @@
 """Reserve and reconcile customer wallet funding using the shared collection ledger."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -8,16 +8,15 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from app.config import settings
-from app.models import Seller, User
-from app.services.payos import PayOSCheckout, valid_frontend_origin
+from app.models import User, Wallet
+from app.services import payment_policy as policy
+from app.services.payos import PayOSCheckout, PayOSUnavailable
 from app.services.payos_description import WALLET_PREFIX, payment_description, payment_lookup_fields
-from app.services.payos_orders import BUSINESS_TZ, LINK_LIFETIME, reconciliation_available
+from app.services.payos_orders import LINK_LIFETIME
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
 from app.services.wallet_service import get_or_create_wallet, record_payos_funding_credit
 
 
-MIN_AMOUNT = 10_000
-MAX_AMOUNT = 1_000_000
 OPEN = ('UNKNOWN', 'PENDING', 'REVIEW')
 
 
@@ -28,18 +27,37 @@ def schema_exists(db):
 
 
 def can_create(db, user):
-    if not (user.status == 'ACTIVE' and settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
-            and not settings.recovery_mode and not settings.demo_read_only and reconciliation_available()
-            and valid_frontend_origin(settings.payos_frontend_origin) and schema_exists(db)):
-        return False
-    if user.role == 'SELLER':
-        return (settings.commercial_payos_seller_funding_enabled
-                and db.scalar(select(Seller.verification_status).where(Seller.user_id == user.id)) == 'VERIFIED')
-    return (user.role == 'CUSTOMER'
-            and (settings.commercial_public_payos_enabled or user.id in settings.payos_pilot_customer_ids))
+    flags = {"CUSTOMER": settings.policy_customer_funding_enabled,
+             "SELLER": settings.policy_seller_funding_enabled}
+    return (flags.get(user.role, False) and policy.mock_reconciliation_available(db)
+            and bool(policy.verification(db, user)))
+
+
+def available_limits(db, user):
+    if not can_create(db, user):
+        return None, 0
+    now = datetime.now(timezone.utc)
+    limits = policy.limits_for(db, user, "FUNDING", "MOCK", now)
+    if limits is None:
+        return None, 0
+    active = db.scalar(select(Wallet.is_active).where(Wallet.user_id == user.id))
+    if active is False or has_open_funding(db, user.id):
+        return limits, 0
+    return limits, policy.headroom(limits, policy.funding_exposure(db, user, now))
+
+
+def has_open_funding(db, user_id):
+    return db.scalar(text("""
+        SELECT EXISTS (SELECT FROM public.customer_wallet_fundings f WHERE f.customer_id=:owner AND
+            (f.status IN ('UNKNOWN','PENDING','REVIEW') OR EXISTS
+                (SELECT FROM public.external_payment_receipts r
+                 WHERE r.wallet_funding_id=f.id AND r.disposition='REVIEW')))
+    """), {"owner":user_id})
 
 
 def gateway(funding_id, role='CUSTOMER'):
+    if settings.payment_policy_test_enabled:
+        raise PayOSUnavailable('Use the injected local mock transport in W02')
     page = '/seller?tab=finance&' if role == 'SELLER' else '/wallet?'
     url = f'{settings.payos_frontend_origin}{page}funding={funding_id}'
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
@@ -62,7 +80,7 @@ def funding(db, funding_id, customer_id=None, *, lock=False):
 
 def funding_by_code(db, code):
     return db.execute(text("""
-        SELECT * FROM public.customer_wallet_fundings WHERE reference = :code FOR UPDATE
+        SELECT * FROM public.customer_wallet_fundings WHERE reference = :code
     """), {'code': code}).mappings().one_or_none()
 
 
@@ -87,18 +105,13 @@ def reserved_customer_funds(db):
     """))
 
 
-def capacity_limit(db, user):
-    if user.role != 'CUSTOMER' or not settings.commercial_public_checkout_enabled:
-        return MAX_AMOUNT
-    # Preserve capacity for cash already held in Customer wallets and open links.
-    cap = settings.commercial_pilot_total_vnd or 0
-    used = db.scalar(text("SELECT COALESCE(SUM(total_amount), 0) FROM public.orders")) + reserved_customer_funds(db)
-    return max(0, min(MAX_AMOUNT, int(cap - used)))
-
-
 def reserve(db, customer_id, idempotency_key, amount):
-    # User and wallet locks serialize key checks, open attempts and daily exposure.
-    wallet = get_or_create_wallet(db, customer_id, lock=True)
+    owner = db.scalar(select(User).where(User.id == customer_id).with_for_update()
+                      .execution_options(populate_existing=True))
+    if owner is None or not can_create(db, owner):
+        raise HTTPException(503, 'PAYMENT_ACTION_DISABLED')
+    if type(amount) is not int or not 0 < amount <= policy.TECHNICAL_MAX_VND:
+        raise HTTPException(422, 'PAYMENT_AMOUNT_INVALID')
     previous = db.execute(text("""
         SELECT * FROM public.customer_wallet_fundings WHERE customer_id = :customer AND idempotency_key = :key
     """), {'customer': customer_id, 'key': idempotency_key}).mappings().one_or_none()
@@ -106,35 +119,23 @@ def reserve(db, customer_id, idempotency_key, amount):
         if previous['amount_vnd'] != amount:
             raise HTTPException(409, 'Số tiền khác yêu cầu nạp ban đầu.')
         return previous, False
-    if not wallet.is_active or wallet.balance + amount > Decimal("999999999999.99"):
-        raise HTTPException(409, 'Ví chưa thể nhận khoản nạp này.')
-    pending = db.execute(text("""
-        SELECT * FROM public.customer_wallet_fundings WHERE customer_id = :customer
-          AND status IN ('UNKNOWN', 'PENDING', 'REVIEW')
-    """), {'customer': customer_id}).mappings().one_or_none()
-    if pending is not None:
-        raise HTTPException(409, 'Hãy kiểm tra giao dịch nạp đang chờ trước khi tạo giao dịch mới.')
-    if settings.commercial_public_checkout_enabled:
-        db.execute(text("SELECT pg_advisory_xact_lock(414914069, 1)"))
-        limit = capacity_limit(db, wallet.user)
-        if amount > limit:
-            raise HTTPException(409, 'Số tiền vượt hạn mức nạp còn lại của đợt mở ví.')
+    wallet = get_or_create_wallet(db, customer_id, lock=True)
+    policy.lock_exposure(db)
+    limits, maximum = available_limits(db, owner)
+    if limits is None:
+        raise HTTPException(409, 'PAYMENT_POLICY_REQUIRED')
+    if not wallet.is_active or wallet.currency != 'VND' or not limits.min_vnd <= amount <= maximum:
+        raise HTTPException(409, 'PAYMENT_POLICY_LIMIT')
     now = datetime.now(timezone.utc)
-    midnight = now.astimezone(BUSINESS_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
-    used, attempts = db.execute(text("""
-        SELECT COALESCE(SUM(amount_vnd) FILTER (WHERE status = 'PAID'), 0), COUNT(*)
-        FROM public.customer_wallet_fundings WHERE customer_id = :customer AND created_at >= :midnight
-    """), {'customer': customer_id, 'midnight': midnight}).one()
-    if used + amount > MAX_AMOUNT or attempts >= 20:
-        raise HTTPException(409, 'Đã đạt hạn mức nạp ví trong ngày.')
     row = db.execute(text("""
         INSERT INTO public.customer_wallet_fundings
-            (id, customer_id, idempotency_key, provider, reference, amount_vnd, status, expires_at)
-        VALUES (:id, :customer, :key, 'PAYOS', nextval('public.external_payos_order_code'), :amount, 'UNKNOWN', :expires)
+            (id, customer_id, idempotency_key, provider, reference, amount_vnd, status, expires_at, policy_rule_ids, policy_owner_role)
+        VALUES (:id, :customer, :key, 'PAYOS', nextval('public.external_payos_order_code'),
+                :amount, 'UNKNOWN', :expires, CAST(:rules AS uuid[]), :role)
         RETURNING *
     """), {'id': uuid4(), 'customer': customer_id, 'key': idempotency_key, 'amount': amount,
-           'expires': now + LINK_LIFETIME}).mappings().one()
-    payment_description(row['reference'], WALLET_PREFIX[wallet.user.role])
+           'expires': now + LINK_LIFETIME, 'rules':list(limits.rule_ids), 'role':owner.role}).mappings().one()
+    payment_description(row['reference'], WALLET_PREFIX[owner.role])
     return row, True
 
 
@@ -145,7 +146,8 @@ def view(db, row, *, role=None):
             WHERE wallet_funding_id = :id AND disposition = 'REVIEW')
     """), {'id': row['id']})
     live_link = (not review and row['status'] == 'PENDING' and row['provider_link_id']
-                 and row['expires_at'] > datetime.now(timezone.utc) and not settings.recovery_mode)
+                 and row['expires_at'] > datetime.now(timezone.utc) and not settings.recovery_mode
+                 and not settings.demo_read_only)
     return {
         'id': str(row['id']), 'provider': row['provider'], 'amount_vnd': row['amount_vnd'],
         'status': row['status'], 'requires_review': review or row['status'] == 'REVIEW',
@@ -191,7 +193,46 @@ def record_receipt(db, row, transaction_id, amount, disposition):
     return False
 
 
+def locked_observation(db, row):
+    owner = db.scalar(select(User).where(User.id == row['customer_id']).with_for_update()
+                      .execution_options(populate_existing=True))
+    wallet = db.scalar(select(Wallet).where(Wallet.user_id == row['customer_id']).with_for_update()
+                       .execution_options(populate_existing=True))
+    if policy.test_database(db):
+        policy.lock_exposure(db)
+    return funding(db, row['id'], row['customer_id'], lock=True), owner, wallet
+
+
+def receipt_disposition(db, row, transaction_id, amount):
+    previous = db.execute(text("""
+        SELECT wallet_funding_id, amount_vnd, disposition FROM public.external_payment_receipts
+        WHERE provider='PAYOS' AND transaction_id=:tx
+    """), {'tx':transaction_id}).one_or_none()
+    if previous and (previous.wallet_funding_id != row['id'] or previous.amount_vnd != amount):
+        raise PaymentProtocolError('Conflicting payOS wallet funding receipt')
+    return previous.disposition if previous else None
+
+
+def review_locked(db, row, transaction_id, amount, link, reason, limits=None):
+    if receipt_disposition(db, row, transaction_id, amount):
+        return
+    record_receipt(db, row, transaction_id, amount, 'REVIEW')
+    if policy.test_database(db):
+        db.execute(text("""
+            INSERT INTO public.payment_funding_reviews(provider, transaction_id, reason, rule_ids)
+            VALUES ('PAYOS', :tx, :reason, CAST(:rules AS uuid[]))
+        """), {'tx':transaction_id,'reason':reason,'rules':list(limits.rule_ids) if limits else None})
+    if row['status'] in ('UNKNOWN','PENDING'):
+        _change(db, row, status='REVIEW', link=link)
+
+
+def review_payment(db, row, transaction_id, amount):
+    current, _, _ = locked_observation(db, row)
+    review_locked(db, current, transaction_id, amount, current['provider_link_id'], 'AMOUNT_MISMATCH')
+
+
 def apply_observation(db, row, result: PaymentObservation):
+    row, owner, wallet = locked_observation(db, row)
     status, link = result.status, result.provider_link_id
     if row['provider_link_id'] and link != row['provider_link_id']:
         raise PaymentProtocolError('Mismatched payOS wallet funding link')
@@ -202,28 +243,38 @@ def apply_observation(db, row, result: PaymentObservation):
     amount = row['amount_vnd']
     if not result.transaction_id or not link:
         raise PaymentProtocolError('Paid funding requires a payOS link and transaction')
-    if row['status'] == 'PAID':
-        prior = db.scalar(text("""
-            SELECT transaction_id FROM public.external_payment_receipts
-            WHERE wallet_funding_id = :id AND disposition = 'APPLIED'
-        """), {'id': row['id']})
-        if prior != result.transaction_id:
-            record_receipt(db, row, result.transaction_id, amount, 'REVIEW')
+    if receipt_disposition(db, row, result.transaction_id, amount):
         return
-    if db.scalar(text("""
-        SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
-        WHERE wallet_funding_id = :id AND disposition = 'REVIEW')
-    """), {'id': row['id']}):
-        raise PaymentProtocolError('Funding requires manual reconciliation')
-    if not record_receipt(db, row, result.transaction_id, amount, 'APPLIED'):
-        raise PaymentProtocolError('Wallet credit is inconsistent with its receipt')
-    owner = db.get(User, row['customer_id'])
+    now = datetime.now(timezone.utc)
+    limits = None
+    if row['status'] == 'PAID':
+        reason = 'ADDITIONAL_TRANSFER'
+    elif row['status'] not in ('UNKNOWN', 'PENDING') or now >= row['expires_at']:
+        reason = 'LATE_OR_REVIEW'
+    elif not policy.mock_reconciliation_available(db):
+        reason = 'POLICY_DISABLED'
+    elif (not policy.verification(db, owner) or owner.role != row.get('policy_owner_role')
+          or wallet is None or not wallet.is_active or wallet.currency != 'VND'):
+        reason = 'ACCOUNT_RESTRICTED'
+    else:
+        current = policy.limits_for(db, owner, "FUNDING", "MOCK", now)
+        original = policy.snapshot_limits(db, row.get('policy_rule_ids'))
+        limits = policy.intersect(current, original)
+        exposure = policy.funding_exposure(db, owner, now, excluding=row['id'])
+        reason = ('POLICY_REQUIRED' if limits is None else 'POLICY_LIMIT'
+                  if not limits.min_vnd <= amount <= policy.headroom(limits, exposure) else None)
+    if reason:
+        review_locked(db, row, result.transaction_id, amount, link, reason, limits)
+        return
+
+    record_receipt(db, row, result.transaction_id, amount, 'APPLIED')
     if owner.role == 'SELLER':
         from app.services.seller_finance_service import credit_payos_funding
 
         ledger = credit_payos_funding(db, owner.id, Decimal(amount), str(row['id']))
-    elif owner.role == 'CUSTOMER':
-        ledger = record_payos_funding_credit(db, owner.id, Decimal(amount), str(row['id']))
     else:
-        raise PaymentProtocolError('Wallet owner role cannot receive a funding credit')
+        ledger = record_payos_funding_credit(db, owner.id, Decimal(amount), str(row['id']))
     _change(db, row, status='PAID', link=link, ledger_id=ledger.id)
+    db.execute(text("""
+        UPDATE public.customer_wallet_fundings SET policy_applied_at=:now WHERE id=:id
+    """), {'id':row['id'],'now':now})

@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
     commercial_demo_read_only: bool = False
+    payment_policy_test_enabled: bool = False
+    policy_customer_funding_enabled: bool = False
+    policy_seller_funding_enabled: bool = False
+    policy_wallet_spending_enabled: bool = False
+    policy_public_checkout_enabled: bool = False
+    policy_reconciliation_enabled: bool = False
+    policy_refund_enabled: bool = False
+    policy_withdrawal_enabled: bool = False
+    policy_provider_payout_enabled: bool = False
     commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
@@ -318,6 +327,26 @@ class Settings(BaseSettings):
                     or url.path or url.query or url.fragment or port == 443
                     or origin != f"https://{url.netloc.lower()}" or "*" in origin):
                 raise ValueError("Production CORS entries must be canonical HTTPS origins")
+        return self
+
+    @model_validator(mode="after")
+    def validate_w02_policy(self):
+        features = (
+            self.policy_customer_funding_enabled, self.policy_seller_funding_enabled,
+            self.policy_wallet_spending_enabled, self.policy_public_checkout_enabled,
+            self.policy_reconciliation_enabled, self.policy_refund_enabled,
+            self.policy_withdrawal_enabled,
+        )
+        if self.policy_provider_payout_enabled:
+            raise ValueError("Provider payout is unavailable in W02")
+        if any(features) and not self.payment_policy_test_enabled:
+            raise ValueError("W02 flags require the isolated payment policy program")
+        if self.payment_policy_test_enabled and (
+            self.app_env != "integration-test" or self.commercial_data_mode != "TEST"
+            or self.payos_enabled or self.payos_reconciliation_enabled or self.payos_payout_enabled
+            or any(item.get_secret_value() for item in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key))
+        ):
+            raise ValueError("W02 requires isolated TEST without real payment credentials")
         return self
 
     @model_validator(mode="after")

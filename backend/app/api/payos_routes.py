@@ -12,7 +12,7 @@ from app.auth import current_user
 from app.database import get_db
 from app.models import User
 from app.config import settings
-from app.services import finance_approval, payos_lookup
+from app.services import finance_approval, payment_policy, payos_lookup
 from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
@@ -36,6 +36,15 @@ def _require_ledger(db):
         raise _offline()
 
 
+def _require_funding_reconciliation(db):
+    if not payment_policy.mock_reconciliation_available(db):
+        _require_ledger(db)
+        if not settings.commercial_live:
+            raise _offline()
+    if not funding.schema_exists(db):
+        raise _offline()
+
+
 def _payos_order(db, order_id, customer_id=None):
     order = lock_order(db, order_id, customer_id)
     if not order or not order.payment or order.payment.method != 'PAYOS':
@@ -49,7 +58,7 @@ def _require_customer(user):
 
 
 class WalletFundingIn(BaseModel):
-    amount: int = Field(strict=True, ge=funding.MIN_AMOUNT, le=funding.MAX_AMOUNT)
+    amount: int = Field(strict=True, gt=0, le=payment_policy.TECHNICAL_MAX_VND)
     idempotency_key: UUID
 
 
@@ -62,13 +71,16 @@ def _require_wallet_owner(user):
 def wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_wallet_owner(user)
     response.headers['Cache-Control'] = 'no-store'
-    present = settings.commercial_live and funding.schema_exists(db)
-    available = present and funding.can_create(db, user)
-    maximum = funding.capacity_limit(db, user) if available else funding.MAX_AMOUNT
+    present = (settings.commercial_live or payment_policy.test_database(db)) and funding.schema_exists(db)
+    limits, maximum = funding.available_limits(db, user) if present else (None, 0)
     return {
-        'available': available and maximum >= funding.MIN_AMOUNT,
-        'minimum_vnd': funding.MIN_AMOUNT,
-        'maximum_vnd': maximum,
+        'available': limits is not None and maximum >= limits.min_vnd,
+        'minimum_vnd': limits.min_vnd if limits else None,
+        'maximum_vnd': maximum if limits else None,
+        'pending_vnd': db.scalar(text("""
+            SELECT coalesce(sum(amount_vnd),0) FROM public.customer_wallet_fundings
+            WHERE customer_id=:uid AND status IN ('UNKNOWN','PENDING')
+        """), {"uid":user.id}) if present else None,
         'fundings': [{**funding.view(db, row, role=user.role), 'request_key': row['idempotency_key']}
                      for row in funding.recent(db, user.id)] if present else [],
     }
@@ -105,9 +117,7 @@ def create_wallet_funding(
 
 
 def _reconcile_wallet_funding(funding_id, response, db, customer_id=None):
-    _require_ledger(db)
-    if not settings.commercial_live or not funding.schema_exists(db):
-        raise _offline()
+    _require_funding_reconciliation(db)
     response.headers['Cache-Control'] = 'no-store'
     row = funding.funding(db, funding_id, customer_id)
     if row is None:
@@ -118,7 +128,7 @@ def _reconcile_wallet_funding(funding_id, response, db, customer_id=None):
     db.rollback()
     try:
         result = funding.gateway(funding_id).query(intent)
-        current = funding.funding(db, funding_id, customer_id, lock=True)
+        current = funding.funding(db, funding_id, customer_id)
         funding.apply_observation(db, current, result)
         view = funding.view(db, funding.funding(db, funding_id, customer_id))
         db.commit()
@@ -147,9 +157,7 @@ def admin_reconcile_wallet_funding(funding_id: UUID, response: Response,
 def admin_wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
         raise HTTPException(403, 'Financial Admin role required')
-    _require_ledger(db)
-    if not settings.commercial_live or not funding.schema_exists(db):
-        raise _offline()
+    _require_funding_reconciliation(db)
     response.headers['Cache-Control'] = 'no-store'
     rows = db.execute(text("""
         SELECT f.id, f.customer_id AS user_id, u.role, f.amount_vnd, f.status, f.created_at,
@@ -235,18 +243,22 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
 
 
 def _receive_notification(raw: bytes, db: Session):
-    _require_ledger(db)
-    adapter = gateway()
+    mock = payment_policy.mock_reconciliation_available(db)
+    if mock:
+        _require_funding_reconciliation(db)
+    else:
+        _require_ledger(db)
     try:
+        adapter = funding.gateway(None) if mock else gateway()
         body = decode_payload(raw)
         data = adapter.signed_data(body)
         code = data.get('orderCode')
         if type(code) is not int:
             raise PaymentProtocolError('Invalid webhook orderCode')
         order_code(str(code))
-        hint = payos_attempt_by_code(db, str(code))
+        hint = None if mock else payos_attempt_by_code(db, str(code))
         if hint is None:
-            if settings.commercial_live and funding.schema_exists(db):
+            if (mock or settings.commercial_live) and funding.schema_exists(db):
                 row = funding.funding_by_code(db, code)
                 if row is not None:
                     if not row['provider_link_id']:
@@ -254,11 +266,14 @@ def _receive_notification(raw: bytes, db: Session):
                     try:
                         observation = adapter.verify_notification(funding.intent_of(row), body)
                     except PayOSAmountMismatch as error:
-                        funding.record_receipt(db, row, error.transaction_id, error.amount_vnd, 'REVIEW')
+                        funding.review_payment(db, row, error.transaction_id, error.amount_vnd)
                     else:
                         funding.apply_observation(db, row, observation)
                     db.commit()
-            return  # A signed sample with no matching payment is also valid.
+                    return
+            if mock:
+                raise HTTPException(503, 'PAYMENT_REFERENCE_NOT_FOUND', headers={'Retry-After': '60'})
+            return  # Preserve the deployed provider's sample protocol outside W02.
         order = _payos_order(db, hint['order_id'])
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
@@ -277,7 +292,7 @@ def _receive_notification(raw: bytes, db: Session):
 
 @router.post('/payments/payos/webhook', status_code=204)
 async def webhook(request: Request, db: Session = Depends(get_db)):
-    if not reconciliation_available():
+    if not payment_policy.mock_reconciliation_available(db) and not reconciliation_available():
         raise _offline()
     if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
         raise HTTPException(415, 'Expected JSON')
@@ -292,8 +307,8 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
 
 @router.post('/admin/orders/{order_id}/payments/payos/reconcile', dependencies=[Depends(finance_approval.confirm_sensitive)])
 def reconcile(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if user.role != 'ADMIN':
-        raise HTTPException(403, 'Admin role required')
+    if user.role != 'ADMIN' or (settings.commercial_live and user.id not in settings.financial_admin_user_ids):
+        raise HTTPException(403, 'Financial Admin role required')
     _require_ledger(db)
     _payos_order(db, order_id)
     attempt = payos_attempt(db, order_id, lock=True)
