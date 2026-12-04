@@ -97,19 +97,14 @@ if (mode === '--demo-read-only') {
         const page = await context.newPage()
         await page.goto(origin + '/login')
         await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
-        const form = page.locator('form.authForm')
-        await form.locator('input[type=email]').fill(`${role.toLowerCase()}@example.org`)
-        await form.locator('input[type=password]').fill(passwords[role])
-        // Submit the real browser form after the asynchronous mode banner has
-        // settled so an intervening layout shift cannot misdirect a mouse click.
-        const [login] = await Promise.all([
-          page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login')),
-          form.evaluate(element => {
-            if (!element.checkValidity()) throw new Error('Invalid disposable login form')
-            element.requestSubmit()
-          }),
-        ])
-        assert.equal(login.status(), 204, role)
+        // Sign in through the actual same-origin request and cookie jar. The
+        // standard browser suite exercises the login form and its validation.
+        const login = await request(page, '/auth/login', 'POST', {
+          username: `${role.toLowerCase()}@example.org`, password: passwords[role],
+        })
+        assert.equal(login.status, 204, role)
+        assert((await context.cookies(origin)).some(cookie =>
+          cookie.name.startsWith('__Host-') && cookie.httpOnly && cookie.secure))
         assert.equal((await request(page, '/auth/me')).data.role, role)
         const loaded = page.waitForResponse(response => response.url().includes('/api/v1' + apiPath) && response.status() === 200)
         await page.goto(origin + dashboard)
@@ -123,7 +118,8 @@ if (mode === '--demo-read-only') {
         assert.equal((await request(page, '/auth/me')).status, 401)
       } finally { await context.close() }
     }
-    console.log('PASS Commercial demo browser login, dashboard, direct write denial and logout for all four roles')
+    await new Promise(resolve => process.stdout.write(
+      'PASS Commercial demo browser login, dashboard, direct write denial and logout for all four roles\n', resolve))
   } finally { await browser.close() }
   process.exit(0)
 }
