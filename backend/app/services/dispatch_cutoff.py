@@ -88,12 +88,9 @@ def projected_state(delivery):
     event = stopped_event(job)
     if event:
         outcome = (event.metadata_json or {}).get("outcome")
-        payment = delivery.seller_order.order.payment
-        if delivery.seller_order.status == "CANCELLED":
-            if outcome == "REVIEW" and payment and payment.status in {"REFUNDED", "PARTIALLY_REFUNDED"}:
-                outcome = "REFUNDED"
-            elif outcome == "REVIEW":
-                outcome = "CANCELLED"
+        if outcome == "REVIEW" and delivery.seller_order.status == "CANCELLED":
+            refunded = any(item.event_type == "ADMIN_PREPAID_CANCELLED" for item in job.events)
+            outcome = "REFUNDED" if refunded else "CANCELLED"
         return {
             "reason_code": REASON, "state": outcome, "reason": (event.metadata_json or {}).get("reason"),
         }
@@ -160,8 +157,11 @@ def _open_incident(db, job, reason):
         return
     if reason not in {"COD_REVIEW", "PAYOS_REFUND", "PAYOS_CAPTURE_REVIEW"}:
         kind = "REPORT"
+    rejected = {event.metadata_json.get("request_id") for event in job.events
+                if event.event_type == "INCIDENT_REQUEST_REVIEWED"
+                and (event.metadata_json or {}).get("decision") == "REJECTED"}
     if any(event.event_type == "INCIDENT_REQUEST" and (event.metadata_json or {}).get("kind") == kind
-           for event in job.events):
+           and event.id not in rejected for event in job.events):
         return
     db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="INCIDENT_REQUEST",
                          from_status=job.status, to_status=job.status, actor_user_id=None,

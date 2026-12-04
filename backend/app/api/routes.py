@@ -8334,6 +8334,12 @@ def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | N
                     so.delivery.job.driver.status = "AVAILABLE"
             record_transition(db, so.delivery.job, "CANCELLED", actor_id, event_type=event_type,
                               metadata={"reason": reason} if reason else None)
+        elif (refund_already_recorded and event_type == "ADMIN_PREPAID_CANCELLED"
+              and dispatch_cutoff.stopped_event(so.delivery.job)):
+            job = so.delivery.job
+            db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
+                                 event_type=event_type, actor_user_id=actor_id,
+                                 from_status=job.status, to_status=job.status, metadata_json={"reason": reason}))
 
     delivery_date = getattr(so.order, "requested_delivery_date", None)
     for item in (so.order.items if so.order else []):

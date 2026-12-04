@@ -17,7 +17,7 @@ from app.api import routes
 from app.config import settings
 from app.database import Base
 from app.models import (
-    Delivery, DeliveryEvent, DeliveryJob, DriverProfile, Order, OrderItem, Payment, Product,
+    Delivery, DeliveryEvent, DeliveryJob, DriverProfile, FinancialCase, Order, OrderItem, Payment, Product,
     ProductVariant, Seller, SellerOrder, Shop, User, Voucher, VoucherRedemption, Wallet, WalletTransaction,
 )
 from app.services import dispatch_cutoff, driver_service, payos_orders
@@ -29,6 +29,7 @@ NOW = datetime(2030, 1, 2, 2)
 @pytest.fixture
 def cutoff_clock(monkeypatch):
     monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "commercial_data_mode", "TEST")
     monkeypatch.setattr(settings, "recovery_mode", False)
     monkeypatch.setattr(settings, "commercial_no_driver_from", (NOW - timedelta(days=2)).replace(tzinfo=timezone.utc))
     clock = [NOW]
@@ -41,6 +42,8 @@ def cutoff_clock(monkeypatch):
 def pg_template():
     dsn = os.environ.get("FLOWER_DISPATCH_DISPOSABLE_DSN")
     if not dsn:
+        if os.environ.get("FLOWER_REQUIRE_DISPATCH_POSTGRES") == "1":
+            pytest.fail("The cutoff release gate requires disposable PostgreSQL")
         yield None
         return
     url = make_url(dsn)
@@ -51,6 +54,7 @@ def pg_template():
     with control.connect() as connection:
         marker = connection.scalar(text("SELECT current_setting('flower.dispatch_fixture',true)"))
         assert marker == "disposable_cutoff_v1", "Missing disposable cluster marker"
+        assert int(connection.scalar(text("SHOW server_version_num"))) // 10000 == 16
         connection.execute(text("CREATE ROLE flower_commercial_api NOLOGIN"))
         connection.execute(text("CREATE ROLE flower_staging_api NOLOGIN"))
         connection.execute(text(f"CREATE DATABASE {template}"))
@@ -81,6 +85,7 @@ def pg_template():
 
 @pytest.fixture
 def sessions(cutoff_clock, pg_template):
+    assert settings.commercial_data_mode == "TEST" and dispatch_cutoff.active_from() is not None
     if pg_template:
         url,control,template = pg_template
         name = "ai_flower_cutoff_case_" + secrets.token_hex(5)
@@ -221,6 +226,108 @@ def test_payos_paid_and_cod_cash_hold_reservations(sessions):
         assert [request.metadata_json["kind"] for request in requests]==["CANCEL_REFUND","COD_ADVANCE"]
         assert all(request.actor_user_id is None for request in requests)
         assert db.scalar(select(func.count(WalletTransaction.id)))==0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_paid_payos_with_open_refund_is_not_duplicated(sessions, legacy):
+    with sessions() as db:
+        order_id, (job_id,) = seed_order(db, "PAYOS")
+        order = db.get(Order, order_id)
+        if legacy:
+            order.created_at = NOW - timedelta(days=4)
+        db.add(FinancialCase(id="cutoff-existing-refund", parcel_id=order.seller_orders[0].id,
+                             kind="REFUND", status="PENDING", request_key="existing",
+                             submitted_by=4, reason_code="CANNOT_DELIVER", evidence_ref="fixture",
+                             details={"amount": "100", "cancel_unfulfilled": True}))
+        db.commit()
+
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == (0 if legacy else 1)
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 0
+        job = db.get(DeliveryJob, job_id)
+        if legacy:
+            assert job.status == "SEARCHING_DRIVER"
+        else:
+            assert dispatch_cutoff.projected_state(job.delivery)["reason"] == "REFUND_EXISTS"
+        assert db.get(FinancialCase, "cutoff-existing-refund").status == "PENDING"
+        assert db.scalar(select(func.count(FinancialCase.id))) == 1
+        assert not any(event.event_type == "INCIDENT_REQUEST" for event in job.events)
+        assert db.get(Order, order_id).payment.status == "PAID"
+        assert db.get(ProductVariant, 1).stock_quantity == 8
+
+
+def test_picked_up_and_flag_off_preserve_fulfillment(sessions, monkeypatch):
+    with sessions() as db:
+        _, (picked_up,) = seed_order(db, offers=True)
+        pickup = db.get(DeliveryJob, picked_up)
+        pickup.delivery.status = "PICKED_UP"
+        pickup.picked_up_at = NOW - timedelta(minutes=1)
+        db.commit()
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 0
+        assert db.get(DeliveryJob, picked_up).delivery.status == "PICKED_UP"
+
+        _, (assigned,) = seed_order(db, offers=True)
+        monkeypatch.setattr(settings, "commercial_no_driver_from", None)
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 0
+        job = db.get(DeliveryJob, assigned)
+        assert dispatch_cutoff.projected_state(job.delivery) is None
+        assert not dispatch_cutoff.dispatch_closed(job.delivery)
+        driver = db.get(DriverProfile, 1)
+        driver_service.accept_job(db, job, driver, 3)
+        assert job.status == "DRIVER_TO_SHOP"
+
+
+def test_admin_cannot_assign_at_cutoff(sessions, monkeypatch):
+    monkeypatch.setattr(routes, "_road_distance_provider", lambda: None)
+    with sessions() as db:
+        _, (job_id,) = seed_order(db)
+        assignment = routes.AdminAssignDriverIn(driver_id=1)
+        for actor_id, status in ((2, 403), (4, 409)):
+            with pytest.raises(HTTPException) as rejected:
+                routes.admin_assign_driver(job_id, assignment, db.get(User, actor_id), db)
+            assert rejected.value.status_code == status
+            db.rollback()
+        assert db.get(DeliveryJob, job_id).driver_id is None
+        assert db.get(DeliveryJob, job_id).status == "SEARCHING_DRIVER"
+
+
+def test_rejected_incident_does_not_hide_new_cutoff_work(sessions):
+    with sessions() as db:
+        _, (job_id,) = seed_order(db, "PAYOS")
+        job = db.get(DeliveryJob, job_id)
+        old_request = DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job_id,
+                                    event_type="INCIDENT_REQUEST", to_status=job.status,
+                                    metadata_json={"kind": "CANCEL_REFUND", "reason": "Fixture"})
+        db.add(old_request)
+        db.flush()
+        db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job_id,
+                             event_type="INCIDENT_REQUEST_REVIEWED", to_status=job.status,
+                             metadata_json={"request_id": old_request.id, "decision": "REJECTED"}))
+        db.commit()
+
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 1
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 0
+        requests = [event for event in db.get(DeliveryJob, job_id).events if event.event_type == "INCIDENT_REQUEST"]
+        assert len(requests) == 2
+        assert requests[-1].metadata_json["reason"] == dispatch_cutoff.REASON
+
+
+def test_refund_projection_requires_evidence_for_the_stopped_parcel(sessions):
+    with sessions() as db:
+        order_id, (job_id, _) = seed_order(db, "PAYOS", second=True)
+        assert dispatch_cutoff.stop_due_jobs(db, lambda _: None) == 1
+        job = db.get(DeliveryJob, job_id)
+        parcel = job.delivery.seller_order
+        order = db.get(Order, order_id)
+        # A partial refund on the parent alone may refer to the other shop.
+        order.payment.status = order.payment_status = "PARTIALLY_REFUNDED"
+        parcel.status = "CANCELLED"
+        assert dispatch_cutoff.projected_state(job.delivery)["state"] == "CANCELLED"
+        parcel.status = "READY"
+        routes._cancel_parcel(db, order, parcel, 4, "ADMIN_PREPAID_CANCELLED", refund_already_recorded=True)
+        db.commit()
+        job = db.get(DeliveryJob, job_id)
+        assert job.status == "EXPIRED"
+        assert dispatch_cutoff.projected_state(job.delivery)["state"] == "REFUNDED"
 
 
 def test_wallet_multishop_refunds_and_releases_once(sessions,cutoff_clock):
