@@ -932,6 +932,8 @@ try {
   ])
   assert.equal(createdFunding.status(), 200)
   const walletFunding = await createdFunding.json()
+  assert.match(walletFunding.transaction_code, /^AFV[A-Z0-9]{6}$/)
+  assert.equal(walletFunding.transfer_description, walletFunding.transaction_code)
   await page.getByRole('img', { name: 'Mã VietQR nạp ví' }).waitFor()
   await checkWidths(page, 'Wallet payOS funding')
   assert.equal(walletFunding.status, 'PENDING')

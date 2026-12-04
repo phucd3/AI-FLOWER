@@ -1,6 +1,7 @@
 """Fixtures valid only on the disposable commercial TEST database."""
 
 import os
+import re
 import runpy
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -229,6 +230,9 @@ def prove_seller_inventory():
 
 
 def install():
+    from binascii import crc_hqx
+    from urllib.parse import urlsplit
+
     from app.api import address_search
     from app.api import routes
     from app.services.payos import PayOSCheckout, sign_data
@@ -237,12 +241,24 @@ def install():
     guard()
 
     def payos_request(self, method, suffix='', payload=None):
-        if method != "POST" or payload["description"] != "AI FLOWER" or "funding=" not in payload["returnUrl"]:
+        if method != "POST" or not payload:
             raise PaymentProtocolError("No live payOS calls from the fixture")
+        redirect = urlsplit(payload["returnUrl"])
+        prefix = {"/wallet": "AFV", "/seller": "AFS"}.get(redirect.path)
+        description = payload["description"]
+        if (not prefix or "funding=" not in redirect.query
+                or not re.fullmatch(prefix + r"[A-Z0-9]{6}", description)
+                or int(description[3:], 36) + 1_000_000_000_000 != payload["orderCode"]):
+            raise PaymentProtocolError("Unexpected TEST payOS wallet funding description")
+        signed = {key: value for key, value in payload.items() if key not in {"signature", "expiredAt"}}
+        assert payload["signature"] == sign_data(self.checksum_key, signed)
         link_id = format(payload["orderCode"], "032x")
+        total = str(payload["amount"])
+        qr = f"000201010212530370454{len(total):02}{total}5802VN62130809{description}6304"
+        qr += f"{crc_hqx(qr.encode(), 0xffff):04X}"
         data = {"orderCode": payload["orderCode"], "amount": payload["amount"], "currency": "VND",
                 "status": "PENDING", "paymentLinkId": link_id, "checkoutUrl": f"https://pay.payos.vn/web/{link_id}",
-                "qrCode": "00020101021253037045405100005802VN"}
+                "qrCode": qr}
         return {"code": "00", "data": data, "signature": sign_data(self.checksum_key, data)}
 
     PayOSCheckout._request = payos_request
