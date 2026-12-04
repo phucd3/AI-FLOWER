@@ -5400,7 +5400,7 @@ def _conversation_access(conversation_id: int, user: User, db: Session):
     return conv
 
 def _validate_conversation_content(db: Session, conv: Conversation, user: User, content: str) -> None:
-    if not content.strip():
+    if not product_chat_policy.normalize(content):
         raise HTTPException(400, {"code": "CHAT_EMPTY_MESSAGE", "message": "Tin nhắn không được để trống."})
     if not product_chat_policy.violates(content):
         # Serialize the history check and the following insert for all product
@@ -5514,7 +5514,7 @@ def _message_out(m: Message, db: Session, conv: Conversation | None = None):
 @router.post("/conversations/{conversation_id}/product", response_model=MessageOut, status_code=201)
 def share_product_in_conversation(conversation_id: int, payload: ProductMessageIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     conv, product, variant, opts = _product_for_conversation(conversation_id, user, payload.product_id, payload.variant_id, payload.option_ids, db)
-    if payload.note is not None:
+    if payload.note:
         _validate_conversation_content(db, conv, user, payload.note)
     option_total = sum((o.price for o in opts), Decimal("0"))
     msg = Message(conversation_id=conv.id, sender_id=user.id, created_at=_legacy_utc_now(), content=payload.note or "Gửi mẫu sản phẩm để trao đổi.", message_type="PRODUCT", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=variant.price + option_total)
@@ -5536,7 +5536,7 @@ def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: Use
         raise HTTPException(422, "Thành tiền báo giá vượt giới hạn đơn hàng")
     if variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
-    if payload.note is not None:
+    if payload.note:
         _validate_conversation_content(db, conv, user, payload.note)
     msg = Message(conversation_id=conv.id, sender_id=user.id, created_at=_legacy_utc_now(), content=payload.note or "Shop gửi báo giá cho mẫu này.", message_type="QUOTE", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=payload.unit_price, quote_status="PENDING", quote_note=payload.note)
     conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)

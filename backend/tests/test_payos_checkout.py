@@ -90,9 +90,19 @@ def test_payos_link_and_reconciliation_wire_contract(prefix):
     assert api_key not in repr(adapter) and key not in repr(adapter)
 
 
-def test_description_range_legacy_qr_and_no_wrapping():
+def fixture_qr(purpose):
     from binascii import crc_hqx
 
+    def tlv(tag, value):
+        return tag + f'{len(value):02}' + value
+
+    account = tlv('01', '0123456789')
+    merchant = tlv('00', 'A000000727') + tlv('01', account)
+    qr = tlv('00', '01') + tlv('38', merchant) + tlv('62', tlv('08', purpose)) + '6304'
+    return qr + f'{crc_hqx(qr.encode(), 0xFFFF):04X}'
+
+
+def test_description_range_legacy_qr_and_no_wrapping():
     codec = payos_description
     start, end = codec.REFERENCE_START, codec.REFERENCE_END
     for prefix in codec.PREFIXES:
@@ -104,13 +114,7 @@ def test_description_range_legacy_qr_and_no_wrapping():
             with pytest.raises(codec.PaymentDescriptionRangeError):
                 codec.payment_description(invalid, prefix)
 
-    def tlv(tag, value):
-        return tag + f'{len(value):02}' + value
-
-    account = tlv('01', '0123456789')
-    merchant = tlv('00', 'A000000727') + tlv('01', account)
-    qr = tlv('00', '01') + tlv('38', merchant) + tlv('62', tlv('08', 'AI FLOWER')) + '6304'
-    qr += f'{crc_hqx(qr.encode(), 0xFFFF):04X}'
+    qr = fixture_qr('AI FLOWER')
     assert codec.qr_fields(qr) == ('AI FLOWER', '0123456789')
     assert codec.qr_fields(qr.replace('AI FLOWER', 'OTHER REF')) == (None, None)
     assert codec.payment_lookup_fields(93, 'AFD', qr) == {'transaction_code': None, 'transfer_description': 'AI FLOWER'}
@@ -920,13 +924,16 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
     assert early.value.status_code == 503
     with sessions.begin() as db:
         for row in (wallet, second_wallet, seller_wallet):
-            db.execute(text('UPDATE public.customer_wallet_fundings SET provider_link_id=:link WHERE id=:id'),
-                       {'link': links[row['id']], 'id': row['id']})
+            db.execute(text('''UPDATE public.customer_wallet_fundings
+                SET provider_link_id=:link, qr_payload=:qr, status=:status WHERE id=:id'''),
+                {'link': links[row['id']], 'id': row['id'], 'qr': fixture_qr('AI FLOWER'),
+                 'status': 'EXPIRED' if row is wallet else 'PENDING'})
 
     for row, reference in ((seller_wallet, 'synthetic-seller'), (second_wallet, 'synthetic-customer-two'),
                            (wallet, 'synthetic-early'), (wallet, 'synthetic-early')):
         notification(row, reference)
     notification(wallet, 'synthetic-second-transfer')
+    notification(wallet, 'synthetic-wrong-amount', amount=100000)
     with pytest.raises(HTTPException) as wrong_link:
         notification(wallet, 'synthetic-wrong-link', paymentLinkId=uuid4().hex)
     assert wrong_link.value.status_code == 400
@@ -961,6 +968,9 @@ def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(p
             assert 'qr_payload' not in found[0]
         found = payos_lookup.lookup(db, 'bank', 'synthetic-second-transfer', include_funding=True)['rows']
         assert found[0]['verified'] and found[0]['requires_review']
+        found = payos_lookup.lookup(db, 'account', '6789', include_funding=True)['rows']
+        assert len(found) == 3 and all(item['account_tail'] == '6789' for item in found)
+        assert '0123456789' not in repr(found)
         with pytest.raises(HTTPException) as forbidden:
             payos_routes.admin_payos_lookup(payos_routes.PayOSLookupIn(kind='code', value=codes[0]),
                                            Response(), db.get(User, buyer_id), db)

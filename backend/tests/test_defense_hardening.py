@@ -72,10 +72,13 @@ def test_chat_write_api_checks_note_history_role_and_leaves_no_blocked_message(d
         blocked = client.post(base + "/product", json={**draft, "note": "4 năm sáu bảy"})
         assert blocked.status_code == 400 and blocked.json()["detail"]["code"] == "CHAT_OFF_PLATFORM"
         assert "4567" not in blocked.text
+        invisible = client.post(base + "/messages", json={"content": "\u200b"})
+        assert invisible.status_code == 400 and invisible.json()["detail"]["code"] == "CHAT_EMPTY_MESSAGE"
         assert client.post(base + "/messages", json={"content": "Hoa ngọc lan còn không?"}).status_code == 201
+        assert client.post(base + "/product", json={**draft, "note": ""}).status_code == 201
         actor = users["admin"]
         assert client.post(base + "/messages", json={"content": "Hoa ngọc lan"}).status_code == 403
-    assert db.scalar(select(func.count(Message.id)).where(Message.conversation_id == conv.id)) == 3
+    assert db.scalar(select(func.count(Message.id)).where(Message.conversation_id == conv.id)) == 4
 
 
 @pytest.mark.parametrize("value", [1893456000, "1893456000", 1.5, False, {}, "2030-13-01", "2030-02-30"])
