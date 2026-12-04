@@ -829,13 +829,13 @@ class SellerOrderManageOut(BaseModel):
 class WalletOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     demo_topup_enabled: bool = False
-    id: int
+    id: int | None
     user_id: int
     balance: Decimal
     currency: str = "VND"
     is_active: bool = True
-    created_at: datetime
-    updated_at: datetime
+    created_at: datetime | None
+    updated_at: datetime | None
 
 
 class WalletTopupIn(BaseModel):

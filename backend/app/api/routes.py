@@ -3257,8 +3257,9 @@ def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db
     shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
     if not shop:
         raise HTTPException(404, "Shop chưa được tạo")
-    _ensure_shop_code(shop, db)
-    db.commit()
+    if not settings.demo_read_only:
+        _ensure_shop_code(shop, db)
+        db.commit()
     return ShopOut.model_validate(shop).model_copy(update={
         "delivery_fee": None, "express_fee": None,
         "routing_verified": bool(approval_revision(db, "shop", shop)) if settings.commercial_live else False,
@@ -7387,6 +7388,12 @@ def pay_order(order_id:int,user:User=Depends(current_user),db:Session=Depends(ge
 @router.get("/wallet/me", response_model=WalletOut)
 def get_my_wallet(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer_role(user)
+    if settings.demo_read_only:
+        wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
+        if wallet is None:
+            return WalletOut(id=None, user_id=user.id, balance=Decimal("0"), is_active=False,
+                             created_at=None, updated_at=None)
+        return WalletOut.model_validate(wallet)
     _acquire_sqlite_write_lock(db, "Wallet is being updated")
     wallet = get_or_create_wallet(db, user.id, lock=True)
     db.commit()

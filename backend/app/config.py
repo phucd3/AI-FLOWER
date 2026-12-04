@@ -48,6 +48,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
+    commercial_demo_read_only: bool = False
     commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
@@ -259,8 +260,12 @@ class Settings(BaseSettings):
         return self.app_env.strip().casefold() == "commercial_live"
 
     def commercial_checkout_available_for(self, customer_id: int) -> bool:
-        return (self.commercial_checkout_enabled and not self.recovery_mode
+        return (self.commercial_checkout_enabled and not self.recovery_mode and not self.demo_read_only
                 and (self.commercial_public_checkout_enabled or customer_id in self.commercial_pilot_customer_ids))
+
+    @property
+    def demo_read_only(self) -> bool:
+        return self.commercial_live and self.commercial_demo_read_only
 
     @property
     def seller_payout_minimum_vnd(self) -> int:

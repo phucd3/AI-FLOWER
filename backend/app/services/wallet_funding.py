@@ -28,7 +28,7 @@ def schema_exists(db):
 
 def can_create(db, user):
     if not (user.status == 'ACTIVE' and settings.commercial_live and settings.commercial_payos_wallet_funding_enabled
-            and not settings.recovery_mode and reconciliation_available()
+            and not settings.recovery_mode and not settings.demo_read_only and reconciliation_available()
             and valid_frontend_origin(settings.payos_frontend_origin) and schema_exists(db)):
         return False
     if user.role == 'SELLER':

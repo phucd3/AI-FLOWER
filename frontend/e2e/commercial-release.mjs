@@ -14,7 +14,7 @@ import { verifyQa09 } from './crm-mis-ai-qa09.mjs'
 import { verifyQa10 } from './storefront-qa10.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
 
-const [port, apiContainer, executablePath] = process.argv.slice(2)
+const [port, apiContainer, executablePath, mode] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
   let data = ''
   process.stdin.setEncoding('utf8').on('data', chunk => { data += chunk }).on('end', () => resolve(data))
@@ -82,6 +82,35 @@ async function browserLogin(page, email, password, role) {
   const cookies = await page.context().cookies(origin)
   assert(cookies.some(cookie => cookie.name.startsWith('__Host-') && cookie.httpOnly && cookie.secure))
   assert.equal(await page.evaluate(() => localStorage.getItem('flowerai_token')), null)
+}
+
+if (mode === '--demo-read-only') {
+  try {
+    for (const [role, dashboard, apiPath] of [
+      ['CUSTOMER', '/profile?tab=orders', '/orders'],
+      ['SELLER', '/seller', '/seller/shop'],
+      ['DRIVER', '/driver', '/drivers/jobs'],
+      ['ADMIN', '/admin', '/admin/summary'],
+    ]) {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true })
+      try {
+        const page = await context.newPage()
+        await browserLogin(page, `${role.toLowerCase()}@example.org`, passwords[role], role)
+        const loaded = page.waitForResponse(response => response.url().includes('/api/v1' + apiPath) && response.status() === 200)
+        await page.goto(origin + dashboard)
+        await loaded
+        await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
+        checked(await request(page, '/products'))
+        const blocked = await request(page, '/orders/checkout', 'POST', {})
+        assert.equal(blocked.status, 403)
+        assert.match(blocked.data.detail, /Chế độ trình diễn/)
+        assert.equal((await request(page, '/auth/logout', 'POST')).status, 204)
+        assert.equal((await request(page, '/auth/me')).status, 401)
+      } finally { await context.close() }
+    }
+    console.log('PASS Commercial demo browser login, dashboard, direct write denial and logout for all four roles')
+  } finally { await browser.close() }
+  process.exit(0)
 }
 
 function checked(result, status = 200) {

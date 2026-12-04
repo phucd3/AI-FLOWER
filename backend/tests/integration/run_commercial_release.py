@@ -353,8 +353,9 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             return
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
-        def start_api(image=api_image):
-            container(api, image, "python", "-c", command, values=env,
+        def start_api(image=api_image, *, demo=False):
+            values = {**env, "COMMERCIAL_DEMO_READ_ONLY": "true"} if demo else env
+            container(api, image, "python", "-c", command, values=values,
                       flags=("-d", "--network-alias", "api", *media_mount, *fixture))
             for _ in range(35):
                 probe = docker("exec", api, "python", "-c", "from urllib.request import urlopen,Request; "
@@ -365,7 +366,8 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             logs = docker("logs", api, check=False)
             raise RuntimeError((logs.stderr + logs.stdout).decode(errors="replace")[-3000:])
 
-        start_api()
+        verify_demo = os.getenv("FINAL_RC_DEMO_READ_ONLY") == "1"
+        start_api(demo=verify_demo)
         print("PASS production-shape commercial startup with private role, provenance and media mount", flush=True)
 
         with tempfile.TemporaryDirectory(prefix="flower-commercial-caddy-") as tmp:
@@ -381,6 +383,13 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
             docker("network", "connect", network, web)
             port = docker("port", web, "443/tcp").stdout.decode().strip().rsplit(":", 1)[1]
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+            if verify_demo:
+                subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser, "--demo-read-only"],
+                               input=json.dumps(passwords), text=True, check=True, timeout=160)
+                if os.getenv("COMMERCIAL_TEST_DEMO_ONLY") == "1":
+                    return
+                docker("rm", "-f", api)
+                start_api()
             subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser],
                            input=json.dumps(passwords), text=True, check=True, timeout=620)
         recorded = docker(*psql, "-d", DB, data=b"SELECT data_mode || ':' || source || ':' || money_version FROM commercial_order_origin;").stdout.splitlines()

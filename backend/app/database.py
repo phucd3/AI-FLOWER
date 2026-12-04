@@ -1,3 +1,5 @@
+from contextvars import ContextVar
+
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.config import settings
@@ -13,10 +15,19 @@ if engine.dialect.name == "sqlite":
         connection.execute("PRAGMA foreign_keys=ON")
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+demo_read_transaction = ContextVar("demo_read_transaction", default=False)
+
+
+def set_read_only(_session, _transaction, connection):
+    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
 
 def get_db():
     db = SessionLocal()
     try:
+        if demo_read_transaction.get():
+            # Limit request data sessions only. The ingress security and session
+            # rate counters use their own transactions.
+            event.listen(db, "after_begin", set_read_only)
         yield db
     finally:
         db.close()

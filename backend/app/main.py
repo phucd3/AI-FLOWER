@@ -34,6 +34,7 @@ from app.api.seller_finance import router as seller_finance_router
 from app.api.social_auth import router as social_auth_router
 from app.database import SessionLocal
 from app.database import engine
+from app.demo_read_only import DemoReadOnlyMiddleware
 from app.upload_limits import CommercialUploadLimit
 from app.academic_limits import (
     READ_METHODS, WEBHOOKS, client_network, limit_request, proxy_authenticated, purge_rate_buckets,
@@ -62,7 +63,7 @@ class OAuthAccessLogFilter(logging.Filter):
 logging.getLogger('uvicorn.access').addFilter(OAuthAccessLogFilter())
 
 def _expire_driver_offers():
-    if settings.recovery_mode:
+    if settings.recovery_mode or settings.demo_read_only:
         return
     db = SessionLocal()
     try:
@@ -85,7 +86,7 @@ def _expire_driver_offers():
         db.close()
 
 def _cleanup_location_history():
-    if settings.recovery_mode:
+    if settings.recovery_mode or settings.demo_read_only:
         return
     db = SessionLocal()
     try:
@@ -137,7 +138,7 @@ async def lifespan(app):
         from app.railway_academic import verify_runtime
         verify_runtime(engine)
     configured_road_provider(settings)
-    worker = None if settings.recovery_mode else asyncio.create_task(_driver_offer_worker())
+    worker = None if settings.recovery_mode or settings.demo_read_only else asyncio.create_task(_driver_offer_worker())
     try:
         yield
     finally:
@@ -154,6 +155,7 @@ api_app=FastAPI(
 )
 
 api_app.add_middleware(CommercialUploadLimit)
+api_app.add_middleware(DemoReadOnlyMiddleware)
 
 @api_app.middleware("http")
 async def enforce_storefront_ingress(request, call_next):
@@ -262,6 +264,10 @@ def root():
     return result
 @api_app.get("/health")
 def health(): return {"status":"ok","version":"3.5.0"}
+
+@api_app.get("/api/v1/storefront-mode")
+def storefront_mode():
+    return {"demo_read_only": settings.demo_read_only}
 
 @api_app.get("/ready")
 def ready():

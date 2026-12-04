@@ -9,7 +9,7 @@ import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
 import FinanceConfirmation from './FinanceConfirmation'
-import { COMMERCIAL_LIVE } from '../services/api'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 
 const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
 
@@ -38,6 +38,7 @@ export default function Layout({ children }) {
   const [scrolled, setScrolled] = useState(false)
   const [showTop, setShowTop] = useState(false)
   const [query, setQuery] = useState('')
+  const [demoReadOnly, setDemoReadOnly] = useState(false)
   const drawerRef = useRef(null)
   const menuButtonRef = useRef(null)
 
@@ -53,6 +54,16 @@ export default function Layout({ children }) {
   const termsNotice = COMMERCIAL_LIVE && user && !isAuthPage && location.pathname !== '/terms'
     ? <p className="commercialTermsNotice">Điều khoản đã cập nhật nội dung về bản đồ. <Link to="/terms">Xem nội dung cập nhật</Link></p>
     : null
+  const demoNotice = demoReadOnly
+    ? <p className="commercialTermsNotice" role="status">Chế độ trình diễn · Chỉ xem dữ liệu, giao dịch không được thực hiện.</p>
+    : null
+
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE) return
+    const controller = new AbortController()
+    api.storefrontMode(controller.signal).then(mode => setDemoReadOnly(mode.demo_read_only === true)).catch(() => {})
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     setMenuOpen(false)
@@ -133,7 +144,7 @@ export default function Layout({ children }) {
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label={COMMERCIAL_LIVE ? 'Điều hướng tài khoản tài xế' : 'Điều hướng tài xế'}><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
-      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{termsNotice}{children}</div>
+      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{demoNotice}{termsNotice}{children}</div>
       <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
@@ -250,7 +261,7 @@ export default function Layout({ children }) {
       </button>
     </aside>
 
-    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{termsNotice}{children}</div>
+    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{termsNotice}{children}</div>
     {COMMERCIAL_LIVE ? <AIChat key={user?.id || 'guest'}
       full={location.pathname === '/ai' && user?.role === 'CUSTOMER' && !user?.approval_required}
       standalone hidden={Boolean(isAuthPage || ['/cart', '/checkout'].includes(location.pathname) ||

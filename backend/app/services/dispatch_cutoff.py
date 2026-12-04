@@ -30,7 +30,7 @@ def now_utc():
 
 def active_from():
     start = settings.commercial_no_driver_from
-    return utc_naive(start) if settings.commercial_live and not settings.recovery_mode and start else None
+    return utc_naive(start) if settings.commercial_live and not settings.recovery_mode and not settings.demo_read_only and start else None
 
 
 def enrolled(order):

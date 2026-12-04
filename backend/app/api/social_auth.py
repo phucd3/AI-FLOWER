@@ -101,6 +101,8 @@ def on_provider_host(provider: Provider, request: Request) -> bool:
 
 
 def providers_for_host(request: Request) -> list[str]:
+    if settings.demo_read_only:
+        return []
     return [provider for provider in oauth.available_providers() if on_provider_host(provider, request)]
 
 
@@ -113,8 +115,9 @@ def providers(request: Request, response: Response):
 @router.get('/registration')
 def registration_options(request: Request, response: Response):
     response.headers.update(SECURITY_HEADERS)
-    return {'email_public': settings.public_registration_enabled,
-            **({'commercial_email_public': settings.public_registration_enabled and settings.commercial_public_email_signup_enabled}
+    return {'email_public': settings.public_registration_enabled and not settings.demo_read_only,
+            **({'commercial_email_public': settings.public_registration_enabled and settings.commercial_public_email_signup_enabled
+                and not settings.demo_read_only}
                if settings.commercial_live else {}),
             'otp_resend_seconds': settings.otp_resend_seconds,
             'google_public': settings.social_google_public_signup_enabled and 'google' in providers_for_host(request),

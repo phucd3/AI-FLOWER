@@ -41,4 +41,16 @@ PY
     --skip-db-update --offline-scan --ignorefile /dev/null --scanners vuln --pkg-types os --list-all-pkgs \
     --format json --output "$evidence/$component-os.json" || status=$?
   printf '%s\n' "$status" > "$evidence/$component-os.exit"
+  if [[ "${FLOWER_SCAN_IMAGE_SECRETS:-}" == 1 ]]; then
+    # Keep the raw report private even when a finding includes matched text.
+    "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
+      --skip-db-update --offline-scan --ignorefile /dev/null --scanners secret --exit-code 1 \
+      --format json --output "$work/secret.json" >/dev/null 2>"$work/secret.stderr" || {
+        echo "Image secret scan blocked publication for $component" >&2
+        exit 1
+      }
+    jq -e '[.Results[]? | .Secrets[]?] | length == 0' "$work/secret.json" >/dev/null
+    jq -n --arg id "$(cat "$evidence/$component-os.id")" '{status:"PASS",config_digest:$id,findings:0}' \
+      > "$evidence/$component-secrets.json"
+  fi
 done

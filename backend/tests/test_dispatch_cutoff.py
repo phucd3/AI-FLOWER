@@ -55,8 +55,16 @@ def pg_template():
         marker = connection.scalar(text("SELECT current_setting('flower.dispatch_fixture',true)"))
         assert marker == "disposable_cutoff_v1", "Missing disposable cluster marker"
         assert int(connection.scalar(text("SHOW server_version_num"))) // 10000 == 16
-        connection.execute(text("CREATE ROLE flower_commercial_api NOLOGIN"))
-        connection.execute(text("CREATE ROLE flower_staging_api NOLOGIN"))
+        connection.execute(text("""
+            DO $$ BEGIN
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'flower_commercial_api') THEN
+                    CREATE ROLE flower_commercial_api NOLOGIN;
+                END IF;
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'flower_staging_api') THEN
+                    CREATE ROLE flower_staging_api NOLOGIN;
+                END IF;
+            END $$
+        """))
         connection.execute(text(f"CREATE DATABASE {template}"))
     template_engine = create_engine(url.set(database=template))
     try:

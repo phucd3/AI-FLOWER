@@ -154,6 +154,7 @@ async function uploadFile(path, file, fields = {}, fileField = 'file', headers) 
 }
 
 export const api = {
+  storefrontMode: (signal) => request('/storefront-mode', { signal }),
   searchAddresses: (text, signal) => request('/locations/address-search', { method: 'POST', body: JSON.stringify({ text }), signal }),
   resolveAddress: (ref_id, signal) => request('/locations/address-place', { method: 'POST', body: JSON.stringify({ ref_id }), signal }),
   reverseAddress: (latitude, longitude, signal) => request('/locations/address-reverse', {
