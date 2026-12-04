@@ -152,12 +152,17 @@ def bank_cipher():
         raise HTTPException(503, "Chưa cấu hình khóa bảo vệ tài khoản thụ hưởng") from exc
 
 
-def beneficiary_details(payload):
+def beneficiary_details(payload, *, existing=False):
+    from unicodedata import category, normalize
+
     number = payload.account_number.get_secret_value().strip()
-    holder = " ".join(payload.account_holder.get_secret_value().upper().split())
+    raw_holder = payload.account_holder.get_secret_value()
+    holder = " ".join(normalize("NFC", raw_holder).upper().split())
     if not re.fullmatch(r"[0-9]{6,26}", number) or not 2 <= len(holder) <= 120:
         raise HTTPException(422, "Thông tin tài khoản thụ hưởng không hợp lệ")
-    if not all(char.isalpha() or char in " .'-" for char in holder):
+    if (not all(char.isalpha() or char in " .'-’‐‑" or category(char).startswith("M") for char in holder)
+            or (not existing and (not any(char.isalpha() for char in holder)
+                                  or any(category(char).startswith('C') for char in raw_holder)))):
         raise HTTPException(422, "Tên người thụ hưởng không hợp lệ")
     serialized = json.dumps([payload.bank_code, number, holder], ensure_ascii=False).encode("utf-8")
     return number[-4:], serialized
@@ -168,7 +173,7 @@ def verify_beneficiary(payload, row):
         raise HTTPException(404, "Không tìm thấy tài khoản")
     if row.verified_at:
         raise HTTPException(409, "Tài khoản đã được xác minh")
-    _, details = beneficiary_details(payload)
+    _, details = beneficiary_details(payload, existing=True)
     try:
         registered = bank_cipher().decrypt(bytes(row.encrypted_details))
     except InvalidToken:

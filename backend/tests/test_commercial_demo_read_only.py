@@ -110,6 +110,10 @@ def test_demo_login_reads_and_logout_keep_rbac_and_data(demo, monkeypatch):
         status = client.get("/api/v1" + endpoint)
         assert status.status_code == 200, endpoint
         assert client.get("/api/v1" + denied).status_code == 403
+        lookup = client.post("/api/v1/admin/payments/payos/lookup", json={"kind": "code", "value": "AFD000000"})
+        assert lookup.status_code == (200 if role == "ADMIN" else 403)
+        if role == "ADMIN":
+            assert lookup.json() == {"rows": [], "truncated": False}
         assert client.post("/api/v1/auth/logout").status_code == 204
         assert client.get("/api/v1/auth/me").status_code == 401
     assert digest(demo) == before

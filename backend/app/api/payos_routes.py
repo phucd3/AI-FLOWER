@@ -6,16 +6,18 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
+from typing import Literal
 
 from app.auth import current_user
 from app.database import get_db
 from app.models import User
 from app.config import settings
-from app.services import finance_approval
+from app.services import finance_approval, payos_lookup
 from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
 from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, decode_payload, order_code
+from app.services.payos_description import ORDER_PREFIX, PaymentDescriptionRangeError, payment_lookup_fields
 from app.services.payos_orders import (
     apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of, lock_order, payment_view,
     reconciliation_available, reserve_attempt, store_hosted_link,
@@ -67,7 +69,7 @@ def wallet_fundings(response: Response, user: User = Depends(current_user), db: 
         'available': available and maximum >= funding.MIN_AMOUNT,
         'minimum_vnd': funding.MIN_AMOUNT,
         'maximum_vnd': maximum,
-        'fundings': [{**funding.view(db, row), 'request_key': row['idempotency_key']}
+        'fundings': [{**funding.view(db, row, role=user.role), 'request_key': row['idempotency_key']}
                      for row in funding.recent(db, user.id)] if present else [],
     }
 
@@ -80,7 +82,11 @@ def create_wallet_funding(
     if not funding.can_create(db, user):
         raise _offline()
     response.headers['Cache-Control'] = 'no-store'
-    row, created = funding.reserve(db, user.id, payload.idempotency_key, payload.amount)
+    try:
+        row, created = funding.reserve(db, user.id, payload.idempotency_key, payload.amount)
+    except PaymentDescriptionRangeError:
+        db.rollback()
+        raise HTTPException(503, 'PAYOS_REFERENCE_RANGE') from None
     if not created:
         return funding.view(db, row)
     intent, funding_id = funding.intent_of(row), row['id']
@@ -158,6 +164,25 @@ def admin_wallet_fundings(response: Response, user: User = Depends(current_user)
     return [dict(row) for row in rows]
 
 
+class PayOSLookupIn(BaseModel):
+    kind: Literal['code', 'order', 'bank', 'account']
+    value: str = Field(min_length=1, max_length=128)
+
+
+@router.post('/admin/payments/payos/lookup')
+def admin_payos_lookup(payload: PayOSLookupIn, response: Response,
+                       user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
+        raise HTTPException(403, 'Financial Admin role required')
+    if not settings.commercial_live or not payos_schema_exists(db):
+        raise _offline()
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return payos_lookup.lookup(db, payload.kind, payload.value, include_funding=funding.schema_exists(db))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @router.get('/payments/payos/availability')
 def availability(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     response.headers['Cache-Control'] = 'no-store'
@@ -188,6 +213,9 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
         raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
     try:
         intent = intent_of(reserve_attempt(db, order))
+    except PaymentDescriptionRangeError:
+        db.rollback()
+        raise HTTPException(503, 'PAYOS_REFERENCE_RANGE') from None
     except PaymentProtocolError:
         raise HTTPException(409, 'Đơn hàng hoặc khung giao không còn phù hợp để tạo link VietQR') from None
     db.commit()  # Persist the only orderCode before attempting the provider POST.
@@ -196,7 +224,8 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
     except (PayOSUnavailable, PaymentProtocolError):
         response.status_code = 202
         return {'status': 'UNKNOWN', 'can_create': False, 'checkout_url': None,
-                'qr_payload': None, 'requires_review': True}
+                'qr_payload': None, 'requires_review': True,
+                **payment_lookup_fields(intent.reference, ORDER_PREFIX, None)}
 
     order = _payos_order(db, order_id, customer_id)
     attempt = store_hosted_link(db, order, hosted)
@@ -220,6 +249,8 @@ def _receive_notification(raw: bytes, db: Session):
             if settings.commercial_live and funding.schema_exists(db):
                 row = funding.funding_by_code(db, code)
                 if row is not None:
+                    if not row['provider_link_id']:
+                        raise HTTPException(503, 'payOS link requires reconciliation')
                     try:
                         observation = adapter.verify_notification(funding.intent_of(row), body)
                     except PayOSAmountMismatch as error:

@@ -21,6 +21,7 @@ from app.services.payment_attempts import (
 )
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
 from app.services.payos import PayOSCheckout, valid_frontend_origin
+from app.services.payos_description import ORDER_PREFIX, payment_description, payment_lookup_fields
 from app.services.routing_location_service import verified_payos_route
 
 
@@ -94,8 +95,10 @@ def reserve_attempt(db: Session, order):
     delivery = order.seller_orders[0].delivery
     if not delivery or dispatch_cutoff.dispatch_closed(delivery) or not verified_payos_route(db, delivery, payos_routing_quote(db, order.id)):
         raise PaymentProtocolError('Order requires verified routing before payOS link creation')
-    return create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
-                                amount=whole_vnd(order.total_amount), expires_at=expires_at)
+    attempt = create_payos_attempt(db, attempt_id=uuid4(), order_id=order.id,
+                                   amount=whole_vnd(order.total_amount), expires_at=expires_at)
+    payment_description(attempt['reference'], ORDER_PREFIX)
+    return attempt
 
 
 def intent_of(attempt) -> PaymentIntent:
@@ -138,6 +141,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         'qr_payload': attempt['qr_payload'] if payable and can_create else None,
         'requires_review': has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN'),
         'routing_review': routing_review,
+        **(payment_lookup_fields(attempt['reference'], ORDER_PREFIX, attempt.get('qr_payload')) if attempt else {}),
     }
 
 

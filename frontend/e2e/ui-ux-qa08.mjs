@@ -38,8 +38,12 @@ export async function verifyQa08(browser, origin) {
           ])
         }
         if (path === '/conversations/10/messages' && method === 'POST') {
+          const { content } = route.request().postDataJSON()
+          if (content === 'Nội dung TEST bị từ chối') return route.fulfill({ status: 400, json: {
+            detail: { code: 'CHAT_OFF_PLATFORM', message: 'Hãy bỏ thông tin liên hệ hoặc thanh toán ngoài hệ thống.' },
+          } })
           await slowSend?.wait
-          return ok({ id: 102, conversation_id: 10, message_type: 'TEXT', content: 'Tin gửi ở A', sender_id: 7 })
+          return ok({ id: 102, conversation_id: 10, message_type: 'TEXT', content, sender_id: 7 })
         }
         if (path === '/conversations/20/messages') return ok([
           { id: 103, conversation_id: 20, message_type: 'TEXT', content: 'Tin riêng B', sender_id: 7 },
@@ -55,6 +59,9 @@ export async function verifyQa08(browser, origin) {
           { id: 18, name: 'Dòng khác', quantity: 1, unit_price: 100000, line_total: 100000 },
         ] })
         if (path === '/orders') return ok([{ id: 7, status: 'DELIVERED' }, { id: 8, status: 'CANCELLED' }])
+        if (path === '/orders/7') return ok({ id: 7, order_code: 'FIXTURE-7', total_amount: 125000, payment: { method: 'PAYOS' } })
+        if (path === '/orders/7/payments/payos') return ok({ status: 'PENDING', can_create: false, transaction_code: 'AFD000001',
+          transfer_description: 'VIETQR FIXTURE', checkout_url: 'https://pay.payos.vn/web/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
         if (path === '/orders/8') {
           if (++orderTries === 1) return route.fulfill({ status: 503, json: { detail: 'Fixture offline' } })
           return ok({ id: 8, status: 'CANCELLED', seller_orders: [], items: [], total_amount: 100000, delivery_fee: 0 })
@@ -85,8 +92,16 @@ export async function verifyQa08(browser, origin) {
       await page.getByText('Báo giá từ shop').waitFor()
       assert.equal(posts, 1)
 
-      slowSend = barrier()
       const composer = page.getByRole('textbox', { name: 'Nội dung tin nhắn' })
+      await composer.fill('Nội dung TEST bị từ chối')
+      await page.getByRole('button', { name: 'Gửi tin nhắn' }).click()
+      await page.getByText('Hãy bỏ thông tin liên hệ hoặc thanh toán ngoài hệ thống.', { exact: true }).waitFor()
+      assert.equal(await composer.inputValue(), 'Nội dung TEST bị từ chối')
+      await composer.fill('Hoa ngọc lan còn hàng không?')
+      await page.getByRole('button', { name: 'Gửi tin nhắn' }).click()
+      await page.getByText('Hoa ngọc lan còn hàng không?', { exact: true }).waitFor()
+      assert.equal(await composer.inputValue(), '')
+      slowSend = barrier()
       await composer.fill('Tin gửi ở A')
       const sending = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/10/messages'))
       await page.getByRole('button', { name: 'Gửi tin nhắn' }).click()
@@ -114,6 +129,18 @@ export async function verifyQa08(browser, origin) {
       await page.goto(origin + '/messages?conversation=10')
       await page.getByRole('button', { name: 'Xác nhận và thêm vào giỏ' }).click()
       await page.waitForURL(url => url.pathname === '/checkout' && url.search === '?items=17')
+
+      await page.goto(origin + '/orders/7/payment')
+      await page.getByText('AFD000001', { exact: true }).waitFor()
+      await page.getByText('VIETQR FIXTURE', { exact: true }).waitFor()
+      await page.getByText('Dùng đúng VietQR đã cấp và giữ nguyên nội dung chuyển khoản.').waitFor()
+      await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async text => { window.copiedPaymentCode = text },
+      } }))
+      await page.getByRole('button', { name: 'Sao chép mã' }).click()
+      await page.getByText('Đã sao chép mã giao dịch.').waitFor()
+      assert.equal(await page.evaluate(() => window.copiedPaymentCode), 'AFD000001')
+      await screenshot('payos-transaction-code')
 
       await page.goto(origin + '/orders/8')
       await page.getByRole('button', { name: 'Thử tải lại đơn hàng' }).click()

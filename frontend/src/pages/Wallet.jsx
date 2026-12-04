@@ -5,7 +5,8 @@ import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, 
 import { api, COMMERCIAL_LIVE } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
-import { qrSvgPath } from '../utils/qrSvg';
+import { qrSvgPath } from '../utils/qrSvg'
+import PayOSPaymentDetails from '../components/PayOSPaymentDetails';
 
 function money(n) { return Number(n || 0).toLocaleString('vi-VN') + ' đ'; }
 
@@ -53,6 +54,7 @@ export function WalletFundingStatus({ funding, busy, onCheck }) {
           <a className="primary" href={funding.checkout_url}>Mở payOS</a>
         </div>
       </div>}
+      <PayOSPaymentDetails key={funding.id} payment={funding} />
       {funding.requires_review && <p>Nếu ngân hàng đã trừ tiền, dùng mã tham chiếu để liên hệ hỗ trợ.</p>}
       <small>Mã tham chiếu {funding.id}</small>
     </section>

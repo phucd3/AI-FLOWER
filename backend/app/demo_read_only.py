@@ -9,6 +9,7 @@ from app.database import demo_read_transaction
 
 
 SESSION_ACTIONS = {"/api/v1/auth/login", "/api/v1/auth/logout"}
+READ_ONLY_POSTS = {"/api/v1/admin/payments/payos/lookup"}
 NON_DEMO_READS = {
     "/api/v1/delivery-estimate",
     "/api/v1/delivery-quote",
@@ -35,7 +36,7 @@ class DemoReadOnlyMiddleware:
         elif method == "OPTIONS" or (method == "POST" and path in SESSION_ACTIONS):
             await self.app(scope, receive, send)
             return
-        elif (method not in {"GET", "HEAD"} or path in NON_DEMO_READS
+        elif ((method not in {"GET", "HEAD"} and not (method == "POST" and path in READ_ONLY_POSTS)) or path in NON_DEMO_READS
               or (path.startswith("/api/v1/auth/social/") and path.endswith("/callback"))):
             response = JSONResponse({"detail": MESSAGE}, status_code=403)
         else:

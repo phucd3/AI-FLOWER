@@ -11,6 +11,21 @@ from app.services.delivery_service import DeliveryValidationError, delivery_wind
 PersonalName = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else person_name(v))]
 ContactPhone = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else contact_phone(v))]
 
+
+def _calendar_value(value, *, date_only=False):
+    if settings.academic_demo or value is None or isinstance(value, (date, datetime)):
+        return value
+    pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    if not date_only:
+        pattern += r"(?:[T ].+)?"
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError("Vui lòng nhập ngày hoặc thời điểm theo đúng định dạng.")
+    return value
+
+
+InputDate = Annotated[date, BeforeValidator(lambda value: _calendar_value(value, date_only=True))]
+InputDateTime = Annotated[datetime, BeforeValidator(_calendar_value)]
+
 class RegisterIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     full_name: PersonalName = Field(max_length=120)
@@ -418,9 +433,9 @@ class InventoryBatchIn(BaseModel):
         return value.strip() if settings.commercial_live and isinstance(value, str) else value
 
     batch_code: str = Field(min_length=1, max_length=80)
-    expires_at: date
+    expires_at: InputDate
     quantity: int = Field(gt=0)
-    received_at: datetime|None = None
+    received_at: InputDateTime|None = None
 
 class InventoryBatchOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -483,7 +498,7 @@ class CheckoutIn(BaseModel):
     shipping_district: str|None = Field(default=None, max_length=100)
     latitude: Decimal|None = Field(default=None, ge=-90, le=90)
     longitude: Decimal|None = Field(default=None, ge=-180, le=180)
-    requested_delivery_date: date
+    requested_delivery_date: InputDate
     requested_time_slot: str = "17:00-18:00"
     payment_method: str = "COD"
     delivery_note: str|None = None
@@ -528,8 +543,8 @@ class VoucherCreateIn(BaseModel):
     discount_value: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     max_discount: Decimal|None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     min_subtotal: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
-    starts_at: datetime|None = None
-    ends_at: datetime|None = None
+    starts_at: InputDateTime|None = None
+    ends_at: InputDateTime|None = None
     usage_limit: int|None = Field(default=None, gt=0, le=2_147_483_647)
     per_customer_limit: int = Field(default=1, ge=1, le=2_147_483_647)
     scope: str = "PLATFORM"

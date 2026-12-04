@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../services/api'
 import { qrSvgPath } from '../utils/qrSvg'
+import PayOSPaymentDetails from '../components/PayOSPaymentDetails'
 
 const labels = {
   PENDING: ['Đang chờ thanh toán', 'Hãy kiểm tra lại trước khi thanh toán lần nữa.'],
@@ -106,6 +107,7 @@ export default function PaymentResult() {
           Số tiền: {Number(current.order.total_amount).toLocaleString('vi-VN')} ₫
         </p>}
       </div>}
+      <PayOSPaymentDetails key={current?.payos?.transaction_code || id} payment={current?.payos} />
       <div className="quick">
         {current?.demo?.status === 'PENDING' && <>
           <button type="button" className="primary" disabled={creating} onClick={() => finishDemo('SUCCESS')}>Mô phỏng thành công</button>

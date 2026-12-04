@@ -30,13 +30,13 @@ from app.models import (
 )
 from app.schemas import CheckoutIn
 from app.services.driver_service import dispatch_pickup_verified, prepare_live_dispatch
-from app.services.payment_attempts import payos_attempt, payos_routing_quote
+from app.services.payment_attempts import create_payos_attempt, payos_attempt, payos_routing_quote, record_payos_receipt
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
 from app.services.payos import (PayOSAmountMismatch, PayOSCheckout, PayOSPayout, PayOSUnavailable,
                                 _account_name, decode_payload, payout_sign_data, sign_data)
 from app.services.road_distance_service import MotorcycleRoute, RoadDistanceError
 from app.services.routing_location_service import created_routing_proof, location_fingerprint, review_location
-from app.services import payos_orders
+from app.services import payos_description, payos_lookup, payos_orders, wallet_funding
 from app import staging_payments_migration as migration
 
 
@@ -63,7 +63,8 @@ def test_sdk_wire_format_and_duplicate_json_rejected():
         decode_payload(b'{"data":{"amount":1,"amount":9}}')
 
 
-def test_payos_link_and_reconciliation_wire_contract():
+@pytest.mark.parametrize('prefix', ['AFD', 'AFV', 'AFS'])
+def test_payos_link_and_reconciliation_wire_contract(prefix):
     key = secrets.token_hex(16)
     client, api_key = secrets.token_hex(16), secrets.token_hex(16)
     intent = PaymentIntent('1000000000000', 'fixture', 125000, LINK, 1900000000)
@@ -74,6 +75,7 @@ def test_payos_link_and_reconciliation_wire_contract():
         if method == 'POST':
             assert path == '/v2/payment-requests'
             assert data['expiredAt'] == intent.expires_at
+            assert data['description'] == prefix + '000000'
             assert data['signature'] == sign_data(key, {k: v for k, v in data.items() if k not in {'signature', 'expiredAt'}})
             return create_response(key, data)
         assert (method, path) == ('GET', f'/v2/payment-requests/{intent.reference}')
@@ -81,10 +83,48 @@ def test_payos_link_and_reconciliation_wire_contract():
                                 amountPaid=intent.amount_vnd, amountRemaining=0, status='PAID',
                                 transactions=[{'reference': 'transfer-1', 'amount': intent.amount_vnd}]))
 
-    adapter = PayOSCheckout(client, api_key, key, 'https://frontend.example.com/orders/1/payment', transport)
+    adapter = PayOSCheckout(client, api_key, key, 'https://frontend.example.com/orders/1/payment', transport,
+                            description_prefix=prefix)
     assert adapter.create(intent).provider_link_id == LINK
     assert adapter.query(intent).transaction_id == 'transfer-1'
     assert api_key not in repr(adapter) and key not in repr(adapter)
+
+
+def test_description_range_legacy_qr_and_no_wrapping():
+    from binascii import crc_hqx
+
+    codec = payos_description
+    start, end = codec.REFERENCE_START, codec.REFERENCE_END
+    for prefix in codec.PREFIXES:
+        for reference in (start, start + 1, start + 35, start + 36, end - 1):
+            value = codec.payment_description(reference, prefix)
+            assert len(value) == 9 and codec.reference_from_code(value) == reference
+        assert codec.payment_description(end - 1, prefix) == prefix + 'ZZZZZZ'
+        for invalid in (start - 1, end, end + 1, True, str(start) + '.0'):
+            with pytest.raises(codec.PaymentDescriptionRangeError):
+                codec.payment_description(invalid, prefix)
+
+    def tlv(tag, value):
+        return tag + f'{len(value):02}' + value
+
+    account = tlv('01', '0123456789')
+    merchant = tlv('00', 'A000000727') + tlv('01', account)
+    qr = tlv('00', '01') + tlv('38', merchant) + tlv('62', tlv('08', 'AI FLOWER')) + '6304'
+    qr += f'{crc_hqx(qr.encode(), 0xFFFF):04X}'
+    assert codec.qr_fields(qr) == ('AI FLOWER', '0123456789')
+    assert codec.qr_fields(qr.replace('AI FLOWER', 'OTHER REF')) == (None, None)
+    assert codec.payment_lookup_fields(93, 'AFD', qr) == {'transaction_code': None, 'transfer_description': 'AI FLOWER'}
+
+
+def test_multiple_transfers_to_a_payment_link_require_review():
+    key = secrets.token_hex(16)
+    intent = PaymentIntent('93', 'fixture', 125000, LINK)
+    adapter = PayOSCheckout('fixture', 'fixture', key, transport=lambda *_: signed(key, dict(
+        id=LINK, orderCode=93, amount=125000, amountPaid=125000, amountRemaining=0, status='PAID',
+        transactions=[{'reference': 'a', 'amount': 62500}, {'reference': 'b', 'amount': 62500}],
+    )))
+    with pytest.raises(PaymentProtocolError):
+        adapter.query(intent)
 
 
 def test_partial_transfer_and_invalid_signature_do_not_settle():
@@ -203,6 +243,7 @@ def pg(tmp_path_factory):
         assert connection.execute('SELECT marker FROM payos_test_sentinel').fetchone() == (marker,)
         connection.execute('''CREATE ROLE flower_staging_api LOGIN;
             CREATE ROLE flower_staging_migrator LOGIN;
+            CREATE ROLE flower_commercial_api NOLOGIN;
             REVOKE TEMPORARY ON DATABASE ai_flower_staging FROM PUBLIC;
             GRANT USAGE, CREATE ON SCHEMA public TO flower_staging_migrator;
             GRANT USAGE ON SCHEMA public TO flower_staging_api;''')
@@ -676,7 +717,9 @@ def test_pg_expired_webhook_and_admin_replay_only_record_one_review_receipt(pilo
         expired = client.get(status_url, headers=buyer_headers)
         assert expired.status_code == 200
         assert expired.json() == {'status': 'EXPIRED', 'can_create': False, 'checkout_url': None,
-                                  'qr_payload': None, 'requires_review': False, 'routing_review': False}
+                                  'qr_payload': None, 'requires_review': False, 'routing_review': False,
+                                  'transaction_code': payos_description.payment_description(paid['orderCode'], 'AFD'),
+                                  'transfer_description': None}
         webhook_url = '/api/v1/payments/payos/webhook'
         tampered = signed(key, paid)
         tampered['data'] = {**paid, 'amount': 124999}
@@ -816,3 +859,109 @@ def test_payout_rejects_mismatched_destination_and_account_name():
 
 def test_payout_account_name_match_accepts_vietnamese_diacritic_variants():
     assert _account_name('Đặng Thị Huyền Trang') == _account_name('DANG THI HUYEN TRANG')
+
+
+def test_pg_concurrent_order_and_wallet_codes_bind_each_receipt_to_one_payment(pilot, pg, monkeypatch):
+    import json
+    from app.models import Wallet
+    from app.services.seller_finance_service import available as seller_available
+
+    sessions, key, (order_id, buyer_id, second_customer_id, admin_id) = pilot
+    _, migration_connection, _ = pg
+    migrations = Path(__file__).resolve().parents[1] / 'migrations'
+    migration_connection.execute((migrations / '20261129_customer_wallet_funding.up.sql').read_text())
+    amount = 125000
+    with sessions.begin() as db:
+        shop_id = db.get(Order, order_id).seller_orders[0].shop_id
+        seller_id = db.scalar(select(Seller.user_id).join(Shop).where(Shop.id == shop_id))
+        second = Order(customer_id=second_customer_id, total_amount=amount, recipient_name='Fixture',
+                       recipient_phone='0900000000', shipping_address='Synthetic order', requested_delivery_date=date.today(),
+                       order_code='SYNTHETIC-SECOND-BUYER')
+        db.add(second)
+        db.flush()
+        second_order_id = second.id
+
+    attempts = [("AFD", order_id), ("AFD", second_order_id), ("AFV", buyer_id),
+                ("AFV", second_customer_id), ("AFS", seller_id)]
+    barrier = Barrier(len(attempts), timeout=10)
+
+    def reserve(subject):
+        prefix, identity = subject
+        with sessions.begin() as db:
+            barrier.wait()
+            if prefix == 'AFD':
+                row = create_payos_attempt(db, attempt_id=uuid4(), order_id=identity, amount=amount,
+                                           expires_at=datetime.now(timezone.utc) + timedelta(minutes=10))
+            else:
+                row, was_created = wallet_funding.reserve(db, identity, uuid4(), amount)
+                assert was_created
+            return row
+
+    with ThreadPoolExecutor(max_workers=len(attempts)) as pool:
+        order, second_order, wallet, second_wallet, seller_wallet = rows = list(pool.map(reserve, attempts))
+    codes = [payos_description.payment_description(row['reference'], prefix) for row, (prefix, _) in zip(rows, attempts)]
+    assert len(set(codes)) == len({int(row['reference']) for row in rows}) == len(rows)
+
+    monkeypatch.setattr(settings, 'app_env', 'commercial_live')
+    monkeypatch.setattr(settings, 'financial_admin_user_ids', [admin_id])
+    monkeypatch.setattr(payos_routes, '_require_ledger', lambda _: None)
+    monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout('fixture', 'fixture', key))
+    links = {row['id']: uuid4().hex for row in (wallet, second_wallet, seller_wallet)}
+
+    def notification(row, bank_ref, **updates):
+        event = dict(orderCode=int(row['reference']), amount=amount, currency='VND',
+                     paymentLinkId=links[row['id']], code='00', reference=bank_ref)
+        event.update(updates)
+        with sessions() as db:
+            return payos_routes._receive_notification(json.dumps(signed(key, event)).encode(), db)
+
+    with pytest.raises(HTTPException) as early:
+        notification(wallet, 'synthetic-early')
+    assert early.value.status_code == 503
+    with sessions.begin() as db:
+        for row in (wallet, second_wallet, seller_wallet):
+            db.execute(text('UPDATE public.customer_wallet_fundings SET provider_link_id=:link WHERE id=:id'),
+                       {'link': links[row['id']], 'id': row['id']})
+
+    for row, reference in ((seller_wallet, 'synthetic-seller'), (second_wallet, 'synthetic-customer-two'),
+                           (wallet, 'synthetic-early'), (wallet, 'synthetic-early')):
+        notification(row, reference)
+    notification(wallet, 'synthetic-second-transfer')
+    with pytest.raises(HTTPException) as wrong_link:
+        notification(wallet, 'synthetic-wrong-link', paymentLinkId=uuid4().hex)
+    assert wrong_link.value.status_code == 400
+
+    shared = 'synthetic-global-receipt'
+    barrier = Barrier(2, timeout=10)
+
+    def reuse(is_order):
+        try:
+            with sessions.begin() as db:
+                barrier.wait()
+                if is_order:
+                    record_payos_receipt(db, order, shared, 'REVIEW')
+                else:
+                    wallet_funding.record_receipt(db, wallet, shared, amount, 'REVIEW')
+            return True
+        except PaymentProtocolError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(reuse, (True, False))) == [False, True]
+    with sessions() as db:
+        assert db.scalar(text('SELECT COUNT(*) FROM public.external_payment_receipts WHERE transaction_id=:ref'), {'ref': shared}) == 1
+        assert db.get(Order, order_id).status == db.get(Order, second_order_id).status == 'PENDING_PAYMENT'
+        for owner in (buyer_id, second_customer_id, seller_id):
+            account = db.scalar(select(Wallet).where(Wallet.user_id == owner))
+            assert len(account.transactions) == 1 and account.transactions[0].amount == amount
+            assert (seller_available(db, account.id) if owner == seller_id else account.balance) == amount
+        for code, (prefix, _) in zip(codes, attempts):
+            found = payos_lookup.lookup(db, 'code', code, include_funding=True)['rows']
+            assert len(found) == 1 and found[0]['kind'] == prefix and found[0]['amount_vnd'] == amount
+            assert 'qr_payload' not in found[0]
+        found = payos_lookup.lookup(db, 'bank', 'synthetic-second-transfer', include_funding=True)['rows']
+        assert found[0]['verified'] and found[0]['requires_review']
+        with pytest.raises(HTTPException) as forbidden:
+            payos_routes.admin_payos_lookup(payos_routes.PayOSLookupIn(kind='code', value=codes[0]),
+                                           Response(), db.get(User, buyer_id), db)
+        assert forbidden.value.status_code == 403

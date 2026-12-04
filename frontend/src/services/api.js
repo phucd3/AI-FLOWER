@@ -78,9 +78,12 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
     }
     const detail = Array.isArray(data.detail)
       ? data.detail.map(x => x.msg || JSON.stringify(x)).join(', ')
-      : (typeof data.detail === 'string' ? data.detail : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
+      : (typeof data.detail === 'string' ? data.detail
+        : typeof data.detail?.message === 'string' ? data.detail.message
+          : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
     const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
+    if (typeof data.detail?.code === 'string') error.code = data.detail.code
     const retryAfter = res.headers.get('Retry-After')
     if (retryAfter) {
       const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000
@@ -348,6 +351,7 @@ export const api = {
   }),
   adminDriverWallets: driverFinancePages,
   adminWalletFundings: () => request('/admin/wallet/fundings'),
+  adminLookupPayos: body => request('/admin/payments/payos/lookup', {method:'POST', body:JSON.stringify(body)}),
   adminReconcileWalletFunding: id => financeRequest(`/admin/wallet/fundings/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }),
   adminVerifyDriverBank: (id, body, context) => financeRequest(`/admin/finance/drivers/bank-accounts/${id}/verify`, { method: 'POST', body: JSON.stringify(body) }, context),
   adminDriverBankBeneficiary: id => financeRequest(`/admin/finance/drivers/bank-accounts/${encodeURIComponent(id)}/beneficiary`, { method: 'POST' }),

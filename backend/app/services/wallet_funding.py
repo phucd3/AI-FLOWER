@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from app.config import settings
 from app.models import Seller, User
 from app.services.payos import PayOSCheckout, valid_frontend_origin
+from app.services.payos_description import WALLET_PREFIX, payment_description, payment_lookup_fields
 from app.services.payos_orders import BUSINESS_TZ, LINK_LIFETIME, reconciliation_available
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
 from app.services.wallet_service import get_or_create_wallet, record_payos_funding_credit
@@ -42,7 +43,7 @@ def gateway(funding_id, role='CUSTOMER'):
     page = '/seller?tab=finance&' if role == 'SELLER' else '/wallet?'
     url = f'{settings.payos_frontend_origin}{page}funding={funding_id}'
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
-                         settings.payos_checksum_key.get_secret_value(), url, description='AI FLOWER')
+                         settings.payos_checksum_key.get_secret_value(), url, description_prefix=WALLET_PREFIX[role])
 
 
 def intent_of(row):
@@ -133,10 +134,12 @@ def reserve(db, customer_id, idempotency_key, amount):
         RETURNING *
     """), {'id': uuid4(), 'customer': customer_id, 'key': idempotency_key, 'amount': amount,
            'expires': now + LINK_LIFETIME}).mappings().one()
+    payment_description(row['reference'], WALLET_PREFIX[wallet.user.role])
     return row, True
 
 
-def view(db, row):
+def view(db, row, *, role=None):
+    prefix = WALLET_PREFIX.get(role or db.scalar(select(User.role).where(User.id == row['customer_id'])))
     review = db.scalar(text("""
         SELECT EXISTS (SELECT 1 FROM public.external_payment_receipts
             WHERE wallet_funding_id = :id AND disposition = 'REVIEW')
@@ -149,6 +152,7 @@ def view(db, row):
         'checkout_url': f"https://pay.payos.vn/web/{row['provider_link_id']}" if live_link else None,
         'qr_payload': row['qr_payload'] if live_link else None,
         'created_at': row['created_at'], 'expires_at': row['expires_at'],
+        **(payment_lookup_fields(row['reference'], prefix, row['qr_payload']) if prefix else {}),
     }
 
 

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
-from app.schemas import CART_INTEGER_MAX, CartPositiveInteger
+from app.schemas import CART_INTEGER_MAX, CartPositiveInteger, InputDate
 from app.services.inventory_service import business_date, require_batch_transition
 from app.services import cod_service as cod, inventory_costing_service as costing
 from app.models import FinancialCase, InventoryBatch, Order, OrderItem, Product, ProductVariant, Seller, SellerOrder, Shop, User
@@ -45,8 +45,8 @@ class ReceiptIn(BaseModel):
     code: Annotated[str, Field(min_length=1, max_length=80)]
     quantity: Qty
     unit_cost: Money
-    received_on: date
-    expires_on: date | None = None
+    received_on: InputDate
+    expires_on: InputDate | None = None
     policy: Literal["FEFO", "LONG_LIFE"]
     evidence: Ref
 
@@ -68,8 +68,8 @@ class ReturnIn(BaseModel):
 
 
 class ExpensesIn(BaseModel):
-    start: date
-    end: date
+    start: InputDate
+    end: InputDate
     packing: Money
     seller_freight: Money
     operations: Money

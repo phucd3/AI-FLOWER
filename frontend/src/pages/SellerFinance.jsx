@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import SellerFinanceMIS from '../components/SellerFinanceMIS'
+import AdminPayOSLookup from '../components/AdminPayOSLookup'
 import { WalletFundingStatus } from './Wallet'
 import { vietnamDateTime as when } from '../utils/vietnamTime'
 import { useStore } from '../context/StoreContext'
@@ -134,7 +135,9 @@ function BankFields({ bank = '' }) {
     </label>
     <label>Tên chủ tài khoản
       <input name="beneficiary_holder_name" autoComplete="off" spellCheck={false}
-        placeholder="Theo thông tin ngân hàng" minLength={2} maxLength={120} required />
+        placeholder="Theo thông tin ngân hàng" minLength={2} maxLength={120} required
+        pattern={String.raw`(?=.*\p{L})[\p{L}\p{M}\p{Zs}.'’\-‐‑]+`}
+        title="Tên chủ tài khoản cần có chữ cái và dấu phân cách hợp lệ." />
     </label>
   </>
 }
@@ -734,6 +737,7 @@ export function AdminSellerFinance() {
             </form>}
           </li>)}</ul>}
       </section>}
+      {COMMERCIAL_LIVE && <AdminPayOSLookup />}
       <section className="financeBox">
         <h3>Kiểm tra sổ cái Seller</h3>
         <form className="financeForm" onSubmit={event => state.submit(event, async fields => {

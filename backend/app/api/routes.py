@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import and_, case, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from app.services import product_chat_policy
 from app.auth import (
     ACADEMIC_SESSION, PENDING_REVIEW, SESSION_HEADER, SESSION_REPLACED, _session_from_token,
     create_token, current_user, hash_password, may_use_session, new_login_version, request_token,
@@ -2803,17 +2804,6 @@ def delete_customer_address(address_id: int, user: User = Depends(current_user),
     db.commit()
     return {"message": "deleted"}
 
-# Direct customer <-> shop chat is intentionally product-only. These rules are
-# enforced on the backend so the restriction cannot be bypassed by calling the
-# API directly. Product prices/quantities are allowed; personal contact and
-# off-platform contact/payment details are not.
-PRODUCT_CHAT_POLICY = (
-    "Tin nhắn này chỉ được dùng để trao đổi về sản phẩm/dịch vụ hoa: "
-    "mẫu hoa, màu sắc, kích thước, biến thể, phụ kiện, giá, tồn kho, "
-    "yêu cầu tùy chỉnh và thời gian giao. Không được gửi địa chỉ shop, "
-    "số điện thoại, email, mạng xã hội, link liên hệ hoặc thông tin thanh toán ngoài hệ thống."
-)
-
 @router.post("/seller/product-image")
 async def upload_product_image(file: UploadFile = File(...), user: User = Depends(current_user)):
     if user.role != "SELLER":
@@ -2852,68 +2842,6 @@ async def upload_product_video(file: UploadFile = File(...), user: User = Depend
     filename = f"{uuid4().hex}{extension}"
     (MEDIA_DIR / filename).write_bytes(content)
     return {"video_url": f"/media/{filename}"}
-
-def _validate_product_chat_content(content: str) -> str | None:
-    import re
-    import unicodedata
-    raw = (content or "").strip()
-    if not raw:
-        return "Tin nhắn không được để trống."
-    norm = _norm_text(raw)
-    compact = re.sub(r"\s+", " ", norm)
-
-    # URLs, email addresses, social/contact handles and common external channels.
-    if re.search(r"(?:https?://|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})", raw, re.I):
-        return PRODUCT_CHAT_POLICY
-    contact_terms = [
-        "so dien thoai", "sdt", "dien thoai", "hotline", "email", "gmail",
-        "zalo", "facebook", "messenger", "instagram", "telegram", "whatsapp",
-        "tiktok", "ib rieng", "inbox rieng", "lien he rieng", "contact rieng",
-        "ket ban zalo", "add zalo", "nick zalo", "facebook ca nhan",
-    ]
-    if any(term in compact for term in contact_terms):
-        return PRODUCT_CHAT_POLICY
-
-    # Vietnamese phone numbers. Keep ordinary product quantities/prices valid.
-    digits = re.sub(r"[^0-9+]", "", raw)
-    if re.search(r"(?:\+84|0084|0)\d{9,10}", digits):
-        return PRODUCT_CHAT_POLICY
-    if re.search(r"(?:\b\d{3}[- .]?\d{3}[- .]?\d{3,4}\b)", raw):
-        # A 9-10 digit grouped number is treated as contact information.
-        return PRODUCT_CHAT_POLICY
-
-    # Shop/customer location and direct contact details are outside the product chat scope.
-    location_terms = [
-        "dia chi shop", "dia chi cua shop", "dia chi cua hang", "dia chi cua ban",
-        "so nha", "dia chi", "vi tri shop", "vi tri cua hang", "shop o dau",
-        "cua hang o dau", "ngo", "ngach", "toa nha", "chung cu", "duong so",
-    ]
-    if any(term in compact for term in location_terms):
-        return PRODUCT_CHAT_POLICY
-    if re.search(r"\b(?:phuong|quan|huyen|thi xa)\s+\d+[a-zA-Z]?\b", compact):
-        return PRODUCT_CHAT_POLICY
-
-    # Block requests to move the conversation/payment outside AI FLOWER.
-    off_platform_terms = [
-        "chuyen khoan truc tiep", "chuyen khoan cho shop", "stk", "so tai khoan",
-        "tai khoan ngan hang", "thanh toan ngoai", "thanh toan rieng",
-        "dat ngoai he thong", "chot ngoai he thong", "mua ngoai he thong",
-        "tra tien ngoai", "coc ngoai",
-    ]
-    if any(term in compact for term in off_platform_terms):
-        return PRODUCT_CHAT_POLICY
-
-    # Explicitly off-topic personal/social conversation. Product-related questions
-    # such as "shop giao ngày mai được không" are still allowed.
-    off_topic_terms = [
-        "ban bao nhieu tuoi", "shop bao nhieu tuoi", "ban o dau", "ban la ai",
-        "noi chuyen rieng", "chuyen rieng", "chuyen phi cong viec",
-        "thoi tiet", "bong da", "phim", "game", "chinh tri",
-    ]
-    if any(term in compact for term in off_topic_terms):
-        return PRODUCT_CHAT_POLICY
-
-    return None
 
 def _otp_hash(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
@@ -5471,6 +5399,26 @@ def _conversation_access(conversation_id: int, user: User, db: Session):
         raise HTTPException(403, "You do not have access to this conversation")
     return conv
 
+def _validate_conversation_content(db: Session, conv: Conversation, user: User, content: str) -> None:
+    if not content.strip():
+        raise HTTPException(400, {"code": "CHAT_EMPTY_MESSAGE", "message": "Tin nhắn không được để trống."})
+    if not product_chat_policy.violates(content):
+        # Serialize the history check and the following insert for all product
+        # chat writes. PostgreSQL READ COMMITTED sees the prior sender's commit
+        # when the bounded history query runs after this lock succeeds.
+        _acquire_sqlite_write_lock(db, "Đang gửi tin nhắn. Vui lòng thử lại.")
+        db.execute(select(Conversation.id).where(Conversation.id == conv.id).with_for_update())
+        recent = db.scalars(select(func.substr(Message.content, 1, 4000)).where(
+            Message.conversation_id == conv.id,
+            Message.sender_id == user.id,
+            Message.message_type.in_(("TEXT", "PRODUCT", "QUOTE")),
+            Message.created_at >= _legacy_utc_now() - timedelta(minutes=2),
+        ).order_by(Message.id.desc()).limit(10)).all()
+        if not product_chat_policy.violates_with_history(content, recent):
+            return
+    raise HTTPException(400, {"code": "CHAT_OFF_PLATFORM", "message": product_chat_policy.POLICY_MESSAGE})
+
+
 def _conversation_out(conv: Conversation, user: User, db: Session):
     last = db.scalar(select(Message).where(Message.conversation_id == conv.id).order_by(Message.created_at.desc(), Message.id.desc()))
     from sqlalchemy import func as sa_func
@@ -5566,10 +5514,10 @@ def _message_out(m: Message, db: Session, conv: Conversation | None = None):
 @router.post("/conversations/{conversation_id}/product", response_model=MessageOut, status_code=201)
 def share_product_in_conversation(conversation_id: int, payload: ProductMessageIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     conv, product, variant, opts = _product_for_conversation(conversation_id, user, payload.product_id, payload.variant_id, payload.option_ids, db)
-    if payload.note and (policy_error := _validate_product_chat_content(payload.note)):
-        raise HTTPException(400, policy_error)
+    if payload.note is not None:
+        _validate_conversation_content(db, conv, user, payload.note)
     option_total = sum((o.price for o in opts), Decimal("0"))
-    msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Gửi mẫu sản phẩm để trao đổi.", message_type="PRODUCT", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=variant.price + option_total)
+    msg = Message(conversation_id=conv.id, sender_id=user.id, created_at=_legacy_utc_now(), content=payload.note or "Gửi mẫu sản phẩm để trao đổi.", message_type="PRODUCT", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=variant.price + option_total)
     conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
     msg.sender = user; msg.product = product; msg.variant = variant
     return _message_out(msg, db, conv)
@@ -5588,9 +5536,9 @@ def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: Use
         raise HTTPException(422, "Thành tiền báo giá vượt giới hạn đơn hàng")
     if variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
-    if payload.note and (policy_error := _validate_product_chat_content(payload.note)):
-        raise HTTPException(400, policy_error)
-    msg = Message(conversation_id=conv.id, sender_id=user.id, content=payload.note or "Shop gửi báo giá cho mẫu này.", message_type="QUOTE", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=payload.unit_price, quote_status="PENDING", quote_note=payload.note)
+    if payload.note is not None:
+        _validate_conversation_content(db, conv, user, payload.note)
+    msg = Message(conversation_id=conv.id, sender_id=user.id, created_at=_legacy_utc_now(), content=payload.note or "Shop gửi báo giá cho mẫu này.", message_type="QUOTE", product_id=product.id, variant_id=variant.id, quantity=payload.quantity, option_ids=sorted(set(payload.option_ids or [])), unit_price=payload.unit_price, quote_status="PENDING", quote_note=payload.note)
     conv.last_message_at = _legacy_utc_now(); db.add(msg); db.commit(); db.refresh(msg)
     msg.sender = user; msg.product = product; msg.variant = variant
     return _message_out(msg, db, conv)
@@ -5680,10 +5628,8 @@ def conversation_messages(conversation_id: int, user: User = Depends(current_use
 def send_conversation_message(conversation_id: int, payload: MessageCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     conv = _conversation_access(conversation_id, user, db)
     content = payload.content.strip()
-    policy_error = _validate_product_chat_content(content)
-    if policy_error:
-        raise HTTPException(400, policy_error)
-    msg = Message(conversation_id=conv.id, sender_id=user.id, content=content)
+    _validate_conversation_content(db, conv, user, content)
+    msg = Message(conversation_id=conv.id, sender_id=user.id, content=content, created_at=_legacy_utc_now())
     conv.last_message_at = _legacy_utc_now()
     db.add(msg); db.commit(); db.refresh(msg)
     db.refresh(conv)

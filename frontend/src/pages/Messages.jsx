@@ -10,19 +10,6 @@ const CHAT_POLICY = 'Chỉ trao đổi về sản phẩm/dịch vụ hoa. Không
 
 import { absoluteMedia } from '../services/media'
 
-function localChatPolicyError(value) {
-  const raw = (value || '').trim()
-  if (!raw) return 'Tin nhắn không được để trống.'
-  const norm = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replaceAll('đ', 'd')
-  if (/(?:https?:\/\/|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i.test(raw)) return CHAT_POLICY
-  const terms = ['so dien thoai','sdt','dien thoai','hotline','email','gmail','zalo','facebook','messenger','instagram','telegram','whatsapp','tiktok','ib rieng','inbox rieng','lien he rieng','ket ban zalo','add zalo','nick zalo','dia chi shop','dia chi cua shop','dia chi cua hang','so nha','dia chi','vi tri shop','vi tri cua hang','shop o dau','cua hang o dau','ngo','ngach','toa nha','chung cu','duong so','chuyen khoan truc tiep','chuyen khoan cho shop','stk','so tai khoan','tai khoan ngan hang','thanh toan ngoai','thanh toan rieng','dat ngoai he thong','chot ngoai he thong','mua ngoai he thong','tra tien ngoai','coc ngoai','ban bao nhieu tuoi','shop bao nhieu tuoi','ban o dau','noi chuyen rieng','thoi tiet','bong da','phim','game','chinh tri']
-  if (terms.some(x => norm.includes(x))) return CHAT_POLICY
-  const digits = raw.replace(/[^0-9+]/g, '')
-  if (/(?:\+84|0084|0)\d{9,10}/.test(digits) || /\b\d{3}[- .]?\d{3}[- .]?\d{3,4}\b/.test(raw)) return CHAT_POLICY
-  if (/\b(?:phuong|quan|huyen|thi xa)\s+\d+[a-z]?\b/i.test(norm)) return CHAT_POLICY
-  return ''
-}
-
 function ProductMessageCard({ m, user, onQuote, onAccept, accepting, onPin, storeProduct }) {
   const quote = m.message_type === 'QUOTE'
   const system = m.message_type === 'SYSTEM'
@@ -108,6 +95,7 @@ function Inbox() {
   const [acceptedLine, setAcceptedLine] = useState(null)
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [error, setError] = useState('')
   const [accepting, setAccepting] = useState(null)
   const [sharing, setSharing] = useState(false)
@@ -131,6 +119,7 @@ function Inbox() {
     stickToEnd.current = true
     setMessages([])
     setError('')
+    setSendError('')
     setSending(pendingSends.current.has(id))
     setSharing(false)
     setAccepting(null)
@@ -354,11 +343,9 @@ function Inbox() {
     e?.preventDefault()
     const value = text.trim()
     if (!value || !activeId || pendingSends.current.has(activeId)) return
-    const policyError = localChatPolicyError(value)
-    if (policyError) { setError(policyError); return }
     pendingSends.current.add(activeId)
     setSending(true)
-    setError('')
+    setSendError('')
     const scope = activeScope.current
     try {
       const m = await api.sendMessage(activeId, value)
@@ -368,7 +355,7 @@ function Inbox() {
       }
       setDrafts(prev => prev[activeId]?.trim() === value ? { ...prev, [activeId]: '' } : prev)
     } catch (e) {
-      if (scope === activeScope.current) setError(e.status ? e.message : 'Chưa rõ tin nhắn đã gửi hay chưa. Kiểm tra cuộc trò chuyện trước khi gửi lại.')
+      if (scope === activeScope.current) setSendError(e.status ? e.message : 'Chưa rõ tin nhắn đã gửi hay chưa. Kiểm tra cuộc trò chuyện trước khi gửi lại.')
     } finally {
       pendingSends.current.delete(activeId)
       if (activeId === activeScope.current.id) setSending(false)
@@ -662,8 +649,10 @@ function Inbox() {
                 <form className="messageComposer" onSubmit={send}>
                   <input
                     aria-label="Nội dung tin nhắn"
+                    aria-invalid={Boolean(sendError)}
+                    aria-describedby={sendError ? 'chat-send-error' : undefined}
                     value={text}
-                    onChange={e => setText(e.target.value)}
+                    onChange={e => { setText(e.target.value); setSendError('') }}
                     placeholder={
                       pinnedProduct
                         ? `Hỏi shop về ${pinnedProduct.name}...`
@@ -677,6 +666,7 @@ function Inbox() {
                     <Send size={17} />
                   </button>
                 </form>
+                {sendError && <p id="chat-send-error" className="notice error" role="alert">{sendError}</p>}
               </div>
             </>
           ) : (
