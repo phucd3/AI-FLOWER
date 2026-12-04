@@ -78,7 +78,8 @@ def waiting(job):
 def dispatch_closed(delivery, now=None):
     if not settings.commercial_live or not delivery:
         return False
-    return bool(stopped_event(getattr(delivery, "job", None)) or cutoff_reached(delivery, now))
+    job = getattr(delivery, "job", None)
+    return bool(stopped_event(job) or (waiting(job) and cutoff_reached(delivery, now)))
 
 
 def projected_state(delivery):

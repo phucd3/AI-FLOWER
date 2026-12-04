@@ -317,3 +317,5 @@ Bằng chứng theo SHA được lưu trong CI. Rà phòng thủ và fixture b�
 - **BL-083 · P1 · TESTED LOCAL/TEST.** Sau khi dừng điều phối để đối soát, trạng thái hoàn một phần ở đơn cha có thể làm giao diện báo đã hoàn cho kiện khác. Regression tái hiện trên `125266c`. Giao diện chỉ hiện đã hoàn sau sự kiện của chính kiện, ghi khi nghiệp vụ hoàn đã đối soát và hủy kiện. Kiểm cả trạng thái chuyến EXPIRED được giữ lại.
 
 - **BL-084 · P1 · TESTED LOCAL/TEST.** Một yêu cầu đã bị từ chối có thể chặn tạo công việc đối soát khi worker dừng giao. Regression tái hiện trên `125266c`. Worker bỏ qua yêu cầu đã từ chối khi kiểm tra trùng, giữ yêu cầu còn hiệu lực và hồ sơ hoàn đang chờ. Fixture payOS cũ và mới có hồ sơ chờ đều không phát sinh bản ghi tài chính trùng. [Hồi quy cutoff PostgreSQL 16](backend/tests/test_dispatch_cutoff.py)
+
+- **BL-085 · P1 · TESTED LOCAL/TEST.** Sau cutoff, trạng thái thanh toán payOS của kiện đã có tài xế nhận vẫn bị gắn cờ chờ đối soát. Regression tái hiện trên `fd0bc15`. Cutoff đóng điều phối cho kiện còn chờ nhận hoặc đã bị dừng, giữ trạng thái thanh toán hợp lệ của kiện đã nhận. [Hồi quy](backend/tests/test_dispatch_cutoff.py)

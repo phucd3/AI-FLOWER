@@ -290,6 +290,23 @@ def test_admin_cannot_assign_at_cutoff(sessions, monkeypatch):
         assert db.get(DeliveryJob, job_id).status == "SEARCHING_DRIVER"
 
 
+def test_accepted_payos_does_not_acquire_payment_review_at_cutoff(sessions, monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = NOW.replace(tzinfo=timezone.utc)
+            return value.astimezone(tz) if tz else NOW
+
+    monkeypatch.setattr(payos_orders, "datetime", FixedDatetime)
+    with sessions() as db:
+        order_id, (job_id,) = seed_order(db, "PAYOS", offers=True)
+        job = db.get(DeliveryJob, job_id)
+        job.accepted_at = NOW - timedelta(minutes=5)
+        job.status = "DRIVER_TO_SHOP"
+        order = db.get(Order, order_id)
+        assert not payos_orders.payment_view(db, order, None, can_create=True)["requires_review"]
+
+
 def test_rejected_incident_does_not_hide_new_cutoff_work(sessions):
     with sessions() as db:
         _, (job_id,) = seed_order(db, "PAYOS")
