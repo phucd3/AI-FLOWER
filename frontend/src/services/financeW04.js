@@ -6,7 +6,7 @@ const statuses = {
 const labels = {
   CUSTOMER:'Khách hàng', SELLER:'Nhà bán', DRIVER:'Tài xế',
   CUSTOMER_ORDER:'Hoàn đơn hàng', SELLER_CAPITAL_DEBIT:'Hoàn vào vốn tự nạp',
-  DRIVER_COD_ADVANCE:'Hoàn ứng COD', WALLET:'Ví AI FLOWER', ORIGINAL:'Nguồn thanh toán ban đầu',
+  SELLER_COMMISSION_REVENUE:'Hoàn hoa hồng vào doanh thu', DRIVER_COD_ADVANCE:'Hoàn ứng COD', WALLET:'Ví AI FLOWER', ORIGINAL:'Nguồn thanh toán ban đầu',
   PAYOS:'payOS', COD:'Thu tiền khi giao', MOCK:'Cổng thanh toán kiểm thử', INTERNAL:'Sổ nội bộ',
   RELEASE:'Giải phóng vào ví', RETURN:'Hoàn về nguồn', COMMISSION:'Phí nền tảng', REFUND_DEBT:'Công nợ hoàn tiền',
   COD_RECOVERY:'Thu hồi khoản ứng COD', PROMOTION_RESERVE:'Dự phòng khuyến mãi', CAPITAL_RETURN:'Hoàn trả vốn',

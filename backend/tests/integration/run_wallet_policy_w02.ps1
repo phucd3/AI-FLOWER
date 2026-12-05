@@ -1,4 +1,4 @@
-param([switch]$W03, [switch]$W04)
+param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
@@ -6,6 +6,8 @@ $databaseContainer = 'flower-w02-policy-' + [guid]::NewGuid().ToString('N')
 $databaseImage = 'pgvector/pgvector:0.8.7-pg16-bookworm'
 $runtimeImage = 'ghcr.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf'
 
+$apiContainer = $databaseContainer + '-api'
+if ($W041Browser) { $W041 = $true }
 $server = @('run','-d','--rm','--pull=never','--network','none','--name',$databaseContainer,
     '--label','ai-flower.environment=integration-test','--pids-limit','120','--memory','512m',
     '-e','POSTGRES_HOST_AUTH_METHOD=trust','-e','POSTGRES_DB=flower_w02_policy','-e','POSTGRES_USER=postgres',$databaseImage)
@@ -33,17 +35,50 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
     POLICY_WALLET_SPENDING_ENABLED=true POLICY_RECONCILIATION_ENABLED=true POLICY_REFUND_ENABLED=true \
     python -B tests/integration/wallet_policy_w02_rehearsal.py
 '@
-    if ($W03 -or $W04) {
+    if ($W03 -or $W04 -or $W041) {
         $program = $program.Replace('python -B tests/integration/wallet_policy_w02_rehearsal.py',
             'FINANCIAL_LEDGER_W03_TEST_ENABLED=true W03_PAYOS_WALLET_REFUNDS_TEST_ENABLED=true W03_COD_WALLET_REFUNDS_TEST_ENABLED=true python -B tests/integration/financial_ledger_w03_rehearsal.py')
     }
-    if ($W04) {
+    if ($W04 -or $W041) {
         $program = $program.Replace('python -B tests/integration/financial_ledger_w03_rehearsal.py',
             'FINANCE_UI_W04_TEST_ENABLED=true python -B tests/integration/finance_ui_w04_rehearsal.py')
     }
-    docker @client ($program.Replace([string][char]13, ''))
-    if ($LASTEXITCODE -ne 0) { throw 'W02 rehearsal failed' }
+    if ($W041) {
+        $program = $program.Replace('python -B tests/integration/finance_ui_w04_rehearsal.py',
+            'FINANCE_CLOSURE_W041_TEST_ENABLED=true python -B tests/integration/financial_closure_w041_rehearsal.py')
+    }
+    if ($W041Browser) {
+        $program += ' --serve'
+        $containerArgs = @($client[0],'-d','--name',$apiContainer) + $client[2..($client.Length-1)]
+        docker @containerArgs ($program.Replace([string][char]13, '')) | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not start the W04.1 fixture' }
+        for ($i=0; $i -lt 50; $i++) {
+            docker exec $apiContainer python -c 'from urllib.request import urlopen; assert urlopen("http://127.0.0.1:8000/health",timeout=1).status==200' *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            if ((docker inspect --format '{{.State.Running}}' $apiContainer) -eq 'false') { break }
+            Start-Sleep -Milliseconds 500
+        }
+        docker exec $apiContainer python -c 'from urllib.request import urlopen; assert urlopen("http://127.0.0.1:8000/health",timeout=1).status==200' *> $null
+        if ($LASTEXITCODE -ne 0) { docker logs $apiContainer; throw 'W04.1 fixture HTTP not ready' }
+        $env:W041_API_CONTAINER = $apiContainer
+        $env:W041_PG_CONTAINER = $databaseContainer
+        $env:VITE_COMMERCIAL_LIVE = 'true'
+        $env:VITE_ACADEMIC_DEMO = 'false'
+        $env:VITE_FINANCE_W04_TEST = 'true'
+        Push-Location (Join-Path $repo 'frontend')
+        try {
+            node node_modules/vite/bin/vite.js build --logLevel error --outDir dist/w041-test
+            if ($LASTEXITCODE -ne 0) { throw 'W04.1 Vite build failed' }
+            node --test e2e/finance-w041-full-stack.mjs
+            if ($LASTEXITCODE -ne 0) { docker logs --tail 25 $apiContainer; throw 'W04.1 browser failed' }
+        }
+        finally { Pop-Location }
+    } else {
+        docker @client ($program.Replace([string][char]13, ''))
+        if ($LASTEXITCODE -ne 0) { throw 'Wallet policy rehearsal failed' }
+    }
 }
 finally {
+    if ($W041Browser) { docker rm -f $apiContainer 2>$null | Out-Null }
     docker stop $databaseContainer | Out-Null
 }

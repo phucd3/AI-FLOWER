@@ -14,7 +14,7 @@ from app.auth import current_user
 from app.config import settings
 from app.database import get_db
 from app.models import DriverProfile, User, Wallet
-from app.services import driver_wallet, financial_ledger_w03 as ledger, payment_policy as policy
+from app.services import driver_wallet, financial_ledger_w03 as ledger, order_overpayment_w041, payment_policy as policy
 from app.services import wallet_refund_w04 as refunds
 
 router = APIRouter()
@@ -23,7 +23,7 @@ Offset = Annotated[int, Query(ge=0)]
 
 
 class OpenRefund(BaseModel):
-    source_kind: Literal["SELLER_CAPITAL_DEBIT", "DRIVER_COD_ADVANCE"]
+    source_kind: Literal["SELLER_CAPITAL_DEBIT", "SELLER_COMMISSION_REVENUE", "DRIVER_COD_ADVANCE"]
     source_id: Annotated[str, Field(min_length=1, max_length=36)]
     amount_vnd: Amount
     reason: Evidence
@@ -33,6 +33,8 @@ class OpenRefund(BaseModel):
 def require_w04(db, *, write=False):
     if not refunds.enabled(db):
         raise HTTPException(503, "W04_TEST_ONLY")
+    if settings.finance_closure_w041_test_enabled:
+        order_overpayment_w041.enabled(db)
     if write and (settings.demo_read_only or not settings.policy_refund_enabled):
         raise HTTPException(403, "W04_REFUND_ACTION_DISABLED")
 
@@ -54,7 +56,8 @@ def capabilities(response: Response, user: User = Depends(current_user), db=Depe
     return {"financial_admin":financial_admin,"read_only":settings.demo_read_only,
             "refund_enabled":writable and settings.policy_refund_enabled,
             "reconciliation_enabled":writable and settings.policy_reconciliation_enabled,
-            "capital_enabled":writable and settings.policy_wallet_spending_enabled}
+            "capital_enabled":writable and settings.policy_wallet_spending_enabled,
+            "financial_closure":settings.finance_closure_w041_test_enabled}
 
 
 @router.get("/finance/w04/wallet")
@@ -184,11 +187,18 @@ def reviews(response: Response, limit: PageSize=25, offset: Offset=0,
     require_w04(db)
     admin(db,user)
     response.headers["Cache-Control"] = "no-store"
-    return admin_page(db,"""
+    closure = settings.finance_closure_w041_test_enabled
+    fields = (",v.beneficiary_id,v.payer_proof,v.entitlement_proof,v.attempt_id,v.original_transaction_id,c.accepted_at"
+              if closure else "")
+    proof_join = ("""
+        LEFT JOIN public.w041_order_receipt_proof v ON v.case_id=d.id
+        LEFT JOIN public.w041_order_receipt_consent c ON c.case_id=d.id
+    """ if closure else "")
+    return admin_page(db,f"""
         SELECT r.provider,r.transaction_id,r.amount_vnd,r.created_at,r.wallet_funding_id AS funding_id,
                p.reason,a.order_id,f.policy_owner_role,f.policy_rule_ids,
                coalesce(d.status,'UNASSIGNED') AS status,d.id,d.action,d.maker_id,d.maker_reason,d.maker_evidence,
-               d.checker_id,d.checker_reason,d.checker_evidence,d.decision_at
+               d.checker_id,d.checker_reason,d.checker_evidence,d.decision_at{fields}
         FROM public.external_payment_receipts r
         LEFT JOIN public.external_payment_attempts a ON a.id=r.attempt_id
         LEFT JOIN public.customer_wallet_fundings f ON f.id=r.wallet_funding_id
@@ -197,6 +207,7 @@ def reviews(response: Response, limit: PageSize=25, offset: Offset=0,
             SELECT * FROM public.w03_funding_resolution x WHERE x.provider=r.provider AND x.transaction_id=r.transaction_id
             ORDER BY x.created_at DESC,x.id DESC LIMIT 1
         ) d ON true
+        {proof_join}
         WHERE r.disposition='REVIEW'
         ORDER BY r.created_at DESC,r.provider,r.transaction_id LIMIT :limit OFFSET :offset
     """,limit,offset)

@@ -20,7 +20,38 @@ def enabled(db):
     return not settings.recovery_mode
 
 
+def _numeric_source(source_id):
+    if not source_id.isascii() or not source_id.isdigit() or len(source_id)>10 or not 0<int(source_id)<=2**31-1:
+        raise HTTPException(422,"W04_SOURCE_ID_REQUIRED")
+    return int(source_id)
+
+
 def _source(db, kind, source_id):
+    if kind=="SELLER_COMMISSION_REVENUE":
+        if not settings.finance_closure_w041_test_enabled:
+            raise HTTPException(503,"W041_TEST_ONLY")
+        from app.services import financial_reconciliation as recon
+
+        parcel_id = _numeric_source(source_id)
+        order, parcel = recon.lock_parcel(db,parcel_id)
+        db.scalar(select(SellerOrder.id).where(SellerOrder.id==parcel.id).with_for_update())
+        source = db.execute(text("""
+            SELECT s.commission,j.subject_id
+            FROM public.seller_settlements s
+            JOIN public.w03_journal j ON j.event='SELLER_SETTLEMENT' AND j.source_ref=s.seller_order_id::text
+                AND j.wallet_ledger_id=s.ledger_id AND j.amount_vnd=s.credit AND j.credit_account='SELLER_REVENUE'
+                AND j.parcel_id=s.seller_order_id AND j.order_id=:order
+            JOIN public.wallet_transactions t ON t.id=s.ledger_id AND t.amount=s.credit
+                AND t.tx_type='SELLER_SETTLEMENT' AND t.status='COMPLETED'
+            JOIN public.wallets w ON w.id=t.wallet_id AND w.user_id=j.subject_id
+            JOIN public.sellers merchant ON merchant.id=:seller AND merchant.user_id=w.user_id
+            WHERE s.seller_order_id=:parcel AND s.custody='PLATFORM' AND s.commission>0
+                AND s.commission=trunc(s.commission) AND s.seller_net>=s.goods-s.commission AND s.credit=s.seller_net
+        """),{"parcel":parcel.id,"order":order.id,"seller":parcel.seller_id}).mappings().one_or_none()
+        if not source:
+            raise HTTPException(409,"W041_COMMISSION_PROVENANCE_REQUIRED")
+        return str(parcel.id),source["subject_id"],parcel.id,order.id,source["commission"],"REVENUE_COMMISSION_FEE"
+
     if kind == "SELLER_CAPITAL_DEBIT":
         try:
             source_id = str(UUID(source_id))
@@ -56,11 +87,10 @@ def _source(db, kind, source_id):
         return (source_id, source["subject_id"], source["parcel_id"], source["order_id"],
                 source["amount_vnd"], source["credit_account"])
 
-    if not source_id.isascii() or not source_id.isdigit() or len(source_id) > 10 or not 0 < int(source_id) <= 2**31-1:
-        raise HTTPException(422, "W04_DELIVERY_JOB_REQUIRED")
+    job_id = _numeric_source(source_id)
     from app.api.routes import _failed_advance_proofs, _get_driver_job
 
-    job = _get_driver_job(db, int(source_id), lock=True, lock_order=True)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
     state = cod_failed_advance.summary_for_job(db, job.id)
     proof = _failed_advance_proofs(job, check_files=True)
     if (state["status"] != "APPROVE" or not proof
@@ -154,8 +184,13 @@ def decide(db, case_id, actor, decision, verified, reason, evidence):
         if not wallet.is_active or wallet.currency!="VND" or beneficiary.status!="ACTIVE":
             raise HTTPException(409, "W04_WALLET_RESTRICTED")
         policy.lock_exposure(db)
-        seller = kind == "SELLER_CAPITAL_DEBIT"
-        if seller:
+        seller = kind in ("SELLER_CAPITAL_DEBIT","SELLER_COMMISSION_REVENUE")
+        revenue = kind=="SELLER_COMMISSION_REVENUE"
+        if revenue:
+            from app.services import seller_finance_service as finance
+
+            balance = finance.available(db,wallet.id)
+        elif seller:
             balance = verified_capital(db,owner)-spent_capital(db,owner)
         else:
             balance = db.scalar(text("""
@@ -173,10 +208,12 @@ def decide(db, case_id, actor, decision, verified, reason, evidence):
         finance_approval.enforce_limit(Decimal(verified))
         policy.authorize_internal(db,owner,"REFUND",f"w04-refund:{case_id}",verified,
                                   balance_after=balance+verified,liability_delta=delta)
+        entry = finance.movement(db,wallet,finance.COMMISSION_REFUND,case_id,verified,balance+verified) if revenue else None
+        destination = "SELLER_REVENUE" if revenue else "SELLER_CAPITAL" if seller else "DRIVER_REIMBURSEMENT"
         ledger.post(db,"SELLER_WALLET_REFUND" if seller else "DRIVER_COD_WALLET_REFUND",case_id,
-                    source_account if not delta else "REFUND_EXPENSE",
-                    "SELLER_CAPITAL" if seller else "DRIVER_REIMBURSEMENT",verified,
-                    subject=owner,parcel_id=parcel,order_id=order,actor=actor)
+                    source_account if not delta else "REFUND_EXPENSE",destination,verified,
+                    subject=owner,parcel_id=parcel,order_id=order,actor=actor,
+                    wallet_ledger_id=entry.id if entry else None)
         if not seller and cap==verified+_previous(db,kind,source_id,excluding=case_id):
             from app.services import cod_service as cod
 

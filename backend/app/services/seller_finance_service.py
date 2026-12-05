@@ -23,8 +23,9 @@ HOLD = "SELLER_WITHDRAWAL_HOLD"
 RELEASE = "SELLER_WITHDRAWAL_RELEASE"
 PAYOUT = "SELLER_WITHDRAWAL_PAID"
 REFUND_RECOVERY = "SELLER_REFUND_RECOVERY"
+COMMISSION_REFUND = "SELLER_COMMISSION_REFUND"
 PAYOS_FUNDING = "SELLER_PAYOS_TOPUP"
-SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY, PAYOS_FUNDING)
+SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY, PAYOS_FUNDING, COMMISSION_REFUND)
 RESERVED = ("PENDING", "APPROVED", "PROCESSING")
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -42,7 +43,7 @@ def event(db, actor, subject, subject_id, action, *, evidence=None, reason=None)
 
 def available_amount(wallet_id):
     movements = case(
-        (WalletTransaction.tx_type.in_((CREDIT, RELEASE)), WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_((CREDIT, RELEASE, COMMISSION_REFUND)), WalletTransaction.amount),
         (WalletTransaction.tx_type.in_((HOLD, REFUND_RECOVERY)), -WalletTransaction.amount),
         else_=ZERO,
     )
@@ -320,6 +321,9 @@ def seller_summary(db, seller):
         select(credits.c.total, credits.c.held, pending_amount, available_amount(wallet_id),
                withdrawals.c.reserved, withdrawals.c.paid, refunds, funding).select_from(credits.join(withdrawals, true()))
     ).one()
+    fee_refunds = db.scalar(select(func.coalesce(func.sum(WalletTransaction.amount),ZERO)).where(
+        WalletTransaction.wallet_id==wallet_id,WalletTransaction.tx_type==COMMISSION_REFUND,
+        WalletTransaction.status=="COMPLETED")) if settings.financial_ledger_w03_test_enabled else ZERO
     classified = ZERO
     if payment_policy.test_database(db):
         from sqlalchemy import text
@@ -340,9 +344,10 @@ def seller_summary(db, seller):
         "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
         "available": max(ZERO, balance), "reserved": reserved, "withdrawn": paid,
         "refund_recovered": recovered,
+        **({"commission_refunded":fee_refunds} if settings.finance_closure_w041_test_enabled or fee_refunds else {}),
         "funded": funded,
         "restricted_funding": restricted, "legacy_funding_unclassified": funded - classified,
-        "reconciliation_difference": held - (max(ZERO, balance) + reserved + paid + recovered),
+        "reconciliation_difference": held + fee_refunds - (max(ZERO, balance) + reserved + paid + recovered),
     }.items()}
 
 

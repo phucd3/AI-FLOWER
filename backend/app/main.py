@@ -257,6 +257,10 @@ if settings.finance_ui_w04_test_enabled:
     from app.api.financial_w04 import router as financial_w04_router
 
     api_app.include_router(financial_w04_router, prefix="/api/v1")
+if settings.finance_closure_w041_test_enabled:
+    from app.api.financial_closure_w041 import router as financial_closure_w041_router
+
+    api_app.include_router(financial_closure_w041_router, prefix="/api/v1")
 api_app.include_router(social_auth_router, prefix="/api/v1")
 api_app.include_router(onboarding_router, prefix="/api/v1")
 if settings.commercial_live:

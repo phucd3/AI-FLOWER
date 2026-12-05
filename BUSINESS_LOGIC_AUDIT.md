@@ -372,3 +372,10 @@ Playwright với API trả id null, available true và hạn mức hợp lệ kh
 PostgreSQL TEST tái hiện DeadlockDetected. Bút toán Seller chờ khóa ngoại Order trong lúc giữ khóa exposure, còn luồng Customer giữ Order và chờ exposure. Khóa Order và SellerOrder theo thứ tự chuẩn trước khóa ví/exposure. Hồi quy hai luồng cùng ghi có đúng nhóm nguồn, mỗi hồ sơ một bút toán. Đối soát COD kiểm riêng hoàn vào ví và xác nhận hoàn ngoài không cùng tiêu khoản ứng.
 
 Xem [bằng chứng W04](docs/W04_FINANCE_UI.md). Tự phản biện trên TEST, cổng Commercial tiền thật vẫn BLOCKED.
+
+
+## W04.1 · Nguồn tiền hoàn
+
+### BL-099 · P1 · Khoản thu thêm mang chủ đơn khi chưa có bằng chứng người trả
+
+Ở a9ebff8, nhánh xác nhận trả ngoài của W03 nhận mã giao dịch chi và ghi subject bằng Customer sở hữu đơn. Receipt thu thêm không cung cấp bằng chứng rằng Customer đó có quyền nhận khoản thừa. W04.1 yêu cầu capture gốc APPLIED độc lập, hồ sơ chứng từ người trả/quyền nhận, consent đúng chủ ví và Admin thứ hai. Đối soát PostgreSQL với hai tài khoản cho thấy chỉ ví người trả được ghi có, Payment và ví chủ đơn giữ nguyên, receipt chưa rõ chủ ở REVIEW và replay chỉ ghi một lần. [Bằng chứng W04.1](docs/W04_1_FINANCIAL_CLOSURE.md)

@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
+from app.config import settings
 from app.models import Order
 
 from app.services import financial_ledger_w03 as ledger, payment_policy as policy, wallet_funding as funding
@@ -29,10 +30,13 @@ def receipt(db, reference, *, lock=False):
     return row
 
 
-def request(db, reference, actor, key, action, reason, evidence):
+def request(db, reference, actor, key, action, reason, evidence, *, order_proof=False):
     source = receipt(db, reference, lock=True)
-    if not source["wallet_funding_id"] and action != "RETURN":
-        raise HTTPException(409, "W03_LATE_ORDER_RECEIPT_RETURN_ONLY")
+    if not source["wallet_funding_id"] and not order_proof:
+        if settings.finance_closure_w041_test_enabled:
+            raise HTTPException(409,"W041_PAYER_EVIDENCE_REQUIRED")
+        if action != "RETURN":
+            raise HTTPException(409, "W03_LATE_ORDER_RECEIPT_RETURN_ONLY")
     previous = db.execute(text("""
         SELECT * FROM public.w03_funding_resolution WHERE maker_id=:actor AND request_key=:key
     """), {"actor":actor, "key":key}).mappings().one_or_none()
@@ -87,16 +91,24 @@ def _release(db, source, current, owner, wallet, actor):
 
 def decide(db, case_id, actor, decision, amount, reason, evidence, movement=None):
     hint = db.execute(text("""
-        SELECT transaction_id FROM public.w03_funding_resolution WHERE id=:id
-    """), {"id":case_id}).scalar_one_or_none()
+        SELECT transaction_id,action FROM public.w03_funding_resolution WHERE id=:id
+    """), {"id":case_id}).one_or_none()
     if hint is None:
         raise HTTPException(404, "W03_REVIEW_CASE_NOT_FOUND")
-    source = receipt(db, hint)
-    current = owner = wallet = None
+    source = receipt(db, hint.transaction_id)
+    current = owner = wallet = attestation = None
     if source["wallet_funding_id"]:
         current, owner, wallet = funding.locked_observation(db, funding.funding(db, source["wallet_funding_id"]))
     else:
         db.scalar(select(Order.id).where(Order.id==source["order_id"]).with_for_update())
+        if settings.finance_closure_w041_test_enabled and decision=="APPROVE":
+            from app.services import order_overpayment_w041 as overpayment
+
+            if not overpayment.enabled(db):
+                raise HTTPException(503,"W041_TEST_ONLY")
+            attestation = overpayment.checked_proof(db,case_id,source)
+            if hint.action=="RELEASE":
+                wallet = overpayment.lock_wallet(db,attestation)
         policy.lock_exposure(db)
     row = db.execute(text("""
         SELECT * FROM public.w03_funding_resolution WHERE id=:id FOR UPDATE
@@ -114,15 +126,21 @@ def decide(db, case_id, actor, decision, amount, reason, evidence, movement=None
         ):
             return row
         raise HTTPException(409, "W03_REVIEW_DECISION_CONFLICT")
+    if attestation is not None and evidence.casefold() in {
+            attestation["payer_proof"].casefold(),attestation["entitlement_proof"].casefold()}:
+        raise HTTPException(409,"W041_CHECKER_EVIDENCE_REQUIRED")
     entry_id = None
     if target == "RELEASED":
-        if current is None:
-            raise HTTPException(409, "W03_LATE_ORDER_RECEIPT_RETURN_ONLY")
-        entry_id = _release(db, source, current, owner, wallet, actor)
+        if current is not None:
+            entry_id = _release(db,source,current,owner,wallet,actor)
+        elif attestation is not None:
+            entry_id = overpayment.credit(db,case_id,source,attestation,wallet,actor)
+        else:
+            raise HTTPException(409,"W03_LATE_ORDER_RECEIPT_RETURN_ONLY")
     elif target == "RETURNED":
         ref = ledger.claim_external_proof(db, ref, "REVIEW_RETURN", case_id)
-        ledger.post(db, "REVIEW_RETURN", hint, "REVIEW_PAYABLE", "BANK", amount,
-                    subject=source["customer_id"], order_id=source["order_id"], actor=actor)
+        ledger.post(db, "REVIEW_RETURN", hint.transaction_id, "REVIEW_PAYABLE", "BANK", amount,
+                    subject=None if attestation is not None else source["customer_id"], order_id=source["order_id"], actor=actor)
     result = db.execute(text("""
         UPDATE public.w03_funding_resolution SET status=:status,checker_id=:checker,checker_reason=:reason,
             checker_evidence=:evidence,decision_at=statement_timestamp(),movement_ref=:ref,ledger_id=:entry

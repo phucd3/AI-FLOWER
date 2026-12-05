@@ -57,7 +57,7 @@ def custody_report(db):
             SELECT w.id FROM public.wallets w JOIN public.users u ON u.id=w.user_id WHERE u.role='SELLER'
         ), seller_ledger AS (
             SELECT coalesce(sum(t.amount) FILTER (WHERE tx_type='SELLER_PAYOS_TOPUP'),0) AS capital,
-                   coalesce(sum(CASE WHEN tx_type IN ('SELLER_SETTLEMENT','SELLER_WITHDRAWAL_RELEASE') THEN t.amount
+                   coalesce(sum(CASE WHEN tx_type IN ('SELLER_SETTLEMENT','SELLER_WITHDRAWAL_RELEASE','SELLER_COMMISSION_REFUND') THEN t.amount
                                  WHEN tx_type IN ('SELLER_WITHDRAWAL_HOLD','SELLER_REFUND_RECOVERY') THEN -t.amount
                                  ELSE 0 END),0) AS revenue
             FROM seller_wallet w JOIN public.wallet_transactions t ON t.wallet_id=w.id
@@ -108,7 +108,7 @@ def custody_report(db):
             FROM public.driver_withdrawals
         ), capital AS (
             SELECT coalesce(sum(amount_vnd) FILTER (WHERE debit_account='SELLER_CAPITAL'),0)
-                     - coalesce(sum(amount_vnd) FILTER (WHERE event='SELLER_WALLET_REFUND'),0) used,
+                     - coalesce(sum(amount_vnd) FILTER (WHERE event='SELLER_WALLET_REFUND' AND credit_account='SELLER_CAPITAL'),0) used,
                    coalesce(sum(amount_vnd) FILTER (WHERE credit_account='PROMOTION_RESERVE'),0)
                      - coalesce(sum(amount_vnd) FILTER (WHERE debit_account='PROMOTION_RESERVE'),0) promo
             FROM public.w03_journal
@@ -167,6 +167,19 @@ def custody_report(db):
                     WHERE c.source_kind='DRIVER_COD_ADVANCE' AND c.source_id=r.job_id::text AND c.status='APPLIED'
                 ) w ON true
             """))
+    if db.scalar(text("SELECT to_regclass('public.w041_order_receipt_proof') IS NOT NULL")):
+        bad_refund_links += db.scalar(text("""
+            SELECT count(*) FROM public.w041_order_receipt_proof p
+            JOIN public.w03_funding_resolution d ON d.id=p.case_id
+            JOIN public.external_payment_receipts r ON r.provider=p.provider AND r.transaction_id=p.transaction_id
+            LEFT JOIN public.w03_journal j ON j.source_ref=p.transaction_id AND j.event='REVIEW_RELEASE'
+            LEFT JOIN public.wallet_transactions t ON t.id=d.ledger_id
+            LEFT JOIN public.wallets w ON w.id=t.wallet_id
+            WHERE d.status='RELEASED' AND (j.wallet_ledger_id IS DISTINCT FROM d.ledger_id
+               OR j.amount_vnd IS DISTINCT FROM r.amount_vnd OR j.order_id IS DISTINCT FROM p.order_id
+               OR j.subject_id IS DISTINCT FROM p.beneficiary_id OR w.user_id IS DISTINCT FROM p.beneficiary_id
+               OR NOT EXISTS (SELECT FROM public.w041_order_receipt_consent c WHERE c.case_id=d.id))
+        """))
     checkpoint = db.execute(text("""
         SELECT * FROM (SELECT * FROM public.w03_custody_checkpoint ORDER BY observed_at DESC LIMIT 1) latest
         WHERE valid_until > statement_timestamp()

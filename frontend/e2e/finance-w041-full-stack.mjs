@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { createHmac, randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import test from 'node:test'
+import { chromium } from 'playwright'
+import { preview } from 'vite'
+
+const apiContainer=process.env.W041_API_CONTAINER
+const database=process.env.W041_PG_CONTAINER
+const artifacts=process.env.W041_EVIDENCE_DIR
+assert.match(apiContainer||'',/^flower-w02-policy-[a-f0-9]{32}-api$/)
+assert.match(database||'',/^flower-w02-policy-[a-f0-9]{32}$/)
+
+async function relay(request,response,next) {
+  if (!/^\/(api\/v1|media)\//.test(request.url)) return next()
+  try {
+    const parts=[]
+    let bytes=0
+    for await (const chunk of request) {
+      bytes+=chunk.length
+      if (bytes>1024*1024) { response.writeHead(413).end(); return }
+      parts.push(chunk)
+    }
+    const result=await new Promise((resolve,reject)=>{
+      const child=execFile('docker',['exec','-i',apiContainer,'python','-B',
+        '/work/backend/tests/integration/w041_http_relay.py'],{maxBuffer:4*1024*1024,timeout:15000},
+      (error,stdout)=>error?reject(error):resolve(stdout))
+      child.stdin.on('error',reject)
+      child.stdin.end(JSON.stringify({path:request.url,method:request.method,headers:request.headers,
+        body:Buffer.concat(parts).toString('base64')}))
+    })
+    const reply=JSON.parse(result)
+    const headers=reply.headers.filter(([key])=>!['connection','transfer-encoding','content-length'].includes(key.toLowerCase()))
+    response.writeHead(reply.status,headers.flat()).end(Buffer.from(reply.body,'base64'))
+  } catch(error) {
+    console.error('Fixture HTTP relay execution failed',error.code || error.name)
+    response.writeHead(502,{'Content-Type':'application/json'}).end(JSON.stringify({detail:'Fixture HTTP relay failed'}))
+  }
+}
+
+function sql(query) {
+  assert.match(query.trim(),/^SELECT\b/i)
+  return execFileSync('docker',['exec',database,'psql','-X','-A','-t','-U','postgres','-d','flower_w02_policy',
+    '-v','ON_ERROR_STOP=1','-c','BEGIN READ ONLY; '+query+'; COMMIT'],{encoding:'utf8'})
+    .split(/\r?\n/).filter(line=>line!=='BEGIN' && line!=='COMMIT').join('\n').trim()
+}
+const walletBalance=id=>Number(sql('SELECT coalesce((SELECT balance FROM public.wallets WHERE user_id='+id+'),0)'))
+const stock=id=>Number(sql('SELECT stock_quantity FROM public.product_variants WHERE id='+id))
+const safeId=value=>{
+  assert(Number.isSafeInteger(value) && value>0)
+  return value
+}
+
+async function call(page,path,{body,status=200,key,method='GET',auth=true}={}) {
+  const token=auth ? await page.evaluate(()=>sessionStorage.getItem('flowerai_w04_test_session')) : null
+  if (auth) assert(token)
+  const headers={...(token ? {Authorization:'Bearer '+token} : {}),...(key ? {'Idempotency-Key':key} : {})}
+  const reply=await page.request.fetch('/api/v1'+path,{method,data:body,headers})
+  assert.equal(reply.status(),status,path+' '+(reply.status()!==status?await reply.text():''))
+  return status===204 ? null : reply.json()
+}
+const post=(page,path,body,key,status=200)=>call(page,path,{body,key,status,method:'POST'})
+
+function providerEvent(link) {
+  const orderCode=Number(BigInt('0x'+link))
+  assert(Number.isSafeInteger(orderCode) && orderCode>0)
+  const data={amount:1500000,code:'00',currency:'VND',orderCode,paymentLinkId:link,reference:'W041-BROWSER-TOPUP'}
+  const serial=Object.keys(data).sort().map(key=>key+'='+data[key]).join('&')
+  return {code:'00',success:true,data,signature:createHmac('sha256','w02-test-adapter-signature').update(serial).digest('hex')}
+}
+
+async function signIn(browser,origin,actor,path,width=1440) {
+  const context=await browser.newContext({baseURL:origin,viewport:{width,height:900},serviceWorkers:'block'})
+  // Deny external asset/provider navigation. Same-origin calls go through Vite
+  // to FastAPI over the fixture-only HTTP relay.
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
+  const page=await context.newPage()
+  page.setDefaultTimeout(8000)
+  await page.goto('/login')
+  await page.getByLabel('Email',{exact:true}).fill('actor-'+actor+'@example.org')
+  await page.getByLabel('Mật khẩu',{exact:true}).fill('w041-disposable-browser')
+  const login=page.waitForResponse(reply=>reply.url().endsWith('/api/v1/auth/login'))
+  await page.locator('form').getByRole('button',{name:'Đăng nhập',exact:true}).click()
+  const response=await login
+  assert.equal(response.status(),200,'LOGIN '+actor+' '+(response.ok()?'':await response.text()))
+  await page.waitForURL(url=>url.pathname!=='/login')
+  await page.goto(path)
+  assert.equal((await call(page,'/auth/me')).id,actor)
+  return page
+}
+
+async function snapshot(page,name,region) {
+  await region.scrollIntoViewIfNeeded()
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' overflows')
+  if (artifacts) await page.screenshot({path:join(artifacts,name+'.png')})
+}
+
+test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:140000},async()=>{
+  const server=await preview({build:{outDir:'dist/w041-test'},preview:{host:'127.0.0.1',port:0,proxy:{}},
+    plugins:[{name:'w041-fixture-http-relay',configurePreviewServer(server){server.middlewares.use(relay)}}]})
+  const origin='http://127.0.0.1:'+server.httpServer.address().port
+  const browser=await chromium.launch({args:['--disable-background-networking']})
+  if (artifacts) await mkdir(artifacts,{recursive:true})
+  try {
+    const customer=await signIn(browser,origin,12,'/wallet',360)
+    const customerPage=customer.getByRole('region',{name:'Chi tiết ví'})
+    await customerPage.getByText('Số dư khả dụng',{exact:true}).waitFor()
+    assert.equal(walletBalance(12),0)
+    await customer.getByRole('button',{name:'Nạp tiền',exact:true}).click()
+    await customer.locator('#wallet-topup-amount').fill('1500000')
+    const fundingReply=customer.waitForResponse(reply=>reply.url().endsWith('/wallet/fundings') && reply.request().method()==='POST')
+    await customer.getByRole('button',{name:'Tạo mã VietQR'}).click()
+    const funding=await (await fundingReply).json()
+    assert.equal(funding.status,'PENDING')
+    const event=providerEvent(new URL(funding.checkout_url).pathname.split('/').at(-1))
+    for (let i=0;i<2;i++) await call(customer,'/payments/payos/webhook',{auth:false,method:'POST',body:event,status:204})
+    assert.equal(walletBalance(12),1500000)
+    assert.equal(sql("SELECT count(*) FROM public.external_payment_receipts WHERE transaction_id='W041-BROWSER-TOPUP'"),'1')
+    await customer.reload()
+    await customerPage.getByText(/1\.500\.000/).first().waitFor()
+    await snapshot(customer,'customer-360',customerPage)
+
+    const variant=safeId(Number(sql("SELECT v.id FROM public.product_variants v JOIN public.products p ON p.id=v.product_id WHERE p.name='Fixture checkout'")))
+    const product=safeId(Number(sql('SELECT product_id FROM public.product_variants WHERE id='+variant)))
+    const startStock=stock(variant)
+    await post(customer,'/cart/items',{product_id:product,variant_id:variant,quantity:1})
+    const checkout={recipient_name:'Khách Kiểm Thử',recipient_phone:'0900000012',shipping_address:'Địa chỉ fixture',
+      shipping_city:'Ho Chi Minh City',shipping_district:'District 1',latitude:10.776,longitude:106.7,
+      requested_delivery_date:sql("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date"),
+      requested_time_slot:'10:00-11:00',payment_method:'WALLET',delivery_type:'EXPRESS'}
+    const idem=randomUUID()
+    const order=await post(customer,'/orders/checkout',checkout,idem,201)
+    assert.equal((await post(customer,'/orders/checkout',checkout,idem,200)).id,order.id)
+    const orderId=safeId(order.id)
+    assert.equal(stock(variant),startStock-1)
+    const gross=Number(sql('SELECT amount FROM public.payments WHERE order_id='+orderId))
+    const parcel=safeId(Number(sql('SELECT id FROM public.seller_orders WHERE order_id='+orderId)))
+    assert.equal(walletBalance(12),1500000-gross)
+    const maker=await signIn(browser,origin,15,'/admin?tab=sellerFinance')
+    const admin=maker.getByRole('region',{name:'Đối soát ví'})
+    await admin.getByText('Nghĩa vụ đã xác định',{exact:true}).waitFor()
+    const clerk=await signIn(browser,origin,16,'/admin?tab=sellerFinance')
+    const created=await post(maker,'/admin/finance/w03/parcels/'+parcel+'/refund-cases',{
+      kind:'REFUND',goods:order.seller_orders[0].subtotal,freight:order.seller_orders[0].delivery.delivery_fee,
+      seller_share:0,channel:'WALLET',funded_by:'PLATFORM',cancel_unfulfilled:true,
+      reason:'OTHER_VERIFIED',evidence_ref:'fixture-checkout-cancel',
+    },randomUUID(),201)
+    const decision='/admin/finance/w03/order-refunds/'+created.case_id+'/decision'
+    const body={status:'APPLIED',reason:'EVIDENCE_VERIFIED',evidence_ref:'fixture-checked-cancel',verified_amount:gross}
+    await post(maker,decision,body,null,409)
+    await post(clerk,decision,body)
+    await post(clerk,decision,body)
+    assert.equal(walletBalance(12),1500000)
+    assert.equal(stock(variant),startStock)
+    assert.equal(sql('SELECT status FROM public.orders WHERE id='+orderId),'CANCELLED')
+    assert.equal(sql('SELECT status FROM public.payments WHERE order_id='+orderId),'REFUNDED')
+    assert.equal(sql("SELECT count(*) FROM public.w03_journal WHERE event='ORDER_REFUND' AND order_id="+orderId),'1')
+    await customer.goto('/orders/'+orderId)
+    await customer.getByRole('region',{name:'Hoàn tiền đơn hàng'}).getByText('Tiền đã ghi nhận hoàn',{exact:true}).waitFor()
+    console.log('PASS W04.1 browser real funding, checkout and refund with wallet/payment/inventory/journal comparison')
+
+    const beneficiary=await signIn(browser,origin,2,'/wallet')
+    const payerStart=walletBalance(2), buyerStart=walletBalance(1)
+    const right=await post(maker,'/admin/finance/w041/order-overpayments',{
+      transaction_id:'W041-BROWSER-PAYER',beneficiary_id:2,action:'RELEASE',
+      payer_proof:'fixture-browser-bank-payer',entitlement_proof:'fixture-browser-right',
+    },randomUUID(),201)
+    const scope='/finance/w041/order-overpayments'
+    const decisionPath='/admin/finance/w03/funding-reviews/'+right.id+'/decision'
+    const approve={decision:'APPROVE',amount_vnd:55000,reason:'fixture-reviewed',evidence:'fixture-independent-check'}
+    await post(clerk,decisionPath,approve,null,409)
+    assert.equal((await call(beneficiary,scope)).items.filter(item=>item.id===right.id).length,1)
+    await beneficiary.reload()
+    const excess=beneficiary.getByRole('region',{name:'Chi tiết ví'}).locator('details').filter({hasText:'Khoản thanh toán thừa đã đối chiếu quyền nhận'})
+    await excess.locator('summary').click()
+    const consent=excess.locator('li').filter({has:beneficiary.getByRole('button',{name:'Đồng ý nhận khoản thừa'})})
+    await consent.getByRole('checkbox').check()
+    await consent.getByRole('button',{name:'Đồng ý nhận khoản thừa'}).click()
+    await consent.waitFor({state:'hidden'})
+    await post(clerk,decisionPath,approve)
+    assert.equal(walletBalance(2),payerStart+55000)
+    assert.equal(walletBalance(1),buyerStart)
+    await beneficiary.reload()
+    await excess.locator('summary').click()
+    await excess.getByText(/55\.000.*Đã giải phóng/).first().waitFor()
+    await snapshot(beneficiary,'verified-payer-1440',excess)
+    console.log('PASS W04.1 browser verified third-party payer consent and credit; order owner unchanged')
+
+    async function orderConsent(page,parcelId,channel) {
+      const parent=safeId(Number(sql('SELECT order_id FROM public.seller_orders WHERE id='+parcelId)))
+      const actor=(await call(page,'/auth/me')).id
+      const initial=walletBalance(actor)
+      const made=await post(maker,'/admin/finance/w03/parcels/'+parcelId+'/refund-cases',{
+        kind:'REFUND',goods:15000,freight:0,seller_share:0,channel,funded_by:'PLATFORM',
+        reason:'OTHER_VERIFIED',evidence_ref:'fixture-browser-consented-'+channel,
+      },randomUUID(),201)
+      await page.goto('/orders/'+parent)
+      const section=page.getByRole('region',{name:'Hoàn tiền đơn hàng'})
+      const consentForm=section.locator('form').filter({hasText:/Tôi đồng ý/})
+      await consentForm.getByRole('checkbox').check()
+      await consentForm.getByRole('button',{name:'Đồng ý nhận về ví'}).click()
+      await consentForm.waitFor({state:'hidden'})
+      await post(clerk,'/admin/finance/w03/order-refunds/'+made.case_id+'/decision',{
+        status:'APPLIED',reason:'EVIDENCE_VERIFIED',evidence_ref:'fixture-checked-'+channel,verified_amount:15000,
+      })
+      assert.equal(walletBalance(actor),initial+15000)
+      assert.match(made.case_id,/^[a-f0-9]{32}$/)
+      assert.equal(sql("SELECT count(*) FROM public.w03_journal WHERE event='ORDER_REFUND' AND refund_case_id='"+made.case_id+"'"),'1')
+      assert.equal(sql('SELECT status FROM public.payments WHERE order_id='+parent),'PARTIALLY_REFUNDED')
+    }
+    const payosParcel=safeId(Number(sql("SELECT s.id FROM public.seller_orders s JOIN orders o ON o.id=s.order_id JOIN payments p ON p.order_id=o.id WHERE o.customer_id=12 AND p.method='PAYOS'")))
+    const codParcel=safeId(Number(sql("SELECT s.id FROM public.seller_orders s JOIN orders o ON o.id=s.order_id JOIN payments p ON p.order_id=o.id JOIN seller_settlements t ON t.seller_order_id=s.id WHERE o.customer_id=2 AND p.method='COD' AND t.custody='PLATFORM'")))
+    await orderConsent(customer,payosParcel,'PAYOS')
+    await orderConsent(beneficiary,codParcel,'COD')
+    const unpaid=safeId(Number(sql("SELECT s.id FROM public.seller_orders s JOIN orders o ON o.id=s.order_id JOIN payments p ON p.order_id=o.id WHERE o.customer_id=12 AND p.method='COD'")))
+    await post(maker,'/admin/finance/w03/parcels/'+unpaid+'/refund-cases',{
+      kind:'REFUND',goods:15000,freight:0,seller_share:0,channel:'COD',funded_by:'PLATFORM',
+      reason:'OTHER_VERIFIED',evidence_ref:'fixture-cod-unpaid',
+    },randomUUID(),409)
+    assert.equal(sql("SELECT count(*) FROM public.financial_cases WHERE kind='REFUND' AND parcel_id="+unpaid),'0')
+    console.log('PASS W04.1 browser PAYOS and collected COD consent, rejected unpaid COD')
+
+    const seller=await signIn(browser,origin,10,'/seller?tab=finance')
+    const sellerBefore=(await call(seller,'/finance/w04/wallet')).balances
+    const commissionParcel=safeId(Number(sql("SELECT max(seller_order_id) FROM public.seller_settlements WHERE commission=5000")))
+    const reimburse=async (source_kind,source_id,amount_vnd)=>{
+      const endpoint='/admin/finance/w04/refunds'
+      const item=await post(maker,endpoint,{source_kind,source_id:String(source_id),amount_vnd,
+        reason:'fixture-w041-source',evidence:'fixture-w041-original'},randomUUID(),201)
+      const confirmation={decision:'APPROVE',amount_vnd,reason:'fixture-w041-review',evidence:'fixture-w041-checked'}
+      await post(maker,endpoint+'/'+item.id+'/decision',confirmation,null,403)
+      await post(clerk,endpoint+'/'+item.id+'/decision',confirmation)
+      return item.id
+    }
+    await reimburse('SELLER_COMMISSION_REVENUE',commissionParcel,5000)
+    const sellerAfter=(await call(seller,'/finance/w04/wallet')).balances
+    assert.equal(Number(sellerAfter.available)-Number(sellerBefore.available),5000)
+    assert.equal(sellerAfter.restricted_funding,sellerBefore.restricted_funding)
+    assert.equal(sql("SELECT sum(amount_vnd) FROM public.w03_journal WHERE event='SELLER_WALLET_REFUND' AND credit_account='SELLER_REVENUE' AND parcel_id="+commissionParcel),'5000')
+    await seller.reload()
+    const sellerPage=seller.getByRole('region',{name:'Chi tiết ví'})
+    await sellerPage.getByText('Vốn tự nạp khả dụng',{exact:true}).waitFor()
+    await snapshot(seller,'seller-1440',sellerPage)
+    const driver=await signIn(browser,origin,11,'/driver',360)
+    const driverBefore=(await call(driver,'/finance/w04/wallet')).balances
+    const fixtureJob=safeId(Number(sql("SELECT max(job_id) FROM public.cod_failed_advance_events WHERE action='APPROVE'")))
+    await reimburse('DRIVER_COD_ADVANCE',fixtureJob,20000)
+    const driverAfter=(await call(driver,'/finance/w04/wallet')).balances
+    assert.equal(driverAfter.available,driverBefore.available)
+    assert.equal(Number(driverAfter.driver_reimbursement)-Number(driverBefore.driver_reimbursement),20000)
+    await driver.locator('.driverTabs').getByRole('button',{name:'Thu nhập',exact:true}).click()
+    console.log('PASS W04.1 browser Seller fee and Driver COD advance into distinct sources')
+    const driverPage=driver.getByRole('region',{name:'Chi tiết ví'})
+    await driverPage.getByText('Hoàn ứng ghi vào ví riêng',{exact:true}).waitFor()
+    await snapshot(driver,'driver-360',driverPage)
+    for (const page of [customer,seller,driver]) await call(page,'/admin/finance/w04/overview',{status:403})
+    const final=await call(clerk,'/admin/finance/w04/overview')
+    assert.deepEqual(final.problems,[])
+    assert.equal(final.journal_debit_vnd,final.journal_credit_vnd)
+    await snapshot(maker,'admin-1440',admin)
+    await admin.getByRole('button',{name:'Thiếu chứng từ gốc'}).click()
+    const missing=admin.getByText('Phí tài xế · Cần đối soát',{exact:true})
+    await missing.waitFor()
+    await snapshot(maker,'provenance-review-1440',missing)
+    console.log('PASS W04.1 browser four real roles, Financial Admin RBAC and net liability projection')
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})

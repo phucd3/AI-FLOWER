@@ -501,6 +501,16 @@ def audit_seller_ledger(db, seller):
         """), {"owner":seller.user_id}):
             expected[(finance.PAYOS_FUNDING, str(row.id))] = (row.amount_vnd, row.ledger_id)
             restricted_ids.add(row.ledger_id)
+    if wallet and settings.financial_ledger_w03_test_enabled and db.scalar(text(
+            "SELECT to_regclass('public.w041_order_receipt_proof') IS NOT NULL")):
+        for posted in db.execute(text("""
+            SELECT r.id::text,r.amount_vnd,j.wallet_ledger_id
+            FROM public.w04_wallet_refund r
+            JOIN public.w03_journal j ON j.source_ref=r.id::text AND j.event='SELLER_WALLET_REFUND'
+                AND j.credit_account='SELLER_REVENUE' AND j.subject_id=r.beneficiary_id
+            WHERE r.source_kind='SELLER_COMMISSION_REVENUE' AND r.status='APPLIED' AND r.beneficiary_id=:owner
+        """),{"owner":seller.user_id}):
+            expected[(finance.COMMISSION_REFUND,posted[0])] = (posted[1],posted[2])
     running = ZERO
     funding_total = ZERO
     rows = list(db.scalars(select(WalletTransaction).where(
@@ -520,7 +530,7 @@ def audit_seller_ledger(db, seller):
         if entry.tx_type == finance.PAYOS_FUNDING:
             errors.append({"code": "LEGACY_FUNDING_REVIEW", "reference": str(entry.id)})
             continue
-        if entry.tx_type in (finance.CREDIT, finance.RELEASE):
+        if entry.tx_type in (finance.CREDIT, finance.RELEASE, finance.COMMISSION_REFUND):
             running += entry.amount
         elif entry.tx_type in (finance.HOLD, finance.REFUND_RECOVERY):
             running -= entry.amount
