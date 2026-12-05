@@ -2,10 +2,15 @@ name: Checkout and location release regression
 
 on:
   push:
-    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test, codex/qa-10-security-performance-test, codex/qa-11-final-acceptance-test, codex/final-rc-closure-test, codex/commercial-terms-v2-test, codex/no-driver-cutoff-test, codex/demo-read-only-test, codex/defense-hardening-test, codex/w07-release-candidate]
+    branches: [codex/checkout-live-address-routing-2026-11-29, codex/final-release-2026-11-30, codex/mis-p0, codex/mis-p2-test, codex/input-validation-test, codex/commercial-rc-test, codex/qa-02-auth-test, codex/qa-03-storefront-test, codex/qa-04-checkout-test, codex/qa-05-seller-inventory-test, codex/qa-06-driver-delivery-test, codex/qa-07-admin-finance-test, codex/qa-08-ui-ux-test, codex/qa-09-mis-crm-ai-test, codex/qa-10-security-performance-test, codex/qa-11-final-acceptance-test, codex/final-rc-closure-test, codex/commercial-terms-v2-test, codex/no-driver-cutoff-test, codex/demo-read-only-test, codex/defense-hardening-test, codex/w07-release-candidate, codex/w07-security-hotfix]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      publish_hotfix:
+        description: 'Publish the certified W07 hotfix pair after Owner authorization'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,7 +26,7 @@ jobs:
     env:
       GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -56,12 +61,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -71,28 +76,31 @@ jobs:
           DATABASE_URL: "sqlite:///:memory:"
           APP_ENV: test
         run: |
-          export JWT_SECRET="$(openssl rand -hex 32)"
-          export DELIVERY_OTP_SECRET="$(openssl rand -hex 32)"
-          export DELIVERY_OTP_LEGACY_SECRET="$(openssl rand -hex 32)"
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
+          DELIVERY_OTP_SECRET="$(openssl rand -hex 32)"
+          export DELIVERY_OTP_SECRET
+          DELIVERY_OTP_LEGACY_SECRET="$(openssl rand -hex 32)"
+          export DELIVERY_OTP_LEGACY_SECRET
           python -m pip install -r requirements-dev.txt
           python -m pytest -q -rs tests/test_*.py
 
   regression:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.ref_name == 'codex/w07-release-candidate' && 65 || 50 }}
+    timeout-minutes: ${{ contains(fromJSON('["codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name) && 65 || 50 }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Set up Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -109,7 +117,7 @@ jobs:
           npm run build
 
       - name: W07 Academic production build
-        if: github.ref_name == 'codex/w07-release-candidate'
+        if: contains(fromJSON('["codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         working-directory: frontend
         env:
           VITE_ACADEMIC_DEMO: 'true'
@@ -134,7 +142,7 @@ jobs:
           npm run dev -- --host 127.0.0.1 --port 5174 --strictPort > /tmp/aiflower-vite.log 2>&1 &
           vite_pid=$!
           trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 40); do
+          for _attempt in $(seq 1 40); do
             if curl --fail --silent http://127.0.0.1:5174/e2e/location-picker-harness.html >/dev/null; then break; fi
             sleep 1
           done
@@ -144,7 +152,7 @@ jobs:
             VITE_COMMERCIAL_MAP_ATTRIBUTION='VIETMAP' npm run dev -- --host 127.0.0.1 --port 5176 --strictPort > /tmp/aiflower-map-vite.log 2>&1 &
           map_pid=$!
           trap 'kill "$vite_pid" "$map_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 40); do
+          for _attempt in $(seq 1 40); do
             if curl --fail --silent http://127.0.0.1:5176/e2e/location-picker-harness.html >/dev/null; then break; fi
             sleep 1
           done
@@ -158,7 +166,7 @@ jobs:
           VITE_COMMERCIAL_LIVE=true npm run dev -- --host 127.0.0.1 --port 5175 --strictPort > /tmp/aiflower-crm-vite.log 2>&1 &
           vite_pid=$!
           trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 40); do
+          for _attempt in $(seq 1 40); do
             if curl --fail --silent http://127.0.0.1:5175/ >/dev/null; then break; fi
             sleep 1
           done
@@ -169,7 +177,7 @@ jobs:
         run: |
           docker pull pgvector/pgvector:0.8.7-pg16-trixie
           backend_dockerfile=backend/Dockerfile
-          if [[ "$GITHUB_REF_NAME" == codex/final-rc-closure-test || "$GITHUB_REF_NAME" == codex/commercial-terms-v2-test || "$GITHUB_REF_NAME" == codex/no-driver-cutoff-test || "$GITHUB_REF_NAME" == codex/demo-read-only-test || "$GITHUB_REF_NAME" == codex/defense-hardening-test || "$GITHUB_REF_NAME" == codex/w07-release-candidate ]]; then
+          if [[ "$GITHUB_REF_NAME" == codex/final-rc-closure-test || "$GITHUB_REF_NAME" == codex/commercial-terms-v2-test || "$GITHUB_REF_NAME" == codex/no-driver-cutoff-test || "$GITHUB_REF_NAME" == codex/demo-read-only-test || "$GITHUB_REF_NAME" == codex/defense-hardening-test || "$GITHUB_REF_NAME" == codex/w07-release-candidate || "$GITHUB_REF_NAME" == codex/w07-security-hotfix ]]; then
             backend_dockerfile=backend/Dockerfile.commercial
           fi
           evidence="$RUNNER_TEMP/qa10-dependencies"
@@ -194,7 +202,7 @@ jobs:
             docker build --tag ai-flower-commercial-api:history -
 
       - name: Bind RC scans and integration to immutable local image IDs
-        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         run: |
           backend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-api:blockers)
           frontend_id=$(docker image inspect --format '{{.Id}}' ai-flower-commercial-web:blockers)
@@ -207,7 +215,7 @@ jobs:
             > "$RUNNER_TEMP/qa10-dependencies/build-contract.json"
 
       - name: Build the pinned QA-11 Backend for the HTTP comparison
-        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         run: |
           git archive a9de3be36de9de765dcc545e1149c71aa74ddba6:backend |
             docker build --tag ai-flower-commercial-api:catalog-baseline -
@@ -219,17 +227,21 @@ jobs:
           python backend/tests/integration/run_disposable.py --target test_cod_direct_postgres.py
 
       - name: PostgreSQL dispatch cutoff with policy enabled
-        if: contains(fromJSON('["codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         working-directory: backend
         env:
           DATABASE_URL: "sqlite:///:memory:"
           APP_ENV: test
           COMMERCIAL_DATA_MODE: TEST
         run: |
-          export JWT_SECRET="$(openssl rand -hex 32)"
-          export DELIVERY_OTP_SECRET="$(openssl rand -hex 32)"
-          export DELIVERY_OTP_LEGACY_SECRET="$(openssl rand -hex 32)"
-          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
+          DELIVERY_OTP_SECRET="$(openssl rand -hex 32)"
+          export DELIVERY_OTP_SECRET
+          DELIVERY_OTP_LEGACY_SECRET="$(openssl rand -hex 32)"
+          export DELIVERY_OTP_LEGACY_SECRET
+          POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PASSWORD
           echo "::add-mask::$POSTGRES_PASSWORD"
           container="aiflower-dispatch-cutoff-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           database=ai_flower_dispatch_cutoff_test
@@ -238,7 +250,7 @@ jobs:
             --env POSTGRES_PASSWORD --env "POSTGRES_USER=$role" --env "POSTGRES_DB=$database" \
             --tmpfs /var/lib/postgresql/data:rw,nosuid,size=512m pgvector/pgvector:0.8.7-pg16-trixie
           trap 'docker stop --time 3 "$container" >/dev/null 2>&1 || true' EXIT
-          for trial in $(seq 1 40); do
+          for _trial in $(seq 1 40); do
             if docker exec "$container" pg_isready -h 127.0.0.1 -U "$role" -d "$database"; then break; fi
             sleep 1
           done
@@ -249,7 +261,7 @@ jobs:
           [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
           export FLOWER_DISPATCH_DISPOSABLE_DSN="postgresql+psycopg://$role:$POSTGRES_PASSWORD@$address/$database"
           export FLOWER_REQUIRE_DISPATCH_POSTGRES=1
-          if [[ "$GITHUB_REF_NAME" == codex/demo-read-only-test || "$GITHUB_REF_NAME" == codex/defense-hardening-test || "$GITHUB_REF_NAME" == codex/w07-release-candidate ]]; then
+          if [[ "$GITHUB_REF_NAME" == codex/demo-read-only-test || "$GITHUB_REF_NAME" == codex/defense-hardening-test || "$GITHUB_REF_NAME" == codex/w07-release-candidate || "$GITHUB_REF_NAME" == codex/w07-security-hotfix ]]; then
             python -m pytest -q -rs tests/test_dispatch_cutoff.py tests/test_commercial_demo_read_only.py
           else
             python -m pytest -q -rs tests/test_dispatch_cutoff.py
@@ -262,7 +274,7 @@ jobs:
         run: python backend/tests/integration/run_disposable.py --target test_crm_ai_postgres.py
 
       - name: Dependency inventory and audit
-        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         timeout-minutes: 4
         run: |
           evidence="$RUNNER_TEMP/qa10-dependencies"
@@ -286,25 +298,25 @@ jobs:
           fi
 
       - name: Scan both candidate runtime images for OS CVEs
-        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         timeout-minutes: 10
         continue-on-error: true
         run: bash .github/scripts/rc_security_scan.sh "$RUNNER_TEMP/qa10-dependencies"
 
       - name: Upload QA-10 dependency evidence
-        if: always() && contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
-        uses: actions/upload-artifact@v4
+        if: always() && contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa10-dependency-evidence
           path: ${{ runner.temp }}/qa10-dependencies
 
       - name: PostgreSQL catalog benchmark
-        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         run: python backend/tests/integration/run_disposable.py --target test_catalog_qa10_postgres.py
 
       - name: Commercial migration from populated baseline and encrypted restore
         env:
-          FINAL_RC_CLOSURE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name) && '1' || '' }}
+          FINAL_RC_CLOSURE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name) && '1' || '' }}
           COMMERCIAL_TEST_HISTORY_API_IMAGE: ai-flower-commercial-api:history
         run: |
           args=(--reuse-staging --rehearsal)
@@ -331,7 +343,7 @@ jobs:
 
       - name: Upload W07 disposable browser evidence
         if: always() && github.ref_name == 'codex/w07-release-candidate'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: w07-wallet-test-screenshots
           path: ${{ runner.temp }}/w07-wallet-screenshots
@@ -339,10 +351,10 @@ jobs:
 
       - name: PostgreSQL 16 and browser commercial integration
         env:
-          COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name) && 'ai-flower-commercial-api:catalog-baseline' || '' }}
+          COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name) && 'ai-flower-commercial-api:catalog-baseline' || '' }}
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
-          FINAL_RC_DEMO_READ_ONLY: ${{ contains(fromJSON('["codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name) && '1' || '' }}
-          QA10_STOREFRONT: ${{ contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name) && '1' || '' }}
+          FINAL_RC_DEMO_READ_ONLY: ${{ contains(fromJSON('["codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name) && '1' || '' }}
+          QA10_STOREFRONT: ${{ contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name) && '1' || '' }}
           QA09_SCREENSHOTS: ${{ runner.temp }}/qa09-screenshots
           QA08_SCREENSHOTS: ${{ runner.temp }}/qa08-screenshots
           QA07_SCREENSHOTS: ${{ runner.temp }}/qa07-screenshots
@@ -355,42 +367,42 @@ jobs:
 
       - name: Upload QA-02 browser screenshots
         if: always() && github.ref_name == 'codex/qa-02-auth-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa02-browser-screenshots
           path: ${{ runner.temp }}/qa02-screenshots
 
       - name: Upload QA-03 browser screenshots
         if: always() && github.ref_name == 'codex/qa-03-storefront-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa03-browser-screenshots
           path: ${{ runner.temp }}/qa03-screenshots
 
       - name: Upload QA-04 browser screenshots
         if: always() && github.ref_name == 'codex/qa-04-checkout-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa04-browser-screenshots
           path: ${{ runner.temp }}/qa04-screenshots
 
       - name: Upload QA-05 browser screenshots
         if: always() && github.ref_name == 'codex/qa-05-seller-inventory-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa05-browser-screenshots
           path: ${{ runner.temp }}/qa05-screenshots
 
       - name: Upload QA-06 browser screenshots
         if: always() && github.ref_name == 'codex/qa-06-driver-delivery-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa06-browser-screenshots
           path: ${{ runner.temp }}/qa06-screenshots
 
       - name: Upload QA-07 browser screenshots
         if: always() && (github.ref_name == 'codex/qa-07-admin-finance-test' || github.ref_name == 'codex/qa-08-ui-ux-test')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa07-browser-screenshots
           path: ${{ runner.temp }}/qa07-screenshots
@@ -398,7 +410,7 @@ jobs:
 
       - name: Upload QA-08 browser screenshots
         if: always() && github.ref_name == 'codex/qa-08-ui-ux-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa08-browser-screenshots
           path: ${{ runner.temp }}/qa08-screenshots
@@ -406,15 +418,15 @@ jobs:
 
       - name: Upload QA-09 browser screenshots
         if: always() && github.ref_name == 'codex/qa-09-mis-crm-ai-test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qa09-browser-screenshots
           path: ${{ runner.temp }}/qa09-screenshots
           if-no-files-found: error
 
       - name: Upload PREP-03C browser evidence
-        if: always() && contains(fromJSON('["codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
-        uses: actions/upload-artifact@v4
+        if: always() && contains(fromJSON('["codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: prep03c-browser-evidence
           path: ${{ runner.temp }}/qa0[2-9]-screenshots
@@ -425,12 +437,12 @@ jobs:
           python backend/tests/integration/run_disposable.py --payos-only
 
       - name: Enforce Final TEST RC security policy
-        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
+        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         run: python .github/scripts/rc_security_gate.py "$RUNNER_TEMP/qa10-dependencies"
 
       - name: Upload Final TEST RC security policy decision
-        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate"]'), github.ref_name)
-        uses: actions/upload-artifact@v4
+        if: always() && contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rc-security-decision
           path: ${{ runner.temp }}/qa10-dependencies/rc-policy.json
@@ -444,13 +456,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
       - name: Build and scan the exact release images
@@ -461,7 +473,7 @@ jobs:
         run: python .github/scripts/demo_public_registry.py
       - name: Upload immutable image evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: demo-public-image-evidence
           path: ${{ runner.temp }}/demo-public-images
@@ -476,13 +488,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
       - name: Build and scan both exact W07 release-candidate images
@@ -499,8 +511,115 @@ jobs:
             > "$RUNNER_TEMP/demo-public-images/w07-image-identities.json"
       - name: Upload W07 scan and build provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: w07-image-certification-evidence
           path: ${{ runner.temp }}/demo-public-images
+          if-no-files-found: error
+
+  w07-hotfix-certification:
+    if: always() && github.ref_name == 'codex/w07-security-hotfix' && github.repository == 'phucd3/AI-FLOWER'
+    needs: [secret-scan, backend-unit, regression]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    env:
+      W07_FULL_SCAN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Require all prerequisite jobs
+        env:
+          PREREQUISITES: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, '.github/scripts')
+          from w07_certification import require_jobs
+          require_jobs({key:value['result'] for key,value in json.loads(os.environ['PREREQUISITES']).items()})
+          PY
+      - name: Local certification contract regression
+        run: python -m unittest discover -s .github/scripts/tests -v
+      - name: Clean build and scan the public hotfix pair
+        run: bash .github/scripts/demo_public_images.sh
+      - name: Bind exact image IDs
+        run: |
+          echo "COMMERCIAL_TEST_API_IMAGE=$DEMO_RELEASE_BACKEND_ID" >> "$GITHUB_ENV"
+          echo "COMMERCIAL_TEST_WEB_IMAGE=$DEMO_RELEASE_FRONTEND_ID" >> "$GITHUB_ENV"
+      - name: Caddy source and binary vulnerability scans
+        run: |
+          python .github/scripts/w07_bind.py "$RUNNER_TEMP/demo-public-images"
+          bash .github/scripts/w07_go_scan.sh "$RUNNER_TEMP/demo-public-images"
+      - name: Exact image P2-only Demo and Recovery contract
+        run: |
+          docker pull pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+          python -B .github/scripts/w07_p2_contract.py "$RUNNER_TEMP/demo-public-images"
+      - name: UID listeners routing and shutdown contract
+        run: python .github/scripts/w07_runtime_contract.py "$RUNNER_TEMP/demo-public-images"
+      - name: Certify and seal the complete pair
+        run: |
+          python .github/scripts/w07_certification.py "$RUNNER_TEMP/demo-public-images" "$GITHUB_SHA"
+          python .github/scripts/w07_seal.py "$RUNNER_TEMP/demo-public-images"
+      - name: Upload certified archives
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w07-certified-pair-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/demo-public-images
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload certification evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w07-hotfix-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/demo-public-images/*.json
+            ${{ runner.temp }}/demo-public-images/*.jsonl
+            ${{ runner.temp }}/demo-public-images/*.exit
+            ${{ runner.temp }}/demo-public-images/*.txt
+            ${{ runner.temp }}/demo-public-images/*.sha256
+          if-no-files-found: error
+
+  w07-hotfix-registry:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner && github.ref_name == 'codex/w07-security-hotfix' && github.repository == 'phucd3/AI-FLOWER'
+    needs: [w07-hotfix-certification]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: w07-certified-pair-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/demo-public-images
+      - name: Publish immutable pair and certify anonymous pulls
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          W07_PUBLISH_APPROVED: 'true'
+        run: python .github/scripts/w07_registry.py
+      - name: Upload post-pull certification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w07-registry-certified-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/demo-public-images/w07-registry-certification.json
+            ${{ runner.temp }}/demo-public-images/*-full.json
+            ${{ runner.temp }}/demo-public-images/*-sbom.json
+            ${{ runner.temp }}/demo-public-images/trivy-version.json
           if-no-files-found: error

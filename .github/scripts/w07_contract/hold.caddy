@@ -1,0 +1,14 @@
+http://:8080 {
+	handle /frontend-health {
+		respond "ok" 200
+	}
+	@operational path /health /ready /api/v1/payments/payos/webhook
+	handle @operational {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		header Retry-After "60"
+		header Cache-Control "no-store"
+		respond "AI FLOWER đang bảo trì. Vui lòng quay lại sau." 503
+	}
+}

@@ -3,6 +3,7 @@ set -euo pipefail
 
 evidence=$1
 work=$(mktemp -d "$RUNNER_TEMP/rc-trivy.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 archive="$work/trivy.tar.gz"
 version=0.76.2
 curl --fail --silent --show-error --location --retry 2 --max-time 90 \
@@ -41,6 +42,14 @@ PY
     --skip-db-update --offline-scan --ignorefile /dev/null --scanners vuln --pkg-types os --list-all-pkgs \
     --format json --output "$evidence/$component-os.json" || status=$?
   printf '%s\n' "$status" > "$evidence/$component-os.exit"
+  if [[ "${W07_FULL_SCAN:-}" == 1 ]]; then
+    "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
+      --skip-db-update --offline-scan --ignorefile /dev/null --scanners vuln \
+      --list-all-pkgs --format json --output "$evidence/$component-full.json"
+    "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
+      --skip-db-update --offline-scan --ignorefile /dev/null \
+      --format cyclonedx --output "$evidence/$component-sbom.json"
+  fi
   if [[ "${FLOWER_SCAN_IMAGE_SECRETS:-}" == 1 ]]; then
     # Keep the raw report private even when a finding includes matched text.
     "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \

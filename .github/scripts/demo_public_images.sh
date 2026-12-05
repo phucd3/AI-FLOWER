@@ -5,14 +5,16 @@ evidence="$RUNNER_TEMP/demo-public-images"
 mkdir -p "$evidence"
 backend="ai-flower-release-api:$GITHUB_SHA"
 frontend="ai-flower-release-web:$GITHUB_SHA"
+build_flags=()
+[[ "${W07_FULL_SCAN:-}" != 1 ]] || build_flags+=(--no-cache)
 labels=(--label "org.opencontainers.image.revision=$GITHUB_SHA"
         --label "org.opencontainers.image.source=https://github.com/phucd3/AI-FLOWER")
 
-docker build --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/backend-build.json" \
+docker build "${build_flags[@]}" --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/backend-build.json" \
   --tag "$backend" --file backend/Dockerfile.commercial backend
 # The public bundle uses the allowed open-tile fallback. Do not bake a
 # credential-bearing VIETMAP tile URL into a distributable image.
-docker build --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/frontend-build.json" \
+docker build "${build_flags[@]}" --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/frontend-build.json" \
   --tag "$frontend" --file frontend/Dockerfile \
   --build-arg VITE_COMMERCIAL_LIVE=true \
   --build-arg VITE_COMMERCIAL_TERMS_APPROVED=true \
