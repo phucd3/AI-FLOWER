@@ -39,8 +39,8 @@ def summary(rows):
     return {
         "status": action or "ELIGIBLE",
         "principal": str(principal),
-        "admin_paid_driver": str(principal if payment else ZERO),
-        "seller_debt": str(principal - recovery if payment else ZERO),
+        "admin_paid_driver": str(Decimal(payment["details"].get("amount", principal)) if payment else ZERO),
+        "seller_debt": str(Decimal(payment["details"].get("amount", principal)) - recovery if payment else ZERO),
         "seller_recovered": str(recovery),
         "events": rows,
     }
@@ -54,9 +54,23 @@ def summary_for_job(db, job_id, rows=None):
             JOIN public.w03_seller_capital_case c ON c.id::text=j.source_ref
             WHERE j.event='SELLER_COD_RECOVERY' AND c.target=:target
         """), {"target":str(job_id)})
+        wallet = wallet_reimbursed(db, job_id)
+        if wallet:
+            result["driver_wallet_reimbursed"] = str(wallet)
+            if result["status"] == "APPROVE" and wallet == Decimal(result["principal"]):
+                result["status"] = "WALLET_REIMBURSED"
         result["seller_recovered"] = str(Decimal(result["seller_recovered"]) + used)
-        result["seller_debt"] = str(Decimal(result["seller_debt"]) - used)
+        result["seller_debt"] = str(Decimal(result["seller_debt"]) + wallet - used)
     return result
+
+
+def wallet_reimbursed(db, job_id):
+    if not db.scalar(text("SELECT to_regclass('public.w04_wallet_refund') IS NOT NULL")):
+        return ZERO
+    return db.scalar(text("""
+        SELECT coalesce(sum(amount_vnd),0) FROM public.w04_wallet_refund
+        WHERE source_kind='DRIVER_COD_ADVANCE' AND source_id=:job AND status='APPLIED'
+    """), {"job":str(job_id)})
 
 
 def direct_return_blocked(db, job_id):

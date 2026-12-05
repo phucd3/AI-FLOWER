@@ -111,23 +111,26 @@ def pending_cancellation(db, job):
         FinancialCase.kind == "REFUND", FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True)).limit(1)))
 
 
-def can_cancel_prepaid(parcel):
+def can_cancel_prepaid(parcel, *, allow_partial=False):
     delivery = parcel.delivery
     job = delivery.job if delivery else None
     return bool(job and job.status in {"CREATED", "SEARCHING_DRIVER", "EXPIRED"} and not job.driver_id
                 and not job.picked_up_at and delivery.provider != "GRABEXPRESS"
                 and parcel.status in {"CONFIRMED", "PREPARING", "READY", "READY_FOR_PICKUP", "EXPIRED"}
                 and parcel.order.payment and parcel.order.payment.method in {"PAYOS", "WALLET"}
-                and parcel.order.payment.status == "PAID")
+                and (parcel.order.payment.status == "PAID" or
+                     (allow_partial and parcel.order.payment.status == "PARTIALLY_REFUNDED")))
 
 
-def validate_prepaid_cancellation(db, parcel, excluding):
+def validate_prepaid_cancellation(db, parcel, excluding, *, allow_partial=False):
     from app.models import DeliveryJob
 
     job = parcel.delivery.job if parcel.delivery else None
     if job:
         db.scalar(select(DeliveryJob).where(DeliveryJob.id == job.id).with_for_update()
                   .execution_options(populate_existing=True))
-    if not can_cancel_prepaid(parcel):
+    if not can_cancel_prepaid(parcel,allow_partial=allow_partial):
         raise HTTPException(409, "Chỉ hủy trả trước khi kiện chưa phân công và chưa lấy hàng")
-    return prepaid_balance(db, parcel, excluding=excluding)
+    if not allow_partial:
+        return prepaid_balance(db, parcel, excluding=excluding)
+    return None

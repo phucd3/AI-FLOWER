@@ -2,7 +2,8 @@ import { API_BASE, evidenceURL } from './media'
 
 export const ACADEMIC_DEMO = import.meta.env?.VITE_ACADEMIC_DEMO === 'true'
 export const COMMERCIAL_LIVE = !ACADEMIC_DEMO && import.meta.env?.VITE_COMMERCIAL_LIVE === 'true'
-export const COOKIE_SESSION = ACADEMIC_DEMO || COMMERCIAL_LIVE
+export const FINANCE_W04_TEST = COMMERCIAL_LIVE && import.meta.env?.VITE_FINANCE_W04_TEST === 'true'
+export const COOKIE_SESSION = ACADEMIC_DEMO || (COMMERCIAL_LIVE && !FINANCE_W04_TEST)
 let academicSession = null
 let sessionMarker = ''
 const SESSION_HEADER = 'X-AI-Flower-Session'
@@ -42,7 +43,7 @@ function handleCommercialAuthError(status, detail, marker, token) {
 
 export function authHeaders(headers = {}) {
   const token = COOKIE_SESSION ? null : getToken()
-  if (COMMERCIAL_LIVE && sessionMarker) return { ...headers, [SESSION_HEADER]: sessionMarker }
+  if (COMMERCIAL_LIVE && COOKIE_SESSION && sessionMarker) return { ...headers, [SESSION_HEADER]: sessionMarker }
   return token ? { ...headers, Authorization: `Bearer ${token}` } : headers
 }
 
@@ -58,7 +59,7 @@ export async function fetchAuthorizedDeliveryPhoto(url) {
 async function request(path, { catalogMetadata = false, ...options } = {}, retryRead = true) {
   const token = getToken()
   const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
-  const probe = COMMERCIAL_LIVE && path === '/auth/me' && !options.method
+  const probe = COMMERCIAL_LIVE && COOKIE_SESSION && path === '/auth/me' && !options.method
   const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
   if (probe || path === '/auth/login') delete headers[SESSION_HEADER]
   const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
@@ -157,6 +158,10 @@ async function uploadFile(path, file, fields = {}, fileField = 'file', headers) 
 }
 
 export const api = {
+  financeW04Get: (path, signal) => request(path, { signal }),
+  financeW04Post: (path, body, key, signal) => request(path, {
+    method:'POST', body:JSON.stringify(body), signal, headers:key ? { 'Idempotency-Key':key } : {}
+  }),
   storefrontMode: (signal) => request('/storefront-mode', { signal }),
   searchAddresses: (text, signal) => request('/locations/address-search', { method: 'POST', body: JSON.stringify({ text }), signal }),
   resolveAddress: (ref_id, signal) => request('/locations/address-place', { method: 'POST', body: JSON.stringify({ ref_id }), signal }),
@@ -457,17 +462,23 @@ export const api = {
 }
 
 export const TOKEN_KEY = 'flowerai_token'
-export function getToken() { return COOKIE_SESSION ? academicSession : localStorage.getItem(TOKEN_KEY) }
+const FINANCE_W04_SESSION_KEY = 'flowerai_w04_test_session'
+export function getToken() {
+  if (FINANCE_W04_TEST) return sessionStorage.getItem(FINANCE_W04_SESSION_KEY)
+  return COOKIE_SESSION ? academicSession : localStorage.getItem(TOKEN_KEY)
+}
 export function setToken(token) {
   if (COOKIE_SESSION) {
     localStorage.removeItem(TOKEN_KEY)
     academicSession = Symbol('session')
-  } else localStorage.setItem(TOKEN_KEY, token)
+  } else if (FINANCE_W04_TEST) sessionStorage.setItem(FINANCE_W04_SESSION_KEY, token)
+  else localStorage.setItem(TOKEN_KEY, token)
   return getToken()
 }
 export function clearToken() {
   sessionMarker = ''
   academicSession = null
-  localStorage.removeItem(TOKEN_KEY)
+  if (FINANCE_W04_TEST) sessionStorage.removeItem(FINANCE_W04_SESSION_KEY)
+  else localStorage.removeItem(TOKEN_KEY)
 }
 export { API_BASE }

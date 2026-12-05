@@ -1,4 +1,4 @@
-param([switch]$W03)
+param([switch]$W03, [switch]$W04)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
@@ -33,9 +33,13 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
     POLICY_WALLET_SPENDING_ENABLED=true POLICY_RECONCILIATION_ENABLED=true POLICY_REFUND_ENABLED=true \
     python -B tests/integration/wallet_policy_w02_rehearsal.py
 '@
-    if ($W03) {
+    if ($W03 -or $W04) {
         $program = $program.Replace('python -B tests/integration/wallet_policy_w02_rehearsal.py',
             'FINANCIAL_LEDGER_W03_TEST_ENABLED=true W03_PAYOS_WALLET_REFUNDS_TEST_ENABLED=true W03_COD_WALLET_REFUNDS_TEST_ENABLED=true python -B tests/integration/financial_ledger_w03_rehearsal.py')
+    }
+    if ($W04) {
+        $program = $program.Replace('python -B tests/integration/financial_ledger_w03_rehearsal.py',
+            'FINANCE_UI_W04_TEST_ENABLED=true python -B tests/integration/finance_ui_w04_rehearsal.py')
     }
     docker @client ($program.Replace([string][char]13, ''))
     if ($LASTEXITCODE -ne 0) { throw 'W02 rehearsal failed' }

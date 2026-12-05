@@ -1,8 +1,9 @@
+import FinanceW04 from '../components/FinanceW04'
 import { acknowledgeFinanceIntent, financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, X, Zap } from 'lucide-react';
-import { api, COMMERCIAL_LIVE } from '../services/api';
+import { api, COMMERCIAL_LIVE, FINANCE_W04_TEST } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
 import { qrSvgPath } from '../utils/qrSvg'
@@ -82,6 +83,7 @@ export default function Wallet() {
   const topupDialog = useRef(null);
   const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo' || import.meta.env.VITE_ACADEMIC_DEMO === 'true') && wallet?.demo_topup_enabled === true;
   const liveTopup = COMMERCIAL_LIVE && fundingOptions?.available === true;
+  const firstFunding = FINANCE_W04_TEST && wallet?.id === null;
   const activeFunding = fundingOptions?.fundings.find(funding => funding.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
   useEffect(() => {
     if (user && fundingOptions) for (const row of fundingOptions.fundings) {
@@ -197,7 +199,7 @@ export default function Wallet() {
           </div>
           <div className="walletHeadingActions">
           <a className="ghost" href="#wallet-history"><History size={16} /> Lịch sử giao dịch</a>
-          {(!COMMERCIAL_LIVE || (liveTopup && wallet?.is_active && !activeFunding)) && <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
+          {(!COMMERCIAL_LIVE || (liveTopup && (wallet?.is_active || firstFunding) && !activeFunding)) && <button type="button" onClick={() => { setShowTopup(true); setError(''); setSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 20px', borderRadius: 12, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', boxShadow: '0 4px 16px rgba(30,57,42,0.25)', transition: 'all 0.2s', whiteSpace: 'nowrap' }}>
             <Plus size={18} /> {liveTopup ? 'Nạp tiền' : demoTopup ? 'Nạp tiền demo' : 'Xem trước nạp tiền'}
           </button>}
@@ -238,7 +240,7 @@ export default function Wallet() {
               <div className="walletBalanceHeading">
                 <span style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'rgba(255,255,255,0.7)', fontWeight: 600 }}>Số dư khả dụng</span>
                 <span style={{ background: 'rgba(255,255,255,0.2)', backdropFilter: 'blur(8px)', padding: '3px 12px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, color: '#fff' }}>
-                  {loading || loadError || !wallet ? '—' : wallet.is_active ? '● HOẠT ĐỘNG' : '○ ĐÃ KHÓA'}
+                  {loading || loadError || !wallet ? '—' : wallet.is_active ? '● HOẠT ĐỘNG' : firstFunding ? '○ CHƯA KHỞI TẠO' : '○ ĐÃ KHÓA'}
                 </span>
               </div>
               <div style={{ fontSize: 'clamp(2rem, 5vw, 3rem)', fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', marginBottom: 16, lineHeight: 1 }}>
@@ -274,6 +276,7 @@ export default function Wallet() {
           </div>
         </div>
 
+        <FinanceW04 role="CUSTOMER" />
         {displayedFunding && <WalletFundingStatus funding={displayedFunding} busy={checkingFunding}
           onCheck={() => checkFunding(displayedFunding.id)} />}
 

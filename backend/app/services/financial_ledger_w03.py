@@ -107,8 +107,10 @@ def custody_report(db):
               coalesce(sum(amount) FILTER (WHERE status IN ('PENDING','APPROVED','PROCESSING')),0) held
             FROM public.driver_withdrawals
         ), capital AS (
-            SELECT coalesce(sum(amount_vnd) FILTER (WHERE debit_account='SELLER_CAPITAL'),0) used,
-                   coalesce(sum(amount_vnd) FILTER (WHERE credit_account='PROMOTION_RESERVE'),0) promo
+            SELECT coalesce(sum(amount_vnd) FILTER (WHERE debit_account='SELLER_CAPITAL'),0)
+                     - coalesce(sum(amount_vnd) FILTER (WHERE event='SELLER_WALLET_REFUND'),0) used,
+                   coalesce(sum(amount_vnd) FILTER (WHERE credit_account='PROMOTION_RESERVE'),0)
+                     - coalesce(sum(amount_vnd) FILTER (WHERE debit_account='PROMOTION_RESERVE'),0) promo
             FROM public.w03_journal
         )
         SELECT
@@ -121,6 +123,8 @@ def custody_report(db):
             (SELECT coalesce(sum(amount),0) FROM public.seller_withdrawals
               WHERE status IN ('PENDING','APPROVED','PROCESSING')) AS seller_held,
             driver.earned-driver.paid-driver.held AS driver_available, driver.held AS driver_held,
+            (SELECT coalesce(sum(amount_vnd),0) FROM public.w03_journal
+             WHERE credit_account='DRIVER_REIMBURSEMENT') AS driver_reimbursement,
             (SELECT coalesce(sum(r.amount_vnd),0) FROM public.external_payment_receipts r
              WHERE r.disposition='REVIEW' AND NOT EXISTS (
                  SELECT FROM public.w03_funding_resolution d WHERE d.provider=r.provider
@@ -135,6 +139,34 @@ def custody_report(db):
             (SELECT coalesce(sum(pending),0) FROM refunds) AS order_refunds_pending
         FROM seller_ledger CROSS JOIN verified_capital CROSS JOIN driver CROSS JOIN capital
     """)).mappings().one()
+    balances = dict(balances)
+    bad_refund_links = 0
+    if db.scalar(text("SELECT to_regclass('public.w04_wallet_refund') IS NOT NULL")):
+        bad_refund_links = db.scalar(text("""
+            SELECT count(*) FROM public.w04_wallet_refund c
+            LEFT JOIN public.w03_journal j ON j.source_ref=c.id::text
+              AND j.event IN ('SELLER_WALLET_REFUND','DRIVER_COD_WALLET_REFUND')
+            WHERE (c.status='APPLIED') IS DISTINCT FROM (j.event IS NOT NULL)
+               OR (j.event IS NOT NULL AND (j.amount_vnd<>c.amount_vnd OR j.subject_id IS DISTINCT FROM c.beneficiary_id
+                   OR j.actor_id IS DISTINCT FROM c.checker_id OR j.parcel_id IS DISTINCT FROM c.parcel_id))
+        """))
+        if db.scalar(text("SELECT to_regclass('public.cod_failed_advance_events') IS NOT NULL")):
+            balances["driver_cod_refund_pending"] = db.scalar(text("""
+                WITH request AS (
+                    SELECT DISTINCT ON (job_id) job_id,id,(details->>'principal')::numeric AS principal
+                    FROM public.cod_failed_advance_events WHERE action='REQUEST' ORDER BY job_id,id DESC
+                )
+                SELECT coalesce(sum(greatest(0,r.principal-coalesce(w.paid,0))),0)
+                FROM request r
+                JOIN LATERAL (
+                    SELECT action FROM public.cod_failed_advance_events e WHERE e.job_id=r.job_id AND e.id>r.id
+                    ORDER BY e.id DESC LIMIT 1
+                ) state ON state.action IN ('APPROVE','PAYMENT_REPORT','PAYMENT_REJECT')
+                LEFT JOIN LATERAL (
+                    SELECT sum(c.amount_vnd) AS paid FROM public.w04_wallet_refund c
+                    WHERE c.source_kind='DRIVER_COD_ADVANCE' AND c.source_id=r.job_id::text AND c.status='APPLIED'
+                ) w ON true
+            """))
     checkpoint = db.execute(text("""
         SELECT * FROM (SELECT * FROM public.w03_custody_checkpoint ORDER BY observed_at DESC LIMIT 1) latest
         WHERE valid_until > statement_timestamp()
@@ -167,7 +199,7 @@ def custody_report(db):
         problems.append("UNBOUND_PROVIDER_RECEIPTS")
     if balances["seller_capital_unclassified"] > 0:
         problems.append("LEGACY_CAPITAL_REVIEW")
-    if any(value < 0 for value in balances.values()) or invariants["wrong_wallet_links"] or invariants["negative_wallets"]:
+    if any(value < 0 for value in balances.values()) or bad_refund_links or invariants["wrong_wallet_links"] or invariants["negative_wallets"]:
         problems.append("LEDGER_MISMATCH")
     return {"liabilities":dict(balances), "known_net_vnd":total, "custody":assets,
             "gap_vnd":gap, "problems":problems, "journal_debit_vnd":invariants["journal_total"],

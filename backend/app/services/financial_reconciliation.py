@@ -144,17 +144,23 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     payment = order.payment
     commercial_money.require_whole_for_order(db, order.id, *(Decimal(details[key])
         for key in ("goods", "freight", "seller_share")))
-    if details.get("cancel_unfulfilled"):
+    cancel = details.get("cancel_unfulfilled",False)
+    if cancel:
         from app.services.delivery_attempts import validate_prepaid_cancellation
 
-        paid = validate_prepaid_cancellation(db, parcel, excluding)
+        paid = validate_prepaid_cancellation(db,parcel,excluding,allow_partial=settings.finance_ui_w04_test_enabled)
         if (details["channel"] != payment.method or details["funded_by"] != "PLATFORM"
                 or Decimal(details["seller_share"]) != ZERO or Decimal(details["goods"]) != parcel.subtotal
                 or Decimal(details["freight"]) != parcel.delivery.delivery_fee):
             raise HTTPException(409, "Khoản hủy phải khớp toàn bộ tiền hàng và cước đã thu")
-        return paid, ZERO, None
+        if not settings.finance_ui_w04_test_enabled:
+            return paid, ZERO, None
+        if db.get(SellerSettlement,parcel.id):
+            raise HTTPException(409, "Kiện đã quyết toán")
+        if payment.method=="PAYOS":
+            order_refund_w03.validate_payos_receipt(db,order)
     job = parcel.delivery.job if parcel.delivery else None
-    if details.get("failed_return"):
+    if not cancel and details.get("failed_return"):
         from app.services.driver_service import count_job_photos
         from app.models import DeliveryJob
 
@@ -168,8 +174,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                 or payment is None or payment.method not in {"WALLET", "PAYOS"}
                 or Decimal(details["seller_share"]) != ZERO or details["funded_by"] != "PLATFORM"):
             raise HTTPException(409, "Cần kiện trả trước đã trả về, có kiểm hàng và ảnh bàn giao")
-    elif (parcel.status != "DELIVERED" or not job
-            or job.status != "DELIVERED" or not job.delivered_at):
+    elif not cancel and (parcel.status != "DELIVERED" or not job
+                         or job.status != "DELIVERED" or not job.delivered_at):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
     if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
         raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
@@ -394,7 +400,8 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
             return row
     if row.status != "PENDING":
         raise HTTPException(409, "Hồ sơ đã được xử lý")
-    if finance_approval.requires_distinct(actor, row.submitted_by):
+    if (finance_approval.requires_distinct(actor, row.submitted_by)
+            or (settings.finance_ui_w04_test_enabled and row.kind == 'REFUND' and actor == row.submitted_by)):
         raise HTTPException(409, "Người duyệt phải khác người lập hồ sơ")
     cod_failed_advance.exclude_duplicate_reference(db, movement_ref, row.id)
     outcome = {"decision": decision, **(transfer_proof or {})}

@@ -120,8 +120,11 @@ def test_demo_login_reads_and_logout_keep_rbac_and_data(demo, monkeypatch):
     monkeypatch.setattr(settings, "commercial_demo_read_only", False)
     client = TestClient(main.api_app, base_url=ORIGIN, headers=HEADERS)
     assert client.post("/api/v1/auth/login", json={"username": "cutoff-buyer@example.org", "password": PASSWORD}).status_code == 204
-    assert client.get("/api/v1/wallet/me").json()["id"] is not None
+    # The W03 Commercial read contract does not provision a wallet on GET.
+    wallet = client.get("/api/v1/wallet/me").json()
+    assert wallet["id"] is None and wallet["is_active"] is False
     assert client.get("/api/v1/storefront-mode").json() == {"demo_read_only": False}
+    assert digest(demo) == before
 
 
 def test_get_mutation_is_rolled_back_by_postgres(demo):

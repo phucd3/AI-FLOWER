@@ -12,8 +12,8 @@ from app.api.seller_finance import CaseDecisionIn, RefundCaseIn, _apply_finance_
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
-from app.models import User
-from app.services import financial_reconciliation as order_recon
+from app.models import Order, SellerOrder, User
+from app.services import financial_reconciliation as order_recon, payment_policy
 from app.services import financial_ledger_w03 as ledger, funding_resolution_w03 as resolution, order_refund_w03, seller_capital_w03
 
 router = APIRouter()
@@ -121,6 +121,7 @@ def order_refunds(order_id: int, user: User = Depends(current_user), db=Depends(
         WHERE p.order_id=:id AND c.kind='REFUND' ORDER BY c.created_at DESC,c.id
     """), {"id":order_id}).mappings()
     return {"items":[{
+        **(_customer_refund_details(db, order_id, user, row) if settings.finance_ui_w04_test_enabled else {}),
         "case_id":row["id"],"parcel_id":row["parcel_id"],"status":row["status"],
         "amount_vnd":str(Decimal(row["details"]["goods"])+Decimal(row["details"]["freight"])),
         "payment_method":row["details"]["channel"],
@@ -128,6 +129,29 @@ def order_refunds(order_id: int, user: User = Depends(current_user), db=Depends(
         "wallet_ledger_id":(row["outcome"] or {}).get("buyer_ledger_id"),
         "created_at":row["created_at"],"reviewed_at":row["reviewed_at"],
     } for row in rows]}
+
+
+def _customer_refund_details(db, order_id, user, row):
+    details, outcome = row["details"], row["outcome"] or {}
+    consent = False
+    if (settings.policy_refund_enabled and not settings.demo_read_only and user.status=="ACTIVE"
+            and row["status"]=="PENDING" and not row["accepted_at"] and details["channel"] in ("PAYOS","COD")
+            and payment_policy.verification(db,user)):
+        try:
+            order_refund_w03.validate_external_source(db,db.get(Order,order_id),
+                                                     db.get(SellerOrder,row["parcel_id"]),details)
+            consent = not db.scalar(text("""
+                SELECT EXISTS(SELECT FROM public.seller_finance_events
+                              WHERE subject_type='RECONCILE' AND subject_id=:id AND action='APPROVED')
+            """),{"id":row["id"]})
+        except HTTPException:
+            pass
+    points = outcome.get("points_subsidy_reversed_vnd")
+    subsidy = outcome.get("platform_subsidy_reversed_vnd")
+    return {"consent_available":consent,"goods_vnd":details["goods"],"freight_vnd":details["freight"],
+            "received_vnd":outcome.get("amount") if row["status"]=="APPLIED" else None,
+            "platform_voucher_adjustment_vnd":str(Decimal(subsidy)-Decimal(points)) if points is not None and subsidy is not None else None,
+            "loyalty_adjustment_vnd":points}
 
 
 class SellerCapitalRequest(BaseModel):

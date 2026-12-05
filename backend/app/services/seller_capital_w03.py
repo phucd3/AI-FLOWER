@@ -64,8 +64,9 @@ def verified_capital(db, seller_user_id):
 
 def spent_capital(db, user_id):
     return db.scalar(text("""
-        SELECT coalesce(sum(amount_vnd),0) FROM public.w03_journal WHERE debit_account='SELLER_CAPITAL'
-          AND subject_id=:owner
+        SELECT coalesce(sum(CASE WHEN debit_account='SELLER_CAPITAL' THEN amount_vnd ELSE -amount_vnd END),0)
+        FROM public.w03_journal WHERE subject_id=:owner
+          AND (debit_account='SELLER_CAPITAL' OR event='SELLER_WALLET_REFUND')
     """), {"owner":user_id})
 
 

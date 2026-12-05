@@ -149,7 +149,11 @@ class LocalASGIClient:
     def post(self, path, *, headers=None, json=None):
         return asyncio.run(self.request(path, headers or {}, json))
 
-    async def request(self, path, headers, payload):
+    def get(self, path, *, headers=None):
+        return asyncio.run(self.request(path, headers or {}, None, method="GET"))
+
+    async def request(self, path, headers, payload, *, method="POST"):
+        path, _, query = path.partition("?")
         body = json.dumps(payload).encode() if payload is not None else b""
         events = []
 
@@ -161,8 +165,8 @@ class LocalASGIClient:
 
         await self.app({
             "type":"http", "asgi":{"version":"3.0","spec_version":"2.4"}, "http_version":"1.1",
-            "method":"POST","scheme":"http","path":path,"raw_path":path.encode(),
-            "root_path":"","query_string":b"",
+            "method":method,"scheme":"http","path":path,"raw_path":path.encode(),
+            "root_path":"","query_string":query.encode(),
             "headers":[(b"content-type",b"application/json"), *(
                 (name.lower().encode(),value.encode()) for name,value in headers.items()
             )], "client":("127.0.0.1",50000), "server":("fixture",80),

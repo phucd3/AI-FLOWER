@@ -1,3 +1,4 @@
+import FinanceW04 from '../components/FinanceW04'
 import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { useRef, useEffect, useState } from 'react'
@@ -424,6 +425,7 @@ function OrderTracking({ id }) {
           </span>
         </div>
 
+        <FinanceW04 role="CUSTOMER" orderId={order.id} />
         {/* Progress card */}
         <div className="customerOrderProgressCard" style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: '20px 24px', border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)', marginBottom: 24 }}>
           {COMMERCIAL_LIVE && order.seller_orders?.length === 1 &&

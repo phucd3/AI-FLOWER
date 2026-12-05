@@ -1231,6 +1231,13 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     _allow_failed_advance(db, user)
     job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    w04 = False
+    if settings.finance_ui_w04_test_enabled:
+        from app.services import wallet_refund_w04, payment_policy
+
+        w04 = wallet_refund_w04.enabled(db)
+        if w04:
+            payment_policy.lock_exposure(db)
     rows = cod_failed_advance.events(db, job.id)
     inputs = payload.model_dump(mode="json")
     prior = next((row for row in rows if row["request_key"] == key), None)
@@ -1263,7 +1270,7 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
             "APPROVE": {"REQUEST"}, "REJECT": {"REQUEST"},
             "PAYMENT_REPORT": {"APPROVE", "PAYMENT_REJECT"}, "PAYMENT_VERIFY": {"PAYMENT_REPORT"},
             "PAYMENT_REJECT": {"PAYMENT_REPORT"},
-            "RECOVERY_REPORT": {"PAYMENT_VERIFY", "RECOVERY_VERIFY", "RECOVERY_REJECT"},
+            "RECOVERY_REPORT": {"PAYMENT_VERIFY", "WALLET_REIMBURSED", "RECOVERY_VERIFY", "RECOVERY_REJECT"},
             "RECOVERY_VERIFY": {"RECOVERY_REPORT"}, "RECOVERY_REJECT": {"RECOVERY_REPORT"},
         }
         if state["status"] not in transitions[action]:
@@ -1281,7 +1288,8 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
             if not reference or payload.amount is None:
                 raise HTTPException(422, "Nhập mã giao dịch và số tiền thực tế")
             finance_approval.enforce_limit(payload.amount)
-            maximum = Decimal(state["principal"] if action == "PAYMENT_REPORT" else state["seller_debt"])
+            maximum = (Decimal(state["principal"]) - Decimal(state.get("driver_wallet_reimbursed", "0"))
+                       if action == "PAYMENT_REPORT" else Decimal(state["seller_debt"]))
             if payload.amount > maximum or (action == "PAYMENT_REPORT" and payload.amount != maximum):
                 raise HTTPException(422, "Số tiền không khớp khoản ứng hoặc vượt công nợ")
             details["amount"] = str(payload.amount)
@@ -1294,6 +1302,13 @@ def admin_record_failed_advance(job_id: int, payload: FailedAdvanceAction,
         details["request_id"] = request["id"]
     event_id = cod_failed_advance.append(db, job.id, user.id, key, action, reference, details)
     if action == "PAYMENT_VERIFY":
+        if w04:
+            from app.services import financial_ledger_w03
+
+            parcel = job.delivery.seller_order
+            financial_ledger_w03.post(db,"DRIVER_COD_EXTERNAL_RETURN",event_id,"COD_ADVANCE_PAYABLE","BANK",
+                                      Decimal(details["amount"]),subject=job.driver.user_id,order_id=parcel.order_id,
+                                      parcel_id=parcel.id,actor=user.id)
         db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
             event_type=cod.ADMIN_RETURN_VERIFIED, actor_user_id=user.id, from_status=job.status,
             to_status=job.status, metadata_json={"reimbursement_id": event_id, "amount": details["amount"]}))
@@ -2034,7 +2049,7 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
                                   and payment is not None and payment.method in {"PAYOS", "WALLET"} and payment.status == "PAID"
                                   and not _incident_refund_approval(db, job.id),
         "can_prepare_prepaid_cancel": finance_reconciliation.enabled() and finance_reconciliation.can_review(user)
-                                      and attempts.can_cancel_prepaid(parcel),
+                                      and attempts.can_cancel_prepaid(parcel,allow_partial=settings.finance_ui_w04_test_enabled),
         "schedule_proposal": proposal.metadata_json if proposal else None,
         "return_evidence": return_evidence, "prepaid_cases": cases,
         "return_inspection": ({"id": inspection.id, "actor_id": inspection.actor_user_id, "at": inspection.created_at,

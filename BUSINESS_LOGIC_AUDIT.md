@@ -356,3 +356,19 @@ W02 trả 503 khi link chưa bind, không giữ quan sát ngân hàng. W03 lưu 
 ### BL-095 · P1 · Hoàn qua nhiều kênh cần trần thực trả chung
 
 W03 bổ sung consent gắn hồ sơ, kiểm nguồn thực nhận và loại bút toán hoàn qua ví khỏi tổng hoàn ngoài. TEST hoàn PAYOS sang ví và phần còn lại về nguồn, hoàn hai kiện đồng thời, chống trả lại cùng tham chiếu và giữ PENDING khi ví bị khóa. Chỉ thay đổi ở đích TEST. Xem [báo cáo W03](docs/W03_BACKEND_LEDGER.md).
+
+## W04 · Tích hợp ví và hoàn theo nguồn
+
+### BL-096 · P1 · Hủy trả trước bị chặn với đơn nhiều kiện
+
+Ca WALLET hai kiện chưa phân công nhận 409 trước bản sửa vì guard giới hạn đơn một kiện. Luồng W04 kiểm quyền hủy từng kiện và sử dụng lại trần hoàn cùng các khoản giữ của toàn đơn. Sau sửa PostgreSQL chấp nhận hủy hai kiện lần lượt, giữ kiện thứ hai ở CONFIRMED khi hủy kiện đầu và ghi đúng 100.000đ hoàn theo hai bút toán. Luồng giao lại và guard ngoài W04 giữ nguyên.
+
+### BL-097 · P1 · Khách đủ điều kiện không thể nạp lần đầu
+
+Playwright với API trả id null, available true và hạn mức hợp lệ không thấy nút nạp. UI W04 phân biệt ví chưa khởi tạo và ví đã khóa, dùng chính sách từ API và gửi đúng một yêu cầu mock 1.500.000đ. Khi Demo bật hoặc Backend từ chối, thao tác vẫn bị chặn. Hồi quy Demo cũ trên 567b78d cũng từng mong GET tạo ví. Test hiện xác minh hợp đồng đọc W03 và fingerprint dữ liệu giữ nguyên cả khi tắt Demo.
+
+### BL-098 · P1 · Deadlock khi hoàn Customer và hoàn phí Seller trên cùng kiện
+
+PostgreSQL TEST tái hiện DeadlockDetected. Bút toán Seller chờ khóa ngoại Order trong lúc giữ khóa exposure, còn luồng Customer giữ Order và chờ exposure. Khóa Order và SellerOrder theo thứ tự chuẩn trước khóa ví/exposure. Hồi quy hai luồng cùng ghi có đúng nhóm nguồn, mỗi hồ sơ một bút toán. Đối soát COD kiểm riêng hoàn vào ví và xác nhận hoàn ngoài không cùng tiêu khoản ứng.
+
+Xem [bằng chứng W04](docs/W04_FINANCE_UI.md). Tự phản biện trên TEST, cổng Commercial tiền thật vẫn BLOCKED.

@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     commercial_demo_read_only: bool = False
     payment_policy_test_enabled: bool = False
     financial_ledger_w03_test_enabled: bool = False
+    finance_ui_w04_test_enabled: bool = False
     w03_payos_wallet_refunds_test_enabled: bool = False
     w03_cod_wallet_refunds_test_enabled: bool = False
     policy_customer_funding_enabled: bool = False
@@ -343,6 +344,8 @@ class Settings(BaseSettings):
         if (self.w03_payos_wallet_refunds_test_enabled or self.w03_cod_wallet_refunds_test_enabled
                 ) and not self.financial_ledger_w03_test_enabled:
             raise ValueError("W03 refund-source permissions require the isolated ledger program")
+        if self.finance_ui_w04_test_enabled and not self.financial_ledger_w03_test_enabled:
+            raise ValueError("W04 requires the isolated W03 ledger program")
         if self.policy_provider_payout_enabled:
             raise ValueError("Provider payout is unavailable in W02")
         if (any(features) or self.financial_ledger_w03_test_enabled) and not self.payment_policy_test_enabled:

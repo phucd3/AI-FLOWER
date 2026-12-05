@@ -1,0 +1,45 @@
+.w04Root { min-width: 0; }
+.w04Finance {
+  margin-block: 1rem;
+  padding: clamp(.85rem, 2vw, 1.35rem);
+  border: 1px solid var(--c-border, #d8dfd9);
+  border-radius: 1rem;
+  background: var(--c-surface, #fff);
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+.w04Finance > :first-child { margin-top: 0; }
+.w04Finance :is(h3, h4, p, dl) { margin-block: .55rem; }
+.w04Finance details { padding-block: .45rem; }
+.w04Finance summary { cursor: pointer; font-weight: 650; color: var(--c-botanical); }
+.w04Finance [role="alert"] { color: var(--c-danger, #9a2525); }
+.w04Metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .5rem;
+}
+.w04Metrics > div, .w04Records > li {
+  border: 1px solid var(--c-border, #d8dfd9);
+  border-radius: .6rem;
+  padding: .65rem;
+  min-width: 0;
+}
+.w04Metrics dt { font-size: .84rem; }
+.w04Metrics dd { margin: .25rem 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.w04Records { display: grid; gap: .5rem; list-style: none; padding: 0; }
+.w04Actions { display: flex; gap: .5rem; flex-wrap: wrap; padding-block: .4rem; }
+.w04Actions [aria-pressed="true"] { border-color: var(--c-botanical); font-weight: 700; }
+.w04Form { display: grid; gap: .65rem; margin-block: .65rem; max-width: 34rem; }
+.w04Form label { display: grid; gap: .25rem; font-size: .9rem; }
+.w04Form input:not([type="checkbox"]), .w04Form select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: .45rem;
+  border: 1px solid var(--c-border, #d8dfd9);
+  border-radius: .45rem;
+  font: inherit;
+}
+.w04Form .w04Checkbox { grid-template-columns: auto 1fr; align-items: start; }
+.w04Form button, .w04Actions button { min-height: 44px; }
+.w04Audit { font-size: .9rem; }
