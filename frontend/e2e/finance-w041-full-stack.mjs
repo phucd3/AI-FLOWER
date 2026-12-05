@@ -257,7 +257,7 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
     },randomUUID(),201)
     const scope='/finance/w041/order-overpayments'
     const decisionPath='/admin/finance/w03/funding-reviews/'+right.id+'/decision'
-    const approve={decision:'APPROVE',amount_vnd:55000,reason:'fixture-reviewed',evidence:'fixture-independent-check'}
+    const approve={decision:'APPROVE',amount_vnd:55000,reason:'fixture-reviewed',evidence:'fixture-independent-check',evidence_version:right.evidence_version}
     await post(clerk,decisionPath,approve,null,409)
     assert.equal((await call(beneficiary,scope)).items.filter(item=>item.id===right.id).length,1)
     await beneficiary.reload()
@@ -267,7 +267,24 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
     await consent.getByRole('checkbox').check()
     await consent.getByRole('button',{name:'Đồng ý nhận khoản thừa'}).click()
     await consent.waitFor({state:'hidden'})
-    await post(clerk,decisionPath,approve)
+    await maker.reload()
+    const reviewItem=admin.locator('.w04Records > li').filter({hasText:'Hồ sơ W041-BROWSER-PAYER'})
+    await reviewItem.locator(':scope > details > summary').click()
+    await reviewItem.getByText('Tái xác minh khoản thu',{exact:true}).click()
+    const renewal=reviewItem.locator('form').filter({has:maker.getByRole('button',{name:'Lưu xác minh và chờ duyệt'})})
+    await renewal.getByLabel('Mã chủ ví đã kiểm tra').fill('2')
+    await renewal.getByLabel('Số tiền đã đối chiếu (VND)').fill('55000')
+    await renewal.getByLabel('Mã lý do').fill('fixture-browser-recheck')
+    await renewal.getByLabel('Mã chứng từ').fill('fixture-browser-renewed-proof')
+    const renewed=maker.waitForResponse(reply=>reply.url().endsWith('/verifications'))
+    await renewal.getByRole('button',{name:'Lưu xác minh và chờ duyệt'}).click()
+    const renewedResponse=await renewed
+    assert.equal(renewedResponse.status(),201)
+    const currentVersion=(await renewedResponse.json()).evidence_version
+    assert.equal(currentVersion,right.evidence_version+1)
+    assert.equal((await post(clerk,decisionPath,approve,null,409)).detail,'W084_REVIEW_EVIDENCE_VERSION_CHANGED')
+    await post(clerk,decisionPath,{...approve,evidence_version:currentVersion})
+    console.log('PASS W08.4 browser renewal form, stale decision refused and independent new version recorded')
     assert.equal(walletBalance(2),payerStart+55000)
     assert.equal(walletBalance(1),buyerStart)
     await beneficiary.reload()

@@ -53,7 +53,7 @@ test('finance W04 browser integration on four roles at 1440px and 360px', {timeo
             if (path==='/auth/me') return req.headers().authorization==='Bearer w04-test-actor-'+id
               ? ok({id,role,full_name:actorName[role]}) : fail(401)
             if (path==='/storefront-mode') return ok({demo_read_only:demo})
-            if (path==='/finance/w04/capabilities') return ok({financial_admin:role==='ADMIN',read_only:demo,refund_enabled:!demo,reconciliation_enabled:!demo,capital_enabled:!demo})
+            if (path==='/finance/w04/capabilities') return ok({financial_admin:role==='ADMIN',read_only:demo,refund_enabled:!demo,reconciliation_enabled:!demo,capital_enabled:!demo,review_release_enabled:!demo,review_return_enabled:!demo})
             if (path==='/finance/w04/wallet') {
               const source_kind={CUSTOMER:'PAYOS',SELLER:'SELLER_CAPITAL_DEBIT',DRIVER:'DRIVER_COD_ADVANCE'}[role]
               return ok({role,wallet_active:role==='CUSTOMER'?null:true,balances:roleData[role],limits:role==='DRIVER'?{}:{
@@ -95,12 +95,13 @@ test('finance W04 browser integration on four roles at 1440px and 360px', {timeo
             if (path==='/admin/finance/w04/overview') return ok({known_net_vnd:'1956000',gap_vnd:'2310000',problems:[],
               journal_debit_vnd:'1956000',journal_credit_vnd:'1956000',liabilities:{driver_reimbursement:'30000'}})
             if (path==='/admin/finance/w04/reviews') return ok({items:[{id:'review-w04',transaction_id:'receipt-test',
-              amount_vnd:'1500000',status:reviewed?'RELEASED':'PENDING',action:'RELEASE',maker_id:15,
+              amount_vnd:'1500000',status:reviewed?'RELEASED':'PENDING',action:'RELEASE',maker_id:15,evidence_version:1,verifier_id:15,
               maker_reason:'EVIDENCE_VERIFIED',maker_evidence:'fixture-original',created_at:timestamp,reason:'AMOUNT_MISMATCH',
               checker_id:reviewed?16:null,policy_owner_role:'CUSTOMER',policy_rule_ids:['policy-fixture']}],next_offset:null})
             if (path==='/admin/finance/w03/funding-reviews/review-w04/decision') {
               if (id!==16 || demo) return fail(403)
               assert.equal(req.postDataJSON().amount_vnd,1500000)
+              assert.equal(req.postDataJSON().evidence_version,1)
               decisions++
               reviewed=true
               return ok({id:'review-w04',status:'RELEASED'})

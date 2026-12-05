@@ -15,7 +15,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import DriverProfile, User, Wallet
 from app.services import driver_wallet, financial_ledger_w03 as ledger, financial_sources_w05, order_overpayment_w041, payment_policy as policy
-from app.services import wallet_refund_w04 as refunds
+from app.services import review_controls_w084 as review_controls, wallet_refund_w04 as refunds
 
 router = APIRouter()
 PageSize = Annotated[int, Query(ge=1, le=50)]
@@ -59,7 +59,10 @@ def capabilities(response: Response, user: User = Depends(current_user), db=Depe
     require_w04(db)
     financial_admin = user.role=="ADMIN" and user.status=="ACTIVE" and user.id in settings.financial_admin_user_ids
     writable = not settings.demo_read_only
-    return {"financial_admin":financial_admin,"read_only":settings.demo_read_only,
+    if financial_admin:
+        review_controls.require_schema(db)
+    review = review_controls.switches(db) if financial_admin else {}
+    return {**review,"financial_admin":financial_admin,"read_only":settings.demo_read_only,
             "refund_enabled":writable and settings.policy_refund_enabled,
             "reconciliation_enabled":writable and settings.policy_reconciliation_enabled,
             "capital_enabled":writable and settings.policy_wallet_spending_enabled,
@@ -180,7 +183,8 @@ def overview(response: Response, user: User=Depends(current_user), db=Depends(ge
     require_w04(db)
     admin(db,user)
     response.headers["Cache-Control"] = "no-store"
-    return encode(ledger.custody_report(db))
+    review_controls.require_schema(db)
+    return encode({**ledger.custody_report(db), **review_controls.counts(db)})
 
 
 def admin_page(db, sql, limit, offset):
@@ -194,6 +198,7 @@ def reviews(response: Response, limit: PageSize=25, offset: Offset=0,
     require_w04(db)
     admin(db,user)
     response.headers["Cache-Control"] = "no-store"
+    review_controls.require_schema(db)
     closure = settings.finance_closure_w041_test_enabled
     fields = (",v.beneficiary_id,v.payer_proof,v.entitlement_proof,v.attempt_id,v.original_transaction_id,c.accepted_at"
               if closure else "")
@@ -205,7 +210,9 @@ def reviews(response: Response, limit: PageSize=25, offset: Offset=0,
         SELECT r.provider,r.transaction_id,r.amount_vnd,r.created_at,r.wallet_funding_id AS funding_id,
                p.reason,a.order_id,f.policy_owner_role,f.policy_rule_ids,
                coalesce(d.status,'UNASSIGNED') AS status,d.id,d.action,d.maker_id,d.maker_reason,d.maker_evidence,
-               d.checker_id,d.checker_reason,d.checker_evidence,d.decision_at{fields}
+               d.checker_id,d.checker_reason,d.checker_evidence,d.decision_at{fields},
+               {"coalesce(f.customer_id,v.beneficiary_id)" if closure else "f.customer_id"} AS review_beneficiary_id,
+               {review_controls.LATEST_FIELDS}
         FROM public.external_payment_receipts r
         LEFT JOIN public.external_payment_attempts a ON a.id=r.attempt_id
         LEFT JOIN public.customer_wallet_fundings f ON f.id=r.wallet_funding_id
@@ -215,6 +222,7 @@ def reviews(response: Response, limit: PageSize=25, offset: Offset=0,
             ORDER BY x.created_at DESC,x.id DESC LIMIT 1
         ) d ON true
         {proof_join}
+        {review_controls.LATEST_JOIN}
         WHERE r.disposition='REVIEW'
         ORDER BY r.created_at DESC,r.provider,r.transaction_id LIMIT :limit OFFSET :offset
     """,limit,offset)

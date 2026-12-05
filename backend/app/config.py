@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     policy_wallet_spending_enabled: bool = False
     policy_public_checkout_enabled: bool = False
     policy_reconciliation_enabled: bool = False
+    review_verification_ttl_seconds: int = Field(default=86400, ge=1, le=604800)
     policy_refund_enabled: bool = False
     policy_withdrawal_enabled: bool = False
     policy_provider_payout_enabled: bool = False

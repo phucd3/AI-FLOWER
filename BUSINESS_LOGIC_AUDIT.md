@@ -387,3 +387,24 @@ Xem [bằng chứng W04](docs/W04_FINANCE_UI.md). Tự phản biện trên TEST,
 Checkout trên PostgreSQL với cơ chế voucher và loyalty thật tính được điểm đổi nhưng lỗi khóa ngoại khi ghi khoản đổi điểm. Bước lưu snapshot chỉ chạy với cấu hình Commercial LIVE. Bản sửa lưu snapshot khi đã chọn chính sách loyalty, giữ nguyên rào chọn chính sách. Hồi quy hai Seller thực hiện checkout, hoàn từng phần rồi hoàn hết, và hủy trước giao. PostgreSQL xác nhận tiền thực trả, phân bổ hai nguồn tài trợ, điểm, quota và tồn kho. [Ca hồi quy](backend/tests/integration/finance_discount_w05_rehearsal.py)
 
 Bằng chứng W05 chỉ dùng PostgreSQL cô lập và giấy tờ fixture. Khoản phí Driver thiếu bút toán gốc, COD thiếu quyền nhận/bàn giao và dự phòng thiếu phân bổ giữ REVIEW. [Nghiệm thu W05](docs/W05_COMMERCIAL_RC_ACCEPTANCE.md)
+
+## W08.3 · Bảo mật và vận hành TEST
+
+### BL-101 · P1 · TESTED · Hồ sơ REVIEW chưa có thời hạn hiệu lực
+
+Một hồ sơ RETURN trên PostgreSQL TEST, được ghi mốc tạo cách 48 giờ từ lúc seed, vẫn chuyển từ PENDING sang RETURNED khi checker hợp lệ xác nhận bằng chứng mock. Quyết định kiểm trạng thái và quyền, chưa có TTL hoặc bước tái xác minh. Không có chuyển tiền. Cổng nghiệm thu hết hạn FAIL. Cần chính sách TTL được duyệt, giữ nghĩa vụ khi hết hạn và hồi quy timestamp, cạnh tranh, audit trước khi đóng. [W08.3](docs/W08_3_SECURITY_OPERATIONS_ACCEPTANCE.md)
+
+### BL-102 · P1 · TESTED · Khóa intake không khóa quyết định REVIEW
+
+Trên TEST với một hồ sơ RETURN mới, tắt `POLICY_RECONCILIATION_ENABLED` vẫn cho phép xác nhận RETURNED và ghi journal bằng chứng mock. Cờ hiện kiểm intake, API quyết định W03 dùng guard khác. Recovery đã chặn quyết định 503 và giữ nguyên snapshot trong ca kiểm riêng. Cổng vận hành tạm dừng quyết định theo nhóm FAIL. W08.4 cần tách quyền ghi nhận khoản đã nhận và quyền chốt hồ sơ, rồi kiểm cả API lẫn phục hồi. [W08.3](docs/W08_3_SECURITY_OPERATIONS_ACCEPTANCE.md)
+
+**W08.4 · Bằng chứng sau sửa.** TTL mặc định 24 giờ và phiên bản xác minh bất biến chặn quyết định đúng mốc hết hạn, hồ sơ 48 giờ, thiếu dữ kiện hoặc phiên bản cũ. Tắt intake hoặc khóa quyết định tương ứng chặn thao tác, kể cả khi đã chuẩn bị ledger rồi khóa được tắt trước bước chốt. Snapshot ledger, số dư, receipt và audit giữ nguyên. Playwright kiểm tái xác minh và yêu cầu checker khác. [Nghiệm thu W08.4](docs/W08_4_SECURITY_REMEDIATION.md)
+## W08.4.1 · Phản biện cổng REVIEW
+
+### BL-103 · P1 · Quyết định sau khi hoán đổi người xác minh
+
+Ràng buộc cũ so người duyệt với người lập ban đầu. Sau khi Admin khác xác minh lại, Backend so theo phiên bản mới nhưng DB vẫn có thể từ chối người duyệt độc lập, khiến hai Admin không xử lý được hồ sơ. Ràng buộc terminal và API nay đối chiếu cùng phiên bản, gồm cả quyết định từ chối. Runtime chỉ được INSERT cột lập hồ sơ để giữ PENDING làm trạng thái khởi tạo. Thu hồi quyền phê duyệt trên UI yêu cầu lựa chọn lại rõ ràng. Ca TEST hoán đổi hai người, từ chối phiên bản cũ và replay chỉ ghi kết quả một lần.
+
+### BL-104 · P2 · Biểu mẫu giữ đúng ý định khi quyền duyệt thay đổi
+
+Trong lần phản biện riêng W08.4.1, nhánh UI xử lý khi khóa đóng có thể tự đổi lựa chọn APPROVE sang REJECT. Bản sửa để trống lựa chọn, vô hiệu hóa gửi và yêu cầu người vận hành chọn lại. Unit test kiểm ba trường hợp có quyền duyệt, mất quyền duyệt và người dùng chọn từ chối rõ ràng. Kiểm thử tương tác Browser của thay đổi này còn chờ toolchain build cô lập phù hợp.

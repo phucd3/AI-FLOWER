@@ -1,4 +1,4 @@
-param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser, [switch]$W06Browser)
+param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser, [switch]$W06Browser, [switch]$W084)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
@@ -54,6 +54,10 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
     if ($W05) {
         $program = $program.Replace('python -B tests/integration/financial_closure_w041_rehearsal.py',
             'FINANCE_SOURCES_W05_TEST_ENABLED=true python -B tests/integration/commercial_rc_w05.py')
+    }
+    if ($W084) {
+        $program = $program.Replace('python -B tests/integration/wallet_policy_w02_rehearsal.py',
+            'FINANCIAL_LEDGER_W03_TEST_ENABLED=true python -B tests/integration/review_controls_w084_rehearsal.py')
     }
     if ($W041Browser) {
         if ($W06Browser) {

@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import sleep
+from time import monotonic, sleep
 
 
 source, target, app_image, db_image = sys.argv[1:]
@@ -48,6 +48,8 @@ def cipher(value,operation):
 assert_container(source)
 assert sql(source,"SELECT data_mode FROM public.commercial_provenance")==b"TEST"
 assert sql(source,"SELECT count(*)>0 FROM public.w05_cod_surplus")==b"t"
+assert sql(source,"SELECT count(*)>0 FROM public.w084_review_verification")==b"t"
+sql(source,"UPDATE public.w084_review_control SET release_enabled=false,return_enabled=false")
 archive=docker("exec",source,"pg_dump","-Fc","-U","postgres","-d",database).stdout
 key={"BACKUP_KEY":urlsafe_b64encode(secrets.token_bytes(32)).decode()}
 ciphertext=cipher(archive,"encrypt")
@@ -59,6 +61,7 @@ with TemporaryDirectory(prefix="flower-w06-browser-") as folder:
     decoded=cipher(file.read_bytes(),"decrypt")
     assert sha256(decoded).digest()==sha256(archive).digest()
 
+started=monotonic()
 docker("run","--rm","-d","--pull","never","--network","none","--name",target,
        "--label","ai-flower.environment=integration-test","-e","POSTGRES_HOST_AUTH_METHOD=trust",
        "-e","POSTGRES_DB="+database,db_image)
@@ -76,4 +79,14 @@ ledger = "SELECT to_jsonb(j) FROM public.w03_journal j ORDER BY event, source_re
 assert sql(source,ledger)==sql(target,ledger)
 assert sql(source,"SELECT id,balance FROM public.wallets ORDER BY id")==sql(target,"SELECT id,balance FROM public.wallets ORDER BY id")
 assert sql(target,"SELECT data_mode FROM public.commercial_provenance")==b"TEST"
+for projection in (
+    "SELECT to_jsonb(v) FROM public.w084_review_verification v ORDER BY case_id,version",
+    "SELECT to_jsonb(r) FROM public.w03_funding_resolution r ORDER BY id",
+    "SELECT to_jsonb(r) FROM public.external_payment_receipts r ORDER BY provider,transaction_id",
+):
+    assert sql(source,projection)==sql(target,projection)
+assert sql(target,"SELECT NOT release_enabled AND NOT return_enabled FROM public.w084_review_control")==b"t"
+print(f"PASS W08.4 retained pause, receipt, verification and decision history; restore-to-verify {monotonic()-started:.3f}s; missing rows 0 in compared projections",flush=True)
+# Only the independently verified disposable browser target is reopened.
+sql(target,"UPDATE public.w084_review_control SET release_enabled=true,return_enabled=true")
 print("PASS W06 Playwright encrypted PostgreSQL restore, new cluster, checksum "+digest,flush=True)
