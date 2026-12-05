@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, FINANCE_W04_TEST } from '../services/api'
 import { financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
-import { acknowledgedFinanceW04, canCheck, errorW04, explicitFinanceDecision, integerVnd, labelW04, moneyW04, statusW04 } from '../services/financeW04'
+import { acknowledgedFinanceW04, canCheck, errorW04, explicitFinanceDecision, integerVnd, isFinanceReviewStop, labelW04, moneyW04, statusW04 } from '../services/financeW04'
 import { useStore } from '../context/StoreContext'
 import './financeW04.css'
 
@@ -152,7 +152,7 @@ function useAction(owner) {
           try {
             result = await api.financeW04Post(path,body,key,AbortSignal.timeout(12000))
           } catch (error) {
-            if (error.status===503 && error.message==='W084_REVIEW_DECISION_DISABLED') error.beforeWrite = true
+            if (isFinanceReviewStop(error)) error.beforeWrite = true
             throw error
           }
           if (!acknowledgedFinanceW04(result)) throw new Error('Chưa xác định kết quả giao dịch. Hãy tải lại hồ sơ.')

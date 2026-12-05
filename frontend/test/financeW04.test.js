@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { acknowledgedFinanceW04, canCheck,errorW04,explicitFinanceDecision,integerVnd,moneyW04,statusW04 } from '../src/services/financeW04.js'
+import { acknowledgedFinanceW04, canCheck,errorW04,explicitFinanceDecision,integerVnd,isFinanceReviewStop,moneyW04,statusW04 } from '../src/services/financeW04.js'
 
 test('VND distinguishes missing, zero and exact integer strings',()=>{
   assert.equal(moneyW04(null),'Chưa xác định')
@@ -31,4 +31,11 @@ test('closing approval requires a new explicit choice before proposing rejection
   assert.equal(explicitFinanceDecision('APPROVE',true),'APPROVE')
   assert.equal(explicitFinanceDecision('APPROVE',false),'')
   assert.equal(explicitFinanceDecision('REJECT',false),'REJECT')
+})
+
+test('only explicit REVIEW stops classify a 503 as a known refusal',()=>{
+  assert(isFinanceReviewStop({status:503,message:'W084_REVIEW_DECISION_DISABLED'}))
+  assert(isFinanceReviewStop({status:503,message:'W084_REVIEW_INTAKE_DISABLED'}))
+  assert(!isFinanceReviewStop({status:503,message:'Service unavailable'}))
+  assert(!isFinanceReviewStop({status:409,message:'W084_REVIEW_INTAKE_DISABLED'}))
 })

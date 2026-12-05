@@ -58,3 +58,6 @@ export const acknowledgedFinanceW04 = result => Boolean(result &&
   (result.accepted_at || Object.hasOwn(statuses,result.status)))
 export const canCheck = (row, actor, enabled) => enabled && row.status === 'PENDING' && Number.isSafeInteger(row.maker_id) && row.maker_id !== actor
 export const explicitFinanceDecision = (decision, approvalAllowed) => decision==='APPROVE' && !approvalAllowed ? '' : decision
+export const isFinanceReviewStop = error => error.status===503 && (
+  error.message==='W084_REVIEW_DECISION_DISABLED' || error.message==='W084_REVIEW_INTAKE_DISABLED'
+)
