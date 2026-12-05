@@ -25,7 +25,7 @@ const NAV_LINKS = [
   { to: '/search', label: 'Khám phá' },
   { to: '/sellers', label: 'Cửa hàng' },
   { to: '/wallet', label: 'Ví AI FLOWER' },
-  { to: '/ai', label: 'AI Assistant' },
+  { to: '/ai', label: COMMERCIAL_LIVE ? 'Trợ lý AI' : 'AI Assistant' },
 ]
 
 export default function Layout({ children }) {
@@ -256,17 +256,13 @@ export default function Layout({ children }) {
         <Link className="drawerPrimary" to="/login">Đăng nhập</Link>
         <Link className="drawerAction" to="/register">Tạo tài khoản mới</Link>
       </div>}
-      <button type="button" className="drawerAi" onClick={() => { setMenuOpen(false); nav('/ai') }}>
+      {!COMMERCIAL_LIVE && <button type="button" className="drawerAi" onClick={() => { setMenuOpen(false); nav('/ai') }}>
         <Sparkles size={16} /> Trợ lý AI tư vấn hoa
-      </button>
+      </button>}
     </aside>
 
     <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{termsNotice}{children}</div>
-    {COMMERCIAL_LIVE ? <AIChat key={user?.id || 'guest'}
-      full={location.pathname === '/ai' && user?.role === 'CUSTOMER' && !user?.approval_required}
-      standalone hidden={Boolean(isAuthPage || ['/cart', '/checkout'].includes(location.pathname) ||
-        (location.pathname === '/ai' && (user?.role !== 'CUSTOMER' || user?.approval_required)))}/>
-      : !isAuthPage && !['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
+    {!COMMERCIAL_LIVE && !isAuthPage && !['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
     {!isAuthPage && showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 
     <footer className="siteFooter">

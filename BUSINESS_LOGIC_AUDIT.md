@@ -440,3 +440,13 @@ Trivy DB ngày 05/12/2026 nhận diện zlib 1.3.2-r1 ở hai image W07 và cả
 ### BL-111 · P3 · Nút AI phủ lên bảng lịch sử ví ở 360px
 
 Ảnh Customer TEST trong W08.4.3 cho thấy nút AI nổi phủ vùng mô tả của bảng lịch sử khi bảng nằm ở mép dưới viewport. Playwright không phát hiện tràn trang. Bảng vẫn cuộn ngang và người dùng có thể cuộn cả trang để đọc vùng bị che. Ghi nhận chờ Owner duyệt xử lý vị trí nút trong lượt UI. Không có thay đổi layout trong lần chứng nhận container. [W08.4.3](docs/W08_4_3_CONTAINER_SECURITY_CERTIFICATION.md)
+
+## W08.4.4 · Launcher trợ lý AI trên Commercial
+
+### BL-111 · Sửa nút nổi che nội dung
+
+Commercial chuyển lối vào trợ lý sang điều hướng và trang /ai đã kiểm quyền. Tính năng lịch sử theo tài khoản, so sánh và tư vấn giữ nguyên. Khi rời trang, yêu cầu đang xử lý được hủy và bản nháp chưa gửi kết thúc cùng màn hình. Lượt thử kiểm vùng ví, các trang Customer, điều hướng bằng phím, chiều ngang và viewport ngắn.
+
+### BL-112 · P3 · Landmark main lồng trong trang AI
+
+Trang AI đầy đủ có hai landmark main lồng nhau. Dùng section có nhãn cho vùng chat và giữ một main cấp trang. Lượt nghiệm thu đối chiếu focus tiêu đề, nhãn ô nhập và điều hướng ở viewport hẹp.

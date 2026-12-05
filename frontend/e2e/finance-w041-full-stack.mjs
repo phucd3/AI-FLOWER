@@ -122,6 +122,47 @@ async function snapshot(page,name,region) {
   assert.deepEqual(page.qaErrors,[],name+' uncaught script errors')
 }
 
+async function verifyAiNavigation(page) {
+  await page.goto('/wallet')
+  const wallet = page.getByRole('region', { name: 'Chi tiết ví' })
+  for (const [width, height, label] of [
+    [320, 640, '320'], [360, 800, '360'], [390, 844, '390'],
+    [768, 900, '768'], [1024, 900, '1024'], [1440, 900, '1440'],
+    [844, 390, 'landscape'], [390, 320, 'short-viewport'],
+    [1152, 720, 'reflow-125'], [960, 600, 'reflow-150'], [720, 450, 'reflow-200'],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await wallet.scrollIntoViewIfNeeded()
+    assert.equal(await page.locator('.aiFab, .chatOverlay').count(), 0, `Wallet AI overlay at ${label}`)
+    if (label === '360') await snapshot(page, 'bl111-wallet-after-360', wallet)
+  }
+
+  await page.setViewportSize({ width: 360, height: 800 })
+  for (const path of ['/', '/search', '/sellers', '/cart', '/checkout', '/messages', '/profile', '/settings']) {
+    await page.goto(path)
+    await page.locator('#main-content').waitFor()
+    assert.equal(await page.locator('.aiFab, .chatOverlay').count(), 0, `Unexpected AI overlay on ${path}`)
+  }
+
+  await page.getByRole('button', { name: 'Mở menu', exact: true }).press('Enter')
+  await page.getByRole('dialog', { name: 'Menu điều hướng' }).getByRole('link', { name: 'Trợ lý AI', exact: true }).press('Enter')
+  await page.waitForURL(url => url.pathname === '/ai')
+  const title = page.locator('#main-content').getByRole('heading', { name: 'Trợ lý chọn hoa' })
+  await title.waitFor()
+  assert(await title.evaluate(element => document.activeElement === element), 'Focus should move to the AI page heading')
+  await page.getByRole('textbox', { name: 'Mô tả hoa muốn tìm' }).focus()
+  await page.setViewportSize({ width: 390, height: 320 })
+  const composer = page.getByRole('textbox', { name: 'Mô tả hoa muốn tìm' })
+  assert(await composer.evaluate(element => document.activeElement === element), 'Composer focus lost on viewport resize')
+  await snapshot(page, 'bl111-ai-short-viewport', composer)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Trợ lý AI', exact: true }).click()
+  await title.waitFor()
+  await snapshot(page, 'bl111-ai-desktop', title)
+  console.log('PASS BL-111 route navigation, mobile keyboard focus, wallet reflow and no floating commercial AI controls')
+}
+
 
 async function lostResponses(customer,checkout,key,variant,initialStock) {
   const before=walletBalance(12)
@@ -420,6 +461,7 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
           await snapshot(page,'w05-'+role+'-'+width,region)
         }
       }
+      await verifyAiNavigation(customer)
     }
     const final=await call(clerk,'/admin/finance/w04/overview')
     assert.deepEqual(final.problems,[])
