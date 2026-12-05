@@ -401,3 +401,16 @@ Theo các mã CI-01 đến CI-06 do Owner cung cấp; không cấp lại mã BL 
 - CI-06 · P2 · Review phát hiện raw failure artifact có thể lộ config, chẩn đoán lỗi sớm thiếu stage và attempt JSON ghi dở. Đã có sanitized outcome-only diagnostic, atomic replace và regression.
 
 Bằng chứng trước/sau, 50 unittest thường/-O/Linux, Docker P2/runtime, Go 162 module, lint và review độc lập: [W07 CI remediation](docs/W07_CI_INDEPENDENT_REVIEW_REMEDIATION.md). Chưa chạy hosted CI/GHCR. Không đổi LIVE hoặc dữ liệu nghiệp vụ. Các finding runtime giữ BLOCKED chờ Owner duyệt xử lý.
+
+
+## W07 CI-04 — Runtime hardening (LOCAL/TEST)
+
+- CI04-R01 · P1 · Commercial build context lacked the P2 manifest/SQL and the new health probe. Reproduced Docker COPY failure; added an explicit 40-SQL allowlist (28 P2 + 12 bootstrap), excluding W02–W05 overlays. SQL contents unchanged.
+- CI04-R02 · P2 · First local Frontend health probe followed redirects before rejecting the final response. Reproduced 15 requests to a synthetic redirect target while exit=1. Replaced wget with one bounded numeric-loopback HTTP/1.0 request; regression requires zero redirect-target requests.
+- CI04-R03 · P2 · A rollback filesystem probe using rglob could silently skip unreadable directories and report a vacuous success. Replaced enumeration with exact snapshot file paths and retained UID/mode evidence. Old root image under cap-drop ALL cannot read UID10001 private media; this remains an operational rollback constraint.
+- CI04-R04 · P2 · CI04 proof initially accepted incomplete matrices. It now binds health timing/status/body-related failures, actual default Caddy 8080, PID1 port 8081, legacy directory/file metadata, exact rollback URI/config/revision and Owner compatibility gates. Missing/swapped proof fields fail closed.
+- CI04-R05 · P3 · Windows autocrlf could break the directly executed Frontend shell probe. Added a narrow LF attribute. No broad line-ending rewrite.
+
+Owner authorized runtime changes from d90fba0. Backend now defaults to UID/GID10001 with private writable home/media directories; application, migrations and CA remain root-owned/readable. Liveness uses /health, independent of readiness and database availability. No startup chown, privileged container, sudo or chmod777.
+
+Interim evidence: 57 workflow unit tests; Backend 1252 passed/17 PostgreSQL-only skips, closed separately by 38 payOS and 25 dispatch/Demo PG tests; Frontend94; four-role browser; encrypted P2 restore/up-down-up and real socket Recovery/DB-outage checks. Clean-image certification is pending; final results belong to docs/W07_CI04_RUNTIME_HARDENING.md and its external evidence manifest. No hosted CI/GHCR/LIVE action occurred.

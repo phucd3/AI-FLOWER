@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from uuid import uuid4
 from w07_evidence import observe_pair, run_context, require
 
@@ -16,6 +17,16 @@ def command(*args, **kwargs):
     if result.returncode:
         raise RuntimeError("W07 runtime contract Docker operation failed")
     return result.stdout.decode().strip()
+
+
+def healthy_container(name):
+    for _ in range(20):
+        spec = json.loads(command("inspect", name))[0]
+        require(spec["State"]["Running"], "Health cannot pass for a stopped process")
+        if spec["State"].get("Health", {}).get("Status") == "healthy":
+            return
+        time.sleep(0.5)
+    raise ValueError("Docker HEALTHCHECK did not become healthy")
 
 
 def run(backend, frontend, evidence):
@@ -80,6 +91,10 @@ def run(backend, frontend, evidence):
             web,
             "--network",
             "container:" + fixture,
+            "--health-interval",
+            "1s",
+            "--health-start-period",
+            "1s",
             *flags,
             "-e",
             "BACKEND_UPSTREAM=127.0.0.1:8000",
@@ -94,6 +109,7 @@ def run(backend, frontend, evidence):
         for cycle in ("start", "restart"):
             if cycle == "restart":
                 command("restart", "-t", "5", web)
+            healthy_container(web)
             command(
                 "run",
                 "--rm",

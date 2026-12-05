@@ -137,6 +137,11 @@ def fixture(root):
             "recovery_callback_retry": True,
             "recovery_mode": True,
             "health_readiness": True,
+            "default_uid": 10001,
+            "docker_liveness": True,
+            "db_outage_readiness_closed": True,
+            "socket_recovery": True,
+            "graceful_shutdown": True,
         },
     )
     # Real source lock entries; synthetic build info is labelled fixture by this module.
@@ -328,4 +333,145 @@ def fixture(root):
                 "files": {path.name: file_hash(path) for path in scan.iterdir()},
             },
         )
+    health = [
+        {
+            "component": role,
+            "case": case,
+            "status": "PASS",
+            "initial_exit": 0 if case == "ok" else 1,
+            "seconds": 0.1,
+            "docker_state": "healthy" if case in {"ok", "slow-start"} else "unhealthy",
+            "redirect_target_requests": 0 if case == "redirect" else None,
+        }
+        for role in ("backend", "frontend")
+        for case in (
+            "ok",
+            "404",
+            "500",
+            "redirect",
+            "badbody",
+            "timeout",
+            "wrong-port",
+            "slow-start",
+        )
+    ]
+    health += [
+        {"component": "frontend", "case": case, "status": "PASS", "docker_state": state}
+        for case, state in (
+            ("hold-ok-app-dead", "unhealthy"),
+            ("stopped", "stopped"),
+            ("default-app", "healthy"),
+        )
+    ]
+    volumes = []
+    snapshots = {}
+    prefix = "delivery_photos/commercial-live/"
+    for case, compatible in {
+        "fresh": True,
+        "uid10001": True,
+        "root-legacy": False,
+        "root-shared": False,
+        "insufficient": False,
+    }.items():
+        owner = 10001 if case == "uid10001" else 20002 if case == "insufficient" else 0
+        files = (
+            {}
+            if case == "fresh"
+            else {
+                prefix
+                + name: {
+                    "sha256": sha256(("ci04-" + name).encode()).hexdigest(),
+                    "uid": owner,
+                    "gid": owner,
+                    "mode": "0o644" if name == "public.dat" else "0o600",
+                }
+                for name in (
+                    "public.dat",
+                    "nested/private.dat",
+                    "delivery_photos/proof.dat",
+                )
+            }
+        )
+        directories = {
+            "delivery_photos": {"uid": 0, "gid": 0, "mode": "0o755"},
+            prefix.rstrip("/"): {
+                "uid": 10001 if case == "fresh" else owner,
+                "gid": 10001 if case == "fresh" else owner,
+                "mode": "0o755" if case == "root-shared" else "0o750",
+            },
+        }
+        if case != "fresh":
+            for name in ("nested", "delivery_photos"):
+                directories[prefix + name] = {
+                    "uid": owner,
+                    "gid": owner,
+                    "mode": "0o755" if case == "root-shared" else "0o750",
+                }
+        after_directories = dict(directories)
+        added = [prefix + "delivery_photos"] if case == "fresh" else []
+        for name in added:
+            after_directories[name] = {"uid": 10001, "gid": 10001, "mode": "0o755"}
+        snapshots[case] = {
+            "before": {"files": files, "directories": directories},
+            "after": {"files": files, "directories": after_directories},
+        }
+        volumes.append(
+            {
+                "case": case,
+                "runtime_compatible": compatible,
+                "test": "PASS",
+                "sha256_unchanged": True,
+                "metadata_unchanged": True,
+                "deployment_gate": (
+                    "PASS" if compatible else "OWNER_OWNERSHIP_PLAN_REQUIRED"
+                ),
+                "read_compatibility": {
+                    name: case == "uid10001"
+                    or (case == "root-shared" and name == "public.dat")
+                    for name in (
+                        "public.dat",
+                        "nested/private.dat",
+                        "delivery_photos/proof.dat",
+                    )
+                },
+                "old_image_cap_drop_all_readable": (
+                    None if case == "fresh" else case in {"root-legacy", "root-shared"}
+                ),
+                "preserved_file_count": len(files),
+                "new_directories": added,
+            }
+        )
+    save(
+        root / "ci04-health-volume.json",
+        {
+            "context": CONTEXT,
+            "subjects": subjects,
+            "scope": "LOCAL/TEST ONLY",
+            "health": health,
+            "volume": volumes,
+            "synthetic_media": snapshots,
+            "rollback_subject": {
+                "daemon_id": "sha256:" + "6" * 64,
+                "config_digest": "sha256:cc3f666859ac02fe27d388adfbeba25c2fbd883dcca19469239016a74ae9395c",
+                "revision": "31ee38d2cf8c5c9151dc916b3aeb0d61890e36b0",
+                "platform": "linux/amd64",
+            },
+            "rollback_scope": "READ_ONLY_MEDIA_CAP_DROP_ALL",
+            "rollback_reference": "ghcr.io/phucd3/ai-flower-demo-backend@sha256:42cf8e375fa2a692ecdeb6b4a4a639bb29f5fd5c6ce6850407b42600b4c8f5aa",
+            "health_config": {
+                role: {
+                    "Test": (
+                        ["CMD", "python", "/usr/local/bin/aiflower-healthcheck.py"]
+                        if role == "backend"
+                        else ["CMD", "/usr/local/bin/aiflower-frontend-healthcheck"]
+                    ),
+                    "Interval": 30_000_000_000,
+                    "Timeout": 3_000_000_000,
+                    "StartPeriod": 30_000_000_000,
+                    "Retries": 3,
+                }
+                for role in ("backend", "frontend")
+            },
+        },
+    )
     return subjects, registries

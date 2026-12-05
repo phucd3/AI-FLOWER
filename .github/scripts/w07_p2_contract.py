@@ -156,11 +156,9 @@ def run():
             "container:" + server,
             "--read-only",
             "--tmpfs",
-            "/scratch:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+            "/scratch:rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=10001,gid=10001",
             "--tmpfs",
-            "/srv/ai-flower-commercial-media:rw,nosuid,nodev,noexec,size=16m,mode=1777",
-            "--user",
-            "65534:65534",
+            "/srv/ai-flower-commercial-media:rw,nosuid,nodev,noexec,size=16m,mode=0750,uid=10001,gid=10001",
             "--cap-drop",
             "ALL",
             "--security-opt",
@@ -275,6 +273,135 @@ print('PASS candidate lifespan, ready, Demo Read-Only, checkout 403 and callback
             "PASS Recovery exact image: health 200, readiness 503 recovery, callback 503",
             flush=True,
         )
+        # Default image UID, real socket and Docker health rather than ASGI-only.
+        from w07_runtime_contract import healthy_container
+
+        for recovery in (True, False):
+            api = "w07-ci04-p2-api-" + uuid4().hex
+            process = None
+            try:
+                values = {**env, "RECOVERY_MODE": "true" if recovery else "false"}
+                launch = "import json,os,sys; e=json.loads(sys.stdin.readline()); os.execve(sys.executable,[sys.executable,'-m','uvicorn','app.main:app','--host','0.0.0.0','--port','8000','--no-access-log'],e)"
+                process = subprocess.Popen(
+                    [
+                        "docker",
+                        "run",
+                        "-i",
+                        "--name",
+                        api,
+                        "--pull",
+                        "never",
+                        "--network",
+                        "container:" + server,
+                        "--read-only",
+                        "--cap-drop",
+                        "ALL",
+                        "--security-opt",
+                        "no-new-privileges",
+                        "--health-interval",
+                        "1s",
+                        "--health-start-period",
+                        "1s",
+                        "--health-start-interval",
+                        "1s",
+                        "--memory",
+                        "512m",
+                        "--cpus",
+                        "2",
+                        "--pids-limit",
+                        "75",
+                        "--tmpfs",
+                        "/scratch:rw,nosuid,nodev,size=16m,mode=0700,uid=10001,gid=10001",
+                        "--tmpfs",
+                        "/srv/ai-flower-commercial-media:rw,nosuid,nodev,size=16m,mode=0750,uid=10001,gid=10001",
+                        "--entrypoint",
+                        "python",
+                        API,
+                        "-B",
+                        "-c",
+                        launch,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                process.stdin.write((json.dumps(values) + "\n").encode())
+                process.stdin.close()
+                for _ in range(30):
+                    if docker("inspect", api, check=False).returncode == 0:
+                        break
+                    if process.poll() is not None:
+                        raise RuntimeError(
+                            "Attached TEST API launcher exited before container creation"
+                        )
+                    sleep(0.1)
+                try:
+                    healthy_container(api)
+                except ValueError:
+                    state = json.loads(docker("inspect", api).stdout)[0]["State"]
+                    print(
+                        "SAFE health diagnostic "
+                        + json.dumps(
+                            {
+                                "running": state["Running"],
+                                "health": state.get("Health", {}).get("Status"),
+                                "exit_codes": [
+                                    row["ExitCode"]
+                                    for row in state.get("Health", {}).get("Log", [])
+                                ],
+                            }
+                        ),
+                        flush=True,
+                    )
+                    probe = """import http.client,json
+try:
+ c=http.client.HTTPConnection('127.0.0.1',8000,timeout=2); c.request('GET','/health',headers={'Host':'healthcheck.railway.app'}); r=c.getresponse()
+ print(json.dumps({'http':r.status,'keys':list(json.loads(r.read()).keys())})); c.close()
+except Exception as error: print(type(error).__name__)
+"""
+                    print(
+                        docker("exec", api, "python", "-c", probe, check=False)
+                        .stdout.decode()
+                        .strip(),
+                        flush=True,
+                    )
+                    raise
+                uid = docker("exec", api, "id", "-u").stdout.strip()
+                if uid != b"10001":
+                    raise RuntimeError("Actual runtime UID is not 10001")
+                check = """import http.client,json
+c=http.client.HTTPConnection('127.0.0.1',8000,timeout=3)
+c.request('GET','/ready',headers={'Host':'healthcheck.railway.app'})
+r=c.getresponse(); print(json.dumps({'http':r.status,'data':json.loads(r.read())})); c.close()
+"""
+                ready = json.loads(docker("exec", api, "python", "-c", check).stdout)
+                if ready["http"] != (503 if recovery else 200):
+                    raise RuntimeError("Real readiness mismatch")
+                if not recovery:
+                    docker("stop", "-t", "2", server)
+                    ready = json.loads(
+                        docker("exec", api, "python", "-c", check).stdout
+                    )
+                    if ready["http"] != 503 or ready["data"] != {
+                        "status": "unavailable"
+                    }:
+                        raise RuntimeError("Database outage did not close readiness")
+                    docker(
+                        "exec", api, "python", "/usr/local/bin/aiflower-healthcheck.py"
+                    )
+                    healthy_container(api)
+                docker("stop", "-t", "8", api)
+                state = json.loads(docker("inspect", api).stdout)[0]["State"]
+                if state["Running"] or state["ExitCode"] != 0:
+                    raise RuntimeError("Backend graceful shutdown failed")
+            finally:
+                docker("rm", "-f", api, check=False)
+                if process is not None:
+                    process.wait(timeout=15)
+        print(
+            "PASS default UID10001, actual Docker liveness, Recovery readiness, DB-outage readiness503/liveness200 and shutdown",
+            flush=True,
+        )
     finally:
         docker("stop", "-t", "2", server, check=False)
 
@@ -295,6 +422,11 @@ if __name__ == "__main__":
                 "recovery_callback_retry": True,
                 "recovery_mode": True,
                 "health_readiness": True,
+                "default_uid": 10001,
+                "docker_liveness": True,
+                "db_outage_readiness_closed": True,
+                "socket_recovery": True,
+                "graceful_shutdown": True,
             },
             indent=2,
         )

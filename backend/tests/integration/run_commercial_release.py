@@ -249,8 +249,16 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                             "-U", "flower_staging_api", "-c", "SELECT 1",
                             values={"PGPASSWORD": staging_password}, check=False)
             assert denied.returncode and b"CONNECT privilege" in denied.stderr
-            container(f"{api}-media", api_image, "sh", "-ec", f"mkdir -p {media_path}; printf old > {mount_path}/old.txt",
-                      flags=media_mount)
+            # Initialize only this newly-created disposable volume. Runtime
+            # containers retain the image's non-root user; restored/LIVE media
+            # must never receive an automatic ownership rewrite.
+            container(f"{api}-media-init", PG_IMAGE, "sh", "-ec",
+                      f"test ! -e {mount_path}/old.txt; mkdir -p {media_path}; "
+                      f"printf old > {mount_path}/old.txt; "
+                      f"chown 10001:10001 {media_path}; chmod 0750 {media_path}",
+                      flags=media_mount, network_name="none")
+            container(f"{api}-media", api_image, "sh", "-ec",
+                      f"test -w {media_path}; test -r {mount_path}/old.txt", flags=media_mount)
             print("PASS PostgreSQL rejects cross-database access and commercial preflight rejects unsafe ACLs", flush=True)
         preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
         assert b"Commercial migration preflight verified" in preflight.stdout

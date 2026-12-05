@@ -85,6 +85,7 @@ def summarize(root, phase):
         "runtime",
         "certify",
         "registry",
+        "ci04",
     }
     value["stages"] = {}
     try:

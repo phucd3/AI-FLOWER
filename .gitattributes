@@ -1,0 +1,2 @@
+# Executed directly in Linux images, including clean Windows checkouts.
+frontend/healthcheck.sh text eol=lf

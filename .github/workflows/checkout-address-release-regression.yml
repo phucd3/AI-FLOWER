@@ -579,7 +579,16 @@ jobs:
       - name: UID listeners routing and shutdown contract
         id: w07_runtime
         run: python .github/scripts/w07_runtime_contract.py "$RUNNER_TEMP/demo-public-images"
+      - name: CI04 health failures and disposable volume permissions
+        id: w07_ci04
+        run: |
+          rollback='ghcr.io/phucd3/ai-flower-demo-backend@sha256:42cf8e375fa2a692ecdeb6b4a4a639bb29f5fd5c6ce6850407b42600b4c8f5aa'
+          docker pull --platform linux/amd64 "$rollback"
+          CI04_ROLLBACK_IMAGE="$(docker image inspect --format '{{.Id}}' "$rollback")"
+          export CI04_ROLLBACK_IMAGE
+          python .github/scripts/w07_ci04_contract.py "$RUNNER_TEMP/demo-public-images"
       - name: Certify and seal the complete pair
+        # CI04 must exercise the same pair before any scan/seal can certify it.
         id: w07_certify
         run: |
           python .github/scripts/w07_scan.py "$RUNNER_TEMP/demo-public-images" pre
@@ -610,7 +619,7 @@ jobs:
         if: always() && !cancelled()
         env:
           W07_STAGE_OUTCOMES: >-
-            {"checkout":"${{ steps.w07_checkout.outcome }}", "python":"${{ steps.w07_python.outcome }}", "node":"${{ steps.w07_node.outcome }}", "prerequisites":"${{ steps.w07_prerequisites.outcome }}", "unit":"${{ steps.w07_unit.outcome }}", "tools":"${{ steps.w07_tools.outcome }}", "build":"${{ steps.w07_build.outcome }}", "bind":"${{ steps.w07_bind.outcome }}", "go":"${{ steps.w07_go.outcome }}", "p2":"${{ steps.w07_p2.outcome }}", "runtime":"${{ steps.w07_runtime.outcome }}", "certify":"${{ steps.w07_certify.outcome }}"}
+            {"checkout":"${{ steps.w07_checkout.outcome }}", "python":"${{ steps.w07_python.outcome }}", "node":"${{ steps.w07_node.outcome }}", "prerequisites":"${{ steps.w07_prerequisites.outcome }}", "unit":"${{ steps.w07_unit.outcome }}", "tools":"${{ steps.w07_tools.outcome }}", "build":"${{ steps.w07_build.outcome }}", "bind":"${{ steps.w07_bind.outcome }}", "go":"${{ steps.w07_go.outcome }}", "p2":"${{ steps.w07_p2.outcome }}", "runtime":"${{ steps.w07_runtime.outcome }}", "ci04":"${{ steps.w07_ci04.outcome }}", "certify":"${{ steps.w07_certify.outcome }}"}
         run: python .github/scripts/w07_diagnostics.py "$RUNNER_TEMP/demo-public-images" pre
       - name: Upload sanitized pre diagnostics
         if: always() && !cancelled()

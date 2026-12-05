@@ -13,4 +13,17 @@ RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4
     && python -m pip uninstall --yes pip
 COPY app ./app
 COPY migrations ./migrations
+COPY healthcheck.py /usr/local/bin/aiflower-healthcheck.py
+RUN addgroup -S -g 10001 aiflower \
+    && adduser -S -D -H -u 10001 -G aiflower aiflower \
+    && mkdir -p /home/aiflower /app/media /srv/ai-flower-commercial-media \
+         /srv/ai-flower-media/delivery_photos/commercial-live \
+    && chown 10001:10001 /home/aiflower /app/media /srv/ai-flower-commercial-media \
+         /srv/ai-flower-media/delivery_photos/commercial-live \
+    && chmod 0750 /home/aiflower /app/media /srv/ai-flower-commercial-media \
+         /srv/ai-flower-media/delivery_photos/commercial-live
+ENV HOME=/home/aiflower PYTHONDONTWRITEBYTECODE=1 TZ=Asia/Ho_Chi_Minh
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
+  CMD ["python", "/usr/local/bin/aiflower-healthcheck.py"]
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

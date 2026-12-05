@@ -248,6 +248,227 @@ def runtime_contract(proof, subjects, context):
         )
 
 
+def ci04_contract(proof, subjects, context):
+    from w07_ci04_contract import ROLLBACK_REFERENCE, ROLLBACK_CONFIG, ROLLBACK_REVISION
+
+    require(
+        proof["context"] == context
+        and proof["subjects"] == subjects
+        and proof["scope"] == "LOCAL/TEST ONLY",
+        "CI04 proof identity mismatch",
+    )
+    configs = proof["health_config"]
+    require(set(configs) == {"backend", "frontend"}, "CI04 health config missing")
+    for role in configs:
+        expected_test = (
+            ["CMD", "python", "/usr/local/bin/aiflower-healthcheck.py"]
+            if role == "backend"
+            else ["CMD", "/usr/local/bin/aiflower-frontend-healthcheck"]
+        )
+        require(
+            configs[role]["Test"] == expected_test
+            and all(
+                configs[role].get(key) == value
+                for key, value in {
+                    "Interval": 30_000_000_000,
+                    "Timeout": 3_000_000_000,
+                    "StartPeriod": 30_000_000_000,
+                    "Retries": 3,
+                }.items()
+            ),
+            "CI04 Docker health config mismatch",
+        )
+    cases = (
+        "ok",
+        "404",
+        "500",
+        "redirect",
+        "badbody",
+        "timeout",
+        "wrong-port",
+        "slow-start",
+    )
+    expected = {(role, case) for role in ("backend", "frontend") for case in cases}
+    expected |= {
+        ("frontend", "hold-ok-app-dead"),
+        ("frontend", "stopped"),
+        ("frontend", "default-app"),
+    }
+    require(
+        len(proof["health"]) == len(expected)
+        and {(row["component"], row["case"]) for row in proof["health"]} == expected,
+        "Incomplete CI04 health matrix",
+    )
+    for row in proof["health"]:
+        case = row["case"]
+        state = (
+            "healthy"
+            if case in {"ok", "slow-start", "default-app"}
+            else "stopped" if case == "stopped" else "unhealthy"
+        )
+        require(
+            row["status"] == "PASS" and row["docker_state"] == state,
+            "CI04 Docker health result differs",
+        )
+        if case in cases:
+            require(
+                type(row["initial_exit"]) is int
+                and ((row["initial_exit"] == 0) == (case == "ok")),
+                "CI04 health exit mismatch",
+            )
+            require(
+                type(row["seconds"]) in (int, float)
+                and 0 < row["seconds"] < (4 if case == "timeout" else 6),
+                "CI04 health timing invalid",
+            )
+            require(
+                row["redirect_target_requests"] == (0 if case == "redirect" else None),
+                "CI04 health followed redirect",
+            )
+    expected_volumes = {
+        "fresh": True,
+        "uid10001": True,
+        "root-legacy": False,
+        "root-shared": False,
+        "insufficient": False,
+    }
+    require(
+        len(proof["volume"]) == 5
+        and {row["case"]: row["runtime_compatible"] for row in proof["volume"]}
+        == expected_volumes,
+        "Incomplete CI04 volume matrix",
+    )
+    require(
+        set(proof["synthetic_media"]) == set(expected_volumes),
+        "CI04 media snapshots missing",
+    )
+    require(
+        proof["rollback_scope"] == "READ_ONLY_MEDIA_CAP_DROP_ALL",
+        "CI04 rollback scope missing",
+    )
+    old = proof["rollback_subject"]
+    require(
+        proof["rollback_reference"] == ROLLBACK_REFERENCE
+        and old["config_digest"] == ROLLBACK_CONFIG
+        and old["revision"] == ROLLBACK_REVISION,
+        "CI04 rollback artifact not approved",
+    )
+    require(
+        all(
+            re.fullmatch(r"sha256:[a-f0-9]{64}", old[key])
+            for key in ("daemon_id", "config_digest")
+        )
+        and re.fullmatch(r"[a-f0-9]{40}", old["revision"])
+        and old["platform"] == "linux/amd64",
+        "CI04 rollback identity missing",
+    )
+    prefix = "delivery_photos/commercial-live/"
+    expected_paths = {
+        prefix + name
+        for name in ("public.dat", "nested/private.dat", "delivery_photos/proof.dat")
+    }
+    for row in proof["volume"]:
+        case = row["case"]
+        compatible = expected_volumes[case]
+        require(
+            type(row["runtime_compatible"]) is bool
+            and row["test"] == "PASS"
+            and row["sha256_unchanged"] is True
+            and row["metadata_unchanged"] is True,
+            "CI04 media invariant failed",
+        )
+        require(
+            row["deployment_gate"]
+            == ("PASS" if compatible else "OWNER_OWNERSHIP_PLAN_REQUIRED"),
+            "CI04 Owner volume gate omitted",
+        )
+        expected_reads = {
+            name: case == "uid10001" or (case == "root-shared" and name == "public.dat")
+            for name in (
+                "public.dat",
+                "nested/private.dat",
+                "delivery_photos/proof.dat",
+            )
+        }
+        require(
+            row["read_compatibility"] == expected_reads,
+            "CI04 private read evidence missing",
+        )
+        count = 0 if case == "fresh" else 3
+        require(
+            row["preserved_file_count"] == count, "CI04 legacy file count incomplete"
+        )
+        require(
+            (
+                row["old_image_cap_drop_all_readable"] is None
+                if case == "fresh"
+                else row["old_image_cap_drop_all_readable"]
+                is (case in {"root-legacy", "root-shared"})
+            ),
+            "CI04 rollback read not performed",
+        )
+        snapshots = proof["synthetic_media"][case]
+        before = snapshots["before"]
+        after = snapshots["after"]
+        require(
+            set(before["files"]) == (set() if case == "fresh" else expected_paths)
+            and after["files"] == before["files"],
+            "CI04 preserved file inventory differs",
+        )
+        owner = 10001 if case == "uid10001" else 20002 if case == "insufficient" else 0
+        for name, item in before["files"].items():
+            short = name.removeprefix(prefix)
+            require(
+                item
+                == {
+                    "sha256": sha256(("ci04-" + short).encode()).hexdigest(),
+                    "uid": owner,
+                    "gid": owner,
+                    "mode": "0o644" if short == "public.dat" else "0o600",
+                },
+                "CI04 seed metadata differs",
+            )
+        directory_owner = 10001 if case == "fresh" else owner
+        expected_directories = {
+            "delivery_photos": {"uid": 0, "gid": 0, "mode": "0o755"},
+            prefix.rstrip("/"): {
+                "uid": directory_owner,
+                "gid": directory_owner,
+                "mode": "0o755" if case == "root-shared" else "0o750",
+            },
+        }
+        if case != "fresh":
+            for name in ("nested", "delivery_photos"):
+                expected_directories[prefix + name] = {
+                    "uid": owner,
+                    "gid": owner,
+                    "mode": "0o755" if case == "root-shared" else "0o750",
+                }
+        require(
+            before["directories"] == expected_directories,
+            "CI04 directory inventory incomplete",
+        )
+        require(
+            all(
+                after["directories"].get(name) == value
+                for name, value in before["directories"].items()
+            ),
+            "CI04 retained directory metadata differs",
+        )
+        added = sorted(set(after["directories"]) - set(before["directories"]))
+        require(
+            row["new_directories"] == added
+            and added == ([prefix + "delivery_photos"] if case == "fresh" else []),
+            "CI04 unexpected new directory",
+        )
+        if case == "fresh":
+            require(
+                after["directories"][prefix + "delivery_photos"]
+                == {"uid": 10001, "gid": 10001, "mode": "0o755"},
+                "CI04 created directory permissions differ",
+            )
+
+
 def verify_pair(
     directory, revision, *, post=False, registries=None, transferred=False, sealed=True
 ):
@@ -461,6 +682,7 @@ def verify_pair(
         )
     runtime = load(directory / "runtime-contract.json")
     runtime_contract(runtime, producer, context)
+    ci04_contract(load(directory / "ci04-health-volume.json"), producer, context)
     p2 = load(directory / "p2-contract.json")
     if p2 != {
         "status": "PASS",
@@ -472,6 +694,11 @@ def verify_pair(
         "recovery_callback_retry": True,
         "recovery_mode": True,
         "health_readiness": True,
+        "default_uid": 10001,
+        "docker_liveness": True,
+        "db_outage_readiness_closed": True,
+        "socket_recovery": True,
+        "graceful_shutdown": True,
     }:
         raise ValueError("P2 compatibility contract incomplete")
     return {
