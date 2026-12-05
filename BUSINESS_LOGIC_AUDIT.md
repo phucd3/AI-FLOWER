@@ -465,5 +465,15 @@ Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext n�
 
 ## W08.4.5 · Closure BL-114 và BL-115
 
-- **BL-114.** Probe TEST với kết nối bị ngắt khi GET /auth/me trước sửa xóa token và chuyển tới đăng nhập. Hợp đồng mới giữ credential khi lỗi tạm thời, khóa route cần xác thực và cung cấp thử lại. Autoritative 401 vẫn chấm dứt phiên. Hủy probe khi rời tài liệu và bỏ qua phản hồi đã hủy trước khi xử lý trạng thái hoặc ghi marker. Đọc lại phiên khi tài liệu trở về từ back-forward cache.
+- **BL-114.** Probe TEST với kết nối bị ngắt khi GET /auth/me trước sửa xóa token và chuyển tới đăng nhập. Hợp đồng mới giữ credential khi lỗi tạm thời, khóa route cần xác thực và cung cấp thử lại. Phản hồi 401 từ Backend vẫn chấm dứt phiên. Hủy probe khi rời tài liệu và bỏ qua phản hồi đã hủy trước khi xử lý trạng thái hoặc ghi marker. Đọc lại phiên khi tài liệu trở về từ back-forward cache.
 - **BL-115.** Probe 390×320 trước sửa xác nhận phần hướng dẫn vượt đáy panel. Panel trang AI có chiều cao tối thiểu và dùng viewport động. Viewport rất thấp cuộn trang, còn vùng tin nhắn được phép co để giữ điều khiển và hướng dẫn. Kiểm geometry và focus trên Chromium TEST. Thiết bị có bàn phím ảo thật có cổng nghiệm thu riêng.
+### BL-116 · P3 · Phản hồi kiểm phiên sai cấu trúc vẫn mở giao diện riêng tư
+
+- Chromium TEST dùng thiết lập cookie nhận HTTP 200 HTML tại GET /auth/me. Hàm đọc JSON trả đối tượng rỗng, giao diện chấp nhận dữ liệu và không hiện thử lại. Marker trong HEAD response cũng có thể thay đổi. Backend vẫn áp dụng quyền riêng.
+- Xác minh ID và vai trò trước khi chấp nhận hồ sơ hoặc marker. Bỏ phản hồi probe cũ khi marker thay đổi. Tab nạp lại khi phiên chung đổi trong lúc đang khởi tạo.
+- Test trước sửa thất bại vì không có nút thử lại. Sau sửa, giao diện giữ khóa, bảo toàn marker và thử lại. Ca hai tab kiểm tra việc bỏ phản hồi cũ và dùng marker mới. LOG ui-review-before-correct-build.log và ui-final.log.
+
+### BL-117 · P3 · Không mở được trình chọn ảnh chat bằng bàn phím
+
+- Nhãn ảnh màu không tham gia thứ tự Tab, input được ẩn hoàn toàn. Trong Chromium TEST, Shift+Tab từ ô nhập không tới nút chọn ảnh.
+- Thay nhãn bằng nút có tên truy cập và focus nhìn thấy, giữ bộ chọn tệp native và validation ảnh. Regression xác nhận Shift+Tab tới nút và Enter mở file chooser. LOG ui-review-before-correct-build.log và ui-final.log.

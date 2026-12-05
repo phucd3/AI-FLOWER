@@ -19,7 +19,8 @@ async function useFixture(run, { cookie = false } = {}) {
   let browser
   try {
     browser = await chromium.launch({ args: ['--disable-background-networking', '--no-proxy-server'] })
-    const page = await browser.newPage({ viewport: resetViewport, serviceWorkers: 'block' })
+    const context = await browser.newContext({ viewport: resetViewport, serviceWorkers: 'block' })
+    const page = await context.newPage()
     const errors = []
     let probe = route => route.fulfill({ json: { id: 12, role: 'CUSTOMER', full_name: 'Fixture', approval_required: false } })
     page.on('pageerror', error => errors.push(error.name))
@@ -151,7 +152,9 @@ test('a cookie session changed in another tab invalidates a pending startup prob
     try {
       await page.goto(origin + '/ai')
       await started
+      const reprobe = page.waitForRequest(request => new URL(request.url()).pathname === mePath)
       await peer.evaluate(() => localStorage.setItem('flowerai_browser_session', 'new-fixture'))
+      await reprobe
       finish()
       await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).waitFor()
       assert(count >= 2)
