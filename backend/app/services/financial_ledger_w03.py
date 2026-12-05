@@ -122,7 +122,10 @@ def custody_report(db):
             seller_ledger.revenue AS seller_revenue,
             (SELECT coalesce(sum(amount),0) FROM public.seller_withdrawals
               WHERE status IN ('PENDING','APPROVED','PROCESSING')) AS seller_held,
-            driver.earned-driver.paid-driver.held AS driver_available, driver.held AS driver_held,
+            driver.earned-driver.paid-driver.held
+                + (SELECT coalesce(sum(CASE WHEN event='DRIVER_FEE_REFUND' THEN amount_vnd ELSE -amount_vnd END),0)
+                   FROM public.w03_journal WHERE event IN ('DRIVER_FEE_REFUND','DRIVER_FEE_DEBIT')) AS driver_available,
+            driver.held AS driver_held,
             (SELECT coalesce(sum(amount_vnd),0) FROM public.w03_journal
              WHERE credit_account='DRIVER_REIMBURSEMENT') AS driver_reimbursement,
             (SELECT coalesce(sum(r.amount_vnd),0) FROM public.external_payment_receipts r
@@ -145,7 +148,7 @@ def custody_report(db):
         bad_refund_links = db.scalar(text("""
             SELECT count(*) FROM public.w04_wallet_refund c
             LEFT JOIN public.w03_journal j ON j.source_ref=c.id::text
-              AND j.event IN ('SELLER_WALLET_REFUND','DRIVER_COD_WALLET_REFUND')
+              AND j.event IN ('SELLER_WALLET_REFUND','DRIVER_COD_WALLET_REFUND','DRIVER_FEE_REFUND','COD_SURPLUS_REFUND')
             WHERE (c.status='APPLIED') IS DISTINCT FROM (j.event IS NOT NULL)
                OR (j.event IS NOT NULL AND (j.amount_vnd<>c.amount_vnd OR j.subject_id IS DISTINCT FROM c.beneficiary_id
                    OR j.actor_id IS DISTINCT FROM c.checker_id OR j.parcel_id IS DISTINCT FROM c.parcel_id))
@@ -179,6 +182,11 @@ def custody_report(db):
                OR j.amount_vnd IS DISTINCT FROM r.amount_vnd OR j.order_id IS DISTINCT FROM p.order_id
                OR j.subject_id IS DISTINCT FROM p.beneficiary_id OR w.user_id IS DISTINCT FROM p.beneficiary_id
                OR NOT EXISTS (SELECT FROM public.w041_order_receipt_consent c WHERE c.case_id=d.id))
+        """))
+    if db.scalar(text("SELECT to_regclass('public.w05_cod_surplus') IS NOT NULL")):
+        balances["cod_surplus_pending"] = db.scalar(text("""
+            SELECT coalesce(sum(CASE WHEN event='COD_SURPLUS_RECEIVED' THEN amount_vnd ELSE -amount_vnd END),0)
+            FROM public.w03_journal WHERE event IN ('COD_SURPLUS_RECEIVED','COD_SURPLUS_REFUND')
         """))
     checkpoint = db.execute(text("""
         SELECT * FROM (SELECT * FROM public.w03_custody_checkpoint ORDER BY observed_at DESC LIMIT 1) latest

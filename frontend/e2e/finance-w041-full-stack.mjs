@@ -10,6 +10,7 @@ import { preview } from 'vite'
 const apiContainer=process.env.W041_API_CONTAINER
 const database=process.env.W041_PG_CONTAINER
 const artifacts=process.env.W041_EVIDENCE_DIR
+const w05=process.env.FLOWER_W05_BROWSER==='true'
 assert.match(apiContainer||'',/^flower-w02-policy-[a-f0-9]{32}-api$/)
 assert.match(database||'',/^flower-w02-policy-[a-f0-9]{32}$/)
 
@@ -23,6 +24,8 @@ async function relay(request,response,next) {
       if (bytes>1024*1024) { response.writeHead(413).end(); return }
       parts.push(chunk)
     }
+    const fault=w05 && request.url==='/api/v1/orders/checkout' ? request.headers['x-w05-fixture-fault'] : null
+    if (fault==='before') { response.destroy(); return }
     const result=await new Promise((resolve,reject)=>{
       const child=execFile('docker',['exec','-i',apiContainer,'python','-B',
         '/work/backend/tests/integration/w041_http_relay.py'],{maxBuffer:4*1024*1024,timeout:15000},
@@ -32,6 +35,10 @@ async function relay(request,response,next) {
         body:Buffer.concat(parts).toString('base64')}))
     })
     const reply=JSON.parse(result)
+    if ((fault==='rollback' && reply.status===503) || (fault==='after' && reply.status===201)) {
+      response.destroy()
+      return
+    }
     const headers=reply.headers.filter(([key])=>!['connection','transfer-encoding','content-length'].includes(key.toLowerCase()))
     response.writeHead(reply.status,headers.flat()).end(Buffer.from(reply.body,'base64'))
   } catch(error) {
@@ -53,10 +60,10 @@ const safeId=value=>{
   return value
 }
 
-async function call(page,path,{body,status=200,key,method='GET',auth=true}={}) {
+async function call(page,path,{body,status=200,key,method='GET',auth=true,fault}={}) {
   const token=auth ? await page.evaluate(()=>sessionStorage.getItem('flowerai_w04_test_session')) : null
   if (auth) assert(token)
-  const headers={...(token ? {Authorization:'Bearer '+token} : {}),...(key ? {'Idempotency-Key':key} : {})}
+  const headers={...(token ? {Authorization:'Bearer '+token} : {}),...(key ? {'Idempotency-Key':key} : {}),...(fault ? {'X-W05-Fixture-Fault':fault} : {})}
   const reply=await page.request.fetch('/api/v1'+path,{method,data:body,headers})
   assert.equal(reply.status(),status,path+' '+(reply.status()!==status?await reply.text():''))
   return status===204 ? null : reply.json()
@@ -97,7 +104,76 @@ async function snapshot(page,name,region) {
   if (artifacts) await page.screenshot({path:join(artifacts,name+'.png')})
 }
 
-test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:140000},async()=>{
+
+async function lostResponses(customer,checkout,key,variant,initialStock) {
+  const before=walletBalance(12)
+  assert.match(key,/^[a-f0-9-]{36}$/)
+  const recorded=()=>sql("SELECT coalesce((SELECT order_id FROM public.checkout_requests WHERE idempotency_key='"+key+"'),0)")
+  for (const fault of ['before','rollback']) {
+    await assert.rejects(call(customer,'/orders/checkout',{method:'POST',body:checkout,key,fault}),/socket|ECONN|closed/i)
+    assert.equal(recorded(),'0')
+    assert.equal(stock(variant),initialStock)
+    assert.equal(walletBalance(12),before)
+  }
+  await assert.rejects(call(customer,'/orders/checkout',{method:'POST',body:checkout,key,fault:'after'}),/socket|ECONN|closed/i)
+  const id=safeId(Number(recorded()))
+  assert.equal(stock(variant),initialStock-1)
+  assert.equal(sql("SELECT count(*) FROM public.w03_journal WHERE event='ORDER_SPEND' AND order_id="+id),'1')
+  assert.equal(sql('SELECT count(*) FROM public.payments WHERE order_id='+id),'1')
+  await customer.reload()
+  await customer.getByRole('region',{name:'Chi tiết ví'}).waitFor()
+  const repeat=()=>post(customer,'/orders/checkout',checkout,key,200)
+  const copies=await Promise.all([repeat(),repeat()])
+  assert(copies.every(order=>order.id===id))
+  assert.equal(stock(variant),initialStock-1)
+  console.log('PASS W05 socket loss before request, rollback before commit, response lost after commit and safe retry')
+  return copies[0]
+}
+
+async function threeRefunds(maker,clerk,seller,driver,origin,browser) {
+  const {id,parcel_id}=JSON.parse(sql('SELECT row_to_json(f) FROM public.w05_driver_fee_debit f ORDER BY id DESC LIMIT 1'))
+  const parcel=safeId(parcel_id), fee=safeId(id)
+  const order=safeId(Number(sql('SELECT order_id FROM public.seller_orders WHERE id='+parcel)))
+  const customer=await signIn(browser,origin,1,'/wallet')
+  const balance=walletBalance(1)
+  const sellerBefore=(await call(seller,'/finance/w04/wallet')).balances
+  const driverBefore=(await call(driver,'/finance/w04/wallet')).balances
+  const make=async (source_kind,source_id,amount_vnd)=>post(maker,'/admin/finance/w04/refunds',{
+    source_kind,source_id:String(source_id),amount_vnd,reason:'fixture-w05-claim',evidence:'fixture-origin-ledger',
+  },randomUUID(),201)
+  const s=await make('SELLER_COMMISSION_REVENUE',parcel,2000)
+  const f=await make('DRIVER_FEE',fee,2000)
+  const c=await post(maker,'/admin/finance/w03/parcels/'+parcel+'/refund-cases',{
+    kind:'REFUND',goods:10000,freight:0,seller_share:0,channel:'WALLET',funded_by:'PLATFORM',
+    reason:'OTHER_VERIFIED',evidence_ref:'fixture-three-party',
+  },randomUUID(),201)
+  const action={decision:'APPROVE',amount_vnd:2000,evidence:'fixture-checked-three',reason:'fixture-matched-debit'}
+  const review='/admin/finance/w04/refunds/'
+  await post(maker,review+f.id+'/decision',action,null,403)
+  await Promise.all([
+    post(clerk,review+s.id+'/decision',action),
+    post(clerk,review+f.id+'/decision',action),
+    post(clerk,review+f.id+'/decision',action),
+    post(clerk,'/admin/finance/w03/order-refunds/'+c.case_id+'/decision',{
+      status:'APPLIED',reason:'EVIDENCE_VERIFIED',evidence_ref:'fixture-three-checked',verified_amount:10000,
+    }),
+  ])
+  assert.equal(walletBalance(1),balance+10000)
+  const sellerAfter=(await call(seller,'/finance/w04/wallet')).balances
+  const driverAfter=(await call(driver,'/finance/w04/wallet')).balances
+  assert.equal(Number(sellerAfter.available)-Number(sellerBefore.available),2000)
+  assert.equal(sellerAfter.restricted_funding,sellerBefore.restricted_funding)
+  assert.equal(Number(driverAfter.available)-Number(driverBefore.available),2000)
+  assert.equal(driverAfter.driver_reimbursement,driverBefore.driver_reimbursement)
+  assert.equal(sql("SELECT count(*) FROM public.w03_journal WHERE order_id="+order+" AND event IN ('ORDER_REFUND','SELLER_WALLET_REFUND','DRIVER_FEE_REFUND')"),'3')
+  await customer.goto('/orders/'+order)
+  const refund=customer.getByRole('region',{name:'Hoàn tiền đơn hàng'})
+  await refund.getByText('Tiền đã ghi nhận hoàn',{exact:true}).waitFor()
+  await snapshot(customer,'w05-three-party-customer-1440',refund)
+  console.log('PASS W05 Browser three roles on the same parcel, dual approval, concurrent replay and ledger caps')
+}
+
+test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:170000},async()=>{
   const server=await preview({build:{outDir:'dist/w041-test'},preview:{host:'127.0.0.1',port:0,proxy:{}},
     plugins:[{name:'w041-fixture-http-relay',configurePreviewServer(server){server.middlewares.use(relay)}}]})
   const origin='http://127.0.0.1:'+server.httpServer.address().port
@@ -131,7 +207,8 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
       requested_delivery_date:sql("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date"),
       requested_time_slot:'10:00-11:00',payment_method:'WALLET',delivery_type:'EXPRESS'}
     const idem=randomUUID()
-    const order=await post(customer,'/orders/checkout',checkout,idem,201)
+    const order = w05 ? await lostResponses(customer,checkout,idem,variant,startStock) :
+      await post(customer,'/orders/checkout',checkout,idem,201)
     assert.equal((await post(customer,'/orders/checkout',checkout,idem,200)).id,order.id)
     const orderId=safeId(order.id)
     assert.equal(stock(variant),startStock-1)
@@ -256,6 +333,17 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
     await driverPage.getByText('Hoàn ứng ghi vào ví riêng',{exact:true}).waitFor()
     await snapshot(driver,'driver-360',driverPage)
     for (const page of [customer,seller,driver]) await call(page,'/admin/finance/w04/overview',{status:403})
+    if (w05) {
+      await threeRefunds(maker,clerk,seller,driver,origin,browser)
+      await customer.goto('/wallet')
+      for (const [role,page,region] of [['customer',customer,customerPage],['seller',seller,sellerPage],
+        ['driver',driver,driverPage],['admin',maker,admin]]) {
+        for (const width of [1440,360]) {
+          await page.setViewportSize({width,height:900})
+          await snapshot(page,'w05-'+role+'-'+width,region)
+        }
+      }
+    }
     const final=await call(clerk,'/admin/finance/w04/overview')
     assert.deepEqual(final.problems,[])
     assert.equal(final.journal_debit_vnd,final.journal_credit_vnd)

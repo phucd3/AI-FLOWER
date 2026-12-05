@@ -14,7 +14,7 @@ from app.auth import current_user
 from app.config import settings
 from app.database import get_db
 from app.models import DriverProfile, User, Wallet
-from app.services import driver_wallet, financial_ledger_w03 as ledger, order_overpayment_w041, payment_policy as policy
+from app.services import driver_wallet, financial_ledger_w03 as ledger, financial_sources_w05, order_overpayment_w041, payment_policy as policy
 from app.services import wallet_refund_w04 as refunds
 
 router = APIRouter()
@@ -22,8 +22,12 @@ PageSize = Annotated[int, Query(ge=1, le=50)]
 Offset = Annotated[int, Query(ge=0)]
 
 
+class WalletDecision(ReviewDecision):
+    external_channel: Literal["BANK","CASH"] | None = None
+
+
 class OpenRefund(BaseModel):
-    source_kind: Literal["SELLER_CAPITAL_DEBIT", "SELLER_COMMISSION_REVENUE", "DRIVER_COD_ADVANCE"]
+    source_kind: Literal["SELLER_CAPITAL_DEBIT", "SELLER_COMMISSION_REVENUE", "DRIVER_COD_ADVANCE", "DRIVER_FEE", "COD_SURPLUS"]
     source_id: Annotated[str, Field(min_length=1, max_length=36)]
     amount_vnd: Amount
     reason: Evidence
@@ -35,6 +39,8 @@ def require_w04(db, *, write=False):
         raise HTTPException(503, "W04_TEST_ONLY")
     if settings.finance_closure_w041_test_enabled:
         order_overpayment_w041.enabled(db)
+    if settings.finance_sources_w05_test_enabled:
+        financial_sources_w05.require(db)
     if write and (settings.demo_read_only or not settings.policy_refund_enabled):
         raise HTTPException(403, "W04_REFUND_ACTION_DISABLED")
 
@@ -57,7 +63,8 @@ def capabilities(response: Response, user: User = Depends(current_user), db=Depe
             "refund_enabled":writable and settings.policy_refund_enabled,
             "reconciliation_enabled":writable and settings.policy_reconciliation_enabled,
             "capital_enabled":writable and settings.policy_wallet_spending_enabled,
-            "financial_closure":settings.finance_closure_w041_test_enabled}
+            "financial_closure":settings.finance_closure_w041_test_enabled,
+            "financial_sources":settings.finance_sources_w05_test_enabled}
 
 
 @router.get("/finance/w04/wallet")
@@ -219,11 +226,18 @@ def refund_queue(response: Response, limit: PageSize=25, offset: Offset=0,
     require_w04(db)
     admin(db,user)
     response.headers["Cache-Control"] = "no-store"
-    return admin_page(db,"""
+    w05=settings.finance_sources_w05_test_enabled
+    dest="CASE WHEN r.movement_ref IS NULL THEN 'WALLET' ELSE 'ORIGINAL' END" if w05 else "'WALLET'"
+    extra=",a.due_vnd,a.received_vnd,a.handed_over_vnd,a.custody,fee.amount_vnd AS original_fee_vnd" if w05 else ""
+    joins=("""
+        LEFT JOIN public.w05_cod_surplus a ON c.source_kind='COD_SURPLUS' AND c.source_id=a.id::text
+        LEFT JOIN public.w05_driver_fee_debit fee ON c.source_kind='DRIVER_FEE' AND c.source_id=fee.id::text
+    """ if w05 else "")
+    return admin_page(db,f"""
         WITH cases AS (
             SELECT r.id::text,r.status,r.parcel_id,r.amount_vnd::numeric,r.source_kind,r.source_id,
                    r.beneficiary_id,r.maker_id,r.maker_reason,r.maker_evidence,r.created_at,r.checker_id,
-                   r.checker_reason,r.checker_evidence,r.decided_at,'WALLET' AS destination
+                   r.checker_reason,r.checker_evidence,r.decided_at,{dest} AS destination
             FROM public.w04_wallet_refund r
             UNION ALL
             SELECT c.id,c.status,c.parcel_id,(c.details->>'goods')::numeric+(c.details->>'freight')::numeric,
@@ -238,7 +252,8 @@ def refund_queue(response: Response, limit: PageSize=25, offset: Offset=0,
                 WHERE e.subject_type='RECONCILE' AND e.subject_id=c.id AND e.action=c.status ORDER BY e.id DESC LIMIT 1
             ) ev ON true WHERE c.kind='REFUND'
         )
-        SELECT c.*,u.role FROM cases c JOIN public.users u ON u.id=c.beneficiary_id
+        SELECT c.*,u.role{extra} FROM cases c JOIN public.users u ON u.id=c.beneficiary_id
+        {joins}
         ORDER BY (c.status='PENDING') DESC,c.created_at DESC,c.id DESC LIMIT :limit OFFSET :offset
     """,limit,offset)
 
@@ -285,12 +300,13 @@ def open_refund(payload: OpenRefund, key: Annotated[UUID, Header(alias="Idempote
 
 
 @router.post("/admin/finance/w04/refunds/{case_id}/decision")
-def decide_refund(case_id: UUID, payload: ReviewDecision, user: User=Depends(current_user), db=Depends(get_db)):
+def decide_refund(case_id: UUID, payload: WalletDecision, user: User=Depends(current_user), db=Depends(get_db)):
     require_w04(db,write=True)
     admin(db,user)
-    if payload.movement_ref:
+    if (payload.movement_ref or payload.external_channel) and not settings.finance_sources_w05_test_enabled:
         raise HTTPException(422,"W04_WALLET_MOVEMENT_REFERENCE_NOT_ALLOWED")
-    row = refunds.decide(db,case_id,user.id,payload.decision,payload.amount_vnd,payload.reason,payload.evidence)
+    row = refunds.decide(db,case_id,user.id,payload.decision,payload.amount_vnd,payload.reason,payload.evidence,
+                         payload.movement_ref,payload.external_channel)
     view = encode(dict(row))
     db.commit()
     return view

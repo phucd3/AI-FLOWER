@@ -82,7 +82,7 @@ def guarded_db():
         yield db
 
 
-def prepare():
+def prepare(*, include_crm=True):
     assert settings.app_env == "integration-test" and settings.payment_policy_test_enabled
     assert engine.url.host == "127.0.0.1" and engine.url.database == "flower_w02_policy"
     with engine.begin() as conn:
@@ -90,7 +90,8 @@ def prepare():
         assert str(conn.scalar(text("SELECT inet_server_addr()::text"))) == "127.0.0.1/32"
         assert conn.scalar(text("SELECT to_regclass('public.users')")) is None
         conn.exec_driver_sql("CREATE ROLE flower_commercial_api NOLOGIN; CREATE ROLE flower_staging_api NOLOGIN")
-        Base.metadata.create_all(conn)
+        tables = [table for table in Base.metadata.sorted_tables if include_crm or not table.name.startswith('crm_')]
+        Base.metadata.create_all(conn,tables=tables)
         conn.exec_driver_sql("CREATE TABLE public.commercial_provenance(data_mode text PRIMARY KEY)")
         conn.exec_driver_sql("INSERT INTO public.commercial_provenance VALUES ('TEST')")
         for name in ("20261122_external_checkout.up.sql", "20261129_customer_wallet_funding.up.sql",

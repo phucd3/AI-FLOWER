@@ -27,6 +27,14 @@ def _numeric_source(source_id):
 
 
 def _source(db, kind, source_id):
+    if kind in ("DRIVER_FEE","COD_SURPLUS"):
+        from app.services import financial_sources_w05 as w05
+
+        source=_numeric_source(source_id)
+        if kind=="DRIVER_FEE":
+            return w05.driver_fee_source(db,source)
+        item,order,parcel,amount=w05.cod_source(db,source)
+        return str(source),item["beneficiary_id"],parcel.id,order.id,amount,"COD_SURPLUS_PAYABLE"
     if kind=="SELLER_COMMISSION_REVENUE":
         if not settings.finance_closure_w041_test_enabled:
             raise HTTPException(503,"W041_TEST_ONLY")
@@ -75,17 +83,22 @@ def _source(db, kind, source_id):
             db.scalar(select(SellerOrder.id).where(SellerOrder.id==parcel.id).with_for_update())
             if parcel.seller_id != source["seller_id"] or order.id != source["order_id"]:
                 raise HTTPException(409, "W04_REFUND_SOURCE_CHANGED")
+        amount=source["amount_vnd"]
         if source["purpose"] == "PROMOTION_RESERVE":
             voucher = db.scalar(select(Voucher).where(Voucher.id==int(source["target"])).with_for_update())
             # Unlock only wholly unused, inactive campaigns with no usage or reservation
             # history. Determining unused portions of consumed budgets needs allocation proof.
-            if not voucher or voucher.is_active or voucher.used_count or db.scalar(text("""
+            if settings.finance_sources_w05_test_enabled:
+                from app.services import promotion_reserve_w05
+
+                amount=promotion_reserve_w05.unused(db,voucher,source_id,amount)
+            elif not voucher or voucher.is_active or voucher.used_count or db.scalar(text("""
                 SELECT EXISTS(SELECT FROM public.voucher_redemptions WHERE voucher_id=:id)
                     OR EXISTS(SELECT FROM public.commercial_voucher_item_funding WHERE voucher_id=:id)
             """), {"id":voucher.id}):
                 raise HTTPException(409, "W04_PROMOTION_ALLOCATION_REVIEW")
         return (source_id, source["subject_id"], source["parcel_id"], source["order_id"],
-                source["amount_vnd"], source["credit_account"])
+                amount, source["credit_account"])
 
     job_id = _numeric_source(source_id)
     from app.api.routes import _failed_advance_proofs, _get_driver_job
@@ -152,24 +165,28 @@ def open_case(db, kind, source_id, amount, actor, key, reason, evidence):
     return row or _replay(db.execute(prior_sql, values).mappings().one(),kind,source_id,amount,reason,evidence)
 
 
-def decide(db, case_id, actor, decision, verified, reason, evidence):
+def decide(db, case_id, actor, decision, verified, reason, evidence, movement=None, channel=None):
     params = {"id":case_id,"actor":actor,"reason":reason,"evidence":evidence,
               "status":"APPLIED" if decision=="APPROVE" else "REJECTED"}
     lookup = "SELECT * FROM public.w04_wallet_refund WHERE id=:id"
     row = db.execute(text(lookup), params).mappings().one_or_none()
     if row is None:
         raise HTTPException(404, "W04_REFUND_NOT_FOUND")
+    if bool(movement)!=bool(channel) or (movement and (row["source_kind"]!="COD_SURPLUS" or decision!="APPROVE")):
+        raise HTTPException(422,"W05_EXTERNAL_CHANNEL_INVALID")
     if row["maker_id"] == actor:
         raise HTTPException(403, "W03_DISTINCT_FINANCIAL_CHECKER_REQUIRED")
     if verified != (row["amount_vnd"] if decision=="APPROVE" else None):
         raise HTTPException(409, "W03_CAPITAL_EVIDENCE_MISMATCH")
     kind, source_id = row["source_kind"], row["source_id"]
+    if kind in ("DRIVER_FEE","COD_SURPLUS") and decision=="APPROVE" and evidence.casefold()==row["maker_evidence"].casefold():
+        raise HTTPException(409,"W05_INDEPENDENT_EVIDENCE_REQUIRED")
     source = _source(db,kind,source_id) if decision=="APPROVE" and row["status"]=="PENDING" else None
     _lock_source(db,kind,source_id)
     row = db.execute(text(lookup+" FOR UPDATE"), params).mappings().one()
     if row["status"] != "PENDING":
-        if (row["status"],row["checker_id"],row["checker_reason"],row["checker_evidence"]) == (
-            params["status"],actor,reason,evidence
+        if (row["status"],row["checker_id"],row["checker_reason"],row["checker_evidence"],row.get("movement_ref")) == (
+            params["status"],actor,reason,evidence,f'{channel}:{movement.lower()}' if movement else None
         ):
             return row
         raise HTTPException(409, "W04_REFUND_DECISION_CONFLICT")
@@ -179,10 +196,10 @@ def decide(db, case_id, actor, decision, verified, reason, evidence):
             raise HTTPException(409, "W04_REFUND_SOURCE_CHANGED")
         if verified > cap - _previous(db,kind,source_id,excluding=case_id):
             raise HTTPException(409, "W04_REFUND_SOURCE_LIMIT")
-        wallet = get_or_create_wallet(db,owner,lock=True)
-        beneficiary = db.get(User, owner)
-        if not wallet.is_active or wallet.currency!="VND" or beneficiary.status!="ACTIVE":
-            raise HTTPException(409, "W04_WALLET_RESTRICTED")
+        wallet = get_or_create_wallet(db,owner,lock=True) if not movement else None
+        beneficiary = db.get(User,owner)
+        if wallet and (not wallet.is_active or wallet.currency!="VND" or beneficiary.status!="ACTIVE"):
+            raise HTTPException(409,"W04_WALLET_RESTRICTED")
         policy.lock_exposure(db)
         seller = kind in ("SELLER_CAPITAL_DEBIT","SELLER_COMMISSION_REVENUE")
         revenue = kind=="SELLER_COMMISSION_REVENUE"
@@ -190,6 +207,14 @@ def decide(db, case_id, actor, decision, verified, reason, evidence):
             from app.services import seller_finance_service as finance
 
             balance = finance.available(db,wallet.id)
+        elif kind=="DRIVER_FEE":
+            from app.services import driver_wallet
+            from app.models import DriverProfile
+
+            driver_id=db.scalar(select(DriverProfile.id).where(DriverProfile.user_id==owner))
+            balance=driver_wallet.summary(db,driver_id)["available"]
+        elif kind=="COD_SURPLUS":
+            balance=wallet.balance if wallet else 0
         elif seller:
             balance = verified_capital(db,owner)-spent_capital(db,owner)
         else:
@@ -199,30 +224,46 @@ def decide(db, case_id, actor, decision, verified, reason, evidence):
             """), {"id":owner})
         # The unused reserve and verified advance are already liabilities.
         # Reclassify them atomically; a refund of a charge adds a new liability.
-        delta = verified if seller and source_account!="PROMOTION_RESERVE" else 0
+        delta = verified if kind=="DRIVER_FEE" or (seller and source_account!="PROMOTION_RESERVE") else 0
         report = ledger.custody_report(db)
-        if report["problems"] or report["custody"]["bank_vnd"] < report["known_net_vnd"]+delta:
+        if not movement and (report["problems"] or report["custody"]["bank_vnd"] < report["known_net_vnd"]+delta):
             raise HTTPException(409, "W03_BANK_BACKING_REQUIRED")
         from app.services import finance_approval
 
         finance_approval.enforce_limit(Decimal(verified))
-        policy.authorize_internal(db,owner,"REFUND",f"w04-refund:{case_id}",verified,
-                                  balance_after=balance+verified,liability_delta=delta)
-        entry = finance.movement(db,wallet,finance.COMMISSION_REFUND,case_id,verified,balance+verified) if revenue else None
-        destination = "SELLER_REVENUE" if revenue else "SELLER_CAPITAL" if seller else "DRIVER_REIMBURSEMENT"
-        ledger.post(db,"SELLER_WALLET_REFUND" if seller else "DRIVER_COD_WALLET_REFUND",case_id,
-                    source_account if not delta else "REFUND_EXPENSE",destination,verified,
-                    subject=owner,parcel_id=parcel,order_id=order,actor=actor,
-                    wallet_ledger_id=entry.id if entry else None)
-        if not seller and cap==verified+_previous(db,kind,source_id,excluding=case_id):
+        entry_id=None
+        if not movement:
+            policy.authorize_internal(db,owner,"REFUND",f"w04-refund:{case_id}",verified,
+                                      balance_after=balance+verified,liability_delta=delta)
+        else:
+            ref=ledger.claim_external_proof(db,movement,"COD_SURPLUS_REFUND",case_id)
+            params["movement"]=f"{channel}:{ref}"
+        if kind=="COD_SURPLUS":
+            from app.services import financial_sources_w05 as w05
+
+            if not movement:
+                entry_id=w05.credit_cod_wallet(db,case_id,verified,wallet,owner)
+            destination={"BANK":"BANK","CASH":"PLATFORM_CASH"}.get(channel,"CUSTOMER_WALLET")
+            event,debit="COD_SURPLUS_REFUND","COD_SURPLUS_PAYABLE"
+        elif kind=="DRIVER_FEE":
+            event,debit,destination="DRIVER_FEE_REFUND","REFUND_EXPENSE","DRIVER_PAYABLE"
+        else:
+            entry_id=finance.movement(db,wallet,finance.COMMISSION_REFUND,case_id,verified,balance+verified).id if revenue else None
+            destination="SELLER_REVENUE" if revenue else "SELLER_CAPITAL" if seller else "DRIVER_REIMBURSEMENT"
+            event="SELLER_WALLET_REFUND" if seller else "DRIVER_COD_WALLET_REFUND"
+            debit=source_account if not delta else "REFUND_EXPENSE"
+        ledger.post(db,event,case_id,debit,destination,verified,subject=owner,parcel_id=parcel,
+                    order_id=order,actor=actor,wallet_ledger_id=entry_id)
+        if kind=="DRIVER_COD_ADVANCE" and cap==verified+_previous(db,kind,source_id,excluding=case_id):
             from app.services import cod_service as cod
 
             job = db.get(DeliveryJob,int(source_id))
             db.add(DeliveryEvent(delivery_id=job.delivery_id,delivery_job_id=job.id,
                 event_type=cod.ADMIN_RETURN_VERIFIED,actor_user_id=actor,to_status=job.status,
                 metadata_json={"wallet_refund_id":str(case_id),"amount":str(cap)}))
-    return db.execute(text("""
+    external=",movement_ref=:movement" if movement else ""
+    return db.execute(text(f"""
         UPDATE public.w04_wallet_refund SET status=:status,checker_id=:actor,checker_reason=:reason,
-            checker_evidence=:evidence,decided_at=statement_timestamp()
+            checker_evidence=:evidence,decided_at=statement_timestamp(){external}
         WHERE id=:id RETURNING *
-    """), params).mappings().one()
+    """),params).mappings().one()

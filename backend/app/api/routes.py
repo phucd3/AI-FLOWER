@@ -7209,6 +7209,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
         db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source, money_version) VALUES (:id, :mode, :source, 1)"),
                    {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
+    if loyalty_policy is not None:
         commercial_loyalty.snapshot_order(db, order, loyalty_policy)
     if voucher:
         voucher.used_count += 1

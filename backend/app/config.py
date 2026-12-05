@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     financial_ledger_w03_test_enabled: bool = False
     finance_ui_w04_test_enabled: bool = False
     finance_closure_w041_test_enabled: bool = False
+    finance_sources_w05_test_enabled: bool = False
     w03_payos_wallet_refunds_test_enabled: bool = False
     w03_cod_wallet_refunds_test_enabled: bool = False
     policy_customer_funding_enabled: bool = False
@@ -345,6 +346,8 @@ class Settings(BaseSettings):
         if (self.w03_payos_wallet_refunds_test_enabled or self.w03_cod_wallet_refunds_test_enabled
                 ) and not self.financial_ledger_w03_test_enabled:
             raise ValueError("W03 refund-source permissions require the isolated ledger program")
+        if self.finance_sources_w05_test_enabled and not self.finance_closure_w041_test_enabled:
+            raise ValueError("W05 requires the isolated W04.1 program")
         if self.finance_closure_w041_test_enabled and not self.finance_ui_w04_test_enabled:
             raise ValueError("W04.1 requires the isolated W04 program")
         if self.finance_ui_w04_test_enabled and not self.financial_ledger_w03_test_enabled:

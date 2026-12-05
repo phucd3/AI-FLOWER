@@ -1,4 +1,4 @@
-param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser)
+param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
@@ -7,7 +7,8 @@ $databaseImage = 'pgvector/pgvector:0.8.7-pg16-bookworm'
 $runtimeImage = 'ghcr.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf'
 
 $apiContainer = $databaseContainer + '-api'
-if ($W041Browser) { $W041 = $true }
+if ($W05Browser) { $W05 = $true; $W041Browser = $true }
+if ($W041Browser -or $W05) { $W041 = $true }
 $server = @('run','-d','--rm','--pull=never','--network','none','--name',$databaseContainer,
     '--label','ai-flower.environment=integration-test','--pids-limit','120','--memory','512m',
     '-e','POSTGRES_HOST_AUTH_METHOD=trust','-e','POSTGRES_DB=flower_w02_policy','-e','POSTGRES_USER=postgres',$databaseImage)
@@ -47,6 +48,10 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
         $program = $program.Replace('python -B tests/integration/finance_ui_w04_rehearsal.py',
             'FINANCE_CLOSURE_W041_TEST_ENABLED=true python -B tests/integration/financial_closure_w041_rehearsal.py')
     }
+    if ($W05) {
+        $program = $program.Replace('python -B tests/integration/financial_closure_w041_rehearsal.py',
+            'FINANCE_SOURCES_W05_TEST_ENABLED=true python -B tests/integration/commercial_rc_w05.py')
+    }
     if ($W041Browser) {
         $program += ' --serve'
         $containerArgs = @($client[0],'-d','--name',$apiContainer) + $client[2..($client.Length-1)]
@@ -60,6 +65,7 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
         }
         docker exec $apiContainer python -c 'from urllib.request import urlopen; assert urlopen("http://127.0.0.1:8000/health",timeout=1).status==200' *> $null
         if ($LASTEXITCODE -ne 0) { docker logs $apiContainer; throw 'W04.1 fixture HTTP not ready' }
+        $env:FLOWER_W05_BROWSER = if ($W05Browser) {'true'} else {'false'}
         $env:W041_API_CONTAINER = $apiContainer
         $env:W041_PG_CONTAINER = $databaseContainer
         $env:VITE_COMMERCIAL_LIVE = 'true'

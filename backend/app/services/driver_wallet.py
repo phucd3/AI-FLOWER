@@ -36,7 +36,7 @@ def credit_prepaid_delivery(db, earning_id):
 
 
 def summary(db, driver_id):
-    return db.execute(text("""
+    row = db.execute(text("""
         SELECT credited, reserved, withdrawn, credited - reserved - withdrawn AS available
         FROM (
             SELECT COALESCE((SELECT SUM(amount) FROM public.driver_wallet_credits WHERE driver_id = :id), 0) AS credited,
@@ -45,6 +45,15 @@ def summary(db, driver_id):
             FROM public.driver_withdrawals WHERE driver_id = :id
         ) AS amounts
     """), {'id': driver_id}).mappings().one()
+    if not settings.financial_ledger_w03_test_enabled:
+        return row
+    movements = db.execute(text("""
+        SELECT coalesce(sum(j.amount_vnd) FILTER (WHERE j.event='DRIVER_FEE_DEBIT'),0) AS fee_debit,
+               coalesce(sum(j.amount_vnd) FILTER (WHERE j.event='DRIVER_FEE_REFUND'),0) AS fee_refund
+        FROM public.w03_journal j JOIN public.driver_profiles d ON d.user_id=j.subject_id
+        WHERE d.id=:id AND j.event IN ('DRIVER_FEE_DEBIT','DRIVER_FEE_REFUND')
+    """),{"id":driver_id}).mappings().one()
+    return {**row,**movements,"available":row["available"]-movements["fee_debit"]+movements["fee_refund"]}
 
 
 def cod_custody(db, driver_id):

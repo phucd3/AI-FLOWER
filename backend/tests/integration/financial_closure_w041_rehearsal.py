@@ -193,7 +193,7 @@ def commission():
     w02.passed("Commission provenance, partials, separate Seller revenue and ledger verification")
 
 
-def serve():
+def serve(configure=None):
     import uvicorn
     from app.main import api_app
     from app.services.road_distance_service import SimulatedDemoRoadDistanceProvider
@@ -210,10 +210,11 @@ def serve():
     w04.cod_fixture()
     w03.order_fixture(12,"PAYOS")
     w03.order_fixture(12,"COD")
+    served_app=configure(api_app) if configure else api_app
     print("W041 browser fixture ready",flush=True)
     with patch.object(settings,"policy_public_checkout_enabled",True), patch.object(
             routes,"_road_distance_provider",return_value=SimulatedDemoRoadDistanceProvider(Decimal(3))):
-        uvicorn.run(api_app,host="127.0.0.1",port=8000,lifespan="off",access_log=False)
+        uvicorn.run(served_app,host="127.0.0.1",port=8000,lifespan="off",access_log=False)
 
 
 if __name__=="__main__":

@@ -20,7 +20,7 @@ def main():
     if len(body)>1024*1024:
         raise ValueError("Fixture request is too large")
     headers={key:value for key,value in message["headers"].items()
-             if key.lower() in {"authorization","content-type","idempotency-key","accept","cookie","origin"}}
+             if key.lower() in {"authorization","content-type","idempotency-key","accept","cookie","origin","x-w05-fixture-fault"}}
     request=Request("http://127.0.0.1:8000"+path,body or None,headers,method=message["method"])
     try:
         response=build_opener(NoRedirect).open(request,timeout=12)

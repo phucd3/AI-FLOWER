@@ -14,7 +14,7 @@ const walletLabels = {
   pending_estimate:'Doanh thu chờ quyết toán', reserved:'Giữ cho yêu cầu rút',
   legacy_funding_unclassified:'Tiền cũ cần phân loại', commission_debt:'Công nợ phí nền tảng',
   refund_debt:'Công nợ hoàn tiền', seller_cod_debt:'Công nợ ứng COD', seller_promotion_reserved:'Dự phòng khuyến mãi', commission_refunded:'Hoa hồng đã hoàn về doanh thu',
-  driver_earning_pending:'Thu nhập chờ quyết toán', reported_advance_vnd:'Ứng COD chưa đối soát',
+  driver_earning_pending:'Thu nhập chờ quyết toán', fee_debit:'Phí tài xế đã khấu trừ', fee_refund:'Phí hoàn về ví thu nhập', reported_advance_vnd:'Ứng COD chưa đối soát',
   reported_collection_pending_vnd:'COD báo thu chờ đối soát', driver_cod_verified_collection:'COD đã xác minh thu',
   driver_cod_handoff_review:'COD còn chờ xác định bàn giao', driver_reimbursement:'Hoàn ứng ghi vào ví riêng',
 }
@@ -22,7 +22,7 @@ const liabilityLabels = {
   customer_available:'Ví khách khả dụng', seller_capital:'Vốn nhà bán', seller_capital_unclassified:'Vốn cũ chưa phân loại',
   seller_promotion_reserved:'Dự phòng khuyến mãi', commission_refunded:'Hoa hồng đã hoàn về doanh thu', seller_revenue:'Doanh thu nhà bán', seller_held:'Giữ tiền nhà bán',
   driver_available:'Thu nhập tài xế', driver_held:'Giữ tiền tài xế', driver_reimbursement:'Hoàn ứng tài xế', driver_cod_refund_pending:'Ứng COD đã duyệt, còn phải hoàn',
-  review_payable:'Tiền cần đối soát', unmatched_callback_payable:'Thông báo thanh toán chưa khớp',
+  cod_surplus_pending:'COD thu thừa còn phải hoàn', review_payable:'Tiền cần đối soát', unmatched_callback_payable:'Thông báo thanh toán chưa khớp',
   order_clearing:'Tiền đơn chờ phân bổ', order_refunds_pending:'Hoàn đơn đang chờ',
 }
 const fundingLimits = { min_vnd:'Tối thiểu mỗi lần', max_vnd:'Tối đa mỗi lần', daily_vnd:'Trần trong ngày',
@@ -90,12 +90,12 @@ function Overpayments({ owner }) {
     <ReadState state={state}/><ActionFeedback action={action}/>
     {state.data?.items.length===0 && <p>Chưa có hồ sơ xác minh cho tài khoản này.</p>}
     <ul className="w04Records">{state.data?.items.map(row=><li key={row.id}>
-      <b>{moneyW04(row.amount_vnd)} · {statusW04(row.status)}</b>
+      <b>{moneyW04(row.amount_vnd)} · {statusW04(row.status)}{row.channel && ' · '+labelW04(row.channel)}</b>
       {row.accepted_at && <p>Đã ghi nhận đồng ý nhận khoản này về ví.</p>}
       {state.data.consent_enabled && !state.loading && !state.error && row.status==='PENDING'
         && !row.accepted_at && row.id!==action.acceptedId && <form className="w04Form" onSubmit={event=>{
           event.preventDefault()
-          action.run(path+'/'+row.id+'/consent',undefined,'w041-overpayment-'+row.id,state.reload)
+          action.run((row.channel==='COD'?'/finance/w05/cod-surpluses':path)+'/'+row.id+'/consent',undefined,'w041-overpayment-'+row.id,state.reload)
         }}>
           <label className="w04Checkbox"><input required type="checkbox"/> Tôi đồng ý nhận khoản đã xác minh về ví AI FLOWER.</label>
           <button className="primary" disabled={action.busy}>Đồng ý nhận khoản thừa</button>
@@ -213,7 +213,9 @@ function Decision({ row,owner,canWrite,action,onReload,kind }) {
   const order = kind==='order'
   const external = kind==='funding' ? row.action==='RETURN' : kind==='capital' && row.purpose==='CAPITAL_RETURN'
   const [decision,setDecision] = useState('APPROVE')
+  const [channel,setChannel] = useState('')
   const approve = decision==='APPROVE'
+  const surplus = row.source_kind==='COD_SURPLUS'
   if (!canCheck(row,owner,canWrite) || (order && row.destination!=='WALLET')) return null
   const path = kind==='funding' ? w03+'/funding-reviews' : kind==='capital' ? w03+'/seller-capital-cases'
     : order ? w03+'/order-refunds' : base+'/refunds'
@@ -226,6 +228,7 @@ function Decision({ row,owner,canWrite,action,onReload,kind }) {
       ? { status:approve?'APPLIED':'REJECTED',reason:approve?'EVIDENCE_VERIFIED':'EVIDENCE_REJECTED',
         evidence_ref:fields.evidence,verified_amount:amount }
       : { decision,reason:fields.reason,evidence:fields.evidence,amount_vnd:amount,movement_ref:fields.movement || null }
+    if (surplus && approve) body.external_channel=channel || null
     action.run(path+'/'+encodeURIComponent(row.id)+'/decision',body,'w04-decision-'+row.id,onReload)
   }}>
     <label>Kết quả kiểm chứng<select value={decision} onChange={event=>setDecision(event.target.value)}>
@@ -233,7 +236,10 @@ function Decision({ row,owner,canWrite,action,onReload,kind }) {
     </select></label>
     {approve && <label>Số tiền đã kiểm chứng (VND)<input name="amount" required inputMode="numeric" pattern="[0-9]+"
       aria-describedby={'amount-'+row.id}/></label>}
-    {approve && external && <label>Mã giao dịch đã hoàn<input name="movement" required pattern="[A-Za-z0-9._:\-]{8,100}"/></label>}
+    {approve && surplus && <label>Kênh hoàn khoản thu thừa<select value={channel} onChange={event=>setChannel(event.target.value)}>
+      <option value="">Về ví theo đồng ý của người nhận</option><option value="CASH">Đã trả tiền mặt</option>
+      <option value="BANK">Đã trả qua ngân hàng</option></select></label>}
+    {approve && (external || (surplus && channel)) && <label>Mã giao dịch đã hoàn<input name="movement" required pattern="[A-Za-z0-9._:\-]{8,100}"/></label>}
     {order ? <label>Mã chứng từ<input name="evidence" pattern="[A-Za-z0-9._:\-]{8,100}" required/></label> : <EvidenceFields/>}
     <button className="primary" disabled={action.busy}>Xác nhận kết quả</button>
   </form>
@@ -260,7 +266,7 @@ function OpenFunding({ row,action,onReload,closure }) {
   </form>
 }
 
-function OpenCase({ type,action,onReload,closure }) {
+function OpenCase({ type,action,onReload,closure,sources }) {
   const capital = type==='capital'
   return <details><summary>{capital?'Lập hồ sơ sử dụng hoặc hoàn trả vốn nhà bán':'Lập hồ sơ hoàn vào ví nhà bán hoặc tài xế'}</summary>
     <form className="w04Form" onSubmit={event=>{
@@ -283,6 +289,7 @@ function OpenCase({ type,action,onReload,closure }) {
           <option value="SELLER_CAPITAL_DEBIT">Hồ sơ đã trừ vốn nhà bán</option>
           {closure && <option value="SELLER_COMMISSION_REVENUE">Hoa hồng đã trừ khi quyết toán</option>}
           <option value="DRIVER_COD_ADVANCE">Khoản ứng COD đã duyệt</option>
+          {sources && <><option value="DRIVER_FEE">Phí tài xế đã khấu trừ</option><option value="COD_SURPLUS">COD thu thừa đã đối soát</option></>}
         </select></label>
         <label>Mã hồ sơ vốn, kiện quyết toán hoặc chuyến giao<input name="source_id" required maxLength={36}/></label>
       </>}
@@ -340,7 +347,7 @@ function AdminFinance({ owner,capabilities }) {
     </div>
     <ReadState state={queue}/><ActionFeedback action={action}/>
     {tab==='provenance' && canWrite && <UnverifiedReport action={action} onReload={reload}/>}
-    {tab==='refunds' && canWrite && <OpenCase type="refund" action={action} onReload={reload} closure={capabilities.financial_closure}/>}
+    {tab==='refunds' && canWrite && <OpenCase type="refund" action={action} onReload={reload} closure={capabilities.financial_closure} sources={capabilities.financial_sources}/>}
     {tab==='capital' && canWrite && <OpenCase type="capital" action={action} onReload={reload}/>}
     {queue.data && <>
       {queue.data.items.length===0 && <p>Chưa có hồ sơ trong nhóm này.</p>}
@@ -363,6 +370,8 @@ function AdminFinance({ owner,capabilities }) {
             {labelW04(row.role || row.policy_owner_role || row.purpose || row.source_kind,'Khoản thu cần kiểm tra')}</summary>
           <p>Hồ sơ {key}{row.parcel_id && ' · Kiện #'+row.parcel_id}{row.beneficiary_id && ' · Tài khoản #'+row.beneficiary_id}</p>
           {row.destination && <p>Hoàn về {labelW04(row.destination)}</p>}
+          {row.custody==='PLATFORM' && <p>Phải thu {moneyW04(row.due_vnd)} · Đã thu {moneyW04(row.received_vnd)} · Nền tảng đã nhận {moneyW04(row.handed_over_vnd)}</p>}
+          {row.original_fee_vnd!=null && <p>Phí đã khấu trừ {moneyW04(row.original_fee_vnd)}</p>}
           {row.source_id && <p>Tham chiếu nguồn {labelW04(row.source_id,row.source_id)}</p>}
           {row.action && <p>{labelW04(row.action)}</p>}
           {tab==='reviews' && <>

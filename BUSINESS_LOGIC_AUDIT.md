@@ -379,3 +379,11 @@ Xem [bằng chứng W04](docs/W04_FINANCE_UI.md). Tự phản biện trên TEST,
 ### BL-099 · P1 · Khoản thu thêm mang chủ đơn khi chưa có bằng chứng người trả
 
 Ở a9ebff8, nhánh xác nhận trả ngoài của W03 nhận mã giao dịch chi và ghi subject bằng Customer sở hữu đơn. Receipt thu thêm không cung cấp bằng chứng rằng Customer đó có quyền nhận khoản thừa. W04.1 yêu cầu capture gốc APPLIED độc lập, hồ sơ chứng từ người trả/quyền nhận, consent đúng chủ ví và Admin thứ hai. Đối soát PostgreSQL với hai tài khoản cho thấy chỉ ví người trả được ghi có, Payment và ví chủ đơn giữ nguyên, receipt chưa rõ chủ ở REVIEW và replay chỉ ghi một lần. [Bằng chứng W04.1](docs/W04_1_FINANCIAL_CLOSURE.md)
+
+## W05 · Hoàn theo nguồn và nghiệm thu mất kết nối
+
+### BL-100 · P2 · Checkout loyalty TEST thiếu snapshot phiên bản chính sách
+
+Checkout trên PostgreSQL với cơ chế voucher và loyalty thật tính được điểm đổi nhưng lỗi khóa ngoại khi ghi khoản đổi điểm. Bước lưu snapshot chỉ chạy với cấu hình Commercial LIVE. Bản sửa lưu snapshot khi đã chọn chính sách loyalty, giữ nguyên rào chọn chính sách. Hồi quy hai Seller thực hiện checkout, hoàn từng phần rồi hoàn hết, và hủy trước giao. PostgreSQL xác nhận tiền thực trả, phân bổ hai nguồn tài trợ, điểm, quota và tồn kho. [Ca hồi quy](backend/tests/integration/finance_discount_w05_rehearsal.py)
+
+Bằng chứng W05 chỉ dùng PostgreSQL cô lập và giấy tờ fixture. Khoản phí Driver thiếu bút toán gốc, COD thiếu quyền nhận/bàn giao và dự phòng thiếu phân bổ giữ REVIEW. [Nghiệm thu W05](docs/W05_COMMERCIAL_RC_ACCEPTANCE.md)

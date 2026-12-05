@@ -11,7 +11,7 @@ from app.auth import current_user
 from app.config import settings
 from app.database import get_db
 from app.models import User
-from app.services import order_overpayment_w041 as service
+from app.services import financial_sources_w05, order_overpayment_w041 as service
 
 router = APIRouter()
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
@@ -48,14 +48,24 @@ def beneficiary_cases(response: Response,user: User=Depends(current_user),db=Dep
     allow(db,response)
     if user.role!="CUSTOMER":
         raise HTTPException(403,"W041_BENEFICIARY_NOT_VERIFIED")
-    rows = db.execute(text("""
-        SELECT d.id,d.status,r.amount_vnd,d.created_at,d.decision_at,c.accepted_at
+    extra = """
+        UNION ALL
+        SELECT f.id,CASE WHEN f.status='APPLIED' THEN CASE WHEN f.movement_ref IS NULL THEN 'RELEASED' ELSE 'RETURNED' END
+                         ELSE f.status END,f.amount_vnd,f.created_at,f.decided_at,s.accepted_at,'COD'
+        FROM public.w04_wallet_refund f LEFT JOIN public.w05_cod_refund_consent s ON s.case_id=f.id
+        WHERE f.source_kind='COD_SURPLUS' AND f.beneficiary_id=:owner
+    """ if settings.finance_sources_w05_test_enabled else ""
+    if extra:
+        financial_sources_w05.require(db)
+    rows = db.execute(text(f"""
+        SELECT d.id,d.status,r.amount_vnd,d.created_at,d.decision_at,c.accepted_at,'PAYOS' AS channel
         FROM public.w041_order_receipt_proof p
         JOIN public.w03_funding_resolution d ON d.id=p.case_id
         JOIN public.external_payment_receipts r ON r.provider=p.provider AND r.transaction_id=p.transaction_id
         LEFT JOIN public.w041_order_receipt_consent c ON c.case_id=d.id
         WHERE p.beneficiary_id=:owner
-        ORDER BY d.created_at DESC,d.id DESC LIMIT 50
+        {extra}
+        ORDER BY created_at DESC,id DESC LIMIT 50
     """),{"owner":user.id}).mappings()
     return {"items":[dict(row) for row in rows],"consent_enabled":settings.policy_refund_enabled and not settings.demo_read_only}
 
@@ -66,6 +76,16 @@ def accept(case_id: UUID,key: Key,response: Response,user: User=Depends(current_
     if user.role!="CUSTOMER" or not settings.policy_refund_enabled:
         raise HTTPException(403,"W041_CONSENT_NOT_AVAILABLE")
     accepted = service.consent(db,case_id,user,key)
+    db.commit()
+    return {"case_id":case_id,"accepted_at":accepted}
+
+
+@router.post("/finance/w05/cod-surpluses/{case_id}/consent")
+def accept_cod(case_id: UUID,key: Key,response: Response,user: User=Depends(current_user),db=Depends(get_db)):
+    allow(db,response,write=True)
+    if user.role!="CUSTOMER" or not settings.policy_refund_enabled:
+        raise HTTPException(403,"W041_CONSENT_NOT_AVAILABLE")
+    accepted=financial_sources_w05.consent(db,case_id,user,key)
     db.commit()
     return {"case_id":case_id,"accepted_at":accepted}
 
