@@ -68,6 +68,7 @@ media/
 !/docs/FINANCIAL_RECONCILIATION_READINESS.md
 !/docs/W02_PAYMENT_POLICY.md
 !/docs/W03_BACKEND_LEDGER.md
+!/docs/W04_FINANCE_UI.md
 /browser_full_demo.mjs
 /comprehensive_audit_runner.mjs
 /test_cdp.mjs
