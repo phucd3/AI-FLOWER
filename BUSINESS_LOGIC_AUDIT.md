@@ -458,3 +458,7 @@ Exact image W07 có emSign ECC Root CA - G3 trong certifi đi kèm pip và khôn
 ### BL-114 · P3 · Tải lại liên tiếp khi probe phiên đang chạy trên TEST
 
 Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext nạp xong hồ sơ có thể làm mất token TEST và chuyển sang đăng nhập. Harness chờ trạng thái đã xác thực trước khi chuyển route, vì mục tiêu ca BL-111 là kiểm UI sau tải phiên. Chưa xác định cùng hành vi trên môi trường cookie Commercial. Ghi cho Owner xem xét kiểm riêng, không đổi chính sách token ở lượt hotfix. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
+
+### BL-115 · P3 · Dòng hướng dẫn chat bị cắt ở viewport rất thấp
+
+Ảnh TEST 390×320 sau resize cho thấy dòng hướng dẫn phía dưới ô nhập bị cắt bởi chiều cao panel chat. Ô nhập và nút gửi vẫn hiện, focus giữ nguyên. Ghi nhận chờ Owner xem xét cùng đợt kiểm bàn phím ảo thật. Không coi kết quả BL-111 là chứng nhận toàn bộ UI AI. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
