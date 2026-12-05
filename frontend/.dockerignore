@@ -2,6 +2,9 @@
 !Dockerfile
 !Dockerfile.e2e
 !Caddyfile
+!caddy/
+!caddy/go.mod
+!caddy/go.sum
 !package.json
 !package-lock.json
 !vite.config.js
