@@ -108,6 +108,14 @@ jobs:
           node --test test/commercialTerms.test.js
           npm run build
 
+      - name: W07 Academic production build
+        if: github.ref_name == 'codex/w07-release-candidate'
+        working-directory: frontend
+        env:
+          VITE_ACADEMIC_DEMO: 'true'
+          VITE_COMMERCIAL_LIVE: 'false'
+        run: npm run build -- --outDir dist-academic-w07
+
       - name: Install Chromium for browser regression
         working-directory: frontend
         run: |
@@ -460,12 +468,13 @@ jobs:
           if-no-files-found: error
 
   w07-image-certification:
-    if: github.ref_name == 'codex/w07-release-candidate' && github.repository == 'phucd3/AI-FLOWER'
+    if: github.event_name == 'push' && github.ref_name == 'codex/w07-release-candidate' && github.repository == 'phucd3/AI-FLOWER'
     needs: [secret-scan, backend-unit, regression]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -478,16 +487,20 @@ jobs:
           node-version: '22'
       - name: Build and scan both exact W07 release-candidate images
         run: bash .github/scripts/demo_public_images.sh
+      - name: Publish W07 commit-tagged images and verify both registry manifests
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python .github/scripts/demo_public_registry.py
       - name: Record W07 candidate image identities
         run: |
-          jq -n --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID" \
-            --arg backend "$DEMO_RELEASE_BACKEND_ID" --arg frontend "$DEMO_RELEASE_FRONTEND_ID" \
-            '{commit:$sha,ci_run_id:$id,backend_local_id:$backend,frontend_local_id:$frontend,registry_digests:"PENDING_APPROVAL"}' \
+          jq -e --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID" \
+            'select(.commit == $sha and .policy == "PASS") | . + {ci_run_id:$id}' \
+            "$RUNNER_TEMP/demo-public-images/registry-verification.json" \
             > "$RUNNER_TEMP/demo-public-images/w07-image-identities.json"
       - name: Upload W07 scan and build provenance
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: w07-local-image-evidence
+          name: w07-image-certification-evidence
           path: ${{ runner.temp }}/demo-public-images
           if-no-files-found: error
