@@ -70,6 +70,7 @@ media/
 !/docs/W03_BACKEND_LEDGER.md
 !/docs/W04_FINANCE_UI.md
 !/docs/W04_1_FINANCIAL_CLOSURE.md
+!/docs/W05_COMMERCIAL_RC_ACCEPTANCE.md
 /browser_full_demo.mjs
 /comprehensive_audit_runner.mjs
 /test_cdp.mjs
