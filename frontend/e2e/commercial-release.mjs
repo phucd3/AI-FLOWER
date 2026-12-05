@@ -932,7 +932,8 @@ try {
   for (const owner of [page, accounts.SELLER]) {
     const before = checked(await request(owner, '/wallet/fundings'))
     assert.equal(before.available, false)
-    assert.equal(before.maximum_vnd, 0)
+    assert.equal(before.minimum_vnd, null)
+    assert.equal(before.maximum_vnd, null)
     const refused = await request(owner, '/wallet/fundings', 'POST',
       { amount: 10000, idempotency_key: randomUUID() })
     assert.equal(refused.status, 503)
