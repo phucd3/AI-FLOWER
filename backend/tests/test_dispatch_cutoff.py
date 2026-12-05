@@ -444,6 +444,8 @@ def test_late_payos_receipt_review_without_fulfillment(sessions,monkeypatch):
                     (id,order_id,provider,amount_vnd,status,reference,idempotency_key,provider_request_id,expires_at)
                 VALUES (:id,:order,'PAYOS',100,'PENDING','1000000000000','cutoff-fixture','cutoff-provider',:expiry)
             """),{"id":attempt["id"],"order":order_id,"expiry":expires})
+            attempt=payos_orders.payos_attempt(db,order_id)
+            assert attempt is not None
         else:
             monkeypatch.setattr(payos_orders,"record_payos_receipt",record)
         observation=PaymentObservation(PaymentStatus.PAID,"fixture-transaction")
