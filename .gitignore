@@ -69,6 +69,7 @@ media/
 !/docs/W02_PAYMENT_POLICY.md
 !/docs/W03_BACKEND_LEDGER.md
 !/docs/W04_FINANCE_UI.md
+!/docs/W04_1_FINANCIAL_CLOSURE.md
 /browser_full_demo.mjs
 /comprehensive_audit_runner.mjs
 /test_cdp.mjs
