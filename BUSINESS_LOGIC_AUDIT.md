@@ -426,3 +426,9 @@ Trivy báo thư viện đi kèm pip, package Alpine của Academic và các modu
 ### BL-108 · P3 · Bộ đếm và nhãn lý do ở trang quản trị
 
 Ảnh TEST trước sửa cho thấy số có hai chữ số trong sidebar bị ngắt thành hai dòng. Layout nay giữ badge nguyên chiều rộng. Nhãn lý do order-overpayment được Việt hóa. Playwright kiểm mỗi chữ số cùng một dòng ở năm viewport khi chạy bộ hồi quy.
+
+## W08.4.3 · Container Frontend
+
+### BL-109 · P2 · Caddy chạy bằng root theo mặc định
+
+Cả hai image Frontend ở W08.4.2 kế thừa user root từ Caddy Official Image. Hai cổng ứng dụng 8080/8081 không yêu cầu quyền root. Dockerfile giữ phiên bản Caddy chính thức theo digest, tạo UID/GID 10001, cấp thư mục `/config` và `/data` cho user runtime, rồi hạ quyền trước khởi động. Cấu hình Caddy và route ứng dụng giữ nguyên. Bản hardening không cập nhật Go dependency bên trong Caddy. Kết quả chạy và blocker CVE được ghi trong báo cáo W08.4.3.
