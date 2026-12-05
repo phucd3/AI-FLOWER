@@ -125,7 +125,7 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False, rehearsal=False):
+def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False):
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -258,7 +258,8 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False):
         if rehearsal:
             from commercial_checkpoint_rehearsal import rehearse
             rehearse(docker, container, psql, pg, clone, network, host, mount_path, media_mount, clone_media,
-                     fixture, env, jobs, migrator, runtime, passwords["ADMIN"], baseline_image, api_image)
+                     fixture, env, jobs, migrator, runtime, passwords["ADMIN"], baseline_image, api_image,
+                     wallet_rehearsal=wallet_rehearsal)
             return
         if rollback_image:
             old_bootstrap = container(f"{pg}-rollback-baseline", rollback_image, "python", "-m",
@@ -528,5 +529,9 @@ if __name__ == "__main__":
     parser.add_argument("--reuse-staging", action="store_true")
     parser.add_argument('--costing-only', action='store_true')
     parser.add_argument("--rehearsal", action="store_true")
+    parser.add_argument("--wallet-rehearsal", action="store_true", help="extend the disposable P2 rehearsal through W05")
     arguments = parser.parse_args()
-    main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal)
+    if arguments.wallet_rehearsal and not arguments.rehearsal:
+        parser.error("--wallet-rehearsal requires --rehearsal")
+    main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal,
+         wallet_rehearsal=arguments.wallet_rehearsal)

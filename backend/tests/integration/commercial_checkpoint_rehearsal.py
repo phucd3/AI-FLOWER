@@ -14,7 +14,7 @@ from run_commercial_release import DB, P2_MANIFEST, PG_IMAGE
 
 
 def rehearse(docker, container, psql, source, clone, network, host, mount, media, clone_media,
-             fixture, env, jobs, migrator, runtime, admin_password, baseline_image, candidate):
+             fixture, env, jobs, migrator, runtime, admin_password, baseline_image, candidate, *, wallet_rehearsal=False):
     admin = {**jobs, "COMMERCIAL_INITIAL_ADMIN_EMAIL": "admin@example.org",
              "COMMERCIAL_INITIAL_ADMIN_PASSWORD": admin_password}
     container(f"{source}-old", baseline_image, "python", "-m", "app.railway_commercial", "bootstrap", values=jobs)
@@ -209,6 +209,11 @@ with engine.connect() as owner, engine.connect() as competitor:
 
     def ledger(server):
         return sql(server, "SELECT md5(string_agg(row_to_json(t)::text,',' ORDER BY id)) FROM wallet_transactions t;")
+
+    if wallet_rehearsal:
+        from commercial_wallet_restore_w06 import rehearse_wallet
+        rehearse_wallet(docker, container, clone, network, host, mount, restored_media, fixture, env,
+                        migrator, runtime, candidate, probe)
 
     ledger_before = ledger(clone)
     webhook = 'import runpy; runpy.run_path("/fixtures/commercial_history_rehearsal.py")["replay_late"]()'

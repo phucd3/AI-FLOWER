@@ -254,14 +254,21 @@ if __name__=="__main__":
                                (settings,"seller_finance_enabled",True),
                                (settings,"financial_reconciliation_enabled",True)):
             stack.enter_context(patch.object(obj,name,value))
-        prepare()
-        triple_refund()
-        cod_refund()
-        promo_release()
-        from finance_discount_w05_rehearsal import exercise_discounts
+        restored="--serve-restored" in argv
+        if restored:
+            # The W06 launcher restores the fixture into an isolated new cluster first.
+            sources_guard = w02.query("SELECT data_mode FROM public.commercial_provenance")
+            assert sources_guard=="TEST" and settings.finance_sources_w05_test_enabled
+            assert w02.query("SELECT count(*) FROM public.w05_cod_surplus")>0
+        else:
+            prepare()
+            triple_refund()
+            cod_refund()
+            promo_release()
+            from finance_discount_w05_rehearsal import exercise_discounts
 
-        exercise_discounts()
-        w02.try_conflict(lambda:w04.migrate(DOWN))
-        if "--serve" in argv:
+            exercise_discounts()
+            w02.try_conflict(lambda:w04.migrate(DOWN))
+        if restored or "--serve" in argv:
             fee_fixture()
             w041.serve(configure=inject_checkout_failure)

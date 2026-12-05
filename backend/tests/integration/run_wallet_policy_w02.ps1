@@ -1,4 +1,4 @@
-param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser)
+param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser, [switch]$W06Browser)
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
@@ -6,6 +6,9 @@ $databaseContainer = 'flower-w02-policy-' + [guid]::NewGuid().ToString('N')
 $databaseImage = 'pgvector/pgvector:0.8.7-pg16-bookworm'
 $runtimeImage = 'ghcr.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf'
 
+$seedContainer = $databaseContainer
+$restoredDatabase = $null
+if ($W06Browser) { $W05Browser = $true }
 $apiContainer = $databaseContainer + '-api'
 if ($W05Browser) { $W05 = $true; $W041Browser = $true }
 if ($W041Browser -or $W05) { $W041 = $true }
@@ -53,7 +56,19 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
             'FINANCE_SOURCES_W05_TEST_ENABLED=true python -B tests/integration/commercial_rc_w05.py')
     }
     if ($W041Browser) {
-        $program += ' --serve'
+        if ($W06Browser) {
+            docker @client ($program.Replace([string][char]13, ''))
+            if ($LASTEXITCODE -ne 0) { throw 'W05 fixture preparation failed' }
+            $restoredDatabase = 'flower-w02-policy-' + [guid]::NewGuid().ToString('N')
+            python (Join-Path $PSScriptRoot 'w06_browser_restore.py') $seedContainer $restoredDatabase $runtimeImage $databaseImage
+            if ($LASTEXITCODE -ne 0) { throw 'W06 Browser fixture restore failed' }
+            $client = $client | ForEach-Object { $_.Replace("container:$seedContainer", "container:$restoredDatabase") }
+            $databaseContainer = $restoredDatabase
+            $apiContainer = $databaseContainer + '-api'
+            $program += ' --serve-restored'
+        } else {
+            $program += ' --serve'
+        }
         $containerArgs = @($client[0],'-d','--name',$apiContainer) + $client[2..($client.Length-1)]
         docker @containerArgs ($program.Replace([string][char]13, '')) | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not start the W04.1 fixture' }
@@ -86,5 +101,6 @@ exec env -i PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/work/backend HOME=/non
 }
 finally {
     if ($W041Browser) { docker rm -f $apiContainer 2>$null | Out-Null }
-    docker stop $databaseContainer | Out-Null
+    if ($restoredDatabase) { docker stop $restoredDatabase 2>$null | Out-Null }
+    docker stop $seedContainer | Out-Null
 }
