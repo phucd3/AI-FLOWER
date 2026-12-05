@@ -431,4 +431,8 @@ Trivy báo thư viện đi kèm pip, package Alpine của Academic và các modu
 
 ### BL-109 · P2 · Caddy chạy bằng root theo mặc định
 
-Cả hai image Frontend ở W08.4.2 kế thừa user root từ Caddy Official Image. Hai cổng ứng dụng 8080/8081 không yêu cầu quyền root. Dockerfile giữ phiên bản Caddy chính thức theo digest, tạo UID/GID 10001, cấp thư mục `/config` và `/data` cho user runtime, rồi hạ quyền trước khởi động. Cấu hình Caddy và route ứng dụng giữ nguyên. Bản hardening không cập nhật Go dependency bên trong Caddy. Kết quả chạy và blocker CVE được ghi trong báo cáo W08.4.3.
+Cả hai image Frontend ở W08.4.2 kế thừa user root từ Caddy Official Image. Hai cổng HTTP 8080/8081 không yêu cầu quyền root. Dockerfile giữ phiên bản Caddy chính thức theo digest, tạo UID/GID 10001, cấp thư mục `/config` và `/data` cho user runtime, rồi hạ quyền trước khởi động. Cấu hình Caddy và route ứng dụng giữ nguyên. Bản hardening không cập nhật Go dependency bên trong Caddy. Kết quả chạy và blocker CVE được ghi trong báo cáo W08.4.3.
+
+### BL-110 · P2 · CVE-2026-4738 trong dependency zlib của image
+
+Trivy DB ngày 05/12/2026 nhận diện zlib 1.3.2-r1 ở hai image W07 và cả ba image W08.4.3 trước khi cập nhật. Alpine v3.24 xác nhận gói 1.4-r0 trong kho main. Áp ngưỡng zlib 1.4-r0 khi build Backend Commercial và hai Frontend. Kiểm theo artifact mới. Bản vá zlib độc lập với các phát hiện trong binary Caddy.
