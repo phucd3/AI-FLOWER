@@ -462,3 +462,8 @@ Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext n�
 ### BL-115 · P3 · Dòng hướng dẫn chat bị cắt ở viewport rất thấp
 
 Ảnh TEST 390×320 sau resize cho thấy dòng hướng dẫn phía dưới ô nhập bị cắt bởi chiều cao panel chat. Ô nhập và nút gửi vẫn hiện, focus giữ nguyên. Ghi nhận chờ Owner xem xét cùng đợt kiểm bàn phím ảo thật. Không coi kết quả BL-111 là chứng nhận toàn bộ UI AI. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
+
+## W08.4.5 · Closure BL-114 và BL-115
+
+- **BL-114.** Probe TEST với kết nối bị ngắt khi GET /auth/me trước sửa xóa token và chuyển tới đăng nhập. Hợp đồng mới giữ credential khi lỗi tạm thời, khóa route cần xác thực và cung cấp thử lại. Autoritative 401 vẫn chấm dứt phiên. Hủy probe khi rời tài liệu và bỏ qua phản hồi đã hủy trước khi xử lý trạng thái hoặc ghi marker. Đọc lại phiên khi tài liệu trở về từ back-forward cache.
+- **BL-115.** Probe 390×320 trước sửa xác nhận phần hướng dẫn vượt đáy panel. Panel trang AI có chiều cao tối thiểu và dùng viewport động. Viewport rất thấp cuộn trang, còn vùng tin nhắn được phép co để giữ điều khiển và hướng dẫn. Kiểm geometry và focus trên Chromium TEST. Thiết bị có bàn phím ảo thật có cổng nghiệm thu riêng.

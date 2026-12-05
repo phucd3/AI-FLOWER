@@ -27,6 +27,10 @@
 .assistant-ui .chatInput { flex-shrink:0; min-height:48px; gap:6px; }
 .assistant-ui .chatInput > input:not([type=file]) { min-width:0; width:0; flex:1; font-size:13px; }
 .assistant-ui .hint { flex-shrink:0; font-size:11px; line-height:1.4; padding:8px 12px; }
+.aiPage .assistant-ui.fullChat .chatPanel {
+  height: clamp(26rem, calc(100dvh - 108px), 820px);
+}
+.aiPage .assistant-ui.fullChat .fullChatLayout { min-height: 0; }
 .assistant-ui :is(button,input):focus-visible { outline:2px solid var(--c-primary, #853c51); outline-offset:2px; }
 @media(max-width:600px) {
  .assistant-ui:not(.fullChat) { right:10px; bottom:calc(68px + env(safe-area-inset-bottom,0px)); width:calc(100vw - 20px); }

@@ -14,6 +14,8 @@ export const normalizeCatalogProduct=(p,i=0)=>({...p,image_url:absoluteMedia(p.i
 export function StoreProvider({children}){
  const [products,setProducts]=useState([]); const [cart,setCart]=useState([]); const [user,setUser]=useState(null); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [catalogLoading,setCatalogLoading]=useState(true); const [catalogAttempt,setCatalogAttempt]=useState(0)
  const [cartStatus, setCartStatus] = useState('loading')
+ const [sessionCheckFailed, setSessionCheckFailed] = useState(false)
+ const [sessionCheckAttempt, setSessionCheckAttempt] = useState(0)
  const hasCartSnapshot = useRef(false)
  const cartSequence = useRef(0)
  const refreshCart = async () => {
@@ -48,21 +50,40 @@ export function StoreProvider({children}){
    return () => { active = false }
  }, [catalogAttempt])
  useEffect(() => {
-   let active = true
+   const controller = new AbortController()
    const token = getToken()
-   if (!token && !COOKIE_SESSION) setLoading(false)
-   else api.me().then(account => {
-     if (active && getToken() === token) {
+   const marker = browserSessionMarker()
+   const current = () => !controller.signal.aborted && getToken() === token && browserSessionMarker() === marker
+   setSessionCheckFailed(false)
+   if (!token && !COOKIE_SESSION) {
+     setLoading(false)
+     return
+   }
+   setLoading(true)
+   const cancelProbe = () => controller.abort()
+   window.addEventListener('pagehide', cancelProbe)
+   api.me(controller.signal).then(account => {
+     // api.me can learn a new cookie-session marker from this response.
+     if (!controller.signal.aborted && getToken() === token) {
        if (COOKIE_SESSION) setToken()
        setUser(account)
      }
-   }).catch(() => {
-     if (active && getToken() === token) clearToken()
+   }).catch(error => {
+     if (!current()) return
+     if (error.status === 401) clearToken()
+     else setSessionCheckFailed(true)
    }).finally(() => {
-     if (active) setLoading(false)
+     if (!controller.signal.aborted) setLoading(false)
    })
-   return () => { active = false }
- }, [])
+   // A document returned from the back-forward cache still needs a session probe.
+   const resumeProbe = event => { if (event.persisted) setSessionCheckAttempt(n => n + 1) }
+   window.addEventListener('pageshow', resumeProbe)
+   return () => {
+     controller.abort()
+     window.removeEventListener('pagehide', cancelProbe)
+     window.removeEventListener('pageshow', resumeProbe)
+   }
+ }, [sessionCheckAttempt])
  useEffect(()=>{ if(!user) return; if(user.role!=='CUSTOMER'){setCart([]);return} refreshCart().catch(()=>{}) },[user?.id,user?.role])
 
  const resetSession = () => {
@@ -218,6 +239,6 @@ export function StoreProvider({children}){
  const total=useMemo(()=>cart.reduce((s,x)=>s+(x.lineTotal ?? (x.price*x.quantity)),0),[cart])
  const updateProfile=async body=>{const token=getToken();const updated=await api.updateProfile(body);if(getToken()===token)setUser(updated);return updated}
  const changePassword=body=>api.changePassword(body)
- return <StoreContext.Provider value={{products,cart,cartStatus,user,loading,catalogLoading,error,retryCatalog:()=>setCatalogAttempt(n=>n+1),login,logout,refreshCart,addToCart,removeFromCart,updateCartQuantity,total,updateProfile,changePassword}}>{children}</StoreContext.Provider>
+ return <StoreContext.Provider value={{products,cart,cartStatus,user,loading,sessionCheckFailed,retrySessionCheck:()=>setSessionCheckAttempt(n=>n+1),catalogLoading,error,retryCatalog:()=>setCatalogAttempt(n=>n+1),login,logout,refreshCart,addToCart,removeFromCart,updateCartQuantity,total,updateProfile,changePassword}}>{children}</StoreContext.Provider>
 }
 export const useStore=()=>useContext(StoreContext)

@@ -34,9 +34,14 @@ function SessionLoading(){
 }
 
 function RequireAuth({children, roles}){
- const {user,loading}=useStore()
+ const {user,loading,sessionCheckFailed,retrySessionCheck}=useStore()
  const location=useLocation()
  if(loading)return <SessionLoading/>
+ if(sessionCheckFailed)return <main className="page"><div className="empty">
+  <h1>Chưa kiểm tra được phiên đăng nhập</h1>
+  <p>Kiểm tra kết nối rồi thử lại.</p>
+  <button type="button" className="primary" onClick={retrySessionCheck}>Thử lại</button>
+ </div></main>
  if(!user)return <Navigate to="/login" replace state={{from:location.pathname + location.search}}/>
  if(user.approval_required)return <OnboardingStatus/>
  if(roles && !roles.includes(user.role))return <RouteNotice denied/>

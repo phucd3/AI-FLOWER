@@ -68,6 +68,7 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
     if (res.ok && res.status !== 204 && /finance|withdrawals|fundings|cod-failed-advance/.test(path)) throw new Error('Chưa đọc được phản hồi máy chủ. Hãy kiểm tra lại kết quả.')
     data = {}
   }
+  options.signal?.throwIfAborted()
   if (!res.ok) {
     // Social linking uses 401 for an incorrect confirmation password. An absent
     // or expired storefront session on these endpoints is returned as 403.
