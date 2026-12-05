@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
+import { verifySellerTabs } from './seller-w0846.mjs'
 
 const apiContainer=process.env.W041_API_CONTAINER
 const database=process.env.W041_PG_CONTAINER
@@ -464,6 +465,8 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
         }
       }
       await verifyAiNavigation(customer)
+      await verifySellerTabs(seller, origin)
+      console.log('PASS BL-118 Seller keyboard tabs, one Tab stop and labelled panel')
     }
     const final=await call(clerk,'/admin/finance/w04/overview')
     assert.deepEqual(final.problems,[])

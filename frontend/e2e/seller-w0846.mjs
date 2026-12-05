@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 
-// Use a signed-in Seller fixture with an inactive product that has physical stock.
+// Use a signed-in Seller fixture with an inactive product and positive available stock.
 export async function verifyHiddenProduct(page, origin, name) {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(origin + '/seller?tab=products')
   const card = page.locator('.sellerProductCard').filter({ hasText: name })
   await card.getByText('Đang ẩn', { exact: true }).waitFor()
-  assert(await card.getByText(/^Còn /).isVisible(), 'Physical stock must remain separately visible')
+  assert(await card.getByText(/^Còn /).isVisible(), 'Available stock must remain separately visible')
   assert(await card.getByRole('button', { name: 'Chỉnh hiển thị' }).isVisible())
   await page.setViewportSize({ width: 1440, height: 900 })
   const row = page.getByRole('row').filter({ hasText: name })
