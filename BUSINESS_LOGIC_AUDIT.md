@@ -477,3 +477,13 @@ Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext n�
 
 - Nhãn ảnh màu không tham gia thứ tự Tab, input được ẩn hoàn toàn. Trong Chromium TEST, Shift+Tab từ ô nhập không tới nút chọn ảnh.
 - Thay nhãn bằng nút có tên truy cập và focus nhìn thấy, giữ bộ chọn tệp native và validation ảnh. Regression xác nhận Shift+Tab tới nút và Enter mở file chooser. LOG ui-review-before-correct-build.log và ui-final.log.
+
+### BL-118 · P3 · Tab Seller thiếu điều hướng bàn phím
+
+Chromium HTTPS trên PostgreSQL TEST tái hiện ArrowRight không di chuyển focus trong tablist quản lý shop. Mỗi tab tham gia thứ tự Tab và thiếu liên kết đến panel. Áp dụng một Tab stop, phím mũi tên, Home/End và liên kết panel. Lõi tài chính và nghiệp vụ không đổi.
+
+### BL-119 · P3 · Card Seller trên mobile thiếu trạng thái bán
+
+Chromium HTTPS trên PostgreSQL TEST tái hiện sản phẩm INACTIVE còn tồn có nhãn Còn nhưng thiếu Đang ẩn. Desktop có trạng thái ẩn; nút Hiện thực tế mở editor. Dùng cùng trạng thái đã tính cho desktop/mobile, giữ số tồn riêng và đặt nhãn Chỉnh hiển thị cho thao tác mở editor.
+
+Bằng chứng W08.4.6 nằm trong W08_4_6_EXHAUSTIVE_QUALITY_ACCEPTANCE.md. Test module frontend/e2e/seller-w0846.mjs kiểm focus, tabpanel và trạng thái mobile/desktop.
