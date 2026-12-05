@@ -487,3 +487,14 @@ Chromium HTTPS trên PostgreSQL TEST tái hiện ArrowRight không di chuyển f
 Chromium HTTPS trên PostgreSQL TEST tái hiện sản phẩm INACTIVE còn tồn có nhãn Còn nhưng thiếu Đang ẩn. Desktop có trạng thái ẩn; nút Hiện thực tế mở editor. Dùng cùng trạng thái đã tính cho desktop/mobile, giữ số tồn riêng và đặt nhãn Chỉnh hiển thị cho thao tác mở editor.
 
 Bằng chứng W08.4.6 nằm trong W08_4_6_EXHAUSTIVE_QUALITY_ACCEPTANCE.md. Test module frontend/e2e/seller-w0846.mjs kiểm focus, tabpanel và trạng thái mobile/desktop.
+
+## W08.4.6 · Vấn đề còn mở qua review
+
+- W0846-02 · P3 · Source xác nhận profile Customer dùng menu/menuitem trong khi helper mới xử lý toggle và Escape. Thiếu hợp đồng focus và phím mũi tên theo role khai báo. Cần sửa semantic disclosure hoặc hoàn thiện menu, regression browser. Cổng còn mở.
+- W0846-03 · P3 · Drawer gắn unseenCount của tất cả nguồn thông báo vào nhãn Đơn hàng. Có thể gồm tin nhắn và sự cố. Cần chọn đúng tập đơn hoặc đổi nhãn. Chuỗi Marketplace chưa Việt hóa. Cổng còn mở.
+- W0846-04 · P3 · STATUS_LABEL thiếu EXPIRED, RETURN_PENDING và RETURNED, hàm buildItems fallback về enum tiếng Anh. Cần bổ sung mapping và test thông báo. Cổng còn mở.
+- W0846-06 · P3 · AGENTS.md tham chiếu docs/DEVELOPMENT_ACCEPTANCE.md chưa thuộc Git tree hai nhánh mặc dù tệp có tại worktree chính. Clean checkout thiếu hướng dẫn. Cần chốt và theo dõi tài liệu. Cổng còn mở.
+- W0846-07 · NEEDS_VALIDATION · /orders/999 error-state chưa có heading nhìn thấy trong một smoke HTTPS. Chưa đủ kết luận lỗi dữ liệu hoặc quyền, cần ca kiểm chờ lỗi ổn định và snapshot.
+- CR-W07-01 đến CR-W07-04 · Release BLOCKED · Nhánh được Owner duyệt không kích hoạt workflow đầy đủ, job quét image chỉ kiểm OS packages, còn thiếu govulncheck/contract runtime và chứng nhận lại image đã pull. Đã giữ đúng d57d43b, chưa push. Hồ sơ và diff đề xuất nằm trong docs/W07_SECURITY_HOTFIX_CI_READINESS.md, cần duyệt thay đổi SHA trước push.
+
+BL-118/119 có bằng chứng sau sửa và trong hồi quy full-stack W08.4.6. Các vấn đề còn mở chưa được Owner duyệt hoãn. Thiết bị thật, BFCache persisted=true, accessibility đầy đủ và LEGAL/PAYMENT-PROVIDER tiếp tục chặn cổng tương ứng.
