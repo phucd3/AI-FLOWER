@@ -36,7 +36,7 @@ RUN --network=none set -eu; \
     cp LICENSE /release/LICENSE; \
     mkdir -p /release/licenses/golang.org/go; \
     cp /usr/local/go/LICENSE /release/licenses/golang.org/go/; \
-    go list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all > /tmp/module-dirs; \
+    go list -deps -mod=readonly -f '{{with .Module}}{{.Path}} {{.Dir}}{{end}}' ./cmd/caddy | sort -u > /tmp/module-dirs; \
     awk '$1 == "dep" {print $2}' /release/build-info.txt | while read -r module; do \
       dir="$(awk -v module="$module" '$1 == module {print $2}' /tmp/module-dirs)"; \
       test -n "$dir"; \
