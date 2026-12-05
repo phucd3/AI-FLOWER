@@ -326,7 +326,8 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   ]) {
     await openScreen(customer, path, selector, viewports[0])
     await checkWidths(customer, path, path === '/wallet' ? async () => {
-      await customer.getByRole('button', { name: 'Nạp tiền', exact: true }).waitFor()
+      await customer.getByText('Nạp qua payOS chưa mở cho tài khoản này.').waitFor()
+      assert.equal(await customer.getByRole('button', { name: 'Nạp tiền', exact: true }).count(), 0)
       assert.equal(await customer.getByRole('button', { name: /rút tiền/i }).count(), 0)
     } : undefined)
   }
@@ -921,65 +922,28 @@ try {
   console.log('PASS approved co-funded voucher, stale quote, stacking with earned points, COD hold and cancellation')
   console.log('PASS browser HTTP: commercial Express starts a 120-minute SLA at order confirmation')
 
+  // Commercial release keeps wallet funding closed. The positive funding flow,
+  // signed replay and policy limits run against the isolated W06 Browser fixture.
   await openScreen(page, '/wallet', '.walletPage h1', 360)
-  const initialBalance = Number(checked(await request(page, '/wallet/me')).balance)
-  const createFunding = page.getByRole('button', { name: 'Nạp tiền', exact: true })
-  await createFunding.click()
-  await page.getByLabel('Số tiền nạp tùy chỉnh').fill('10000')
-  const [createdFunding] = await Promise.all([
-    page.waitForResponse(response => response.url().endsWith('/api/v1/wallet/fundings') && response.request().method() === 'POST'),
-    page.getByRole('button', { name: 'Tạo mã VietQR' }).click(),
-  ])
-  assert.equal(createdFunding.status(), 200)
-  const walletFunding = await createdFunding.json()
-  assert.match(walletFunding.transaction_code, /^AFV[A-Z0-9]{6}$/)
-  assert.equal(walletFunding.transfer_description, walletFunding.transaction_code)
-  await page.getByRole('img', { name: 'Mã VietQR nạp ví' }).waitFor()
-  await checkWidths(page, 'Wallet payOS funding')
-  assert.equal(walletFunding.status, 'PENDING')
-  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance)
-  const otherCustomer = await browser.newPage({ ignoreHTTPSErrors: true })
-  await browserLogin(otherCustomer, 'customer@example.org', passwords.CUSTOMER, 'CUSTOMER')
-  assert.equal((await request(otherCustomer, `/wallet/fundings/${walletFunding.id}/reconcile`, 'POST')).status, 404)
-  assert.equal(checked(await request(otherCustomer, '/wallet/fundings')).fundings.length, 0)
-  await otherCustomer.close()
-  assert.equal(checked(await request(accounts.SELLER, '/wallet/fundings')).available, true)
+  await page.getByText('Nạp qua payOS chưa mở cho tài khoản này.').waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Nạp tiền', exact: true }).count(), 0)
+  const balanceBefore = checked(await request(page, '/wallet/me')).balance
+  const sellerBefore = checked(await request(accounts.SELLER, '/seller/finance'))
+  for (const owner of [page, accounts.SELLER]) {
+    const before = checked(await request(owner, '/wallet/fundings'))
+    assert.equal(before.available, false)
+    assert.equal(before.maximum_vnd, 0)
+    const refused = await request(owner, '/wallet/fundings', 'POST',
+      { amount: 10000, idempotency_key: randomUUID() })
+    assert.equal(refused.status, 503)
+    assert.deepEqual(checked(await request(owner, '/wallet/fundings')).fundings, before.fundings)
+  }
   assert.equal((await request(driver, '/wallet/fundings')).status, 403)
-  const idempotencyKey = createdFunding.request().postDataJSON().idempotency_key
-  const replayFunding = checked(await request(page, '/wallet/fundings', 'POST', { amount: 10000, idempotency_key: idempotencyKey }))
-  assert.equal(replayFunding.id, walletFunding.id)
-  assert.equal((await request(page, '/wallet/fundings', 'POST', { amount: 10001, idempotency_key: idempotencyKey })).status, 409)
-  assert.equal((await request(page, '/wallet/fundings', 'POST', { amount: 1000001, idempotency_key: randomUUID() })).status, 422)
-
-  const signedLink = new URL(walletFunding.checkout_url).pathname.split('/').at(-1)
-  const notice = { paymentLinkId: signedLink, orderCode: parseInt(signedLink, 16), code: '00',
-    currency: 'VND', reference: 'wallet-funding-fixture', amount: 10000 }
-  const signedFields = Object.keys(notice).sort().map(key => `${key}=${notice[key]}`).join('&')
-  const signature = createHmac('sha256', 'fixture-payos-only').update(signedFields).digest('hex')
-  const hook = body => request(page, '/payments/payos/webhook', 'POST', { code: '00', success: true, data: notice, ...body })
-  assert.equal((await hook({ signature: '0'.repeat(64) })).status, 400)
-  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance)
-  const retries = await Promise.all([hook({ signature }), hook({ signature })])
-  assert(retries.every(result => result.status === 204), JSON.stringify(retries))
-  await page.getByRole('button', { name: 'Kiểm tra thanh toán' }).click()
-  await page.getByText('Đã nạp 10.000 đ vào ví AI FLOWER.', { exact: false }).waitFor()
-  assert.equal(Number(checked(await request(page, '/wallet/me')).balance), initialBalance + 10000)
-  const movements = checked(await request(page, '/wallet/transactions'))
-  assert.equal(movements.filter(row => row.tx_type === 'PAYOS_TOPUP' && row.reference_id === walletFunding.id).length, 1)
-  const sellerFunding = checked(await request(accounts.SELLER, '/wallet/fundings', 'POST',
-    { amount: 50000, idempotency_key: randomUUID() }))
-  const sellerFundingLink = new URL(sellerFunding.checkout_url).pathname.split('/').at(-1)
-  const sellerNotice = { ...notice, amount: 50000, paymentLinkId: sellerFundingLink,
-    orderCode: parseInt(sellerFundingLink, 16), reference: 'seller-funding-fixture' }
-  const sellerFields = Object.keys(sellerNotice).sort().map(key => `${key}=${sellerNotice[key]}`).join('&')
-  assert.equal((await hook({ data: sellerNotice,
-    signature: createHmac('sha256', 'fixture-payos-only').update(sellerFields).digest('hex') })).status, 204)
-  const fundedSeller = checked(await request(accounts.SELLER, '/seller/finance'))
-  assert.equal(Number(fundedSeller.funded), 50000)
-  assert.equal(Number(fundedSeller.available), 50000)
-  assert.equal(Number(fundedSeller.recognized_net), 0)
-  assert.equal(Number(fundedSeller.reconciliation_difference), 0)
-  console.log('PASS wallet funding UI and API: provider link and QR, owner access, bounds, signed receipt and one credit on replay')
+  assert.equal(checked(await request(page, '/wallet/me')).balance, balanceBefore)
+  const sellerAfter = checked(await request(accounts.SELLER, '/seller/finance'))
+  assert.equal(sellerAfter.available, sellerBefore.available)
+  assert.equal(sellerAfter.funded, sellerBefore.funded)
+  console.log('PASS Commercial wallet funding is disabled in the UI and API without changing balances')
 
   await checkAssistantAndVideo(page, product)
 
