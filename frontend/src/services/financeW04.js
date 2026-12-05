@@ -18,6 +18,7 @@ const labels = {
   PAYMENT_POLICY_REQUIRED:'Thiếu chính sách hiệu lực', PAYMENT_POLICY_LIMIT:'Vượt hạn mức chính sách',
   ORDER_PAYMENT_REVIEW:'Thanh toán đơn hàng cần kiểm tra', AMOUNT_MISMATCH:'Số tiền không khớp',
   EVIDENCE_VERIFIED:'Đã kiểm chứng từ', EVIDENCE_REJECTED:'Chứng từ không hợp lệ',
+  'order-overpayment':'Thanh toán thừa của đơn hàng',
   W084_REVIEW_VERIFICATION_REQUIRED:'Hồ sơ cần được xác minh trước khi duyệt.',
   W084_REVIEW_VERIFICATION_EXPIRED:'Xác minh đã hết hạn. Hãy tải lại và xác minh lại hồ sơ.',
   W084_REVIEW_EVIDENCE_VERSION_CHANGED:'Phiên bản xác minh đã thay đổi. Hãy tải lại hồ sơ.',

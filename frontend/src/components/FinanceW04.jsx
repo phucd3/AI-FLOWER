@@ -148,7 +148,13 @@ function useAction(owner) {
       setState({ busy:true })
       try {
         const send = async key=>{
-          const result = await api.financeW04Post(path,body,key,AbortSignal.timeout(12000))
+          let result
+          try {
+            result = await api.financeW04Post(path,body,key,AbortSignal.timeout(12000))
+          } catch (error) {
+            if (error.status===503 && error.message==='W084_REVIEW_DECISION_DISABLED') error.beforeWrite = true
+            throw error
+          }
           if (!acknowledgedFinanceW04(result)) throw new Error('Chưa xác định kết quả giao dịch. Hãy tải lại hồ sơ.')
           return result
         }
@@ -158,6 +164,7 @@ function useAction(owner) {
         onReload()
       } catch(error) {
         setState({ error:errorW04(error) })
+        if (error.beforeWrite || error.status===409) onReload()
       } finally { guard.current = false }
     },
   }
@@ -345,14 +352,17 @@ function UnverifiedReport({ action,onReload }) {
 }
 
 const tabs = { reviews:'Khoản thu cần đối soát', refunds:'Hoàn tiền', capital:'Vốn nhà bán', policies:'Lịch sử chính sách' }
-function AdminFinance({ owner,capabilities }) {
+function AdminFinance({ owner,capabilities,refreshControls }) {
   const [tab,setTab] = useState('reviews')
   const [offset,setOffset] = useState(0)
   const [revision,setRevision] = useState(0)
   const overview = useRead(base+'/overview',owner,revision)
   const queue = useRead(tab==='provenance'?unverifiedPath:base+'/'+tab+'?offset='+offset,owner,revision)
   const action = useAction(owner)
-  const reload = () => setRevision(value=>value+1)
+  const reload = () => {
+    refreshControls()
+    setRevision(value=>value+1)
+  }
   const { data } = overview
   const allowed = { provenance:capabilities.reconciliation_enabled, reviews:capabilities.reconciliation_enabled, refunds:capabilities.refund_enabled, capital:capabilities.capital_enabled }
   const canWrite = allowed[tab] && !capabilities.read_only && !queue.loading && !queue.error
@@ -374,6 +384,7 @@ function AdminFinance({ owner,capabilities }) {
     <div className="w04Actions" aria-label="Nhóm đối soát">
       {Object.entries(capabilities.financial_closure?{...tabs,provenance:'Thiếu chứng từ gốc'}:tabs).map(([key,title])=><button className="secondary" key={key} type="button" aria-pressed={tab===key}
         onClick={()=>{setOffset(0);setTab(key)}}>{title}</button>)}
+      <button type="button" className="secondary" onClick={reload}>Cập nhật đối soát</button>
     </div>
     <ReadState state={queue}/><ActionFeedback action={action}/>
     {tab==='provenance' && canWrite && <UnverifiedReport action={action} onReload={reload}/>}
@@ -396,7 +407,7 @@ function AdminFinance({ owner,capabilities }) {
         </li>
         const kind = tab==='reviews' ? 'funding' : tab==='capital' ? 'capital' : row.source_kind==='CUSTOMER_ORDER' ? 'order' : 'refund'
         return <li key={key}><details>
-          <summary id={'amount-'+row.id}>{moneyW04(row.amount_vnd)} · {statusW04(row.status)}{' · '}
+          <summary id={'amount-'+(row.id ?? key)}>{moneyW04(row.amount_vnd)} · {statusW04(row.status)}{' · '}
             {labelW04(row.role || row.policy_owner_role || row.purpose || row.source_kind,'Khoản thu cần kiểm tra')}</summary>
           <p>Hồ sơ {key}{row.parcel_id && ' · Kiện #'+row.parcel_id}{row.beneficiary_id && ' · Tài khoản #'+row.beneficiary_id}</p>
           {row.destination && <p>Hoàn về {labelW04(row.destination)}</p>}
@@ -414,7 +425,7 @@ function AdminFinance({ owner,capabilities }) {
               {row.verification_required && <p role="status">Cần xác minh lại trước khi duyệt.</p>}
               {row.evidence_version && <p>Xác minh lần {row.evidence_version} · Admin #{row.verifier_id} · Hạn {date(row.expires_at)}</p>}
               {!(row.action==='RETURN'?capabilities.review_return_enabled:capabilities.review_release_enabled)
-                && <p role="status">Quyết định tài chính đang khóa.</p>}
+                && <p role="status">Phê duyệt giao dịch tài chính đang khóa.</p>}
               {canWrite && <VerifyFunding row={row} action={action} onReload={reload}/>}
             </>}
             {canWrite && ['UNASSIGNED','REJECTED'].includes(row.status) && <OpenFunding row={row} action={action} onReload={reload} closure={capabilities.financial_closure}/>}
@@ -445,7 +456,7 @@ export default function FinanceW04({ role,orderId }) {
   return <div key={owner} className="w04Root">
     {controls.data.read_only && <p role="status">Chế độ trình diễn · Chỉ xem thông tin tài chính.</p>}
     {controls.error && <ReadState state={controls}/>}
-    {role==='ADMIN' ? <AdminFinance owner={owner} capabilities={capabilities}/>
+    {role==='ADMIN' ? <AdminFinance owner={owner} capabilities={capabilities} refreshControls={controls.reload}/>
       : orderId ? <OrderRefunds key={orderId} owner={owner} orderId={orderId} capabilities={capabilities}/>
       : <WalletRead owner={owner} role={role} capabilities={capabilities}/>}
   </div>

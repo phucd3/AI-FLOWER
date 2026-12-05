@@ -55,6 +55,19 @@ function sql(query) {
     '-v','ON_ERROR_STOP=1','-c','BEGIN READ ONLY; '+query+'; COMMIT'],{encoding:'utf8'})
     .split(/\r?\n/).filter(line=>line!=='BEGIN' && line!=='COMMIT').join('\n').trim()
 }
+
+function reviewFixtureChange(action) {
+  assert.equal(sql('SELECT data_mode FROM public.commercial_provenance'),'TEST')
+  const statements={
+    close:'UPDATE public.w084_review_control SET release_enabled=false',
+    open:'UPDATE public.w084_review_control SET release_enabled=true',
+    expire:`UPDATE public.w084_review_verification SET verified_at=now()-interval '2 days',expires_at=now()-interval '1 day'
+      WHERE version=1 AND case_id=(SELECT id FROM public.w03_funding_resolution WHERE transaction_id='W041-BROWSER-PAYER')`,
+  }
+  assert(Object.hasOwn(statements,action))
+  execFileSync('docker',['exec',database,'psql','-Xq','-v','ON_ERROR_STOP=1','-U','postgres','-d','flower_w02_policy',
+    '-c',statements[action]],{stdio:'ignore'})
+}
 const walletBalance=id=>Number(sql('SELECT coalesce((SELECT balance FROM public.wallets WHERE user_id='+id+'),0)'))
 const stock=id=>Number(sql('SELECT stock_quantity FROM public.product_variants WHERE id='+id))
 const safeId=value=>{
@@ -86,6 +99,8 @@ async function signIn(browser,origin,actor,path,width=1440) {
   // to FastAPI over the fixture-only HTTP relay.
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort())
   const page=await context.newPage()
+  page.qaErrors=[]
+  page.on('pageerror',error=>page.qaErrors.push(error.name))
   page.setDefaultTimeout(8000)
   await page.goto('/login')
   await page.getByLabel('Email',{exact:true}).fill('actor-'+actor+'@example.org')
@@ -104,6 +119,7 @@ async function snapshot(page,name,region) {
   await region.scrollIntoViewIfNeeded()
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' overflows')
   if (artifacts) await page.screenshot({path:join(artifacts,name+'.png')})
+  assert.deepEqual(page.qaErrors,[],name+' uncaught script errors')
 }
 
 
@@ -267,6 +283,32 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
     await consent.getByRole('checkbox').check()
     await consent.getByRole('button',{name:'Đồng ý nhận khoản thừa'}).click()
     await consent.waitFor({state:'hidden'})
+    await clerk.reload()
+    const checkerPanel=clerk.getByRole('region',{name:'Đối soát ví'})
+    const checkerRow=checkerPanel.locator('.w04Records > li').filter({hasText:'Hồ sơ W041-BROWSER-PAYER'})
+    await checkerRow.locator(':scope > details > summary').click()
+    const checkerForm=checkerRow.locator('form').filter({has:clerk.getByRole('button',{name:'Xác nhận kết quả'})})
+    await checkerForm.getByLabel('Số tiền đã kiểm chứng (VND)').fill('55000')
+    await checkerForm.getByLabel('Mã lý do').fill('fixture-browser-checked')
+    await checkerForm.getByLabel('Mã chứng từ').fill('fixture-browser-independent')
+    reviewFixtureChange('close')
+    await checkerForm.getByRole('button',{name:'Xác nhận kết quả'}).click()
+    await checkerPanel.getByRole('alert').filter({hasText:'Quyết định tài chính đang khóa.'}).waitFor()
+    await checkerRow.getByText('Phê duyệt giao dịch tài chính đang khóa.',{exact:true}).waitFor()
+    assert.equal(await checkerForm.getByLabel('Kết quả kiểm chứng').inputValue(),'')
+    assert(await checkerForm.getByRole('button',{name:'Xác nhận kết quả'}).isDisabled())
+    assert.equal(await clerk.evaluate(id=>localStorage.getItem('flowerai.finance.v1.16.w04-decision-'+id),right.id),null)
+    assert.equal(walletBalance(2),payerStart)
+    await snapshot(clerk,'review-decision-locked',checkerRow)
+    reviewFixtureChange('open')
+    reviewFixtureChange('expire')
+    await checkerPanel.getByRole('button',{name:'Cập nhật đối soát'}).click()
+    await checkerRow.getByText('Cần xác minh lại trước khi duyệt.',{exact:true}).waitFor()
+    assert.equal(await checkerForm.getByLabel('Kết quả kiểm chứng').inputValue(),'')
+    const expired=await post(clerk,decisionPath,approve,null,409)
+    assert.equal(expired.detail,'W084_REVIEW_VERIFICATION_EXPIRED')
+    await snapshot(clerk,'review-evidence-expired',checkerRow)
+    console.log('PASS W08.4.2 browser stale lock, actionable error, no stale intent, explicit choice, and expired evidence')
     await maker.reload()
     const reviewItem=admin.locator('.w04Records > li').filter({hasText:'Hồ sơ W041-BROWSER-PAYER'})
     await reviewItem.locator(':scope > details > summary').click()
@@ -366,8 +408,15 @@ test('W04.1 browser to FastAPI to PostgreSQL using signed mock payOS', {timeout:
       await customer.goto('/wallet')
       for (const [role,page,region] of [['customer',customer,customerPage],['seller',seller,sellerPage],
         ['driver',driver,driverPage],['admin',maker,admin]]) {
-        for (const width of [1440,360]) {
+        for (const width of [360,390,768,1024,1440]) {
           await page.setViewportSize({width,height:900})
+          if (role==='admin') {
+            assert(await page.locator('.admin-tab-count').evaluateAll(badges=>badges.every(badge=>{
+              const text=document.createRange()
+              text.selectNodeContents(badge)
+              return text.getClientRects().length<=1
+            })),`Admin counters wrap at ${width}px`)
+          }
           await snapshot(page,'w05-'+role+'-'+width,region)
         }
       }

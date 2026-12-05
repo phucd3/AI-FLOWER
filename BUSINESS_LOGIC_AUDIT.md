@@ -408,3 +408,21 @@ Ràng buộc cũ so người duyệt với người lập ban đầu. Sau khi Ad
 ### BL-104 · P2 · Biểu mẫu giữ đúng ý định khi quyền duyệt thay đổi
 
 Trong lần phản biện riêng W08.4.1, nhánh UI xử lý khi khóa đóng có thể tự đổi lựa chọn APPROVE sang REJECT. Bản sửa để trống lựa chọn, vô hiệu hóa gửi và yêu cầu người vận hành chọn lại. Unit test kiểm ba trường hợp có quyền duyệt, mất quyền duyệt và người dùng chọn từ chối rõ ràng. Kiểm thử tương tác Browser của thay đổi này còn chờ toolchain build cô lập phù hợp.
+
+## W08.4.2 · Build và đối soát UI
+
+### BL-105 · P2 · Khóa phê duyệt thay đổi khi biểu mẫu đang mở
+
+Finance W04 chỉ đọc capability lúc tải trang. Phản hồi khóa W084 xác định không ghi dữ liệu lại bị giao diện xử lý như lỗi mạng không rõ kết quả. Giao diện đọc lại capability và hàng đợi sau lỗi xác định hoặc khi người vận hành bấm cập nhật. Một phản hồi 503 xác định của W084 trên lần gửi đầu giải phóng khóa thao tác cục bộ. Giữ idempotency của lỗi mạng chưa rõ kết quả. Playwright đã đóng khóa trong PostgreSQL sau khi mở biểu mẫu, kiểm thông báo, số dư, trạng thái lựa chọn và hồ sơ hết hạn.
+
+### BL-106 · P2 · Cài native binding theo hệ điều hành
+
+Cùng một lockfile có binding GNU, musl và MSVC. Bộ node_modules Windows chỉ có binding MSVC. Linux gắn thư mục đó tái hiện lỗi thiếu GNU. npm ci sạch trong từng hệ điều hành chọn đúng binding. Tài liệu hiện yêu cầu Node dòng 22, npm ci và giữ dependency directory riêng. Không đổi package hoặc lockfile.
+
+### BL-107 · P1 · Dependency của image cục bộ
+
+Trivy báo thư viện đi kèm pip, package Alpine của Academic và các module trong binary Caddy. Loại pip khỏi runtime Commercial, chuyển inventory sang importlib.metadata, áp bản vá Alpine cho cả hai frontend image. Giữ cổng Caddy mở tới khi có artifact quét đạt. Chi tiết và giới hạn trong báo cáo W08.4.2.
+
+### BL-108 · P3 · Bộ đếm và nhãn lý do ở trang quản trị
+
+Ảnh TEST trước sửa cho thấy số có hai chữ số trong sidebar bị ngắt thành hai dòng. Layout nay giữ badge nguyên chiều rộng. Nhãn lý do order-overpayment được Việt hóa. Playwright kiểm mỗi chữ số cùng một dòng ở năm viewport khi chạy bộ hồi quy.

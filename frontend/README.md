@@ -2,11 +2,16 @@
 
 React + Vite frontend connected to Backend v1.3.
 
-## Run
+## Run from a clean checkout
+
+Use Node.js 22.12 or newer on the Node 22 line to match CI and the Docker build stage. Install dependencies on the same OS and architecture that will run Vite. Linux x64 with glibc uses Rolldown's GNU binding. Windows x64 uses its MSVC binding. Keep separate dependency directories for Windows, Linux and Docker.
+
 ```bash
-npm install
+npm ci --include=optional
 npm run dev
 ```
+
+Run `npm run build` with `VITE_COMMERCIAL_LIVE=true` and `VITE_ACADEMIC_DEMO=false` for Commercial. Swap those values for Academic. On PowerShell, set each variable with `$env:VITE_COMMERCIAL_LIVE = 'true'` syntax before running the command. Keep credentials out of `VITE_*` variables, which are embedded in the browser bundle.
 
 Create `.env` from `.env.example` if the backend is not at `http://localhost:8000`.
 
