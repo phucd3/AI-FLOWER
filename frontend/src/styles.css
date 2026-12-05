@@ -391,7 +391,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 .search.large > svg { color: #8f8179; }
 .searchMicrocopy { max-width: 680px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.chatInput label {
+.chatInput .assistantPickImage {
   width: 31px;
   height: 32px;
   display: grid;
@@ -399,10 +399,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
   flex: 0 0 auto;
   border-radius: 8px;
   color: #9d5c65;
-  cursor: pointer;
+  padding: 0;
 }
-.chatInput label:hover { background: #f8eeeb; }
-.chatInput label input[type="file"] { display: none; }
+.chatInput .assistantPickImage:hover { background: #f8eeeb; }
+.chatInput .assistantPickImage:focus-visible { outline: 2px solid #9d5c65; outline-offset: 2px; }
 .chatInput > input:not([type="file"]) {
   min-width: 0;
   height: 36px;

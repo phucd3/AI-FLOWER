@@ -101,8 +101,17 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
     }
     throw error
   }
-  if (probe && browserSessionMarker() === marker && getToken() === token) {
-    rememberSession(res.headers.get(SESSION_HEADER))
+  if (path === '/auth/me') {
+    if (!Number.isSafeInteger(data?.id) || data.id <= 0 ||
+        !['CUSTOMER', 'SELLER', 'DRIVER', 'ADMIN'].includes(data.role)) {
+      throw new Error('Chưa xác minh được thông tin phiên đăng nhập.')
+    }
+    if (probe) {
+      if (browserSessionMarker() !== marker || getToken() !== token) {
+        throw new DOMException('Phiên đăng nhập đã thay đổi.', 'AbortError')
+      }
+      rememberSession(res.headers.get(SESSION_HEADER))
+    }
   }
   return catalogMetadata ? { items: data, hasMore: res.headers.get("X-Catalog-Has-More") === "true" } : data
 }

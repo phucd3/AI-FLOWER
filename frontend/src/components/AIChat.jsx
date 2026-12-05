@@ -224,7 +224,9 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}
         </div>}
         <div className="chatInput">
-          <label title="Tìm hoa bằng hình ảnh"><Image size={19}/><input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh hoa mẫu" disabled={loading} onChange={onFile}/></label>
+          <button type="button" className="assistantPickImage" aria-label="Chọn ảnh hoa mẫu" title="Tìm hoa bằng hình ảnh"
+            onClick={() => fileRef.current?.click()} disabled={loading}><Image size={19} aria-hidden="true"/></button>
+          <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={loading} onChange={onFile}/>
           <input value={text} onChange={e => setText(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) preview ? sendImage() : send()

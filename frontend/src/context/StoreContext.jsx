@@ -151,7 +151,7 @@ export function StoreProvider({children}){
          event.newValue !== event.oldValue) {
        // All tabs share the HttpOnly cookie. Reload to drop state tied to the
        // previous account or browser session, then use the shared cookie.
-       if (getToken()) window.location.reload()
+       window.location.reload()
        return
      }
      if ((event.type === 'pageshow' || event.key === TOKEN_KEY || event.key === null) && !getToken()) resetSession()

@@ -10,9 +10,9 @@ const tokenKey = 'flowerai_w04_test_session'
 const mePath = '/api/v1/auth/me'
 const resetViewport = { width: 390, height: 844 }
 
-async function useFixture(run) {
+async function useFixture(run, { cookie = false } = {}) {
   const server = await preview({
-    build: { outDir: 'dist/w0845-test' },
+    build: { outDir: cookie ? 'dist/w0845-cookie-test' : 'dist/w0845-test' },
     preview: { host: '127.0.0.1', port: 0, proxy: {} },
   })
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port
@@ -33,7 +33,7 @@ async function useFixture(run) {
       return route.fulfill({ json: [] })
     })
     await page.goto(origin)
-    await page.evaluate(key => sessionStorage.setItem(key, 'test-fixture-session'), tokenKey)
+    if (!cookie) await page.evaluate(key => sessionStorage.setItem(key, 'test-fixture-session'), tokenKey)
     const screenshot = async name => {
       if (!evidence) return
       await mkdir(evidence, { recursive: true })
@@ -95,4 +95,70 @@ test('BL-115 keeps the AI guidance inside the panel in a short viewport', async 
       assert(await input.evaluate(element => document.activeElement === element))
     }
   })
+})
+
+test('a malformed successful session response cannot open a protected page', async () => {
+  await useFixture(async ({ page, origin, setProbe }) => {
+    await page.evaluate(() => localStorage.setItem('flowerai_browser_session', 'known-fixture'))
+    setProbe(route => route.fulfill({
+      contentType: 'text/html',
+      body: '<html><title>Proxy error page</title></html>',
+      headers: { 'X-AI-Flower-Session': 'unexpected-marker' },
+    }))
+    await page.goto(origin + '/ai')
+    await page.getByRole('button', { name: 'Thử lại', exact: true }).waitFor({ timeout: 3500 })
+    assert.equal(await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).count(), 0)
+    assert.equal(await page.evaluate(() => localStorage.getItem('flowerai_browser_session')), 'known-fixture')
+  }, { cookie: true })
+})
+
+test('the assistant image picker can be opened by keyboard', async () => {
+  await useFixture(async ({ page, origin }) => {
+    await page.goto(origin + '/ai')
+    const input = page.getByRole('textbox', { name: 'Mô tả hoa muốn tìm' })
+    await input.focus()
+    await page.keyboard.press('Shift+Tab')
+    const picker = page.getByRole('button', { name: 'Chọn ảnh hoa mẫu' })
+    assert(await picker.evaluate(element => document.activeElement === element, null, { timeout: 3500 }))
+    const opened = page.waitForEvent('filechooser', { timeout: 3500 })
+    await page.keyboard.press('Enter')
+    const chooser = await opened
+    await chooser.setFiles([])
+  })
+})
+
+test('a cookie session changed in another tab invalidates a pending startup probe', async () => {
+  await useFixture(async ({ page, origin, setProbe }) => {
+    const peer = await page.context().newPage()
+    await peer.route('**/*', route => route.fulfill({ body: 'Second TEST tab' }))
+    await peer.goto(origin)
+    let firstProbe
+    const started = new Promise(resolve => { firstProbe = resolve })
+    let count = 0
+    let finish
+    const held = new Promise(resolve => { finish = resolve })
+    setProbe(async route => {
+      if (++count === 1) {
+        firstProbe()
+        await held
+        await route.fulfill({ json: { id: 5, role: 'ADMIN' },
+          headers: { 'X-AI-Flower-Session': 'old-fixture' } }).catch(() => {})
+        return
+      }
+      await route.fulfill({ json: { id: 12, role: 'CUSTOMER' },
+        headers: { 'X-AI-Flower-Session': 'new-fixture' } })
+    })
+    try {
+      await page.goto(origin + '/ai')
+      await started
+      await peer.evaluate(() => localStorage.setItem('flowerai_browser_session', 'new-fixture'))
+      finish()
+      await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).waitFor()
+      assert(count >= 2)
+      assert.equal(await page.evaluate(() => localStorage.getItem('flowerai_browser_session')), 'new-fixture')
+    } finally {
+      finish()
+      await peer.close()
+    }
+  }, { cookie: true })
 })
