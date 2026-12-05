@@ -83,7 +83,7 @@ test('BL-115 keeps the AI guidance inside the panel in a short viewport', async 
     for (const viewport of [{ width: 390, height: 320 }, { width: 320, height: 320 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport)
       const hint = page.locator('.aiPage .hint')
-      await hint.evaluate(element => element.scrollIntoView({ block: 'end' }))
+      await hint.evaluate(element => element.scrollIntoView({ block: 'end', behavior: 'instant' }))
       await screenshot('bl115-' + viewport.width + 'x' + viewport.height)
       assert(await hint.evaluate(element => {
         const rect = element.getBoundingClientRect()
@@ -91,8 +91,8 @@ test('BL-115 keeps the AI guidance inside the panel in a short viewport', async 
         return rect.bottom <= panel.bottom + 1 && rect.top >= panel.top && rect.bottom <= innerHeight + 1 &&
           document.documentElement.scrollWidth <= innerWidth + 1
       }), JSON.stringify(viewport) + ': guidance clipped by the chat panel')
+      assert((await page.locator('.aiPage .chatBody').boundingBox()).height >= 80, 'Message history collapsed below a readable height')
       assert(await input.evaluate(element => document.activeElement === element))
     }
   })
 })
-
