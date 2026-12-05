@@ -1,0 +1,155 @@
+{
+  "format": 1,
+  "canonicalization": "UTF-8/LF",
+  "deployment_status": "BLOCKED",
+  "p2": {
+    "baseline": "a52312807d97a6578834ed420f06f7ac581498e5",
+    "schema_revision": "6a2c62b5a288d0840e9aedc5ab2b94bb478e05cb",
+    "steps": [
+      {
+        "id": "20261130_cod_failed_advance",
+        "up_sha256": "bab61ff76f741b3e55cc8ae808c7b265ee080ad28c5eeab981ad66c71dd72e1e",
+        "down_sha256": "96c2341f44e0f90f6dc750729e05a2f0b34f04998033e0a9f977284a1d14a296",
+        "journal_sha256": "d61ac3a50e230a29c10b5e86d5012e36336d238484626933a3a0520c5511c1f7"
+      },
+      {
+        "id": "20261130_inventory_costing_test",
+        "up_sha256": "ae154dca43ce54c1e04821f380d560536c70e272fc939aa8beeab923958ef48e",
+        "down_sha256": "f8226fda7f5813778d4cfe2e6251e2b28406c9fec548806434a820fa8e242773",
+        "journal_sha256": "ec91ea3a2e50d6bbd1a9bcdaa33831e8cf0b61881745d43b6c686af266cd00bb"
+      },
+      {
+        "id": "20261130_inventory_verified_issue",
+        "up_sha256": "b65d5cb3f8073f676c8ade946d94e3a65054972ff0f7c82118123f5410ab8a37",
+        "down_sha256": "f26b9d3519290d2b85d2aad506454ee0b004edd8efc3228042db5f85857ef60f",
+        "journal_sha256": "89d91742f5a439746f20ab9d170ee1a5a39bd12290953426e61e4381b5a35624"
+      },
+      {
+        "id": "20261201_crm_core",
+        "up_sha256": "241498dfd3c5ac5aecb92d78209bdd3e6fb587ea403373028a253260a6becc7f",
+        "down_sha256": "02c72a62c571489e98674c9519b2e0f764d3c426472f50dffabfffe5ea6dcb12",
+        "journal_sha256": "b542121b42ed5805e3120afa5611d3440cf8946becb04756cac3cfc44e40ff97"
+      },
+      {
+        "id": "20261202_crm_campaign_pause",
+        "up_sha256": "bec83064a3cbe6add82cf209195a210e81f9a5b129640bb3b6144ef111ecec38",
+        "down_sha256": "f203da4b284056e89e7072960ad31b8dd5adfaa63a78849adb4f4c3fe1355efd",
+        "journal_sha256": "a2df3f6c0950b0c9c7a164b8cf69908a04e606c3aa9981734213a333307c0bdb"
+      },
+      {
+        "id": "20261202_crm_policy_history",
+        "up_sha256": "d1425c86c4645652af5ebaa5f0893ca2f5a03727952e577dbb9c376fd72d49fa",
+        "down_sha256": "c7a5a6439ede30b68fbec15f66931b76db121a769f40b46ab649262978ca7000",
+        "journal_sha256": "bf2a441be2debc38ecc8f036d83fb8c42629811d1924da49e82067fb8d4a12e7"
+      },
+      {
+        "id": "20261203_commercial_whole_vnd",
+        "up_sha256": "5b710915e0fe18472013ad3115842a6675927c3483c0ea78a4ea96554df8336e",
+        "down_sha256": "0e03befcdc3e7a585025aa2e8b70888ca1642c52467e73f2a0520d0f3dab3ecf",
+        "journal_sha256": "e90f92dd02445a0e60fe2690b277334732234bf4376e7b9bd857e065c3649141"
+      },
+      {
+        "id": "20261203_commercial_voucher_terms",
+        "up_sha256": "6fe9814b699399101ac80745289cd25ad94ff31890665f320348f21bbafbfab2",
+        "down_sha256": "ee552e5fc1752eb1a67f2545d24f577ecd0e572901b7796b3a361c38fdc93efd",
+        "journal_sha256": "53a15831e16151006bd053f88c9b88deb37586850d991ed6bfac66734571000d"
+      },
+      {
+        "id": "20261204_commercial_loyalty_lots",
+        "up_sha256": "c96945fe336d0ad9d92f21eea120e5a74ea3e8eb35f748b07d9df2280bd966ed",
+        "down_sha256": "abcf8613077aaa76b0411ec1e7e86e46cd2d134150f7dc4a3d2473afed82dd7a",
+        "journal_sha256": "d87f28af2364fcfefe47187f7a20947afaee51d48af3335c2bc85c199657c5ef"
+      },
+      {
+        "id": "20261204_commercial_voucher_funding",
+        "up_sha256": "0d9ced0410826832c1908f3b7c3419938cc4ef2c70da0718ad35827b1ce21280",
+        "down_sha256": "38eb5dcf8a2549140ac080af37745871748e90b1f3aff3650d7a8a2c10c1ad40",
+        "journal_sha256": "648cd62180e3814237a4b5fdc58b6e8fbad829c03511e297543f80504b090aac"
+      },
+      {
+        "id": "20261205_commercial_loyalty_refunds",
+        "up_sha256": "16437417868415b548066328a83caca2d1943dba2ab70f0bed34a9e1d7ae1c93",
+        "down_sha256": "efda652e0ce1d6830b0c73425f313c9ebb46b33b1cfd847e574229c0248fc217",
+        "journal_sha256": "587af18736e2e83cbebbd94ef0a17c70370957f35d21e8537fda92b9cfb19b8f"
+      },
+      {
+        "id": "20261205_commercial_loyalty_checkout",
+        "up_sha256": "7b3c54dbc97f89faa197bd99395ba947c6d56823e40a0e852822d7a0259b6d41",
+        "down_sha256": "b6a871f9aca05c5b6a11501307d71adbe604dc5fb4a6fa846bce75687d3283fe",
+        "journal_sha256": "ab2deb7ea6c308bb6159ab2f8a7bd999e67bec3e445995716a1aa9e713da2ae2"
+      },
+      {
+        "id": "20261205_commercial_voucher_approvals",
+        "up_sha256": "c5068435799eeb9329a5c0f33d9c5308a98c6bd739b883c9670cb29f784fbf76",
+        "down_sha256": "045d5ca7eff147f4c526e47a25d3bc05e12d3fa1ac3d018c75bc2d6a8252313c",
+        "journal_sha256": "89a51673ead5080f44725f42a6dafbdacf59c4c7332c8e1c54373b97279d72c2"
+      },
+      {
+        "id": "20261205_commercial_single_admin_decision",
+        "up_sha256": "e767ae940b5416e15b8098f6a10aeb2a2cc209fcbb51bf05dfdec919ff1bafad",
+        "down_sha256": "6682b4bed79e4fb6f40a9997f2848ecf77fb907a3366427d281fd861062983de",
+        "journal_sha256": "65e3682b82e6917436789d10f7bc97e6eb89ddbb318dc411368757ff97673b55"
+      }
+    ]
+  },
+  "wallet_overlay": {
+    "scope": "TEST_ONLY",
+    "database_pattern": "^flower_w02_[a-z0-9_]+$",
+    "provenance": "TEST",
+    "steps": [
+      {
+        "id": "20261205_wallet_policy_test",
+        "up_sha256": "4084c2fe7555a02ee29a033598248f42e6b6cc0f03e976a7fa0131aa0b4c8971",
+        "down_sha256": "478c9cb1850e2c4828d6b80f9379b996662262a646be2554509db96f21ffccfb",
+        "requires": [
+          "P2:14/14",
+          "customer_wallet_fundings",
+          "external_payment_receipts"
+        ]
+      },
+      {
+        "id": "20261205_financial_ledger_w03_test",
+        "up_sha256": "307a242e52470e9d789f7495bb22340b9e9d5e0466dd4f63cb42a085fdc55a7b",
+        "down_sha256": "ff7f4b3d0223201067cfc936b06da3fd83b805b8ad14f56cb1fedfc6b7241cf8",
+        "requires": [
+          "W02",
+          "financial_cases",
+          "wallet_transactions",
+          "orders",
+          "payments"
+        ]
+      },
+      {
+        "id": "20261205_finance_ui_w04_test",
+        "up_sha256": "2102a52405c9fdc89c4c999bc06e2c2276b97abeea268a05b3679c6b5a0cef3f",
+        "down_sha256": "b6c8700f3ea4ab5db32bb796db964977039cc4cb0c65d3b800ce4b30c5b75b37",
+        "requires": [
+          "W03",
+          "driver_wallet_credits",
+          "seller_settlements"
+        ]
+      },
+      {
+        "id": "20261205_financial_closure_w041_test",
+        "up_sha256": "f0694a2ffb2d0a740e6dfa5a1fffd4abf8d2d73572e2c19a1803caca8739b618",
+        "down_sha256": "3504cff46cf0d2e80545a33b3101b8040317ca0669e03a1eb224ae712ee4e800",
+        "requires": [
+          "W04",
+          "external_payment_attempts",
+          "external_payment_receipts"
+        ]
+      },
+      {
+        "id": "20261205_financial_sources_w05_test",
+        "up_sha256": "403603ec045fa1007cfac6e7747b4ce20278019ace2cec4e98bddb94836cf7cf",
+        "down_sha256": "88f5b876148fb2552441f0ae8fe04eae187dc6ed05d2284e45a7de4f236b10bd",
+        "requires": [
+          "W04.1",
+          "driver_wallet_credits",
+          "delivery_jobs",
+          "delivery_events"
+        ]
+      }
+    ]
+  }
+}
