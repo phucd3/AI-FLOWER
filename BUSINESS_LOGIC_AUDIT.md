@@ -450,3 +450,11 @@ Commercial chuyển lối vào trợ lý sang điều hướng và trang /ai đ�
 ### BL-112 · P3 · Landmark main lồng trong trang AI
 
 Trang AI đầy đủ có hai landmark main lồng nhau. Dùng section có nhãn cho vùng chat và giữ một main cấp trang. Lượt nghiệm thu đối chiếu focus tiêu đề, nhãn ô nhập và điều hướng ở viewport hẹp.
+
+### BL-113 · P1 · CA bị ảnh hưởng trong pip bootstrap
+
+Exact image W07 có emSign ECC Root CA - G3 trong certifi đi kèm pip và không có CA đó trong Alpine bundle của Python SSL. App dùng urllib.request. Cài dependency trong build dùng pip và có thể nạp CA bundled. W07 hotfix/W08 candidate ghim wheel pip 26.3 bằng SHA-256, bootstrap chỉ với Alpine CA, rồi gỡ pip khỏi runtime. Không có bằng chứng kết nối LIVE bị ảnh hưởng. [Đánh giá W07](docs/W07_SECURITY_HOTFIX_ASSESSMENT.md)
+
+### BL-114 · P3 · Tải lại liên tiếp khi probe phiên đang chạy trên TEST
+
+Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext nạp xong hồ sơ có thể làm mất token TEST và chuyển sang đăng nhập. Harness chờ trạng thái đã xác thực trước khi chuyển route, vì mục tiêu ca BL-111 là kiểm UI sau tải phiên. Chưa xác định cùng hành vi trên môi trường cookie Commercial. Ghi cho Owner xem xét kiểm riêng, không đổi chính sách token ở lượt hotfix. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
