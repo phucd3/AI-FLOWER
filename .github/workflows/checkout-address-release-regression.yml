@@ -271,7 +271,7 @@ jobs:
           rc=0
           (cd frontend && npm audit --json --audit-level=high --package-lock-only) > "$evidence/npm-audit.json" || rc=$?
           echo "$rc" > "$evidence/npm-audit.exit"
-          docker run --rm --network none "${COMMERCIAL_TEST_API_IMAGE:-ai-flower-commercial-api:blockers}" python -m pip list --format=freeze > "$evidence/backend-runtime.txt"
+          docker run --rm --network none "${COMMERCIAL_TEST_API_IMAGE:-ai-flower-commercial-api:blockers}" python -c 'from importlib.metadata import distributions; print("\n".join(sorted("{}=={}".format(p.metadata["Name"], p.version) for p in distributions())))' > "$evidence/backend-runtime.txt"
           for image in "${COMMERCIAL_TEST_API_IMAGE:-ai-flower-commercial-api:blockers}" "${COMMERCIAL_TEST_WEB_IMAGE:-ai-flower-commercial-web:blockers}"; do
             docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} user={{json .Config.User}}' "$image"
             docker run --rm --network none --entrypoint cat "$image" /etc/os-release

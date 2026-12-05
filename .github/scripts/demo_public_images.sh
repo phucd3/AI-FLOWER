@@ -43,7 +43,7 @@ done
 rc=0
 (cd frontend && npm audit --json --audit-level=high --package-lock-only) > "$evidence/npm-audit.json" || rc=$?
 echo "$rc" > "$evidence/npm-audit.exit"
-docker run --rm --network none "$COMMERCIAL_TEST_API_IMAGE" python -m pip list --format=freeze > "$evidence/backend-runtime.txt"
+docker run --rm --network none "$COMMERCIAL_TEST_API_IMAGE" python -c 'from importlib.metadata import distributions; print("\n".join(sorted("{}=={}".format(p.metadata["Name"], p.version) for p in distributions())))' > "$evidence/backend-runtime.txt"
 python -m pip install --quiet pip-audit
 rc=0
 python -m pip_audit --strict --no-deps --disable-pip --format json \
