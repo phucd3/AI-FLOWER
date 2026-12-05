@@ -123,6 +123,7 @@ async function snapshot(page,name,region) {
 }
 
 async function verifyAiNavigation(page) {
+  const signedIn = page.locator('.commercialTermsNotice').filter({ hasText: 'Điều khoản đã cập nhật' })
   await page.goto('/wallet')
   const wallet = page.getByRole('region', { name: 'Chi tiết ví' })
   for (const [width, height, label] of [
@@ -140,7 +141,7 @@ async function verifyAiNavigation(page) {
   await page.setViewportSize({ width: 360, height: 800 })
   for (const path of ['/', '/search', '/sellers', '/cart', '/checkout', '/messages', '/profile', '/settings']) {
     await page.goto(path)
-    await page.locator('#main-content').waitFor()
+    await signedIn.waitFor()
     assert.equal(await page.locator('.aiFab, .chatOverlay').count(), 0, `Unexpected AI overlay on ${path}`)
   }
 
@@ -157,6 +158,7 @@ async function verifyAiNavigation(page) {
   await snapshot(page, 'bl111-ai-short-viewport', composer)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
+  await signedIn.waitFor()
   await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Trợ lý AI', exact: true }).click()
   await title.waitFor()
   await snapshot(page, 'bl111-ai-desktop', title)
