@@ -436,3 +436,7 @@ Cả hai image Frontend ở W08.4.2 kế thừa user root từ Caddy Official Im
 ### BL-110 · P2 · CVE-2026-4738 trong dependency zlib của image
 
 Trivy DB ngày 05/12/2026 nhận diện zlib 1.3.2-r1 ở hai image W07 và cả ba image W08.4.3 trước khi cập nhật. Alpine v3.24 xác nhận gói 1.4-r0 trong kho main. Áp ngưỡng zlib 1.4-r0 khi build Backend Commercial và hai Frontend. Kiểm theo artifact mới. Bản vá zlib độc lập với các phát hiện trong binary Caddy.
+
+### BL-111 · P3 · Nút AI phủ lên bảng lịch sử ví ở 360px
+
+Ảnh Customer TEST trong W08.4.3 cho thấy nút AI nổi phủ vùng mô tả của bảng lịch sử khi bảng nằm ở mép dưới viewport. Playwright không phát hiện tràn trang. Bảng vẫn cuộn ngang và người dùng có thể cuộn cả trang để đọc vùng bị che. Ghi nhận chờ Owner duyệt xử lý vị trí nút trong lượt UI. Không có thay đổi layout trong lần chứng nhận container. [W08.4.3](docs/W08_4_3_CONTAINER_SECURITY_CERTIFICATION.md)
