@@ -387,3 +387,17 @@ Xem [bằng chứng W04](docs/W04_FINANCE_UI.md). Tự phản biện trên TEST,
 Checkout trên PostgreSQL với cơ chế voucher và loyalty thật tính được điểm đổi nhưng lỗi khóa ngoại khi ghi khoản đổi điểm. Bước lưu snapshot chỉ chạy với cấu hình Commercial LIVE. Bản sửa lưu snapshot khi đã chọn chính sách loyalty, giữ nguyên rào chọn chính sách. Hồi quy hai Seller thực hiện checkout, hoàn từng phần rồi hoàn hết, và hủy trước giao. PostgreSQL xác nhận tiền thực trả, phân bổ hai nguồn tài trợ, điểm, quota và tồn kho. [Ca hồi quy](backend/tests/integration/finance_discount_w05_rehearsal.py)
 
 Bằng chứng W05 chỉ dùng PostgreSQL cô lập và giấy tờ fixture. Khoản phí Driver thiếu bút toán gốc, COD thiếu quyền nhận/bàn giao và dự phòng thiếu phân bổ giữ REVIEW. [Nghiệm thu W05](docs/W05_COMMERCIAL_RC_ACCEPTANCE.md)
+
+
+## W07 CI — Independent review remediation (LOCAL/TEST, 06/12/2026)
+
+Theo các mã CI-01 đến CI-06 do Owner cung cấp; không cấp lại mã BL đã dùng ở nhánh khác.
+
+- CI-01 · P1 · Gate nhận runtime/bindings thuộc image khác inventory. Đã tái hiện trước sửa và bổ sung kiểm daemon/exported config/ordered DiffIDs/archive bytes/context.
+- CI-02 · P1 · Go inventory không liên quan vẫn đủ điều kiện. Đã ràng buộc Caddy binary trích từ image, graph/checksum/build-info/toolchain/scanner/DB.
+- CI-03 · P1 · Thiếu OS exit và tái dùng scan trước publish có thể qua post-pull. Đã tách receipt/thư mục từng phase, kiểm đủ exit/report/freshness và registry digest.
+- CI-04 · P1/P3 · Chưa thực thi đầy đủ image-config/Dockerfile checks. Gate đã sửa; image release BLOCKED do Backend root DS-0002 HIGH và hai image thiếu HEALTHCHECK DS-0026 LOW. Không miễn trừ.
+- CI-05 · P1 · Runtime proof thiếu kiểm soát bắt buộc và safety assert có thể bị tắt bởi Python -O. Đã yêu cầu đủ trường và dùng kiểm tra explicit.
+- CI-06 · P2 · Review phát hiện raw failure artifact có thể lộ config, chẩn đoán lỗi sớm thiếu stage và attempt JSON ghi dở. Đã có sanitized outcome-only diagnostic, atomic replace và regression.
+
+Bằng chứng trước/sau, 50 unittest thường/-O/Linux, Docker P2/runtime, Go 162 module, lint và review độc lập: [W07 CI remediation](docs/W07_CI_INDEPENDENT_REVIEW_REMEDIATION.md). Chưa chạy hosted CI/GHCR. Không đổi LIVE hoặc dữ liệu nghiệp vụ. Các finding runtime giữ BLOCKED chờ Owner duyệt xử lý.

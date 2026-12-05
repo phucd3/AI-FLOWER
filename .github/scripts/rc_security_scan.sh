@@ -44,16 +44,27 @@ PY
   printf '%s\n' "$status" > "$evidence/$component-os.exit"
   if [[ "${W07_FULL_SCAN:-}" == 1 ]]; then
     "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
-      --skip-db-update --offline-scan --ignorefile /dev/null --scanners vuln \
+      --skip-db-update --skip-check-update --offline-scan --ignorefile /dev/null \
+      --scanners vuln,misconfig --image-config-scanners misconfig --include-non-failures \
       --list-all-pkgs --format json --output "$evidence/$component-full.json"
+    printf '0\n' > "$evidence/$component-full.exit"
     "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
       --skip-db-update --offline-scan --ignorefile /dev/null \
       --format cyclonedx --output "$evidence/$component-sbom.json"
+    printf '0\n' > "$evidence/$component-sbom.exit"
+    dockerfile=frontend/Dockerfile
+    if [[ "$component" == backend ]]; then dockerfile=backend/Dockerfile.commercial; fi
+    "$scanner" config --cache-dir "$cache" --timeout 2m --skip-check-update \
+      --ignorefile /dev/null --include-non-failures --file-patterns 'dockerfile:.*Dockerfile(\.commercial)?$' \
+      --format json --output "$evidence/$component-dockerfile.json" "$dockerfile"
+    printf '0\n' > "$evidence/$component-dockerfile.exit"
   fi
   if [[ "${FLOWER_SCAN_IMAGE_SECRETS:-}" == 1 ]]; then
+    config_secret_flags=()
+    if [[ "${W07_FULL_SCAN:-}" == 1 ]]; then config_secret_flags=(--image-config-scanners secret); fi
     # Keep the raw report private even when a finding includes matched text.
     "$scanner" image --input "$work/image.tar" --cache-dir "$cache" --timeout 4m \
-      --skip-db-update --offline-scan --ignorefile /dev/null --scanners secret --exit-code 1 \
+      --skip-db-update --offline-scan --ignorefile /dev/null --scanners secret "${config_secret_flags[@]}" --exit-code 1 \
       --format json --output "$work/secret.json" >/dev/null 2>"$work/secret.stderr" || {
         echo "Image secret scan blocked publication for $component" >&2
         exit 1
@@ -61,5 +72,6 @@ PY
     jq -e '[.Results[]? | .Secrets[]?] | length == 0' "$work/secret.json" >/dev/null
     jq -n --arg id "$(cat "$evidence/$component-os.id")" '{status:"PASS",config_digest:$id,findings:0}' \
       > "$evidence/$component-secrets.json"
+    printf '0\n' > "$evidence/$component-secrets.exit"
   fi
 done

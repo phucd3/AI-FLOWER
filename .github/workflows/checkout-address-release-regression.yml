@@ -300,7 +300,7 @@ jobs:
       - name: Scan both candidate runtime images for OS CVEs
         if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w07-security-hotfix"]'), github.ref_name)
         timeout-minutes: 10
-        continue-on-error: true
+        continue-on-error: ${{ github.ref_name != 'codex/w07-security-hotfix' }}
         run: bash .github/scripts/rc_security_scan.sh "$RUNNER_TEMP/qa10-dependencies"
 
       - name: Upload QA-10 dependency evidence
@@ -528,15 +528,19 @@ jobs:
       W07_FULL_SCAN: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: w07_checkout
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: w07_python
         with:
           python-version: '3.12'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        id: w07_node
         with:
           node-version: '22'
       - name: Require all prerequisite jobs
+        id: w07_prerequisites
         env:
           PREREQUISITES: ${{ toJSON(needs) }}
         run: |
@@ -547,26 +551,38 @@ jobs:
           require_jobs({key:value['result'] for key,value in json.loads(os.environ['PREREQUISITES']).items()})
           PY
       - name: Local certification contract regression
+        id: w07_unit
         run: python -m unittest discover -s .github/scripts/tests -v
-      - name: Clean build and scan the public hotfix pair
+      - name: Install pinned dependency auditor
+        id: w07_tools
+        run: python -m pip install pip-audit==2.10.1
+      - name: Clean build and audit public hotfix layers
+        id: w07_build
+        env:
+          W07_BUILD_ONLY: '1'
         run: bash .github/scripts/demo_public_images.sh
       - name: Bind exact image IDs
+        id: w07_bind
         run: |
           echo "COMMERCIAL_TEST_API_IMAGE=$DEMO_RELEASE_BACKEND_ID" >> "$GITHUB_ENV"
           echo "COMMERCIAL_TEST_WEB_IMAGE=$DEMO_RELEASE_FRONTEND_ID" >> "$GITHUB_ENV"
       - name: Caddy source and binary vulnerability scans
+        id: w07_go
         run: |
           python .github/scripts/w07_bind.py "$RUNNER_TEMP/demo-public-images"
           bash .github/scripts/w07_go_scan.sh "$RUNNER_TEMP/demo-public-images"
       - name: Exact image P2-only Demo and Recovery contract
+        id: w07_p2
         run: |
           docker pull pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
           python -B .github/scripts/w07_p2_contract.py "$RUNNER_TEMP/demo-public-images"
       - name: UID listeners routing and shutdown contract
+        id: w07_runtime
         run: python .github/scripts/w07_runtime_contract.py "$RUNNER_TEMP/demo-public-images"
       - name: Certify and seal the complete pair
+        id: w07_certify
         run: |
-          python .github/scripts/w07_certification.py "$RUNNER_TEMP/demo-public-images" "$GITHUB_SHA"
+          python .github/scripts/w07_scan.py "$RUNNER_TEMP/demo-public-images" pre
           python .github/scripts/w07_seal.py "$RUNNER_TEMP/demo-public-images"
       - name: Upload certified archives
         if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner
@@ -587,6 +603,21 @@ jobs:
             ${{ runner.temp }}/demo-public-images/*.exit
             ${{ runner.temp }}/demo-public-images/*.txt
             ${{ runner.temp }}/demo-public-images/*.sha256
+            ${{ runner.temp }}/demo-public-images/scan-pre-*/*
+          if-no-files-found: error
+
+      - name: Produce sanitized pre diagnostics
+        if: always() && !cancelled()
+        env:
+          W07_STAGE_OUTCOMES: >-
+            {"checkout":"${{ steps.w07_checkout.outcome }}", "python":"${{ steps.w07_python.outcome }}", "node":"${{ steps.w07_node.outcome }}", "prerequisites":"${{ steps.w07_prerequisites.outcome }}", "unit":"${{ steps.w07_unit.outcome }}", "tools":"${{ steps.w07_tools.outcome }}", "build":"${{ steps.w07_build.outcome }}", "bind":"${{ steps.w07_bind.outcome }}", "go":"${{ steps.w07_go.outcome }}", "p2":"${{ steps.w07_p2.outcome }}", "runtime":"${{ steps.w07_runtime.outcome }}", "certify":"${{ steps.w07_certify.outcome }}"}
+        run: python .github/scripts/w07_diagnostics.py "$RUNNER_TEMP/demo-public-images" pre
+      - name: Upload sanitized pre diagnostics
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w07-diagnostic-pre-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/demo-public-images/w07-diagnostic-pre.json
           if-no-files-found: error
 
   w07-hotfix-registry:
@@ -599,16 +630,27 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: w07_checkout
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: w07_python
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: w07_download
         with:
           name: w07-certified-pair-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/demo-public-images
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        id: w07_node
+        with:
+          node-version: '22'
+      - name: Install pinned dependency auditor
+        id: w07_tools
+        run: python -m pip install pip-audit==2.10.1
       - name: Publish immutable pair and certify anonymous pulls
+        id: w07_registry
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           W07_PUBLISH_APPROVED: 'true'
@@ -619,7 +661,20 @@ jobs:
           name: w07-registry-certified-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/demo-public-images/w07-registry-certification.json
-            ${{ runner.temp }}/demo-public-images/*-full.json
-            ${{ runner.temp }}/demo-public-images/*-sbom.json
-            ${{ runner.temp }}/demo-public-images/trivy-version.json
+            ${{ runner.temp }}/demo-public-images/scan-request-post.json
+            ${{ runner.temp }}/demo-public-images/scan-location-post.json
+            ${{ runner.temp }}/demo-public-images/scan-post-*/*
+          if-no-files-found: error
+      - name: Produce sanitized post diagnostics
+        if: always() && !cancelled()
+        env:
+          W07_STAGE_OUTCOMES: >-
+            {"checkout":"${{ steps.w07_checkout.outcome }}", "python":"${{ steps.w07_python.outcome }}", "node":"${{ steps.w07_node.outcome }}", "download":"${{ steps.w07_download.outcome }}", "tools":"${{ steps.w07_tools.outcome }}", "registry":"${{ steps.w07_registry.outcome }}"}
+        run: python .github/scripts/w07_diagnostics.py "$RUNNER_TEMP/demo-public-images" post
+      - name: Upload sanitized post diagnostics
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w07-diagnostic-post-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/demo-public-images/w07-diagnostic-post.json
           if-no-files-found: error

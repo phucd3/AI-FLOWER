@@ -42,6 +42,13 @@ for component in backend frontend; do
     > "$evidence/$component-content.json"
 done
 
+{
+  printf 'DEMO_RELEASE_BACKEND_ID=%s\n' "$COMMERCIAL_TEST_API_IMAGE"
+  printf 'DEMO_RELEASE_FRONTEND_ID=%s\n' "$COMMERCIAL_TEST_WEB_IMAGE"
+} >> "$GITHUB_ENV"
+# Hotfix scans run in exclusive phase directories after runtime contracts.
+if [[ "${W07_BUILD_ONLY:-}" == 1 ]]; then exit 0; fi
+
 rc=0
 (cd frontend && npm audit --json --audit-level=high --package-lock-only) > "$evidence/npm-audit.json" || rc=$?
 echo "$rc" > "$evidence/npm-audit.exit"
@@ -53,8 +60,3 @@ python -m pip_audit --strict --no-deps --disable-pip --format json \
 echo "$rc" > "$evidence/python-audit.exit"
 FLOWER_SCAN_IMAGE_SECRETS=1 bash .github/scripts/rc_security_scan.sh "$evidence"
 python .github/scripts/rc_security_gate.py "$evidence"
-
-{
-  printf 'DEMO_RELEASE_BACKEND_ID=%s\n' "$COMMERCIAL_TEST_API_IMAGE"
-  printf 'DEMO_RELEASE_FRONTEND_ID=%s\n' "$COMMERCIAL_TEST_WEB_IMAGE"
-} >> "$GITHUB_ENV"

@@ -1,16 +1,30 @@
 """Fail-closed contracts for W07 artifacts. Never contacts a payment provider."""
+
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import sys
+from zipfile import ZipFile
+from w07_evidence import (
+    file_hash,
+    observe_pair,
+    observe_caddy,
+    require,
+    run_context,
+    validate_scanner_receipt,
+    validate_subject,
+    validate_seal,
+)
+from w07_go_record import BINARY_HASH, CADDY, CADDY_COMMIT, build_modules, lock_hash
 
 
 def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
-def go_scan(path, mode):
+
+def go_scan(path, mode, expected_modules=None, database_modified=None):
     content = Path(path).read_text(encoding="utf-8-sig").strip()
     events = []
     decoder = json.JSONDecoder()
@@ -23,18 +37,55 @@ def go_scan(path, mode):
         raise ValueError("Incomplete or vulnerable Go scan")
     config = configs[0]
     if (config["scanner_name"], config["scanner_version"], config["scan_mode"]) != (
-            "govulncheck", "v1.10.0", mode):
+        "govulncheck",
+        "v1.10.0",
+        mode,
+    ):
         raise ValueError("Unexpected Go scanner")
-    if not any(event.get("SBOM", {}).get("modules") for event in events):
+    require(
+        config.get("scan_level") == "symbol"
+        and config.get("protocol_version") == "v1.0.0",
+        "Incomplete Go scanner mode",
+    )
+    require(
+        database_modified is None or config["db_last_modified"] == database_modified,
+        "Go database provenance mismatch",
+    )
+    inventories = [event["SBOM"] for event in events if "SBOM" in event]
+    if len(inventories) != 1 or not inventories[0].get("modules"):
         raise ValueError("Missing Go module scan inventory")
+    inventory = inventories[0]
+    require(
+        inventory.get("go_version") == "go1.27.4", "Unexpected scanned Go toolchain"
+    )
+    modules = {}
+    for module in inventory["modules"]:
+        name, version = module["path"], module.get("version")
+        require(name not in modules, "Duplicate Go module evidence")
+        if name == CADDY and version is None:
+            version = "(devel)"
+        if name == "stdlib" and version == "v1.27.4":
+            version = "go1.27.4"
+        modules[name] = version
+    require(modules.get(CADDY) == "(devel)", "Caddy module missing from scan")
+    require(
+        modules.get("stdlib") == "go1.27.4", "Go standard library missing from scan"
+    )
+    if expected_modules is not None:
+        require(
+            modules == expected_modules, "Go scanner module graph differs from binary"
+        )
     modified = datetime.fromisoformat(config["db_last_modified"].replace("Z", "+00:00"))
-    if not 0 <= (datetime.now(timezone.utc)-modified).total_seconds() <= 172800:
+    if not 0 <= (datetime.now(timezone.utc) - modified).total_seconds() <= 172800:
         raise ValueError("Stale Go vulnerability database")
+    return modules
 
 
 def require_jobs(results):
     expected = {"secret-scan", "backend-unit", "regression"}
-    if set(results) != expected or any(result != "success" for result in results.values()):
+    if set(results) != expected or any(
+        result != "success" for result in results.values()
+    ):
         raise ValueError("Every mandatory prerequisite must succeed")
 
 
@@ -43,91 +94,398 @@ def image_scan(report, inventory, database, now=None):
     db = database["VulnerabilityDB"]
     updated = datetime.fromisoformat(db["UpdatedAt"].replace("Z", "+00:00"))
     deadline = datetime.fromisoformat(db["NextUpdate"].replace("Z", "+00:00"))
-    if not updated <= now <= deadline or (now-updated).total_seconds() > 86400:
+    if not updated <= now <= deadline or (now - updated).total_seconds() > 86400:
         raise ValueError("CVE database missing, stale or from the future")
     metadata = report["Metadata"]
-    if metadata["ImageID"] != inventory["config_digest"] or metadata["DiffIDs"] != inventory["diff_ids"]:
+    if (
+        metadata["ImageID"] != inventory["config_digest"]
+        or metadata["DiffIDs"] != inventory["diff_ids"]
+    ):
         raise ValueError("Security evidence belongs to another image")
     if metadata["OS"].get("EOSL"):
         raise ValueError("End-of-life image OS")
     results = report["Results"]
-    if not any(result.get("Class") == "os-pkgs" and result.get("Packages") for result in results):
+    if not any(
+        result.get("Class") == "os-pkgs" and result.get("Packages")
+        for result in results
+    ):
         raise ValueError("Missing OS inventory")
-    if not any(result.get("Class") == "lang-pkgs" and result.get("Packages") for result in results):
+    if not any(
+        result.get("Class") == "lang-pkgs" and result.get("Packages")
+        for result in results
+    ):
         raise ValueError("Missing application dependency inventory")
-    if any(result.get("Vulnerabilities") or result.get("Secrets") or result.get("Misconfigurations")
-           for result in results):
+    if any(
+        result.get("Vulnerabilities")
+        or result.get("Secrets")
+        or any(
+            check.get("Status") != "PASS"
+            for check in result.get("Misconfigurations", [])
+        )
+        for result in results
+    ):
         raise ValueError("Unresolved image security findings")
 
 
 def sbom_matches(bom, inventory):
     components = bom.get("components")
-    if bom.get("bomFormat") != "CycloneDX" or not isinstance(components, list) or not components:
+    if (
+        bom.get("bomFormat") != "CycloneDX"
+        or not isinstance(components, list)
+        or not components
+    ):
         raise ValueError("Missing SBOM components")
     # Trivy encodes the image config digest in the root BOM component.
     root = bom["metadata"]["component"]
-    ids = [item["value"] for item in root.get("properties", [])
-           if item.get("name") == "aquasecurity:trivy:ImageID"]
+    ids = [
+        item["value"]
+        for item in root.get("properties", [])
+        if item.get("name") == "aquasecurity:trivy:ImageID"
+    ]
     if ids != [inventory["config_digest"]]:
         raise ValueError("SBOM identity mismatch")
 
 
 def verify_manifest(raw, digest, inventory):
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or "sha256:"+sha256(raw).hexdigest() != digest:
+    if (
+        not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
+        or "sha256:" + sha256(raw).hexdigest() != digest
+    ):
         raise ValueError("Registry manifest digest mismatch")
     manifest = json.loads(raw)
-    if manifest.get("schemaVersion") != 2 or manifest["config"]["digest"] != inventory["config_digest"]:
+    if (
+        manifest.get("schemaVersion") != 2
+        or manifest["config"]["digest"] != inventory["config_digest"]
+    ):
         raise ValueError("Registry config mismatch")
     if len(manifest["layers"]) != inventory["layers"] or not manifest["layers"]:
         raise ValueError("Registry layer count mismatch")
-    if any(not re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]) or item["size"] <= 0
-           for item in manifest["layers"]):
+    require(
+        type(manifest["config"].get("size")) is int
+        and 0 < manifest["config"]["size"] <= 4 << 20,
+        "Invalid registry config size",
+    )
+    if any(
+        not re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"])
+        or type(item["size"]) is not int
+        or not 0 < item["size"] <= 4 << 30
+        for item in manifest["layers"]
+    ):
         raise ValueError("Invalid registry layer descriptors")
+    require(
+        sum(item["size"] for item in manifest["layers"]) <= 4 << 30,
+        "Registry component exceeds transfer bound",
+    )
     return manifest
 
 
-def verify_pair(directory, revision, *, post=False):
+def misconfiguration_scan(report, *, image=False, dockerfile=None):
+    if image:
+        require(
+            "ImageConfig" in report["Metadata"],
+            "Image config scanner did not observe OCI config",
+        )
+    target = report.get("ArtifactName") if image else dockerfile
+    require(isinstance(target, str) and bool(target), "Misconfiguration target missing")
+    rows = [
+        row
+        for row in report.get("Results", [])
+        if row.get("Type") == "dockerfile"
+        and row.get("Class") == "config"
+        and row.get("Target") == target
+    ]
+    require(len(rows) == 1, "Misconfiguration scan did not detect the required target")
+    checks = [check for row in rows for check in row.get("Misconfigurations", [])]
+    detected = {check["ID"] for check in checks}
+    require(
+        {"DS-0002", "DS-0026"} <= detected,
+        "Mandatory misconfiguration checks were not executed",
+    )
+    require(
+        all(check.get("Status") == "PASS" for check in checks),
+        "Unresolved misconfiguration findings",
+    )
+    require(
+        len(detected) == len(checks)
+        and all(
+            row["MisconfSummary"].get(key, 0) == 0
+            for row in rows
+            for key in ("Failures", "Exceptions")
+        ),
+        "Incomplete misconfiguration summary",
+    )
+    require(
+        sum(row.get("MisconfSummary", {}).get("Successes", 0) for row in rows) > 0,
+        "Misconfiguration scanner returned no successful check evidence",
+    )
+
+
+def runtime_contract(proof, subjects, context):
+    require(
+        proof["context"] == context and proof["subjects"] == subjects,
+        "Runtime evidence identity mismatch",
+    )
+    required = {
+        "status": "PASS",
+        "uid": 10001,
+        "listeners": [8080, 8081],
+        "restart": True,
+        "graceful_shutdown": True,
+        "routing": ["SPA", "API", "media", "WebSocket", "callback"],
+        "upstream": "mock",
+        "network": "isolated-loopback",
+        "maintenance_headers": True,
+        "health_readiness": True,
+        "filesystem_permissions": True,
+        "cap_drop_all": True,
+        "no_new_privileges": True,
+        "no_published_ports": True,
+    }
+    for key, value in required.items():
+        require(
+            type(proof.get(key)) is type(value) and proof[key] == value,
+            "Incomplete runtime control " + key,
+        )
+
+
+def verify_pair(
+    directory, revision, *, post=False, registries=None, transferred=False, sealed=True
+):
     directory = Path(directory)
-    policy = load(directory/"rc-policy.json")
-    if set(policy) != {"npm", "pip", "backend-os", "frontend-os"} or any(
-        row.get("status") != "PASS" for row in policy.values()
-    ):
-        raise ValueError("Dependency policy did not pass")
-    if load(directory/"npm-audit.json")["metadata"]["vulnerabilities"]["total"] != 0:
+    context = run_context()
+    require(revision == context["revision"], "Workflow revision mismatch")
+    observed = observe_pair(revision)
+    bindings = load(directory / "w07-image-bindings.json")
+    require(bindings["context"] == context, "Bindings came from another workflow run")
+    producer = bindings["subjects"]
+    require(set(producer) == {"backend", "frontend"}, "Incomplete image pair")
+    for component, actual in observed.items():
+        if transferred:
+            require(
+                all(
+                    actual[key] == value
+                    for key, value in producer[component].items()
+                    if key != "daemon_id"
+                ),
+                "Transferred image config differs from inspected producer",
+            )
+        else:
+            require(
+                actual == producer[component],
+                "Bindings differ from daemon/export observation",
+            )
+    if sealed:
+        validate_seal(directory, bindings)
+    require(
+        not post or registries and set(registries) == {"backend", "frontend"},
+        "Post-pull evidence requires both registry digests",
+    )
+    require(
+        not post
+        or all(
+            re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
+            for digest in registries.values()
+        ),
+        "Invalid post-pull registry digest",
+    )
+    subjects = observed if post else producer
+    phase = "post" if post else "pre"
+    location = load(directory / f"scan-location-{phase}.json")["directory"]
+    require(
+        re.fullmatch(r"scan-" + phase + r"-[a-f0-9]{32}", location),
+        "Invalid scan evidence location",
+    )
+    scan = directory / location
+    receipt = validate_scanner_receipt(scan, subjects, phase, registries)
+    request = load(directory / f"scan-request-{phase}.json")
+    expected_request = {
+        "context",
+        "subjects",
+        "phase",
+        "registry",
+        "scan_id",
+        "started",
+    }
+    require(
+        set(request) == expected_request
+        and location == f"scan-{phase}-{request['scan_id']}"
+        and all(receipt[key] == value for key, value in request.items()),
+        "Scanner request was replaced or interrupted",
+    )
+    if load(scan / "npm-audit.json")["metadata"]["vulnerabilities"]["total"] != 0:
         raise ValueError("Unresolved npm dependency findings")
-    database = load(directory/"trivy-version.json")
+    dependencies = load(scan / "python-audit.json")["dependencies"]
+    require(
+        dependencies
+        and all(
+            isinstance(row.get("vulns"), list)
+            and not row["vulns"]
+            and not row.get("skip_reason")
+            for row in dependencies
+        ),
+        "Incomplete or vulnerable Python dependency audit",
+    )
+    normalize = lambda name: re.sub(r"[-_.]+", "-", name).lower()
+    observed_packages = {}
+    for line in (scan / "backend-runtime.txt").read_text().splitlines():
+        name, version = line.split("==")
+        require(normalize(name) not in observed_packages, "Duplicate runtime package")
+        observed_packages[normalize(name)] = version
+    require(
+        observed_packages
+        == {normalize(row["name"]): row["version"] for row in dependencies}
+        and len(dependencies) == len(observed_packages),
+        "Python audit omitted runtime packages",
+    )
+    database = load(scan / "trivy-version.json")
+    require(database["Version"] == "0.76.2", "Unexpected Trivy version")
     for component in ("backend", "frontend"):
-        inventory = load(directory/f"{component}-content.json")
-        if inventory["revision"] != revision or inventory["platform"] != "linux/amd64" or inventory["status"] != "PASS":
-            raise ValueError("Artifact provenance mismatch")
-        image_scan(load(directory/f"{component}-full.json"), inventory, database)
-        sbom_matches(load(directory/f"{component}-sbom.json"), inventory)
-        secret = load(directory/f"{component}-secrets.json")
-        if secret != {"status": "PASS", "config_digest": inventory["config_digest"], "findings": 0}:
+        inventory = load(directory / f"{component}-content.json")
+        validate_subject(inventory, subjects[component])
+        require(
+            re.fullmatch(r"[1-9][0-9]*(?::[1-9][0-9]*)?", subjects[component]["user"]),
+            "Image default user is root or unverified",
+        )
+        require(
+            subjects[component]["healthcheck"] is True,
+            "Image healthcheck missing or disabled",
+        )
+        full = load(scan / f"{component}-full.json")
+        image_scan(full, inventory, database)
+        os_report = load(scan / f"{component}-os.json")
+        require(
+            any(
+                row.get("Class") == "os-pkgs" and row.get("Packages")
+                for row in os_report["Results"]
+            ),
+            "OS scanner returned no package coverage",
+        )
+        require(
+            os_report["Metadata"]["ImageID"] == inventory["config_digest"]
+            and os_report["Metadata"]["DiffIDs"] == inventory["diff_ids"],
+            "OS evidence identity mismatch",
+        )
+        require(
+            not any(row.get("Vulnerabilities") for row in os_report["Results"]),
+            "OS vulnerabilities remain",
+        )
+        misconfiguration_scan(full, image=True)
+        misconfiguration_scan(
+            load(scan / f"{component}-dockerfile.json"),
+            dockerfile=(
+                "Dockerfile.commercial" if component == "backend" else "Dockerfile"
+            ),
+        )
+        for report in (full, os_report, load(scan / f"{component}-dockerfile.json")):
+            created = datetime.fromisoformat(report["CreatedAt"].replace("Z", "+00:00"))
+            require(
+                datetime.fromisoformat(receipt["started"])
+                <= created
+                <= datetime.fromisoformat(receipt["finished"]),
+                "Stale scanner output",
+            )
+        sbom_matches(load(scan / f"{component}-sbom.json"), inventory)
+        secret = load(scan / f"{component}-secrets.json")
+        if secret != {
+            "status": "PASS",
+            "config_digest": inventory["config_digest"],
+            "findings": 0,
+        }:
             raise ValueError("Missing image secret scan")
-    if not post:
-        for name in ("source", "binary"):
-            if (directory/f"go-{name}.exit").read_text().strip() != "0":
-                raise ValueError("Go vulnerability scan failed")
-            go_scan(directory/f"go-{name}.jsonl", name)
-        runtime = load(directory/"runtime-contract.json")
-        if (runtime.get("status") != "PASS" or runtime.get("uid") != 10001 or
-                runtime.get("listeners") != [8080, 8081] or not runtime.get("graceful_shutdown")):
-            raise ValueError("Runtime contract incomplete")
-        bindings = load(directory/"w07-image-bindings.json")
-        for component in ("backend", "frontend"):
-            if runtime[component] != bindings[component]:
-                raise ValueError("Runtime contract belongs to another build")
-        p2 = load(directory/"p2-contract.json")
-        if p2 != {"status": "PASS", "backend": runtime["backend"], "p2_steps": 14,
-                  "wallet_overlay": False, "demo_write_denied": True, "recovery_callback_retry": True}:
-            raise ValueError("P2 compatibility contract incomplete")
-    return {"status": "PASS", "revision": revision, "phase": "post-pull" if post else "pre-publish"}
+    go = load(directory / "go-evidence.json")
+    extracted = observe_caddy(observed["frontend"]["daemon_id"])
+    require(
+        all(go[key] == value for key, value in extracted.items()),
+        "Go evidence belongs to another extracted binary",
+    )
+    require(
+        go["context"] == context and go["subject"] == producer["frontend"],
+        "Go evidence image/run mismatch",
+    )
+    require(
+        go["binary_sha256"] == BINARY_HASH
+        and go["source_commit"] == CADDY_COMMIT
+        and go["toolchain"] == "go1.27.4",
+        "Caddy binary provenance mismatch",
+    )
+    require(
+        go["build_info_sha256"] == file_hash(directory / "caddy-build-info.txt"),
+        "Caddy build info replaced",
+    )
+    require(
+        go["modules"] == build_modules(directory / "caddy-build-info.txt"),
+        "Caddy build module evidence mismatch",
+    )
+    require(
+        go["go_mod_sha256"] == lock_hash("frontend/caddy/go.mod")
+        and go["go_sum_sha256"] == lock_hash("frontend/caddy/go.sum"),
+        "Go source lock mismatch",
+    )
+    require(
+        go["db_metadata_sha256"] == file_hash(directory / "go-db-metadata.json")
+        and go["db_archive_sha256"]
+        == (directory / "go-db.sha256").read_text().split()[0]
+        == file_hash(directory / "go-db.zip")
+        and re.fullmatch("[a-f0-9]{64}", go["db_archive_sha256"]),
+        "Go database evidence replaced",
+    )
+    with ZipFile(directory / "go-db.zip") as database_archive:
+        require(
+            json.loads(database_archive.read("index/db.json"))
+            == load(directory / "go-db-metadata.json"),
+            "Go database metadata differs from archive",
+        )
+    require(
+        go["scanner_build_info_sha256"]
+        == file_hash(directory / "govulncheck-build-info.txt"),
+        "Go scanner build evidence replaced",
+    )
+    tool_info = (directory / "govulncheck-build-info.txt").read_text()
+    require(
+        "go1.27.4" in tool_info.splitlines()[0]
+        and re.search(r"(?m)^\s*mod\s+golang.org/x/vuln\s+v1\.10\.0\s+h1:", tool_info),
+        "Go scanner module build provenance mismatch",
+    )
+    for name in ("source", "binary"):
+        if (directory / f"go-{name}.exit").read_text().strip() != "0":
+            raise ValueError("Go vulnerability scan failed")
+        require(
+            file_hash(directory / f"go-{name}.jsonl") == go["reports"][name],
+            "Go report belongs to another binary",
+        )
+        go_scan(
+            directory / f"go-{name}.jsonl",
+            name,
+            go["modules"],
+            load(directory / "go-db-metadata.json")["modified"],
+        )
+    runtime = load(directory / "runtime-contract.json")
+    runtime_contract(runtime, producer, context)
+    p2 = load(directory / "p2-contract.json")
+    if p2 != {
+        "status": "PASS",
+        "subject": producer["backend"],
+        "context": context,
+        "p2_steps": 14,
+        "wallet_overlay": False,
+        "demo_write_denied": True,
+        "recovery_callback_retry": True,
+        "recovery_mode": True,
+        "health_readiness": True,
+    }:
+        raise ValueError("P2 compatibility contract incomplete")
+    return {
+        "status": "PASS",
+        "revision": revision,
+        "phase": "post-pull" if post else "pre-publish",
+    }
 
 
 if __name__ == "__main__":
     try:
         result = verify_pair(sys.argv[1], sys.argv[2], post="--post" in sys.argv[3:])
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        raise SystemExit("W07 certification BLOCKED ("+type(error).__name__+")") from None
+        raise SystemExit(
+            "W07 certification BLOCKED (" + type(error).__name__ + ")"
+        ) from None
     print(json.dumps(result))

@@ -20,6 +20,7 @@ cp "$work/tool.txt" "$evidence/govulncheck-build-info.txt"
 curl --fail --silent --show-error --location --retry 2 --max-time 120 \
   https://vuln.go.dev/vulndb.zip -o "$work/db.zip"
 sha256sum "$work/db.zip" > "$evidence/go-db.sha256"
+cp "$work/db.zip" "$evidence/go-db.zip"
 python - "$work" <<'PY'
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
@@ -35,6 +36,7 @@ PY
 cp "$work/db/index/db.json" "$evidence/go-db-metadata.json"
 container=$(docker create --network none "$COMMERCIAL_TEST_WEB_IMAGE")
 docker cp "$container:/usr/bin/caddy" "$work/caddy"
+docker cp "$container:/usr/share/doc/caddy/build-info.txt" "$evidence/caddy-build-info.txt"
 docker rm "$container" >/dev/null
 container=""
 printf '%s\n' '8a110cbac478ea547328c1942dc69f99176ef38dca5e97d1fe82aaee14801f49  '"$work/caddy" | sha256sum -c -
@@ -49,3 +51,4 @@ for mode in source binary; do
   printf '%s\n' "$status" > "$evidence/go-$mode.exit"
   if [[ "$status" != 0 ]]; then echo "Go $mode gate failed" >&2; exit 1; fi
 done
+python .github/scripts/w07_go_record.py "$evidence" "$work/caddy"
