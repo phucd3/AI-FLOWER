@@ -5,7 +5,10 @@ RUN apk add --no-cache --upgrade ca-certificates tzdata \
       'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'krb5-libs>=1.22.3-r0' 'zlib>=1.4-r0'
 WORKDIR /app
 COPY requirements.txt .
-RUN python -m pip install --no-cache-dir pip==26.2 \
+# Pin the installer wheel and bootstrap it with only the Alpine CA store.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+    | python -m pip install --no-cache-dir --require-hashes --use-deprecated=legacy-certs \
+        --cert /etc/ssl/certs/ca-certificates.crt -r /dev/stdin \
     && python -m pip install --no-cache-dir -r requirements.txt \
     && python -m pip uninstall --yes pip
 COPY app ./app
