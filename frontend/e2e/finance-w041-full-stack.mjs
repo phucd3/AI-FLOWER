@@ -24,7 +24,9 @@ async function relay(request,response,next) {
       if (bytes>1024*1024) { response.writeHead(413).end(); return }
       parts.push(chunk)
     }
-    const fault=w05 && request.url==='/api/v1/orders/checkout' ? request.headers['x-w05-fixture-fault'] : null
+    const checkout=request.url==='/api/v1/orders/checkout'
+    const refundDecision=/^\/api\/v1\/admin\/finance\/w04\/refunds\/[a-f0-9-]{36}\/decision$/.test(request.url)
+    const fault=w05 && (checkout || refundDecision) ? request.headers['x-w05-fixture-fault'] : null
     if (fault==='before') { response.destroy(); return }
     const result=await new Promise((resolve,reject)=>{
       const child=execFile('docker',['exec','-i',apiContainer,'python','-B',
@@ -35,7 +37,7 @@ async function relay(request,response,next) {
         body:Buffer.concat(parts).toString('base64')}))
     })
     const reply=JSON.parse(result)
-    if ((fault==='rollback' && reply.status===503) || (fault==='after' && reply.status===201)) {
+    if ((fault==='rollback' && reply.status===503) || (fault==='after' && reply.status===(checkout ? 201 : 200))) {
       response.destroy()
       return
     }
@@ -149,15 +151,24 @@ async function threeRefunds(maker,clerk,seller,driver,origin,browser) {
   },randomUUID(),201)
   const action={decision:'APPROVE',amount_vnd:2000,evidence:'fixture-checked-three',reason:'fixture-matched-debit'}
   const review='/admin/finance/w04/refunds/'
-  await post(maker,review+f.id+'/decision',action,null,403)
+  const driverDecision=review+f.id+'/decision',key=randomUUID()
+  await post(maker,driverDecision,action,null,403)
+  const decideDriver=fault=>call(clerk,driverDecision,{method:'POST',body:action,key,fault})
+  for (const fault of ['before','rollback']) {
+    await assert.rejects(decideDriver(fault),/socket|ECONN|closed/i)
+    assert.equal(sql("SELECT count(*) FROM public.w03_journal WHERE order_id="+order+" AND event='DRIVER_FEE_REFUND'"),'0')
+    assert.equal((await call(driver,'/finance/w04/wallet')).balances.available,driverBefore.available)
+  }
   await Promise.all([
     post(clerk,review+s.id+'/decision',action),
-    post(clerk,review+f.id+'/decision',action),
-    post(clerk,review+f.id+'/decision',action),
+    assert.rejects(decideDriver('after'),/socket|ECONN|closed/i),
     post(clerk,'/admin/finance/w03/order-refunds/'+c.case_id+'/decision',{
       status:'APPLIED',reason:'EVIDENCE_VERIFIED',evidence_ref:'fixture-three-checked',verified_amount:10000,
     }),
   ])
+  await clerk.reload()
+  const sameDecision=await Promise.all([decideDriver(),decideDriver()])
+  assert(sameDecision.every(result=>result.id===f.id && result.status==='APPLIED'))
   assert.equal(walletBalance(1),balance+10000)
   const sellerAfter=(await call(seller,'/finance/w04/wallet')).balances
   const driverAfter=(await call(driver,'/finance/w04/wallet')).balances

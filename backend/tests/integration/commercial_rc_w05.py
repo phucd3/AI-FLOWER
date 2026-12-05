@@ -228,8 +228,10 @@ def inject_checkout_failure(app):
     original=ledger.post
 
     async def fixture_fault(scope,receive,send):
-        requested=(scope.get("path")=="/api/v1/orders/checkout"
-                   and (b"x-w05-fixture-fault",b"rollback") in scope.get("headers",[]))
+        path=scope.get("path","")
+        requested=(path=="/api/v1/orders/checkout" or
+                   (path.startswith("/api/v1/admin/finance/w04/refunds/") and path.endswith("/decision")))
+        requested=requested and (b"x-w05-fixture-fault",b"rollback") in scope.get("headers",[])
         token=fail.set(requested)
         try:
             return await app(scope,receive,send)
@@ -238,7 +240,7 @@ def inject_checkout_failure(app):
 
     def interrupted(db,event,*args,**kwargs):
         original(db,event,*args,**kwargs)
-        if fail.get() and event=="ORDER_SPEND":
+        if fail.get() and event in {"ORDER_SPEND","DRIVER_FEE_REFUND"}:
             raise HTTPException(503,"W05_FIXTURE_INTERRUPTED_BEFORE_COMMIT")
 
     ledger.post=interrupted
