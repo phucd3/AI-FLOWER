@@ -1,6 +1,7 @@
 """Restore only the W05 fixture for Playwright using a second loopback-only PG16 cluster."""
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+import json
 import os
 import re
 import secrets
@@ -13,8 +14,11 @@ from time import monotonic, sleep
 
 source, target, app_image, db_image = sys.argv[1:]
 assert source != target and all(re.fullmatch("flower-w02-policy-[a-f0-9]{32}", name) for name in (source, target))
-assert app_image == ("ghcr.io/phucd3/ai-flower-demo-backend@sha256:"
-                     "498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf")
+if not re.fullmatch(r"sha256:[a-f0-9]{64}|ghcr\.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf", app_image):
+    raise RuntimeError('Only an immutable local candidate or the historical approved runtime is accepted')
+image_metadata = json.loads(subprocess.check_output(['docker', 'image', 'inspect', app_image]))
+if len(image_metadata) != 1 or (image_metadata[0]['Os'], image_metadata[0]['Architecture']) != ('linux', 'amd64'):
+    raise RuntimeError('TEST runtime platform mismatch')
 assert db_image == "pgvector/pgvector:0.8.7-pg16-bookworm"
 database = "flower_w02_policy"
 

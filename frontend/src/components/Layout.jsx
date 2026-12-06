@@ -187,21 +187,21 @@ export default function Layout({ children }) {
             className={profileMenu.open ? 'profileTrigger active' : 'profileTrigger'}
             title={user ? user.full_name : 'Đăng nhập'}
             aria-label={user ? 'Mở menu tài khoản' : 'Đăng nhập'}
-            aria-haspopup="menu"
-            aria-expanded={profileMenu.open}
+            aria-controls={user && profileMenu.open ? 'account-links' : undefined}
+            aria-expanded={user ? profileMenu.open : undefined}
             onClick={() => (user ? profileMenu.toggle() : nav('/login'))}
           >
             <UserRound size={20} />
           </button>
-          {user && profileMenu.open && <div className="profileDropdown" role="menu">
+          {user && profileMenu.open && <div className="profileDropdown" id="account-links" role="group" aria-label="Liên kết tài khoản">
             <div className="profileDropdownUser"><UserRound size={16} /><span>{user.full_name}</span></div>
-            <Link to="/profile" role="menuitem" onClick={() => profileMenu.close()}>Tài khoản của tôi</Link>
-            {user.role === 'CUSTOMER' && <Link to="/settings" role="menuitem" onClick={() => profileMenu.close()}>Cài đặt tài khoản</Link>}
-            <Link to="/profile?tab=orders" role="menuitem" onClick={() => profileMenu.close()}>Đơn mua</Link>
-            {user.role === 'CUSTOMER' && <Link to="/wallet" role="menuitem" onClick={() => profileMenu.close()}>Ví AI FLOWER</Link>}
-            {roleLink && <Link to={roleLink.to} role="menuitem" onClick={() => profileMenu.close()}>{roleLink.icon} {roleLink.label}</Link>}
-            <Link to="/messages" role="menuitem" onClick={() => profileMenu.close()}>Tin nhắn</Link>
-            <button type="button" role="menuitem" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15} /> Đăng xuất</button>
+            <Link to="/profile" onClick={() => profileMenu.close()}>Tài khoản của tôi</Link>
+            {user.role === 'CUSTOMER' && <Link to="/settings" onClick={() => profileMenu.close()}>Cài đặt tài khoản</Link>}
+            <Link to="/profile?tab=orders" onClick={() => profileMenu.close()}>Đơn mua</Link>
+            {user.role === 'CUSTOMER' && <Link to="/wallet" onClick={() => profileMenu.close()}>Ví AI FLOWER</Link>}
+            {roleLink && <Link to={roleLink.to} onClick={() => profileMenu.close()}>{roleLink.icon} {roleLink.label}</Link>}
+            <Link to="/messages" onClick={() => profileMenu.close()}>Tin nhắn</Link>
+            <button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15} /> Đăng xuất</button>
           </div>}
         </div>
         <button
@@ -221,7 +221,7 @@ export default function Layout({ children }) {
     {menuOpen && <div className="drawerBackdrop" onClick={closeDrawer} aria-hidden="true" />}
     <aside id="mobileMenu" className={`mobileDrawer${menuOpen ? ' isOpen' : ''}`} ref={drawerRef} role={menuOpen ? 'dialog' : undefined} aria-modal={menuOpen || undefined} aria-label="Menu điều hướng">
       <div className="drawerHead">
-        <Link to="/" className="brand" onClick={() => setMenuOpen(false)}><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
+        <Link to="/" className="brand" onClick={() => setMenuOpen(false)}><span>🌸</span><div><b>AI FLOWER</b><small>Chợ hoa trực tuyến</small></div></Link>
         <button type="button" className="drawerClose" onClick={closeDrawer} aria-label="Đóng menu"><X size={18} /></button>
       </div>
       <form className="drawerSearch" onSubmit={submitSearch} role="search">
@@ -241,7 +241,7 @@ export default function Layout({ children }) {
       <div className="drawerQuick">
         <Link to="/cart" className="drawerQuickItem"><ShoppingBag size={16} /> Giỏ hàng <b>{cartCount}</b></Link>
         <Link to={user ? '/messages' : '/login'} className="drawerQuickItem"><MessageCircle size={16} /> Tin nhắn <b>{unreadMessages}</b></Link>
-        <Link to={user ? (user.role === 'SELLER' ? '/seller' : user.role === 'ADMIN' ? '/admin' : '/profile?tab=orders') : '/login'} className="drawerQuickItem">Đơn hàng <b>{notifications.unseenCount}</b></Link>
+        <Link to={user ? (user.role === 'SELLER' ? '/seller' : user.role === 'ADMIN' ? '/admin' : '/profile?tab=orders') : '/login'} className="drawerQuickItem">Đơn hàng <b>{notifications.unseenOrderCount}</b></Link>
       </div>
       {user ? <div className="drawerUser">
         <div className="drawerUserCard">

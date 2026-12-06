@@ -498,3 +498,26 @@ Bằng chứng W08.4.6 nằm trong W08_4_6_EXHAUSTIVE_QUALITY_ACCEPTANCE.md. Tes
 - CR-W07-01 đến CR-W07-04 · Release BLOCKED · Nhánh được Owner duyệt không kích hoạt workflow đầy đủ, job quét image chỉ kiểm OS packages, còn thiếu govulncheck/contract runtime và chứng nhận lại image đã pull. Đã giữ đúng d57d43b, chưa push. Hồ sơ và diff đề xuất nằm trong docs/W07_SECURITY_HOTFIX_CI_READINESS.md, cần duyệt thay đổi SHA trước push.
 
 BL-118/119 có bằng chứng sau sửa và trong hồi quy full-stack W08.4.6. Các vấn đề còn mở chưa được Owner duyệt hoãn. Thiết bị thật, BFCache persisted=true, accessibility đầy đủ và LEGAL/PAYMENT-PROVIDER tiếp tục chặn cổng tương ứng.
+
+
+## W08 urgent closure · 06/12/2026 · TEST only
+
+- W0846-02 CLOSED TEST: semantic disclosure/group thay menu giả; Enter/Tab/Escape/focus + account browser regression PASS. Nav trung gian làm lệch layout đã được test bắt và sửa trước bàn giao.
+- W0846-03 CLOSED TEST: badge chỉ đếm order/seller-order; drawer “Chợ hoa trực tuyến”; notification tests và real browser PASS.
+- W0846-04 CLOSED TEST: EXPIRED/RETURN_PENDING/RETURNED Việt hóa cho hai vai trò; unit trước sửa FAIL, sau sửa PASS.
+- W0846-06 CLOSED SOURCE: theo dõi docs/DEVELOPMENT_ACCEPTANCE.md trong Git để clean checkout có checklist.
+- W0846-07 CONFIRMED/CLOSED TEST: API404 ổn định thiếu heading/recovery link; bổ sung h1 và đường về lịch sử; giữ error/404/retry thực. Browser trước/sau được lưu.
+
+### BL-120 · P3 · Tương phản chữ ở màn hình Commercial và hồ sơ Driver
+
+Axe trên actual HTTPS TEST phát hiện 216 node contrast ở 42 màn hình ban đầu; kiểm tab Driver thực tế phát hiện thêm hai nhãn contrast4.06. Sửa foreground token và vùng đã đo, giữ background/semantic. Sau sửa 46 route/tab ở 320/360/390/768/1024/1440: axe0, overflow0, pageerror0; media200 và không có HTTP bất thường. Không suy rộng thành toàn bộ dynamic states hoặc thiết bị thật PASS.
+
+### BL-121 · P3 · Bảng CRM cuộn không có keyboard focus
+
+Axe xác nhận vùng danh sách Customer CRM không tiếp cận bằng bàn phím khi cuộn. Thêm tabIndex0, named region và focus outline. Regression actual API/axe sau sửa PASS. Không thay đổi quyền/API/dữ liệu CRM.
+
+### BL-122 · P3 · Hồ sơ Driver lộ mã phương tiện tiếng Anh
+
+Actual profile hiển thị MOTORBIKE và emoji ô tô cho xe máy. Dùng label tiếng Việt cho mã đã biết, giữ mô tả tùy chỉnh và fallback rỗng; không sửa vehicle_type lưu trong DB. Unit và actual Driver profile PASS, không còn nhãn MOTORBIKE.
+
+Evidence LOCAL: C:/AI-FLOWER.tmp/w08-urgent-final-evidence; docs/W08_URGENT_FINAL_ACCEPTANCE.md. Full Backend1259 PASS/17SQLite skips được PG suites cover; Frontend99 PASS. Artifact/hosted CI và real-device/LEGAL/PAYMENT-PROVIDER còn cổng riêng. Không thay đổi LIVE hoặc #4–#6.

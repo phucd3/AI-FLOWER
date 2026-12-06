@@ -13,6 +13,7 @@ import { verifyQa08 } from './ui-ux-qa08.mjs'
 import { verifyQa09 } from './crm-mis-ai-qa09.mjs'
 import { verifyQa10 } from './storefront-qa10.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
+import { verifyUrgentUi } from './urgent-ui-closure.mjs'
 
 const [port, apiContainer, executablePath, mode] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -280,15 +281,18 @@ async function checkAssistantAndVideo(page, product) {
   await page.route('**/api/v1/ai/image-search', route => ++analysisAttempts === 1
     ? route.fulfill({ status: 503, json: { detail: 'Fixture temporary error' } })
     : route.fulfill({ json: reply }))
-  await page.getByRole('button', { name: 'AI', exact: true }).click()
-  await page.getByRole('button', { name: 'Hoa tặng mẹ dưới 500.000 ₫' }).click()
+  await page.goto(origin + '/ai')
+  await page.getByRole('heading', { name: 'Trợ lý chọn hoa', exact: true }).waitFor()
+  await page.getByRole('textbox', { name: 'Mô tả hoa muốn tìm', exact: true }).fill('Hoa tặng mẹ dưới 500.000 ₫')
+  await page.getByRole('button', { name: 'Gửi câu hỏi', exact: true }).click()
   await page.getByText('Kết quả hoa kiểm thử').waitFor()
-  await page.getByLabel('Chọn ảnh hoa mẫu').setInputFiles({ name: 'test.png', mimeType: 'image/png', buffer: cover })
-  await checkWidths(page, 'floating assistant attachment')
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Chọn ảnh hoa mẫu', exact: true }).click()
+  await (await chooser).setFiles({ name: 'test.png', mimeType: 'image/png', buffer: cover })
+  await checkWidths(page, 'AI page attachment')
   await page.getByRole('button', { name: 'Phân tích ảnh' }).click()
   await page.getByRole('button', { name: 'Thử lại' }).click()
   await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
-  await page.getByRole('button', { name: 'Mở trang AI đầy đủ' }).click()
   await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).waitFor()
   await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
   await checkWidths(page, 'full assistant shared conversation')
@@ -316,7 +320,7 @@ async function checkAssistantAndVideo(page, product) {
     assert.equal(await imageButton.getAttribute('aria-pressed'), 'true')
   } finally { releaseVideo() }
   assert.equal(await video.count(), 0)
-  console.log('PASS assistant retry and shared text/image conversation, plus muted video-first gallery and automatic cover fallback')
+  console.log('PASS Commercial AI page retry and text/image conversation, plus muted video-first gallery and automatic cover fallback; AI responses mocked for UI-only fault cases')
 }
 
 async function checkResponsiveScreens(customer, accounts, productId) {
@@ -435,6 +439,7 @@ try {
   assert.match(otp, /^\d{6}$/)
   assert.equal((await request(page, '/auth/verify-email', 'POST', { email: forSignup.email, code: otp, password: forSignup.password })).status, 200)
   await browserLogin(page, forSignup.email, forSignup.password, 'CUSTOMER')
+  await verifyUrgentUi(page, origin)
   assert.equal((await request(page, '/admin/mis/overview?start=2026-11-01&end=2026-12-01')).status, 403)
   const accounts = {}
   for (const role of ['SELLER', 'DRIVER', 'ADMIN']) {

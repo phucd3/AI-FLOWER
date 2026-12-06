@@ -1,10 +1,16 @@
-param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser, [switch]$W06Browser, [switch]$W084)
+param([switch]$W03, [switch]$W04, [switch]$W041, [switch]$W041Browser, [switch]$W05, [switch]$W05Browser, [switch]$W06Browser, [switch]$W084,
+    [ValidatePattern('^(sha256:[a-f0-9]{64}|ghcr\.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf)$')]
+    [string]$CandidateRuntimeImage='ghcr.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf')
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $databaseContainer = 'flower-w02-policy-' + [guid]::NewGuid().ToString('N')
 $databaseImage = 'pgvector/pgvector:0.8.7-pg16-bookworm'
-$runtimeImage = 'ghcr.io/phucd3/ai-flower-demo-backend@sha256:498493d18a688b71f5b9b3053ceca3eb87524426034b28d5eae872affc6ec7cf'
+$runtimeImage = $CandidateRuntimeImage
+$runtimeMetadata = docker image inspect $runtimeImage | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or @($runtimeMetadata).Count -ne 1 -or $runtimeMetadata.Os -ne 'linux' -or $runtimeMetadata.Architecture -ne 'amd64') {
+    throw 'An existing immutable linux/amd64 TEST runtime image is required'
+}
 
 $seedContainer = $databaseContainer
 $restoredDatabase = $null

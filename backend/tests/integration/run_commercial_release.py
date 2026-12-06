@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import string
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import uuid4
@@ -126,6 +127,12 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
 
 
 def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False):
+    if os.name == 'nt':
+        # Fixture proof labels contain Vietnamese and arrows. Redirection on a
+        # clean Windows console must not fail after a successful database check.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, 'reconfigure'):
+                stream.reconfigure(encoding='utf-8')
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -204,6 +211,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
+    fixture += ("--mount", f"type=bind,source={ROOT / 'frontend/e2e/fixture-commercial-product.webm'},target=/fixture-product.webm,readonly")
     media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
     clone, clone_media = f"{pg}-restored", f"{media}-restored"
 
@@ -249,8 +257,16 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                             "-U", "flower_staging_api", "-c", "SELECT 1",
                             values={"PGPASSWORD": staging_password}, check=False)
             assert denied.returncode and b"CONNECT privilege" in denied.stderr
-            container(f"{api}-media", api_image, "sh", "-ec", f"mkdir -p {media_path}; printf old > {mount_path}/old.txt",
-                      flags=media_mount)
+            # Initialize only this newly-created disposable volume. Runtime
+            # containers retain the image's non-root user; restored/LIVE media
+            # must never receive an automatic ownership rewrite.
+            container(f"{api}-media-init", PG_IMAGE, "sh", "-ec",
+                      f"test ! -e {mount_path}/old.txt; mkdir -p {media_path}; "
+                      f"printf old > {mount_path}/old.txt; "
+                      f"chown 10001:10001 {media_path}; chmod 0750 {media_path}",
+                      flags=media_mount, network_name="none")
+            container(f"{api}-media", api_image, "sh", "-ec",
+                      f"test -w {media_path}; test -r {mount_path}/old.txt", flags=media_mount)
             print("PASS PostgreSQL rejects cross-database access and commercial preflight rejects unsafe ACLs", flush=True)
         preflight = container(f"{pg}-preflight", api_image, "python", "-m", "app.railway_commercial", "preflight", values=jobs)
         assert b"Commercial migration preflight verified" in preflight.stdout
@@ -282,7 +298,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + sql)
         print("PASS P2 up/down/up before operational data", flush=True)
         container(f"{api}-fixtures", api_image, "python", "-c", 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()',
-                  values=env, flags=fixture)
+                  values=env, flags=fixture + media_mount)
         admin = {**jobs, "COMMERCIAL_INITIAL_ADMIN_EMAIL": "admin@example.org", "COMMERCIAL_INITIAL_ADMIN_PASSWORD": passwords["ADMIN"]}
         args = ("python", "-m", "app.railway_commercial", "provision-first-admin")
         assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
@@ -377,6 +393,10 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             # Chromium remaps the synthetic HTTPS host to Docker's ephemeral
             # loopback port. Use one transport for the probe and the browser.
             cfg = cfg.replace("servers {", "servers {\n\t\tprotocols h1", 1)
+            # The isolated TLS fixture exposes only443 on host loopback. Preserve
+            # the image's HTTP liveness contract on an unpublished listener;
+            # all other paths there remain unavailable rather than bypass ingress.
+            cfg += '\nhttp://:8080 {\n handle /frontend-health {\n respond "ok" 200\n }\n respond "TEST maintenance" 503\n}\n'
             caddy.write_text(cfg.replace("http://:{$PORT:8080} {", f"{ORIGIN}:443 {{\n\ttls internal", 1), encoding="utf-8")
             container(web, web_image, values={"BACKEND_UPSTREAM": "http://api:8000", "COMMERCIAL_PROXY_SECRET": env["COMMERCIAL_PROXY_SECRET"]},
                       flags=("-d", "-p", "127.0.0.1::443", "--mount", f"type=bind,source={caddy},target=/etc/caddy/Caddyfile,readonly"),

@@ -64,7 +64,10 @@ COPY --from=caddy-build --chmod=0555 /release/caddy /usr/bin/caddy
 COPY --from=caddy-build /release/LICENSE /release/build-info.txt /release/modules-without-root-license.txt /usr/share/doc/caddy/
 COPY --from=caddy-build /release/licenses/ /usr/share/doc/caddy/licenses/
 COPY Caddyfile /etc/caddy/Caddyfile
+COPY --chmod=0555 healthcheck.sh /usr/local/bin/aiflower-frontend-healthcheck
 COPY --from=build /app/dist /srv
 EXPOSE 8080 8081
 USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
+  CMD ["/usr/local/bin/aiflower-frontend-healthcheck"]
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

@@ -19,6 +19,9 @@ export const STATUS_LABEL = {
   DELIVERED: 'Giao thành công',
   CANCELLED: 'Đã hủy',
   FAILED: 'Giao không thành công',
+  EXPIRED: 'Chưa tìm được tài xế',
+  RETURN_PENDING: 'Chờ hoàn hàng',
+  RETURNED: 'Đã hoàn hàng',
 }
 
 export const STATUS_TONE = {
@@ -34,6 +37,13 @@ export const STATUS_TONE = {
   CONFIRMED: 'ready',
   PENDING: 'pending',
   PENDING_PAYMENT: 'pending',
+  EXPIRED: 'muted',
+  RETURN_PENDING: 'pending',
+  RETURNED: 'muted',
+}
+
+export function countOrderNotifications(items) {
+  return items.filter(item => item.kind === 'order' || item.kind === 'seller-order').length
 }
 
 const money = value => value == null || value === '' || !Number.isFinite(Number(value))
@@ -211,7 +221,7 @@ export function useNotifications(user) {
   const seenIds = seen?.userId === userId && seen ? seen.ids : EMPTY
   const unseenItems = useMemo(() => items.filter(item => !seenIds.includes(item.id)), [items, seenIds])
 
-  return { items, unseenItems, unseenCount: unseenItems.length, markSeen, refresh,
+  return { items, unseenItems, unseenCount: unseenItems.length, unseenOrderCount: countOrderNotifications(unseenItems), markSeen, refresh,
     unreadMessages: current?.unreadMessages, loading: current?.loading ?? Boolean(userId),
     error: current?.error, updatedAt: current?.updatedAt }
 }

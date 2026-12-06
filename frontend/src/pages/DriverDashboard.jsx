@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { COMMERCIAL_LIVE, api } from '../services/api'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
+import { vehicleTypeLabel } from '../utils/vehicleType'
 import { maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import { driverCashStep } from '../utils/codHandoff'
@@ -1074,7 +1075,7 @@ export default function DriverDashboard() {
               <h2 className="driverProfileName">{profile.full_name}</h2>
               <div className="driverProfileMeta">
                 {profile.phone && <span><Phone size={11} style={{ verticalAlign: -2 }} /> {profile.phone}</span>}
-                {profile.vehicle_type && <span>🚗 {profile.vehicle_type}</span>}
+                {profile.vehicle_type && <span>{vehicleTypeLabel(profile.vehicle_type)}</span>}
                 {profile.vehicle_number && <span>{profile.vehicle_number}</span>}
                 {!profile.vehicle_type && <span style={{ opacity: .6 }}>Chưa cập nhật phương tiện</span>}
               </div>

@@ -2,6 +2,7 @@
 !Dockerfile
 !Dockerfile.e2e
 !Caddyfile
+!healthcheck.sh
 !caddy/
 !caddy/go.mod
 !caddy/go.sum

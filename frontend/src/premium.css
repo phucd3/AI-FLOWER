@@ -35,13 +35,13 @@
   /* Typography */
   --c-title:            #231F20;
   --c-body:             #4F4642;
-  --c-muted:            #8E827A;
+  --c-muted:            #6F625A;
   --c-link:             #9D5C65;
 
   /* Status */
   --c-success:          #2E7D52;
   --c-success-bg:       #EAF7EF;
-  --c-warning:          #B26A00;
+  --c-warning:          #8F5200;
   --c-warning-bg:       #FFF8E6;
   --c-info:             #2B6CB0;
   --c-info-bg:          #EBF4FC;
