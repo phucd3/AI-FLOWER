@@ -14,6 +14,41 @@ from w07_timezone_contract import validate
 
 
 class TimezoneContract(unittest.TestCase):
+    def test_malformed_hashes_replaced_in_all_profiles_are_rejected(self):
+        bad_values = (
+            "z" * 64,
+            ["a"] * 64,
+            "a" * 63,
+            "a" * 65,
+            "A" * 64,
+            "a" * 64 + "\n",
+            None,
+            64,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subjects, _ = fixture(root)
+            proof = json.loads((root / "timezone-compatibility.json").read_text())
+            for bad in bad_values:
+                changed = deepcopy(proof)
+                for profile in changed["profiles"].values():
+                    profile["rows"][0]["otp_hash"] = deepcopy(bad)
+                with self.subTest(
+                    value_type=type(bad).__name__, value=bad
+                ), self.assertRaises(ValueError):
+                    validate(changed, subjects["backend"], proof["legacy"], CONTEXT)
+
+    def test_valid_hex_hash_changed_in_each_stage_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subjects, _ = fixture(root)
+            proof = json.loads((root / "timezone-compatibility.json").read_text())
+            for stage in ("legacy", "candidate", "rollback"):
+                changed = deepcopy(proof)
+                changed["profiles"][stage]["rows"][0]["otp_hash"] = "b" * 64
+                with self.subTest(stage=stage), self.assertRaises(ValueError):
+                    validate(changed, subjects["backend"], proof["legacy"], CONTEXT)
+
     def test_missing_or_tampered_cross_upgrade_evidence_fails(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -90,7 +91,9 @@ def validate(proof, backend, legacy, context):
             "Legacy OTP epoch drift",
         )
         require(
-            row["prior_otp"] == "MATCH" and len(row["otp_hash"]) == 64,
+            row["prior_otp"] == "MATCH"
+            and isinstance(row["otp_hash"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", row["otp_hash"]) is not None,
             "OTP cross-upgrade verification failed",
         )
         for key in (
