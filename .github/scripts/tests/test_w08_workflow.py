@@ -1,6 +1,7 @@
 """W08 must retain the shared security contract without scheduling W07 or LIVE."""
 
 from pathlib import Path
+from hashlib import sha256
 import re
 import unittest
 
@@ -8,6 +9,12 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class W08Workflow(unittest.TestCase):
+    def test_history_policy_is_exactly_the_existing_approved_three_fingerprints(self):
+        policy = (ROOT / '.gitleaksignore').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(sha256(policy).hexdigest(), '53cbc8b3876fd85836b533eaf37d8656963f46f9e7c6daf268e8623700a2b6ed')
+        rows = [line for line in policy.decode().splitlines() if line and not line.startswith('#')]
+        self.assertEqual(len(rows), 3)
+
     def test_complete_runtime_fixture_is_tracked_and_readable(self):
         directory = ROOT / '.github/scripts/w07_contract'
         for name in ('hold.caddy', 'upstream.py', 'probe.py', 'health_server.py', 'timezone_fixture.py'):

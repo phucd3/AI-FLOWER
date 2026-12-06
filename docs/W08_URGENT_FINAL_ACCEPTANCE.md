@@ -63,3 +63,5 @@ Hướng dẫn Owner: [W08_OWNER_TEST_GUIDE.md](W08_OWNER_TEST_GUIDE.md).
 - Trivy có thông báo phiên bản0.77.0 mới hơn; giữ scanner0.76.2 theo policy đã pin và DB mới, không ẩn warning. Go source/binary, fresh hosted image/security evidence và registry post-pull vẫn là mandatory gates chưa được thay bằng kết quả LOCAL này.
 
 - Evidence-label correction: W06 wallet/forward probes use the **candidate** image. An old log marker incorrectly called it “old immutable Backend”; only the marker was corrected, no assertion or transaction logic changed. Those probes do not certify W07 old-image startup against wallet-overlay schema. Rollback for a future wallet migration remains a separate gated operation.
+
+- Secret policy integration: giữ nguyên đúng3 fingerprint lịch sử đã được chứng nhận ở48d5498:.gitleaksignore (SHA25653cbc8b3876fd85836b533eaf37d8656963f46f9e7c6daf268e8623700a2b6ed), không thêm trường hợp miễn trừ. Raw history3/current approved policy0/source2 ví dụ đã đối chiếu; canary exit23. Unit mới khóa chính xác policy này. 34Python runtime dependencies pip-audit0, warning hash graph OPEN.

@@ -33,3 +33,6 @@ frontend/src/styles.css text eol=lf
 
 .gitattributes text eol=lf
 .github/scripts/w07_contract/*.caddy text eol=lf
+
+.gitleaksignore text eol=lf
+docs/W08_URGENT_FINAL_ACCEPTANCE.md text eol=lf
