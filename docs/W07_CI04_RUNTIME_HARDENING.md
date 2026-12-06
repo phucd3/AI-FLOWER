@@ -1,5 +1,7 @@
 # W07 CI-04 — Runtime hardening & healthcheck certification
 
+**Superseded for release by confirmed CI04-R09 timezone regression.** Các kết quả dưới đây là evidence lịch sử e0; xem W07_CI04_R09_TARGETED_REVIEW.md và certification mới. Không dùng PASS cũ để phát hành Backend e0.
+
 06/12/2026, LOCAL/TEST ONLY. Nhánh codex/w07-security-hotfix. Baseline d90fba06d52b73cec6f31d99aca0f0bee66dadc4.
 
 ## Kết luận và danh tính
