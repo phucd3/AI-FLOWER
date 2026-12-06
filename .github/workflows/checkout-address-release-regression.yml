@@ -1,0 +1,31 @@
+# PROPOSAL ONLY. Not committed, pushed, or tested on hosted GitHub.
+# Proposed destination on default branch staging ONLY after separate Owner approval:
+# .github/workflows/checkout-address-release-regression.yml
+# Selecting codex/w07-security-hotfix must use the full approved workflow at that ref.
+# Selecting staging runs only this fail-closed registration stub; it cannot publish.
+name: Checkout and location release regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_hotfix:
+        description: 'Only select the approved, frozen codex/w07-security-hotfix ref'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: checkout-location-release-regression
+  cancel-in-progress: false
+
+jobs:
+  refuse-default-branch-execution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Refuse default-branch certification or publication
+        shell: bash
+        run: |
+          printf '%s\n' 'This file only registers manual dispatch. Select the separately approved and frozen hotfix branch.' >&2
+          exit 1
