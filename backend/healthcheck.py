@@ -14,8 +14,22 @@ def healthy():
         response = connection.getresponse()
         if response.status != 200:
             return False
-        body = response.read(1025)
-        return len(body) <= 1024 and json.loads(body).get("status") == "ok"
+        headers = [(name.lower(), value) for name, value in response.getheaders()]
+        lengths = [value for name, value in headers if name == "content-length"]
+        if len(lengths) != 1 or any(
+            name in {"transfer-encoding", "content-encoding"} for name, _ in headers
+        ):
+            return False
+        length = lengths[0]
+        if (
+            not length.isascii()
+            or not length.isdecimal()
+            or not 1 <= int(length) <= 1024
+        ):
+            return False
+        expected = int(length)
+        body = response.read(expected + 1)
+        return len(body) == expected and json.loads(body).get("status") == "ok"
     except (OSError, http.client.HTTPException, ValueError, AttributeError):
         return False
     finally:

@@ -351,6 +351,7 @@ def fixture(root):
             "redirect",
             "badbody",
             "truncated",
+            "incomplete-json-frame",
             "timeout",
             "wrong-port",
             "slow-start",

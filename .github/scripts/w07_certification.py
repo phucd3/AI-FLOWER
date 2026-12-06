@@ -285,6 +285,7 @@ def ci04_contract(proof, subjects, context):
         "redirect",
         "badbody",
         "truncated",
+        "incomplete-json-frame",
         "timeout",
         "wrong-port",
         "slow-start",

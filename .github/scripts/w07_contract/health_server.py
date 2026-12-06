@@ -30,8 +30,8 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(5)
         status = int(mode) if mode.isdigit() else 200
         body = b"ok" if self.path == "/frontend-health" else b'{"status":"ok"}'
-        truncated = mode == "truncated"
-        if truncated:
+        truncated = mode in {"truncated", "incomplete-json-frame"}
+        if mode == "truncated":
             body = body[:1]
         if mode == "badbody":
             body = b"wrong endpoint"

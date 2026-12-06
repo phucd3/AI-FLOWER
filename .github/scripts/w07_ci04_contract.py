@@ -77,6 +77,7 @@ def health_matrix(api, web):
             "redirect",
             "badbody",
             "truncated",
+            "incomplete-json-frame",
             "timeout",
             "wrong-port",
             "slow-start",

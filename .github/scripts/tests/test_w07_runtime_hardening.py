@@ -79,6 +79,7 @@ class BackendLiveness(unittest.TestCase):
         connection = MagicMock()
         response = connection.getresponse.return_value
         response.status = 200
+        response.getheaders.return_value = [("Content-Length", "15")]
         response.read.return_value = b'{"status":"ok"}'
         with patch.object(
             self.module.http.client, "HTTPConnection", return_value=connection
@@ -89,6 +90,17 @@ class BackendLiveness(unittest.TestCase):
             "GET", "/health", headers={"Host": "healthcheck.railway.app"}
         )
         connection.close.assert_called_once()
+
+    def test_complete_json_with_truncated_http_length_is_unhealthy(self):
+        connection = MagicMock()
+        response = connection.getresponse.return_value
+        response.status = 200
+        response.getheaders.return_value = [("Content-Length", "99")]
+        response.read.return_value = b'{"status":"ok"}'
+        with patch.object(
+            self.module.http.client, "HTTPConnection", return_value=connection
+        ):
+            self.assertFalse(self.module.healthy())
 
     def test_error_status_redirect_invalid_body_and_timeout_fail_closed(self):
         for status, body in (
@@ -103,6 +115,9 @@ class BackendLiveness(unittest.TestCase):
             with self.subTest(status=status, body_kind=type(body).__name__):
                 connection = MagicMock()
                 connection.getresponse.return_value.status = status
+                connection.getresponse.return_value.getheaders.return_value = [
+                    ("Content-Length", str(len(body)))
+                ]
                 connection.getresponse.return_value.read.return_value = body
                 with patch.object(
                     self.module.http.client, "HTTPConnection", return_value=connection
@@ -116,6 +131,28 @@ class BackendLiveness(unittest.TestCase):
         ):
             self.assertFalse(self.module.healthy())
         connection.close.assert_called_once()
+
+    def test_invalid_or_ambiguous_length_is_unhealthy(self):
+        for headers in (
+            [],
+            [("Content-Length", "0")],
+            [("Content-Length", "1025")],
+            [("Content-Length", "15"), ("content-length", "15")],
+            [("Content-Length", "15"), ("Transfer-Encoding", "chunked")],
+            [("Content-Length", "15"), ("Content-Encoding", "gzip")],
+            [("Content-Length", "-1")],
+            [("Content-Length", "abc")],
+        ):
+            connection = MagicMock()
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.getheaders.return_value = headers
+            response.read.return_value = b'{"status":"ok"}'
+            with self.subTest(headers=headers), patch.object(
+                self.module.http.client, "HTTPConnection", return_value=connection
+            ):
+                self.assertFalse(self.module.healthy())
+            response.read.assert_not_called()
 
     def test_ci04_matrix_cannot_omit_or_change_controls(self):
         import sys
