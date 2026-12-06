@@ -1,6 +1,8 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
+
+import pytest
 
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text
@@ -10,6 +12,7 @@ from app.auth import create_token
 from app.database import SessionLocal
 from app.main import app
 from app.models import (CustomerAddress, DeliverySlot, Product, ProductVariant, Seller, Shop, User)
+from app.services import inventory_service
 from app.services.embedding_service import EmbeddingProviderError, product_embedding_document
 from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
 
@@ -57,7 +60,20 @@ class _FixtureProvider:
         return None
 
 
-def test_pgvector_semantic_search_filters_auth_context_and_marketplace_constraints(monkeypatch):
+@pytest.mark.parametrize(("instant", "expected_day"), [
+    (datetime(2026, 12, 6, 16, 59, 59, tzinfo=timezone.utc), date(2026, 12, 6)),
+    (datetime(2026, 12, 6, 17, 0, 0, tzinfo=timezone.utc), date(2026, 12, 7)),
+    (datetime(2026, 12, 31, 17, 0, 0, tzinfo=timezone.utc), date(2027, 1, 1)),
+])
+def test_pgvector_semantic_search_filters_auth_context_and_marketplace_constraints(monkeypatch, instant, expected_day):
+    # Pin the authoritative UTC clock only in this TEST process. The business
+    # contract is Vietnam's date, never the runner's local date or runtime TZ.
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(inventory_service, "datetime", FixtureClock)
     suffix = uuid4().hex[:12]
     db = SessionLocal()
     user_ids = []
@@ -189,10 +205,10 @@ def test_pgvector_semantic_search_filters_auth_context_and_marketplace_constrain
         hanoi_ctx = routes._parse_ai_context("Tìm hoa ở Hà Nội giao hôm nay", [])
         hanoi_vectors = semantic_candidate_ids(db, provider.embed_text(hanoi_ctx["context"]),
                                                provider.model_name, provider.version, 20)
-        hanoi_slot = routes._shop_slot_state(hanoi, date.today(), "17:00-18:00", db, "STANDARD")
-        hanoi_available = routes.availability_for_variant(variants[3], date.today(), db)
+        hanoi_slot = routes._shop_slot_state(hanoi, expected_day, "17:00-18:00", db, "STANDARD")
+        hanoi_available = routes.availability_for_variant(variants[3], expected_day, db)
         assert hanoi_ctx["city"] == "Hà Nội", hanoi_ctx
-        assert hanoi_ctx["requested_date"] == date.today(), hanoi_ctx
+        assert hanoi_ctx["requested_date"] == expected_day, hanoi_ctx
         assert products[3][0].id in [pid for pid, _ in hanoi_vectors], hanoi_vectors
         assert hanoi_slot[0] is True, hanoi_slot
         assert hanoi_available[0] is True, hanoi_available
