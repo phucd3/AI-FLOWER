@@ -342,6 +342,7 @@ r=c.getresponse(); print(r.read().decode()); c.close()
         ("ambiguous-caddy", "8081"),
         ("non-caddy-listener", "8081"),
     ):
+        print("Health parser fixture " + case, flush=True)
         name = "w07-ci04-parser-" + uuid4().hex
         config = "{\n admin off\n auto_https off\n}\nhttp://:8081 {\n respond /frontend-health ok 200\n}\n"
         start = caddy_command(config, port=port)
@@ -356,7 +357,9 @@ r=c.getresponse(); print(r.read().decode()); c.close()
                 + " | base64 -d > /tmp/second.caddy; caddy run --config /tmp/second.caddy --adapter caddyfile & wait",
             )
         elif case == "non-caddy-listener":
-            start = "printf ok > /tmp/frontend-health; exec busybox httpd -f -p 8081 -h /tmp"
+            # The minimal runtime intentionally has no BusyBox httpd applet.
+            # A synthetic raw listener needs only the already-required nc.
+            start = "while true; do printf 'HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok' | nc -l -p 8081 >/dev/null; done"
         try:
             command(
                 "run",
