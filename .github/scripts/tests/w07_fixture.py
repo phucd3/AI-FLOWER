@@ -350,6 +350,7 @@ def fixture(root):
             "500",
             "redirect",
             "badbody",
+            "truncated",
             "timeout",
             "wrong-port",
             "slow-start",

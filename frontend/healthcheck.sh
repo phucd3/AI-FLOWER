@@ -37,15 +37,28 @@ work=$(mktemp -d /tmp/aiflower-health.XXXXXX)
 trap 'rm -f "$work/request" "$work/response"; rmdir "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 # One raw loopback request. No proxy handling, DNS or redirect-following client.
-printf 'GET /frontend-health HTTP/1.0\r\nHost: healthcheck.railway.app\r\nConnection: close\r\n\r\n' > "$work/request"
-if ! (ulimit -f 8; timeout 2 nc -n -w 2 127.0.0.1 "$port" \
-      < "$work/request" > "$work/response" 2>/dev/null); then
-  exit 1
-fi
-awk 'BEGIN {RS="\r\n\r\n"}
-     NR==1 {split($0, lines, "\r\n"); split(lines[1], status, " ");
-            good=(status[1] ~ /^HTTP\/1[.][01]$/ && status[2]=="200")}
+mkfifo "$work/request"
+# Keep the sending side open until the response arrives. Early stdin EOF makes
+# netcat half-close TCP and can cancel a legitimate reverse-proxy request (499).
+exec 3<> "$work/request"
+printf 'GET /frontend-health HTTP/1.0\r\nHost: healthcheck.railway.app\r\nConnection: close\r\n\r\n' >&3
+status=0
+(ulimit -f 8; timeout 2 nc -n -w 1 127.0.0.1 "$port" \
+      < "$work/request" > "$work/response") 2>/dev/null || status=$?
+# BusyBox nc can wait for stdin after a complete HTTP/1.0 response. The outer
+# deadline terminates that wait; it never makes an absent/partial body valid.
+case "$status" in 0|143) ;; *) exit 1;; esac
+exec 3>&-
+LC_ALL=C awk -v bytes="$(wc -c < "$work/response")" 'BEGIN {RS="\r\n\r\n"}
+     NR==1 {header_bytes=length($0); n=split($0, lines, "\r\n"); split(lines[1], status, " ");
+            good=(status[1] ~ /^HTTP\/1[.][01]$/ && status[2]=="200"); lengths=0;
+            for (i=2;i<=n;i++) {
+              field=tolower(lines[i]);
+              if (field ~ /^content-length:/) {lengths++; good=(good && field ~ /^content-length:[ \t]*2[ \t]*$/)}
+              if (field ~ /^(transfer-encoding|content-encoding):/) good=0;
+            }
+            good=(good && lengths==1)}
      NR==2 {good=(good && $0=="ok")}
-     END {exit !(NR==2 && good)}' "$work/response"
+     END {exit !(NR==2 && good && bytes==header_bytes+6)}' "$work/response"
 current=$(awk '{print $22}' "/proc/$pid/stat") || exit 1
 test "$current" = "$start" && test "$(readlink "/proc/$pid/exe")" = /usr/bin/caddy

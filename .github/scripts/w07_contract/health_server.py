@@ -30,6 +30,9 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(5)
         status = int(mode) if mode.isdigit() else 200
         body = b"ok" if self.path == "/frontend-health" else b'{"status":"ok"}'
+        truncated = mode == "truncated"
+        if truncated:
+            body = body[:1]
         if mode == "badbody":
             body = b"wrong endpoint"
         if mode == "redirect":
@@ -39,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/redirect-target")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", "99" if truncated else str(len(body)))
         self.end_headers()
         try:
             self.wfile.write(body)
