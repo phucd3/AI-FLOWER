@@ -616,13 +616,15 @@ jobs:
           if-no-files-found: error
 
       - name: Produce sanitized pre diagnostics
-        if: always() && !cancelled()
+        # Best effort during soft cancellation; runner loss/hard kill cannot upload.
+        # Keep success certification/archive uploads success-only above.
+        if: always()
         env:
           W07_STAGE_OUTCOMES: >-
             {"checkout":"${{ steps.w07_checkout.outcome }}", "python":"${{ steps.w07_python.outcome }}", "node":"${{ steps.w07_node.outcome }}", "prerequisites":"${{ steps.w07_prerequisites.outcome }}", "unit":"${{ steps.w07_unit.outcome }}", "tools":"${{ steps.w07_tools.outcome }}", "build":"${{ steps.w07_build.outcome }}", "bind":"${{ steps.w07_bind.outcome }}", "go":"${{ steps.w07_go.outcome }}", "p2":"${{ steps.w07_p2.outcome }}", "runtime":"${{ steps.w07_runtime.outcome }}", "ci04":"${{ steps.w07_ci04.outcome }}", "certify":"${{ steps.w07_certify.outcome }}"}
         run: python .github/scripts/w07_diagnostics.py "$RUNNER_TEMP/demo-public-images" pre
       - name: Upload sanitized pre diagnostics
-        if: always() && !cancelled()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: w07-diagnostic-pre-${{ github.sha }}-${{ github.run_attempt }}

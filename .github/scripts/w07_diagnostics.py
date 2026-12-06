@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import sys
 
-from w07_evidence import run_context
+from w07_evidence import atomic_json, run_context
+from w07_go_diagnostics import summarize_go
 
 
 def summarize(root, phase):
@@ -70,6 +71,8 @@ def summarize(root, phase):
         "phase": phase,
         "reports": rows,
     }
+    if phase == "pre":
+        value["go"] = summarize_go(root, value["context"])
     allowed_stages = {
         "checkout",
         "python",
@@ -117,9 +120,26 @@ def summarize(root, phase):
             value["publication_error"] = type(error).__name__
     root.mkdir(parents=True, exist_ok=True)
     destination = root / f"w07-diagnostic-{phase}.json"
-    destination.write_text(json.dumps(value, indent=2) + "\n")
+    atomic_json(destination, value)
     return destination
 
 
 if __name__ == "__main__":
-    summarize(sys.argv[1], sys.argv[2])
+    root, phase = Path(sys.argv[1]), sys.argv[2]
+    if phase not in {"pre", "post"}:
+        raise SystemExit("Unknown diagnostic phase")
+    destination = root / f"w07-diagnostic-{phase}.json"
+    destination.unlink(missing_ok=True)
+    try:
+        summarize(root, phase)
+    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        root.mkdir(parents=True, exist_ok=True)
+        atomic_json(
+            destination,
+            {
+                "status": "DIAGNOSTIC_ONLY",
+                "phase": phase,
+                "generation_error": "DIAGNOSTICS_GENERATION_FAILED",
+            },
+        )
+        raise SystemExit(1) from None
