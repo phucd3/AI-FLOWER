@@ -538,3 +538,13 @@ Hosted W08 run47667609037 có ba job tiền đề PASS đã được dừng trư
 Hosted W08 run47675932116 tại17:25UTC06/12/2026 thất bại ở test semantic PostgreSQL: ứng dụng trả ngày Việt Nam07/12 đúng hợp đồng, nhưng fixture so với date.today() của runner UTC06/12. Ba vị trí dùng ngày host gồm oracle ngôn ngữ “hôm nay”, ngày kiểm slot và ngày kiểm tồn. Không có bằng chứng lỗi runtime hoặc dữ liệu AI ở ca này.
 
 Tái hiện trên PostgreSQL TEST bằng clock UTC cố định ngay trước/sau17:00UTC và chuyển năm: oracle host cũ2FAIL/1PASS trên Windows, sau sửa3PASS. Fixture mới dùng ngày Việt Nam kỳ vọng khai báo độc lập theo từng instant; giữ nguyên toàn bộ assertion ranking, ngân sách, tồn, lịch giao, Express, quyền, privacy và fallback. Linux image UTC cũng qua cả ba biên ngày của parser/thời gian nghiệp vụ, không phải thay thế PostgreSQL/E2E. Reviewer độc lập xác nhận sửa oracle sai, không nới hợp đồng. Không đổi runtimeTZ, business_date, deadline, financial timestamp, provider hoặc dữ liệu LIVE. Hosted qualification trên SHA mới vẫn là cổng bắt buộc; không dùng job bị thất bại để chứng nhận image.
+
+### BL-125 · P2 · Thời gian lịch sử ví phụ thuộc timezone trình duyệt
+
+Wallet.jsx đọc timestamp UTC naive của WalletTransaction.created_at bằng new Date(value).toLocaleString('vi-VN'), trong khi các khoản hoàn W04 hiển thị theo giờ Việt Nam. Ảnh hosted TEST cho cùng khoảng thời gian có ngày khác nhau giữa hai vùng. Chromium component regression với ba timezone UTC/Asia-Ho_Chi_Minh/America-New_York và ba biểu diễn cùng instant (UTC naive/Z/+07:00): trước sửa7FAIL/2PASS, có ảnh và giá trị thực tế. Không có bằng chứng sai số tiền hoặc sai timestamp đã lưu.
+
+Tái sử dụng formatter vietnamDateTime hiện có, không sửa helper hay dữ liệu: timestamp naive được đọc theo hợp đồngUTC, hiển thị Asia/Ho_Chi_Minh. Bốn unit mới kiểm cùng instant, đổi ngày/đổi năm, options không ghi đè timezone và input thiếu/sai. Sau sửa103frontend testsPASS và13browser casesPASS (9timezone +4account/privacy/RBAC/logout hiện có). Đây là component suite dùng API fixture, không được gọi full-stack PostgreSQL. Cổng CI bổ sung chính suite này và ảnh bắt buộc; hồi quy full-stack bốn vai trò vẫn giữ nguyên. Không thay đổi timezone runtime, API, schema, ledger hoặc dữ liệu LIVE.
+
+### BL-126 · P3 · Badge loại giao dịch ví bị xuống dòng ở mobile
+
+Ảnh hosted wallet360px và Chromium fixture xác nhận badge “+ HOÀN TIỀN” có thể bị nén và xuống dòng trong bảng sáu cột. Thêm whiteSpace:nowrap chỉ cho badge, giữ vùng bảng cuộn ngang có tên và keyboard focus; không cắt nội dung hay đổi loại giao dịch. Geometry trước sửa9FAIL, sau sửa9PASS trong suite13ca. Ảnh trước/sau lưu trong wallet-time-before/after-screenshots-final; không suy rộng thành kiểm thử thiết bị thật.

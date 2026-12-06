@@ -33,6 +33,8 @@ class W08Workflow(unittest.TestCase):
         self.assertIn('cancel-in-progress: false', text)
         self.assertIn('needs: [secret-scan, backend-unit, regression]', text)
         self.assertIn('node --test test/*.test.js', text)
+        self.assertIn('run: node e2e/account-wallet.mjs', text)
+        self.assertIn('name: w08-wallet-clock-regression', text)
         self.assertIn('python -B backend/tests/integration/run_academic_public.py', text)
         self.assertIn('ACADEMIC_TEST_API_IMAGE="$COMMERCIAL_TEST_API_IMAGE"', text)
         self.assertIn('args+=(--wallet-rehearsal)', text)

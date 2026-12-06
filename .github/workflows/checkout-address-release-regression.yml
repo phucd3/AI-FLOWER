@@ -129,6 +129,20 @@ jobs:
             node -e "$probe"
           fi
 
+      - name: Account and wallet UTC/mobile browser regression
+        working-directory: frontend
+        env:
+          WALLET_TIME_EVIDENCE: ${{ runner.temp }}/w08-wallet-clock-screenshots
+        run: node e2e/account-wallet.mjs
+
+      - name: Upload wallet UTC/mobile regression evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w08-wallet-clock-regression
+          path: ${{ runner.temp }}/w08-wallet-clock-screenshots
+          if-no-files-found: error
+
       - name: Browser responsive location picker regression
         working-directory: frontend
         run: |

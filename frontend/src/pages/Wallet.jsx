@@ -7,6 +7,7 @@ import { api, COMMERCIAL_LIVE, FINANCE_W04_TEST } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
 import { qrSvgPath } from '../utils/qrSvg'
+import { vietnamDateTime } from '../utils/vietnamTime'
 import PayOSPaymentDetails from '../components/PayOSPaymentDetails';
 
 function money(n) { return Number(n || 0).toLocaleString('vi-VN') + ' đ'; }
@@ -322,10 +323,10 @@ export default function Wallet() {
                         onMouseEnter={e => e.currentTarget.style.background = 'var(--c-canvas)'}
                         onMouseLeave={e => e.currentTarget.style.background = idx % 2 === 0 ? 'transparent' : 'rgba(0,0,0,0.01)'}>
                         <td style={{ padding: '14px 16px', color: 'var(--c-muted)', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
-                          {new Date(tx.created_at).toLocaleString('vi-VN')}
+                          {vietnamDateTime(tx.created_at)}
                         </td>
                         <td style={{ padding: '14px 16px' }}>
-                          <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: colors.badgeBg, color: colors.badgeColor }}>
+                          <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: colors.badgeBg, color: colors.badgeColor, whiteSpace: 'nowrap' }}>
                             {TX_LABEL[type] || type}
                           </span>
                         </td>

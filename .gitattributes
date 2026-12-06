@@ -41,3 +41,5 @@ backend/app/schema_upgrade.py -text whitespace=blank-at-eol,blank-at-eof,space-b
 backend/tests/integration/run_academic_public.py text eol=lf
 frontend/e2e/academic-public.mjs text eol=lf
 backend/tests/integration/test_ai_semantic_search_integration.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/Wallet.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/test/vietnamTime.test.js text eol=lf
