@@ -361,6 +361,12 @@ def fixture(root):
             ("hold-ok-app-dead", "unhealthy"),
             ("stopped", "stopped"),
             ("default-app", "healthy"),
+            ("wrapped-app", "healthy"),
+            ("invalid-port-env", "unhealthy"),
+            ("empty-port-env", "unhealthy"),
+            ("multiline-port-env", "unhealthy"),
+            ("ambiguous-caddy", "unhealthy"),
+            ("non-caddy-listener", "unhealthy"),
         )
     ]
     volumes = []

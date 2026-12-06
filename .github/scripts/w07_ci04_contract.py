@@ -1,6 +1,8 @@
 """Local-only health/volume failure matrix for the selected immutable images."""
 
 import json
+import base64
+import shlex
 import os
 from pathlib import Path
 import subprocess
@@ -51,6 +53,19 @@ def wait_state(name, expected):
     )
 
 
+def caddy_command(config, *, wrapped=False, port="8081"):
+    encoded = base64.b64encode(config.encode()).decode()
+    prefix = (
+        "umask 077; printf %s "
+        + encoded
+        + " | base64 -d > /tmp/health-fixture.caddy; export PORT="
+        + shlex.quote(port)
+        + "; "
+    )
+    launch = "caddy run --config /tmp/health-fixture.caddy --adapter caddyfile"
+    return prefix + (launch + " & wait" if wrapped else "exec " + launch)
+
+
 def health_matrix(api, web):
     results = []
     fixture_root = Path(__file__).resolve().parent / "w07_contract"
@@ -67,8 +82,7 @@ def health_matrix(api, web):
         ):
             print("Health fixture " + kind + "/" + case, flush=True)
             server, probe = ("w07-ci04-health-" + uuid4().hex for _ in range(2))
-            port = 8000 if kind == "backend" else 8081
-            serving_port = port + 1 if case == "wrong-port" else port
+            serving_port = 8001 if kind == "backend" and case == "wrong-port" else 8000
             try:
                 command(
                     "run",
@@ -128,7 +142,11 @@ def health_matrix(api, web):
                         "sh",
                         web,
                         "-ec",
-                        "export PORT=8081; exec sleep 300",
+                        caddy_command(
+                            "{\n admin off\n auto_https off\n}\nhttp://:"
+                            + ("8082" if case == "wrong-port" else "8081")
+                            + " {\n reverse_proxy 127.0.0.1:8000\n}\n"
+                        ),
                     )
                     check = ["/usr/local/bin/aiflower-frontend-healthcheck"]
                 time.sleep(0.4)
@@ -189,28 +207,9 @@ r=c.getresponse(); print(r.read().decode()); c.close()
             "run",
             "-d",
             "--name",
-            server,
-            "--network",
-            "none",
-            *LIMITS,
-            "--read-only",
-            "--mount",
-            f"type=bind,source={fixture_root},target=/fixture,readonly",
-            "-e",
-            "HEALTH_PORT=8080",
-            "--entrypoint",
-            "python",
-            api,
-            "-B",
-            "/fixture/health_server.py",
-        )
-        command(
-            "run",
-            "-d",
-            "--name",
             probe,
             "--network",
-            "container:" + server,
+            "none",
             *LIMITS,
             "-e",
             "PORT=8080",
@@ -224,7 +223,18 @@ r=c.getresponse(); print(r.read().decode()); c.close()
             "sh",
             web,
             "-ec",
-            "export PORT=8081; exec sleep 300",
+            caddy_command(
+                "{\n admin off\n auto_https off\n}\nhttp://:8080 {\n respond /frontend-health ok 200\n}\n",
+                wrapped=True,
+            ),
+        )
+        time.sleep(0.4)
+        require(
+            command(
+                "exec", probe, "wget", "-qO-", "http://127.0.0.1:8080/frontend-health"
+            )
+            == "ok",
+            "Hold fixture is not alive",
         )
         wait_state(probe, "unhealthy")
         results.append(
@@ -285,6 +295,112 @@ r=c.getresponse(); print(r.read().decode()); c.close()
         )
     finally:
         subprocess.run(["docker", "rm", "-f", default], capture_output=True, timeout=20)
+    wrapped = "w07-ci04-wrapped-" + uuid4().hex
+    try:
+        command(
+            "run",
+            "-d",
+            "--name",
+            wrapped,
+            "--network",
+            "none",
+            *LIMITS,
+            "--health-interval",
+            "1s",
+            "--health-start-period",
+            "1s",
+            "-e",
+            "PORT=8080",
+            "-e",
+            "HEALTH_NOISE=irrelevant\nPORT=9999",
+            "--entrypoint",
+            "sh",
+            web,
+            "-ec",
+            caddy_command(
+                "{\n admin off\n auto_https off\n}\nhttp://:8081 {\n respond /frontend-health ok 200\n}\n",
+                wrapped=True,
+            ),
+        )
+        wait_state(wrapped, "healthy")
+        results.append(
+            {
+                "component": "frontend",
+                "case": "wrapped-app",
+                "status": "PASS",
+                "docker_state": "healthy",
+            }
+        )
+    finally:
+        subprocess.run(["docker", "rm", "-f", wrapped], capture_output=True, timeout=20)
+    for case, port in (
+        ("invalid-port-env", "8081x"),
+        ("empty-port-env", ""),
+        ("multiline-port-env", "8081\nPORT=8080"),
+        ("ambiguous-caddy", "8081"),
+        ("non-caddy-listener", "8081"),
+    ):
+        name = "w07-ci04-parser-" + uuid4().hex
+        config = "{\n admin off\n auto_https off\n}\nhttp://:8081 {\n respond /frontend-health ok 200\n}\n"
+        start = caddy_command(config, port=port)
+        if case == "ambiguous-caddy":
+            second = base64.b64encode(
+                config.replace(":8081", ":8082").encode()
+            ).decode()
+            start = caddy_command(config, wrapped=True).replace(
+                " & wait",
+                " & printf %s "
+                + second
+                + " | base64 -d > /tmp/second.caddy; caddy run --config /tmp/second.caddy --adapter caddyfile & wait",
+            )
+        elif case == "non-caddy-listener":
+            start = "printf ok > /tmp/frontend-health; exec busybox httpd -f -p 8081 -h /tmp"
+        try:
+            command(
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--network",
+                "none",
+                *LIMITS,
+                "--health-interval",
+                "1s",
+                "--health-start-period",
+                "1ms",
+                "--health-retries",
+                "1",
+                "--entrypoint",
+                "sh",
+                web,
+                "-ec",
+                start,
+            )
+            time.sleep(0.4)
+            require(
+                command(
+                    "exec",
+                    name,
+                    "wget",
+                    "-qO-",
+                    "http://127.0.0.1:8081/frontend-health",
+                )
+                == "ok",
+                "Parser fixture listener is not alive",
+            )
+            wait_state(name, "unhealthy")
+            results.append(
+                {
+                    "component": "frontend",
+                    "case": case,
+                    "status": "PASS",
+                    "docker_state": "unhealthy",
+                }
+            )
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", name], capture_output=True, timeout=20
+            )
     return results
 
 

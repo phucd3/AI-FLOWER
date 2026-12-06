@@ -293,6 +293,17 @@ def ci04_contract(proof, subjects, context):
         ("frontend", "hold-ok-app-dead"),
         ("frontend", "stopped"),
         ("frontend", "default-app"),
+        ("frontend", "wrapped-app"),
+        *(
+            ("frontend", case)
+            for case in (
+                "invalid-port-env",
+                "empty-port-env",
+                "multiline-port-env",
+                "ambiguous-caddy",
+                "non-caddy-listener",
+            )
+        ),
     }
     require(
         len(proof["health"]) == len(expected)
@@ -303,7 +314,7 @@ def ci04_contract(proof, subjects, context):
         case = row["case"]
         state = (
             "healthy"
-            if case in {"ok", "slow-start", "default-app"}
+            if case in {"ok", "slow-start", "default-app", "wrapped-app"}
             else "stopped" if case == "stopped" else "unhealthy"
         )
         require(
