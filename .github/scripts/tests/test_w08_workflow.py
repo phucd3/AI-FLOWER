@@ -1,0 +1,50 @@
+"""W08 must retain the shared security contract without scheduling W07 or LIVE."""
+
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class W08Workflow(unittest.TestCase):
+    def test_complete_runtime_fixture_is_tracked_and_readable(self):
+        directory = ROOT / '.github/scripts/w07_contract'
+        for name in ('hold.caddy', 'upstream.py', 'probe.py', 'health_server.py', 'timezone_fixture.py'):
+            with self.subTest(name=name):
+                self.assertTrue((directory / name).is_file())
+                self.assertTrue((directory / name).read_bytes())
+
+    def test_only_w08_push_and_manual_publication_never_deploy(self):
+        text = (ROOT / '.github/workflows/checkout-address-release-regression.yml').read_text()
+        triggers = text.split('permissions:', 1)[0]
+        self.assertIn('branches: [codex/w08-urgent-final-test]', triggers)
+        self.assertNotIn('pull_request:', triggers)
+        self.assertIn('default: false', triggers)
+        self.assertNotRegex(text.lower(), r'railway (up|deploy|redeploy|variables)|deploy-hook|curl.*railway')
+        self.assertIn('group: w08-final-release-certification', text)
+        self.assertIn('cancel-in-progress: false', text)
+        self.assertIn('needs: [secret-scan, backend-unit, regression]', text)
+        self.assertIn('node --test test/*.test.js', text)
+        self.assertIn('args+=(--wallet-rehearsal)', text)
+        rehearsal = text.split('args=(--reuse-staging --rehearsal)', 1)[1].split('python -B backend/tests/integration/run_commercial_release.py', 1)[0]
+        self.assertIn('codex/w08-urgent-final-test', rehearsal)
+        self.assertIn('check_w07_schema_contract.py', rehearsal)
+        for step in ('-W06Browser', '-W084', 'w07_p2_contract.py', 'w07_runtime_contract.py',
+                     'w07_ci04_contract.py', 'w07_go_scan.sh', 'w07_scan.py', 'w07_seal.py'):
+            with self.subTest(step=step):
+                self.assertIn(step, text)
+        for action in re.findall(r'uses:\s+([^\s]+)', text):
+            self.assertRegex(action, r'^[^@]+@[a-f0-9]{40}$')
+
+    def test_registry_is_separate_from_live_and_old_w07_tags(self):
+        text = (ROOT / '.github/scripts/w07_registry.py').read_text()
+        self.assertIn('!= "codex/w08-urgent-final-test"', text)
+        self.assertIn('tag = "w08-sha-" + revision', text)
+        self.assertNotIn('tag = "w07-sha-"', text)
+        self.assertIn('verify_pair(evidence, revision, transferred=True)', text)
+        self.assertIn('scan_pair(', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

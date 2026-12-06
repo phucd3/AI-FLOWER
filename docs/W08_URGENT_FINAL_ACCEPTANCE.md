@@ -48,3 +48,18 @@ Evidence cục bộ: `C:/AI-FLOWER.tmp/w08-urgent-final-evidence/`. Không commi
 Reviewer riêng `/root/final_critical_review` rà hẹp delta provider/runtime TEST: xác nhận operator chỉ được cài trong fixture Commercial TEST, không có trong router hoặc image app thường; sáu cặp SQL đúng allowlist; immutable runtime validation giữ nguyên target guards. Import uuid4 mất trong bản trung gian đã được khôi phục và full Commercial harness đạt. Reviewer chưa chứng nhận packaged image, toàn bộ UI hay LIVE. Release vẫn chưa được coi là hoàn tất khi artifact gates còn mở.
 
 Hướng dẫn Owner: [W08_OWNER_TEST_GUIDE.md](W08_OWNER_TEST_GUIDE.md).
+
+
+## Checkpoint sản phẩm và pipeline W08
+
+- Checkpoint code đã commit: `d8cc52fad6a30de22df05186ebd12031bc9f536b`; bản này có 37 file delta và được reviewer độc lập rà trước commit. Working tree của checkpoint sạch.
+- Ba image LOCAL từ clean Git archive của checkpoint đã build PASS. `images/image-manifest.json` phân biệt daemon ID, config digest và DiffIDs; không phải registry digest. Trivy0.76.2 với DB cập nhật2026-12-06T13:05Z: Backend72/Frontend180/Academic180 package records, không vulnerability/secret/misconfiguration. SBOM từng image riêng. pip-audit2.10.1 trên34 dependency Backend thực tế:0 vulnerability; warning hash graph giữ OPEN.
+- Exact packaged images LOCAL đạt P2-only14/14/Demo/Recovery, health/readiness, routing/UID/restart/shutdown,29health cases/5volume fixtures và UTC/OTP cross-upgrade/rollback. `images/runtime-local/LOCAL_SCOPE.json` ghi run_id0 chỉ dành cho LOCAL, không phải hosted run.
+- AI retrieval thêm một PostgreSQL test PASS: pgvector/filter/quyền/địa điểm/tồn kho trên catalog tổng hợp, embedding provider giả lập. Không chứng nhận Gemini/provider AI thật.
+- Pipeline W08 tái sử dụng strict certification tooling từ commit48d5498, không thay đổi branch/ref W07 và không chạy lại CI W07. Giữ tên module/hợp đồng w07_* để tái sử dụng negative tests và receipt binding; GitHub workflow hiển thị W08, chỉ push nhánh `codex/w08-urgent-final-test` hoặc Owner dispatch, publish mặc định false, concurrency riêng.
+- Dùng workflow path đã được GitHub đăng ký `checkout-address-release-regression.yml`, không yêu cầu merge default/main để dispatch. Chỉ nhánh W08 có phiên bản workflow mới. Registry guard chỉ chấp nhận nhánh W08, tag `w08-sha-<full SHA>`, không ghi đè tag W07. Không có lệnh deploy Railway.
+- Reviewer phát hiện và đã sửa hai coverage omission: chạy đủ99Frontend tests, bắt buộc manifest check + populated-history wallet rehearsal cho W08. Thêm W06Browser/W084, ảnh bốn vai trò và PostgreSQL AI/CRM/Seller suites. 113workflow tests thường và Python-O PASS Linux không skip, actionlint/ShellCheck PASS; Windows113 tests PASS với3Bash-only skip đã chạy trênLinux.
+- Pre-push metadata chỉ đọc: GitHub hooks HTTP200/count0, branch W08 mới chưa tồn tại;5environment Railway không có service theo nhánh W08. App/automation ngoài phạm vi quan sát được phân biệt với Owner attestation, không tuyên bố độc lập kiểm toàn bộ OAuth.
+- Trivy có thông báo phiên bản0.77.0 mới hơn; giữ scanner0.76.2 theo policy đã pin và DB mới, không ẩn warning. Go source/binary, fresh hosted image/security evidence và registry post-pull vẫn là mandatory gates chưa được thay bằng kết quả LOCAL này.
+
+- Evidence-label correction: W06 wallet/forward probes use the **candidate** image. An old log marker incorrectly called it “old immutable Backend”; only the marker was corrected, no assertion or transaction logic changed. Those probes do not certify W07 old-image startup against wallet-overlay schema. Rollback for a future wallet migration remains a separate gated operation.

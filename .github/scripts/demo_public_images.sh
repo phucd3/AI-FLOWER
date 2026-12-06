@@ -5,14 +5,16 @@ evidence="$RUNNER_TEMP/demo-public-images"
 mkdir -p "$evidence"
 backend="ai-flower-release-api:$GITHUB_SHA"
 frontend="ai-flower-release-web:$GITHUB_SHA"
+build_flags=()
+[[ "${W07_FULL_SCAN:-}" != 1 ]] || build_flags+=(--no-cache)
 labels=(--label "org.opencontainers.image.revision=$GITHUB_SHA"
         --label "org.opencontainers.image.source=https://github.com/phucd3/AI-FLOWER")
 
-docker build --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/backend-build.json" \
+docker build "${build_flags[@]}" --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/backend-build.json" \
   --tag "$backend" --file backend/Dockerfile.commercial backend
 # The public bundle uses the allowed open-tile fallback. Do not bake a
 # credential-bearing VIETMAP tile URL into a distributable image.
-docker build --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/frontend-build.json" \
+docker build "${build_flags[@]}" --platform linux/amd64 --provenance=false --sbom=false "${labels[@]}" --metadata-file "$evidence/frontend-build.json" \
   --tag "$frontend" --file frontend/Dockerfile \
   --build-arg VITE_COMMERCIAL_LIVE=true \
   --build-arg VITE_COMMERCIAL_TERMS_APPROVED=true \
@@ -40,10 +42,17 @@ for component in backend frontend; do
     > "$evidence/$component-content.json"
 done
 
+{
+  printf 'DEMO_RELEASE_BACKEND_ID=%s\n' "$COMMERCIAL_TEST_API_IMAGE"
+  printf 'DEMO_RELEASE_FRONTEND_ID=%s\n' "$COMMERCIAL_TEST_WEB_IMAGE"
+} >> "$GITHUB_ENV"
+# Hotfix scans run in exclusive phase directories after runtime contracts.
+if [[ "${W07_BUILD_ONLY:-}" == 1 ]]; then exit 0; fi
+
 rc=0
 (cd frontend && npm audit --json --audit-level=high --package-lock-only) > "$evidence/npm-audit.json" || rc=$?
 echo "$rc" > "$evidence/npm-audit.exit"
-docker run --rm --network none "$COMMERCIAL_TEST_API_IMAGE" python -c 'from importlib.metadata import distributions; print("\n".join(sorted("{}=={}".format(pkg.metadata["Name"], pkg.version) for pkg in distributions())))' > "$evidence/backend-runtime.txt"
+docker run --rm --network none "$COMMERCIAL_TEST_API_IMAGE" python -c 'from importlib.metadata import distributions; print("\n".join(sorted("{}=={}".format(p.metadata["Name"], p.version) for p in distributions())))' > "$evidence/backend-runtime.txt"
 python -m pip install --quiet pip-audit
 rc=0
 python -m pip_audit --strict --no-deps --disable-pip --format json \
@@ -51,8 +60,3 @@ python -m pip_audit --strict --no-deps --disable-pip --format json \
 echo "$rc" > "$evidence/python-audit.exit"
 FLOWER_SCAN_IMAGE_SECRETS=1 bash .github/scripts/rc_security_scan.sh "$evidence"
 python .github/scripts/rc_security_gate.py "$evidence"
-
-{
-  printf 'DEMO_RELEASE_BACKEND_ID=%s\n' "$COMMERCIAL_TEST_API_IMAGE"
-  printf 'DEMO_RELEASE_FRONTEND_ID=%s\n' "$COMMERCIAL_TEST_WEB_IMAGE"
-} >> "$GITHUB_ENV"
