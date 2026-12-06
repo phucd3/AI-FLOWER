@@ -78,6 +78,7 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('flowerai_token')), null)
   await page.reload()
   checked(await request(page, '/auth/me'))
+  checked(await request(page, '/customer/crm/profile'), 404)
   const cookieHeader = { Cookie: `${cookie.name}=${cookie.value}` }
   assert.equal((await raw('/auth/logout', 'POST', { ...cookieHeader, Origin: 'https://other.example' })).statusCode, 403)
   assert.equal((await raw('/auth/logout', 'POST', cookieHeader)).statusCode, 403)

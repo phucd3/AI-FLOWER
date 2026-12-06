@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -19,6 +20,37 @@ DATABASE = "ai_flower_academic_demo"
 ORIGIN = "https://www.academic.test"
 
 
+def startup_failure_summary(data):
+    """Only allowlisted categories, never raw provider/configuration values."""
+    body = data.decode('utf-8', errors='replace')
+    classes = sorted(set(re.findall(
+        r'\b(RuntimeError|ValueError|PermissionError|ImportError|ModuleNotFoundError|TimeoutError|OSError):', body
+    )))
+    return {'error_classes': classes,
+            'schema_not_ready': 'RuntimeError: Database schema is not ready; missing ' in body}
+
+
+def owned_test_resource_names(run, kind, suffix):
+    if kind not in {'container', 'network'} or not re.fullmatch('[a-f0-9]{10}', suffix):
+        raise ValueError('Unknown TEST resource scope')
+    prefix = 'academic-rc-' + suffix
+    command, field = (('ps', '-a'), '{{.Names}}') if kind == 'container' else (('network', 'ls'), '{{.Name}}')
+    result = run(*command, '--filter', 'label=ai-flower.integration-run=' + suffix,
+                 '--format', field, capture=True)
+    if result.returncode:
+        raise RuntimeError('Cannot verify Academic TEST resource cleanup')
+    names = result.stdout.decode('utf-8').splitlines()
+    if any(not item.startswith(prefix) for item in names):
+        raise RuntimeError('Unexpected labelled TEST resource namespace')
+    return set(names)
+
+
+def owns_test_resource(run, kind, name, suffix):
+    if not name.startswith('academic-rc-' + suffix):
+        raise ValueError('Resource name is outside this Academic TEST run')
+    return name in owned_test_resource_names(run, kind, suffix)
+
+
 def main():
     onboarding = sys.argv[1:] == ['--onboarding']
     social = sys.argv[1:] == ['--social']
@@ -27,6 +59,7 @@ def main():
     docker = local_docker()
     suffix = uuid4().hex[:10]
     network = f"academic-rc-{suffix}"
+    edge = network + "-edge"
     db, api, web, previous = [f"{network}-{service}" for service in ("db", "api", "web", "previous")]
     browser = os.environ.get("BROWSER_EXECUTABLE", "")
     if not browser and os.name == "nt":
@@ -74,7 +107,11 @@ def main():
                               capture_output=capture, check=check, timeout=125)
 
     def container(name, image, *command, values=None, mount=None, detached=False, extra=()):
-        args = ["run", "--rm", "--pull", "never", "--network", network]
+        # Keep a failed API until diagnostics are collected; cleanup below
+        # removes only this run's exact disposable container name.
+        args = ["run", *(() if name == api else ("--rm",)), "--pull", "never",
+                "--label", f"ai-flower.integration-run={suffix}",
+                "--network", edge if name == web else network]
         if mount:
             host, destination = mount
             args += ["--mount", f"type=bind,source={host},target={destination},readonly"]
@@ -87,8 +124,12 @@ def main():
 
     api_image = os.environ.get("ACADEMIC_TEST_API_IMAGE", "ai-flower-academic-rc-20261124-4-api:local")
     web_image = os.environ.get("ACADEMIC_TEST_WEB_IMAGE", "ai-flower-academic-rc-20261124-4-web:local")
-    run("network", "create", network, capture=True)
+    def owned(kind, name):
+        return owns_test_resource(run, kind, name, suffix)
+
     try:
+        run("network", "create", "--internal", "--label", f"ai-flower.integration-run={suffix}", network, capture=True)
+        run("network", "create", "--label", f"ai-flower.integration-run={suffix}", edge, capture=True)
         container(db, IMAGE, values={"POSTGRES_PASSWORD": secrets.token_hex(32)}, detached=True,
                   extra=("--network-alias", "db.railway.internal", "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid"))
         wait_for_db([docker, "exec", db], "postgres")
@@ -105,6 +146,10 @@ def main():
         for action in actions:
             container(f"{network}-{action}", api_image, "python", "-m", "app.railway_academic", action,
                       values=jobs)
+        crm_count = run(*psql, "-d", DATABASE, "-At", capture=True,
+                        data=b"SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'crm_%';").stdout.strip()
+        if crm_count != b"0":
+            raise RuntimeError("Academic bootstrap unexpectedly installed Commercial CRM tables")
         command = ('python', '-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', '8000',
                    '--no-proxy-headers', '--no-access-log')
         fixture = None
@@ -127,9 +172,31 @@ def main():
                 break
             time.sleep(0.5)
         else:
-            run("logs", api, check=False)
+            logs = run("logs", api, check=False, capture=True)
+            print(json.dumps(startup_failure_summary(logs.stdout + logs.stderr)), flush=True)
             raise RuntimeError("Academic PostgreSQL readiness did not pass")
         print("PASS Academic bootstrap repeat, synthetic seed, restricted role and readiness", flush=True)
+
+        # Exercise the startup validator using the actual restricted runtime
+        # role. Neither this validator nor the profile fix may create CRM DDL.
+        schema_probe = "from app import main; from app.schema_upgrade import verify_schema_ready; verify_schema_ready()"
+        run("exec", api, "python", "-c", schema_probe, capture=True)
+        commercial_probe = schema_probe.replace("verify_schema_ready()", "main.settings.app_env='commercial_live'; verify_schema_ready()")
+        rejected = run("exec", api, "python", "-c", commercial_probe, capture=True, check=False)
+        if not rejected.returncode or b"table crm_" not in rejected.stderr:
+            raise RuntimeError("Commercial schema validation did not require its CRM tables")
+        renamed = False
+        try:
+            run(*psql, "-d", DATABASE, data=b"ALTER TABLE public.users RENAME COLUMN full_name TO academic_fixture_missing_name;")
+            renamed = True
+            rejected = run("exec", api, "python", "-c", schema_probe, capture=True, check=False)
+            if not rejected.returncode or b"column users.full_name" not in rejected.stderr:
+                raise RuntimeError("Academic schema validation accepted a missing core column")
+        finally:
+            if renamed:
+                run(*psql, "-d", DATABASE, data=b"ALTER TABLE public.users RENAME COLUMN academic_fixture_missing_name TO full_name;")
+        run("exec", api, "python", "-c", schema_probe, capture=True)
+        print("PASS Academic startup without CRM, Commercial CRM denial, missing core column denial and restored core schema", flush=True)
 
         if onboarding:
             run("exec", api, "python", "-c", 'import runpy; runpy.run_path("/tmp/academic-fixture/onboarding_fixture.py", run_name="__main__")')
@@ -141,12 +208,14 @@ def main():
             site = "http://:{$PORT:8080} {"
             if config.count(site) != 1:
                 raise ValueError("Unexpected Caddy test target")
+            config += '\nhttp://:8080 {\n handle /frontend-health {\n respond "ok" 200\n }\n respond "TEST maintenance" 503\n}\n'
             test_caddy.write_text(config.replace(site, "https://www.academic.test:443 {\n\ttls internal", 1),
                                   encoding="utf-8")
             container(web, web_image, values={
                 "BACKEND_UPSTREAM": "http://api:8000", "ACADEMIC_PROXY_SECRET": runtime["ACADEMIC_PROXY_SECRET"],
             }, detached=True,
                 extra=("-p", "127.0.0.1::443", "--mount", f"type=bind,source={test_caddy},target=/etc/caddy/Caddyfile,readonly"))
+            run("network", "connect", network, web, capture=True)
             port = run("port", web, "443/tcp", capture=True).stdout.decode().strip().rsplit(":", 1)[1]
             try:
                 if onboarding:
@@ -200,8 +269,18 @@ def main():
                 raise RuntimeError("Baseline rollback readiness failed")
     finally:
         for name in (web, api, previous, db):
-            run("stop", name, check=False, capture=True)
-        run("network", "rm", network, check=False, capture=True)
+            if owned('container', name):
+                run("stop", name, check=False, capture=True)
+        if owned('container', api):
+            run("rm", api, check=False, capture=True)
+        for name in (network, edge):
+            for _ in range(5):
+                if not owned('network', name):
+                    break
+                run("network", "rm", name, check=False, capture=True)
+                time.sleep(.2)
+        if owned_test_resource_names(run, 'container', suffix) or owned_test_resource_names(run, 'network', suffix):
+            raise RuntimeError("Academic TEST cleanup incomplete; inspect only this run's labelled resources")
 
 
 if __name__ == "__main__":

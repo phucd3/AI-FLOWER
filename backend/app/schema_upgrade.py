@@ -15,6 +15,15 @@ from app.services.social_oauth import available_providers
 
 SOCIAL_TABLE_NAMES = {table.name for table in SOCIAL_TABLES}
 
+# main imports the Commercial router's ORM declarations even when that router
+# is not mounted. Academic neither exposes those endpoints nor enables their
+# shared loyalty/voucher helpers, and its bootstrap intentionally omits them.
+# Keep this explicit: unknown tables and every Commercial check still apply.
+ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES = frozenset({
+    'crm_customer_profiles', 'crm_marketing_consent_events', 'crm_policy_versions',
+    'crm_loyalty_ledger', 'crm_campaigns', 'crm_support_tickets', 'crm_support_ticket_events',
+})
+
 
 def upgrade_schema(*, target_engine=engine, connection=None):
     transaction = target_engine.begin() if connection is None else nullcontext(connection)
@@ -336,6 +345,8 @@ def verify_schema_ready(*, target_engine=engine):
             missing.append("product_embeddings cosine index")
         social_enabled = bool(available_providers())
         for table in Base.metadata.sorted_tables:
+            if settings.academic_demo and table.name in ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES:
+                continue
             if table.name in SOCIAL_TABLE_NAMES and not social_enabled:
                 continue
             if table.name in ONBOARDING_TABLE_NAMES and not (

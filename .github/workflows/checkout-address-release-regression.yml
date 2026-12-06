@@ -209,6 +209,29 @@ jobs:
             '{commit:$sha, backend:{dockerfile:"backend/Dockerfile.commercial",local_image_id:$backend}, frontend:{dockerfile:"frontend/Dockerfile",local_image_id:$frontend}}' \
             > "$RUNNER_TEMP/qa10-dependencies/build-contract.json"
 
+      - name: Academic HTTPS four-role schema and AI fallback regression
+        run: |
+          evidence="$RUNNER_TEMP/w08-academic"
+          mkdir -p "$evidence/screenshots"
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --metadata-file "$evidence/build.json" \
+            --tag "ai-flower-academic-web:$GITHUB_SHA" --file frontend/Dockerfile \
+            --build-arg VITE_ACADEMIC_DEMO=true --build-arg VITE_COMMERCIAL_LIVE=false frontend
+          ACADEMIC_TEST_API_IMAGE="$COMMERCIAL_TEST_API_IMAGE"
+          ACADEMIC_TEST_WEB_IMAGE="$(docker image inspect --format '{{.Id}}' "ai-flower-academic-web:$GITHUB_SHA")"
+          ACADEMIC_AI_SCREENSHOTS="$evidence/screenshots"
+          export ACADEMIC_TEST_API_IMAGE ACADEMIC_TEST_WEB_IMAGE ACADEMIC_AI_SCREENSHOTS
+          python -B backend/tests/integration/run_academic_public.py
+
+      - name: Upload isolated Academic regression evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w08-academic-regression
+          path: ${{ runner.temp }}/w08-academic
+          if-no-files-found: error
+
       - name: Build the pinned QA-11 Backend for the HTTP comparison
         if: contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test"]'), github.ref_name)
         run: |

@@ -36,3 +36,7 @@ frontend/src/styles.css text eol=lf
 
 .gitleaksignore text eol=lf
 docs/W08_URGENT_FINAL_ACCEPTANCE.md text eol=lf
+
+backend/app/schema_upgrade.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/tests/integration/run_academic_public.py text eol=lf
+frontend/e2e/academic-public.mjs text eol=lf

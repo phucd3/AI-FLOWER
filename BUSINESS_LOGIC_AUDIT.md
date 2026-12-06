@@ -521,3 +521,14 @@ Axe xác nhận vùng danh sách Customer CRM không tiếp cận bằng bàn ph
 Actual profile hiển thị MOTORBIKE và emoji ô tô cho xe máy. Dùng label tiếng Việt cho mã đã biết, giữ mô tả tùy chỉnh và fallback rỗng; không sửa vehicle_type lưu trong DB. Unit và actual Driver profile PASS, không còn nhãn MOTORBIKE.
 
 Evidence LOCAL: C:/AI-FLOWER.tmp/w08-urgent-final-evidence; docs/W08_URGENT_FINAL_ACCEPTANCE.md. Full Backend1259 PASS/17SQLite skips được PG suites cover; Frontend99 PASS. Artifact/hosted CI và real-device/LEGAL/PAYMENT-PROVIDER còn cổng riêng. Không thay đổi LIVE hoặc #4–#6.
+
+
+### BL-123 · P1 · Academic fresh bootstrap không qua readiness do CRM Commercial
+
+Trên PostgreSQL TEST mới với APP_ENV=academic_demo, bootstrap/seed thành công nhưng API startup từ chối do thiếu bảy bảng CRM. Main import router Commercial đăng ký thêm ORM tables dù router chỉ được mount trong Commercial. Bootstrap Academic và các helper loyalty/voucher của Academic không dùng CRM. Đây là lỗi kiểm tra schema theo profile, không phải thiếu migration LIVE.
+
+Sửa verify_schema_ready bỏ qua đúng immutable set bảy tên CRM chỉ khi settings.academic_demo. Vẫn kiểm vector/index, bảng/cột lõi, bảng mới ngoài set và toàn bộ CRM trong Commercial; không dùng startswith hoặc tạo CRM DDL vào Academic. Unit trước sửa: 2 FAIL/3 PASS; sau sửa: 5 PASS. Full Backend sau bản sửa: 1264 PASS, 17 ca PostgreSQL-only skip trên SQLite, 12 subtests PASS. Các ca PostgreSQL đã được chạy riêng và trên CI trước đó.
+
+HTTPS Academic source-fix trên dependency image ứng viên đã qua bốn vai trò, AI catalog fallback, checkout DEMO, CSRF/cookie/logout, phân quyền và restore; CRM API trả404. Harness bổ sung kiểm tra không có CRM table, Commercial thiếu CRM bị chặn và Academic thiếu users.full_name bị chặn rồi khôi phục cột. Reviewer phát hiện thêm hai lỗi harness: diagnostic chưa bao phủ RESEND_API_KEY và lỗi Docker inspect có thể bị coi là đã dọn tài nguyên. Đã đổi sang allowlisted error categories, positive labelled resource listing và fail-closed khi không xác minh được cleanup; có regression riêng.
+
+Hosted W08 run47667609037 có ba job tiền đề PASS đã được dừng trước publication khi chứng nhận image còn chạy, do finding này. Không gọi lượt bị dừng là RC PASS. Chờ packaged-image/hosted qualification trên SHA sửa cuối. W07 LIVE, Academic LIVE và 28 SQL không thay đổi.

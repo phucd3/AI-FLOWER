@@ -65,3 +65,12 @@ Hướng dẫn Owner: [W08_OWNER_TEST_GUIDE.md](W08_OWNER_TEST_GUIDE.md).
 - Evidence-label correction: W06 wallet/forward probes use the **candidate** image. An old log marker incorrectly called it “old immutable Backend”; only the marker was corrected, no assertion or transaction logic changed. Those probes do not certify W07 old-image startup against wallet-overlay schema. Rollback for a future wallet migration remains a separate gated operation.
 
 - Secret policy integration: giữ nguyên đúng3 fingerprint lịch sử đã được chứng nhận ở48d5498:.gitleaksignore (SHA25653cbc8b3876fd85836b533eaf37d8656963f46f9e7c6daf268e8623700a2b6ed), không thêm trường hợp miễn trừ. Raw history3/current approved policy0/source2 ví dụ đã đối chiếu; canary exit23. Unit mới khóa chính xác policy này. 34Python runtime dependencies pip-audit0, warning hash graph OPEN.
+
+
+## BL-123 — Academic startup regression
+
+Fresh Academic bootstrap/seed qua nhưng readiness yêu cầu bảy bảng CRM chỉ dùng Commercial. Đã giữ evidence FAIL, dừng run47667609037 trước publication (ba job tiền đề PASS, cert job chưa hoàn tất), sửa explicit inventory chỉ cho Academic và thêm năm unit tests. Commercial thiếu CRM, Academic thiếu bảng/cột lõi hoặc bảng ngoài set vẫn fail closed. Không thêm SQL/migration hoặc thay đổi Academic LIVE.
+
+Academic source-fix + dependency image ứng viên qua HTTPS/PG: bốn vai trò, AI catalog fallback, checkout DEMO, CSRF/cookie/logout/role isolation và restore PASS; CRM404. Bộ Backend sau sửa đạt1264 PASS/17 PostgreSQL-only skip và12 subtests. Kiểm tra này dùng bind readonly một file guard và SQL fixtures, chưa phải chứng nhận image đóng gói.
+
+Harness hiện dùng private API/DB network, TLS-only host loopback, liveness riêng và negative schema probes. Hai lỗi harness do reviewer tìm thấy đã sửa: chỉ xuất allowlisted failure categories thay vì raw log tail có thể chứa API key; cleanup phải xác minh bằng listing thành công theo label của chính run và từ chối khi daemon lỗi. Không coi unknown/inspect error là đã dọn. Packaged-image regression và hosted CI trên SHA mới còn PENDING tại commit này.
