@@ -22,7 +22,9 @@ RUN addgroup -S -g 10001 aiflower \
          /srv/ai-flower-media/delivery_photos/commercial-live \
     && chmod 0750 /home/aiflower /app/media /srv/ai-flower-commercial-media \
          /srv/ai-flower-media/delivery_photos/commercial-live
-ENV HOME=/home/aiflower PYTHONDONTWRITEBYTECODE=1 TZ=Asia/Ho_Chi_Minh
+# Preserve W07's UTC runtime default; business time uses explicit VN zoneinfo.
+# Naive historical delivery OTP timestamps must not acquire a new local zone.
+ENV HOME=/home/aiflower PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
   CMD ["python", "/usr/local/bin/aiflower-healthcheck.py"]

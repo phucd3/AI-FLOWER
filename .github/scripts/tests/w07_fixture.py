@@ -482,4 +482,59 @@ def fixture(root):
             },
         },
     )
+    from w07_timezone_contract import SAMPLES
+
+    rows = []
+    for value in SAMPLES:
+        at = datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+        local = at.astimezone(timezone(timedelta(hours=7)))
+        day = local.replace(hour=0, minute=0, second=0)
+        month = day.replace(day=1)
+        end = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        rows.append(
+            {
+                "expiration_utc_naive": value,
+                "unix_from_naive": int(at.timestamp()),
+                "unix_from_aware_utc": int(at.timestamp()),
+                "otp_hash": "a" * 64,
+                "prior_otp": "MATCH",
+                "expired_at_boundary": True,
+                "business_date": str(local.date()),
+                "business_windows": [
+                    x.isoformat() for x in (day, day + timedelta(days=1), month, end)
+                ],
+                "session_exp": int(at.timestamp()) + 1800,
+                "session_exp_expected": int(at.timestamp()) + 1800,
+                "session_valid_before_expiry": True,
+                "session_expired_at_boundary": True,
+                "voucher_at_end_inclusive": True,
+                "voucher_after_end_rejected": True,
+                "financial_utc_naive": value,
+                "receipt_utc": at.isoformat(),
+                "express_sla": [
+                    value,
+                    (at + timedelta(hours=2)).replace(tzinfo=None).isoformat(),
+                ],
+            }
+        )
+    profile = {
+        "scope": "SYNTHETIC_NO_DB_NO_PROVIDER",
+        "TZ": None,
+        "tzname": ["UTC", "UTC"],
+        "timezone_seconds_west": 0,
+        "schedule_utc": ["2026-12-07T01:00:00+00:00", "2026-12-07T02:00:00+00:00"],
+        "rows": rows,
+    }
+    ci04 = json.loads((root / "ci04-health-volume.json").read_text())
+    save(
+        root / "timezone-compatibility.json",
+        {
+            "context": CONTEXT,
+            "backend": subjects["backend"],
+            "legacy": ci04["rollback_subject"],
+            "profiles": {
+                stage: profile for stage in ("legacy", "candidate", "rollback")
+            },
+        },
+    )
     return subjects, registries

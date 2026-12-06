@@ -696,6 +696,15 @@ def verify_pair(
     runtime = load(directory / "runtime-contract.json")
     runtime_contract(runtime, producer, context)
     ci04_contract(load(directory / "ci04-health-volume.json"), producer, context)
+    from w07_timezone_contract import validate as validate_timezone
+
+    ci04 = load(directory / "ci04-health-volume.json")
+    validate_timezone(
+        load(directory / "timezone-compatibility.json"),
+        producer["backend"],
+        ci04["rollback_subject"],
+        context,
+    )
     p2 = load(directory / "p2-contract.json")
     if p2 != {
         "status": "PASS",

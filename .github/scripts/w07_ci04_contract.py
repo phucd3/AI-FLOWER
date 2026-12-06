@@ -698,6 +698,9 @@ def run(destination):
     (destination / "ci04-health-volume.json").write_text(
         json.dumps(proof, indent=2) + "\n"
     )
+    from w07_timezone_contract import record
+
+    record(destination, subjects["backend"], rollback_subject, run_context())
     print("PASS local health failure matrix and non-root synthetic volume matrix")
 
 
