@@ -142,3 +142,11 @@ Master Plan gốc chỉ append phụ lục R11 trong phạm vi Owner duyệt; pr
 - Independent reviewer `final_critical_review` rà source/diff và các sửa Q01–Q06, không sửa file hoặc gọi hệ thống ngoài. Review report/evidence cuối lưu `independent-final-review.txt`; không gọi review source là rerun test.
 
 **Điểm dừng:** bàn giao full SHA LOCAL/patch cho Owner duyệt. Hosted scanner root cause vẫn UNKNOWN; M1 vẫn BLOCKED tới khi candidate mới được duyệt, hosted certification và GHCR post-pull thực sự đạt. Không tự push, rerun/dispatch, publish hoặc sửa ruleset. Giữ W07 Demo Read-Only, P2 14/14 và #4–#6 REVIEW_REQUIRED; Public Wallet NO-GO, LEGAL/PAYMENT-PROVIDER BLOCKED.
+
+## Tiếp nối theo URGENT FINAL PRODUCTION RELEASE — R11-Q07
+
+Owner đã thay stop gate cũ bằng phê duyệt thực hiện liên tục remediation, commit, CI/GHCR và cutover khi đủ backup/rollback/security gates. Không cần duyệt lại từng SHA; không mở tiền thật hoặc migration chưa được phép. Các kết quả và quyền ở phần trên là lịch sử của 30bbf09.
+
+R11-Q07 xác nhận trên đúng blob073d38e9595b240f837f63fd90151a7c0a52dc8b: thread.start nằm ngoài try/finally của subprocess. Fault ở reader đầu/reader thứ hai để child còn chạy/pipe mở; execute ghi IN_PROGRESS. Sửa để reader construction/start thuộc cùng lifecycle sở hữu Popen; failure reaps child, join chỉ reader đã start, đóng hai pipe unbuffered và phân loại CAPTURE_ERROR. Không đổi policy, Caddy, Docker contexts hoặc hạn tài nguyên.
+
+Reproduction trước bằng Git blob thật: control42 đạt; các fault có lỗi mong đợi và được harness dọn. Sau sửa Linux110/110 normal và -O, Windows107/110 với3ca POSIX đã chạy trên Linux, Actionlint/ShellCheck đạt. Reviewer độc lập chỉ rà đúng Q07, không mở thêm audit giả định. Evidence mới ở `C:/AI-FLOWER.tmp/urgent-release/`; SHA/CI/digest và vận hành chỉ được ghi nhận theo kết quả thực tế tại đây, không dùng LOCAL PASS thay hosted hay registry certification.

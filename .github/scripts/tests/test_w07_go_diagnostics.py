@@ -663,6 +663,63 @@ class GoStageTelemetry(unittest.TestCase):
         self.assertEqual(row["report"]["finding_count_scope"], "OBSERVED_RECORDS_ONLY")
         self.assertEqual(row["scan_completion"], "UNKNOWN")
 
+    def test_execute_reader_start_failure_reports_capture_error_and_no_binary(self):
+        original_capture = runner.capture
+        children = []
+        original_popen = runner.subprocess.Popen
+
+        def popen(*args, **kwargs):
+            child = original_popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        def capture(_args, output, stderr):
+            return original_capture(
+                [sys.executable, "-c", "import time; time.sleep(30)"], output, stderr
+            )
+
+        try:
+            with patch.object(
+                runner.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, b"f" * 64, b""),
+            ), patch.object(
+                runner.subprocess, "Popen", side_effect=popen
+            ), patch.object(
+                runner, "capture", side_effect=capture
+            ), patch.object(
+                runner.threading.Thread,
+                "start",
+                side_effect=RuntimeError("SYNTHETIC_READER_START_FAILURE"),
+            ), patch.object(
+                runner,
+                "inspect_selected",
+                return_value={
+                    "exit": 0,
+                    "oom": False,
+                    "running": True,
+                    "lifecycle": "running",
+                    "process_started": True,
+                    "image": "sha256:" + "e" * 64,
+                },
+            ):
+                self.assertNotEqual(runner.execute(self.root, self.work, "source"), 0)
+            state = runner.read_state(self.root)
+            self.assertEqual(
+                state["stages"]["source"]["error_category"], "CAPTURE_ERROR"
+            )
+            self.assertEqual(state["stages"]["source"]["status"], "FAILED")
+            self.assertEqual(state["stages"]["binary"]["status"], "NOT_RUN")
+            self.assertTrue(all(c.poll() is not None for c in children))
+            self.assertTrue(all(c.stdout.closed and c.stderr.closed for c in children))
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=10)
+                child.stdout.close()
+                child.stderr.close()
+
     def test_database_timestamp_mismatch_is_explicit(self):
         self.invoke()
         self.change(lambda v: v.update(database_modified="2026-01-01T00:00:00Z"))
@@ -699,6 +756,93 @@ class GoStageTelemetry(unittest.TestCase):
 
 
 class CaptureAndGateContracts(unittest.TestCase):
+    def test_reader_start_failures_reap_real_child_and_close_both_pipes(self):
+        for failure_at in (1, 2):
+            with self.subTest(
+                failure_at=failure_at
+            ), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                children, started = [], []
+                original_popen = runner.subprocess.Popen
+                original_start = runner.threading.Thread.start
+                starts = 0
+
+                def popen(*args, **kwargs):
+                    child = original_popen(*args, **kwargs)
+                    children.append(child)
+                    return child
+
+                def start(thread):
+                    nonlocal starts
+                    starts += 1
+                    if starts == failure_at:
+                        raise RuntimeError("SYNTHETIC_READER_START_FAILURE")
+                    started.append(thread)
+                    return original_start(thread)
+
+                try:
+                    with patch.object(
+                        runner.subprocess, "Popen", side_effect=popen
+                    ), patch.object(runner.threading.Thread, "start", start):
+                        code, flags = runner.capture(
+                            [sys.executable, "-c", "import time; time.sleep(30)"],
+                            root / "stdout",
+                            root / "stderr",
+                        )
+                    self.assertNotEqual(code, 0)
+                    self.assertTrue(flags["capture_error"])
+                    self.assertIsNotNone(children[0].poll())
+                    self.assertTrue(children[0].stdout.closed)
+                    self.assertTrue(children[0].stderr.closed)
+                    self.assertFalse(any(t.is_alive() for t in started))
+                finally:
+                    # Also makes the before-fix reproduction safe.
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait(timeout=10)
+                    for thread in started:
+                        thread.join(timeout=10)
+                    for child in children:
+                        child.stdout.close()
+                        child.stderr.close()
+
+    def test_reader_construction_failure_reaps_real_child(self):
+        with tempfile.TemporaryDirectory() as d:
+            children = []
+            original_popen = runner.subprocess.Popen
+
+            def popen(*args, **kwargs):
+                child = original_popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            try:
+                with patch.object(
+                    runner.subprocess, "Popen", side_effect=popen
+                ), patch.object(
+                    runner.threading,
+                    "Thread",
+                    side_effect=MemoryError("SYNTHETIC_CONSTRUCTION_FAILURE"),
+                ):
+                    code, flags = runner.capture(
+                        [sys.executable, "-c", "import time; time.sleep(30)"],
+                        Path(d) / "stdout",
+                        Path(d) / "stderr",
+                    )
+                self.assertNotEqual(code, 0)
+                self.assertTrue(flags["capture_error"])
+                self.assertIsNotNone(children[0].poll())
+                self.assertTrue(children[0].stdout.closed)
+                self.assertTrue(children[0].stderr.closed)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=10)
+                    child.stdout.close()
+                    child.stderr.close()
+
     def test_real_subprocess_nonzero_and_private_stderr(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

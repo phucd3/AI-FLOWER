@@ -214,7 +214,18 @@ def capture(command, report, stderr, *, timeout=None):
         "timed_out": False,
         "capture_error": False,
     }
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+    )
+    threads = []
+
+    def reap():
+        if process.poll() is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        return process.wait(timeout=10)
 
     def drain(pipe, path, limit, truncated_key):
         try:
@@ -229,40 +240,46 @@ def capture(command, report, stderr, *, timeout=None):
                     kept += count
                     if kept > limit:
                         flags[truncated_key] = True
-        except OSError:
+        except (OSError, ValueError):
             flags["capture_error"] = True
         finally:
             pipe.close()
 
-    threads = [
-        threading.Thread(
-            target=drain,
-            args=(process.stdout, report, MAX_REPORT, "truncated"),
-            daemon=True,
-        ),
-        threading.Thread(
-            target=drain,
-            args=(process.stderr, stderr, 65536, "stderr_truncated"),
-            daemon=True,
-        ),
-    ]
-    for thread in threads:
-        thread.start()
     try:
+        # Popen ownership includes construction/start of BOTH readers. Failed
+        # startup must not leave an attached Docker client or open pipe behind.
+        for pipe, path, limit, truncated_key in (
+            (process.stdout, report, MAX_REPORT, "truncated"),
+            (process.stderr, stderr, 65536, "stderr_truncated"),
+        ):
+            thread = threading.Thread(
+                target=drain,
+                args=(pipe, path, limit, truncated_key),
+                daemon=True,
+            )
+            threads.append(thread)
+            thread.start()
         code = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         flags["timed_out"] = True
-        process.kill()
-        code = process.wait(timeout=10)
+        code = reap()
+    except (RuntimeError, MemoryError):
+        flags["capture_error"] = True
+        code = reap()
     except BaseException:
-        process.kill()
-        process.wait(timeout=10)
+        reap()
         raise
     finally:
+        # Also handles exceptional Thread construction and partial start failure.
+        if process.poll() is None:
+            reap()
         for thread in threads:
-            thread.join(timeout=10)
+            if thread.ident is not None:
+                thread.join(timeout=10)
         if any(t.is_alive() for t in threads):
             flags["capture_error"] = True
+        for pipe in (process.stdout, process.stderr):
+            pipe.close()
     try:
         raw_stderr = bounded_bytes(stderr, 65537)
         flags["stderr_bytes_kept"] = len(raw_stderr)
@@ -391,6 +408,8 @@ def execute(root, work, mode):
         row.update(timed_out=True, error_category="TIMEOUT")
     except InterruptedError:
         row.update(status="INTERRUPTED", error_category="INTERRUPTED")
+    except (RuntimeError, MemoryError):
+        row["error_category"] = "CAPTURE_ERROR"
     except (EvidenceError, ValueError, OSError, UnicodeError):
         row["error_category"] = "EVIDENCE_ERROR"
     finally:
