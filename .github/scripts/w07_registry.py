@@ -45,12 +45,8 @@ def verify_anonymous_blobs(repository, manifest):
             raise ValueError("Anonymous OCI blob digest mismatch")
 
 
-def run():
-    evidence = Path(os.environ["RUNNER_TEMP"]) / "demo-public-images"
-    revision = os.environ["GITHUB_SHA"]
-    if not re.fullmatch("[a-f0-9]{40}", revision):
-        raise ValueError("Invalid application revision")
-    if os.environ.get("GITHUB_REF_NAME") != "codex/w07-security-hotfix":
+def require_publication_scope():
+    if os.environ.get("GITHUB_REF_NAME") not in {"codex/w07-security-hotfix", "codex/w07-official-commerce-test"}:
         raise ValueError("Hotfix registry branch required")
     if (
         os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
@@ -59,6 +55,14 @@ def run():
         or os.environ.get("GITHUB_REPOSITORY") != "phucd3/AI-FLOWER"
     ):
         raise ValueError("Owner-authorized manual publication required")
+
+
+def run():
+    evidence = Path(os.environ["RUNNER_TEMP"]) / "demo-public-images"
+    revision = os.environ["GITHUB_SHA"]
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("Invalid application revision")
+    require_publication_scope()
     (evidence / "w07-registry-certification.json").unlink(missing_ok=True)
     bindings = json.loads((evidence / "w07-image-bindings.json").read_text())
     artifacts = validate_seal(evidence, bindings)["artifacts"]

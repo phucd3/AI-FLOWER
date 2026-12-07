@@ -149,8 +149,11 @@ PREP-01 replay was performed.
    corrected output/decision/ledger-read delta and explicit Browser provider-
    return paths: bounded LOCAL review PASS, final-delta-review.md outside Git.
    This is not hosted CI, image or LIVE release certification.
-3. Hosted CI branch conditions and publication orchestration for this separate
-   operational branch are not yet qualified. No push/publish/new image digest.
+3. Hosted CI remains NOT_RUN. The local pipeline delta now admits only the
+   exact operational branch alongside the existing hotfix branch, preserves
+   every required gate and manual Owner publication, and tests the operational
+   flag against the exact bound pair before scanning/sealing. No push, registry
+   publication or new certified image digest has occurred.
 4. COD still requires a qualified closed cash/advance/review/return lifecycle,
    concurrent assignment/acceptance checks under transaction locks and a
    service-level fence excluding unresolved historical parcels. An earlier
@@ -186,3 +189,53 @@ kind/step, never the original request error/header. No cookie, token or password
 is included in repository artifacts or screenshots. Failed TEST infrastructure
 runs are distinguished from business assertions; successful evidence is retained
 separately. No assertion or rate-limit policy was weakened to achieve PASS.
+
+
+## Pipeline readiness delta, 08/12/2026 ICT
+
+Checkpoint `codex/w07-operations-qualified-003c094` preserves the independently
+reviewed application commit. Subsequent changes are CI/release tooling, disposable
+fixtures and Browser tests only; application, dependencies, Dockerfiles and SQL
+remain byte-identical to that checkpoint.
+
+The exact branch `codex/w07-official-commerce-test` inherits the existing Final
+RC gates and opts into the populated-baseline rehearsal with Final RC settings.
+That rehearsal has no continue-on-error. The OS scan fails the job on this
+branch as on the hotfix; previous OS scan behavior on other branches is retained.
+The certification job installs its own lockfile/Chromium dependencies and pulls
+an immutable PostgreSQL fixture, rather than relying on another runner's state.
+Operational acceptance runs after binding the Backend/Frontend daemon IDs and
+before scan/seal. It uses those same image IDs, a fresh TEST-only P2 database,
+positive Customer balance/receipt, pending refund, Customer/Seller pending links,
+actual four-role HTTP and HTTPS Browser, independent inventory writes and replay.
+Media placeholders are generated on the newly allocated mounted TEST volume;
+this seed is not a public/private media byte certification. That remains part of
+the existing mandatory runtime/health/ingress contract. Driver Browser scope is
+dashboard smoke, not acceptance of dispatch or money movement.
+
+Publication remains default false and requires manual Owner event, exact repo,
+actor, approved flag, successful prerequisite jobs and unchanged post-pull
+certification. No paid service, deployment hook, Railway mutation or migration
+LIVE is introduced. Sanitized diagnostics now retain the operational step's
+actual outcome. Workflow contracts passed 112 tests on Linux (normal and -O,
+no skips); Windows reports 109 passes plus three POSIX/Bash privilege-specific
+skips covered by Linux. Actionlint with ShellCheck passed. These are LOCAL
+results, never a hosted Actions or GHCR PASS.
+
+Independent source review identified and corrected fresh-runner npm/Chromium
+and PostgreSQL prerequisites and the seed's missing media mount. Detailed local
+pipeline evidence is kept outside Git with the original application evidence.
+The bounded full-stack acceptance is paced across the unchanged financial-read
+budget to isolate deliberate network failure from rapid reload rate limiting.
+Failed 429 attempts are retained; no server budget was raised or disabled.
+
+
+The final LOCAL clean-fixture operational run completed successfully: PostgreSQL
+P2 up/down/up, pre-deploy schema/ACL denial, real private-role startup, 75 HTTP
+checks, 89 combined inventory checks, and eight four-role Browser cases. Browser
+asserts no unexpected HTTP >=400 response (the initial auth/me 401 is expected),
+no page error, no overflow and no automatic funding reconciliation. The deliberate
+mode outage keeps financial forms disabled. Test-image layers were explicitly
+labelled LOCAL/UNCERTIFIED; they are not the future hosted release artifacts.
+Their result does not substitute for the new commit's hosted clean builds,
+scanner freshness, sealed pair, GHCR post-pull or Railway runtime qualification.

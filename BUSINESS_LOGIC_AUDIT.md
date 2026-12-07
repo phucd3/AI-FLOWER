@@ -508,3 +508,29 @@ exports sanitized error kind/step without raw request headers or error bodies.
 The final provider-return Browser run PASS. No diagnostic containing the cookie
 was added to Git/artifacts. Status: FIXED/TESTED LOCAL launcher; source secret
 scan remains mandatory before commit/publication.
+
+
+### BL-134 · P2 · Job chứng nhận nhánh vận hành thiếu prerequisite riêng
+
+Confirmed independent LOCAL review of the new uncommitted workflow delta: the
+certification runner cannot reuse regression's node_modules, Chromium or pulled
+PostgreSQL tag. The operational media seed also omitted the shared disposable
+media volume. Fixed by npm ci/Chromium executable setup inside certification,
+immutable PostgreSQL fixture digest and explicit media mount. All changes apply
+only to codex/w07-official-commerce-test; old branch behavior is retained. The
+operational contract executes after exact daemon image ID binding and before
+scan/seal. Actionlint+ShellCheck and 112 workflow contracts Linux normal/-O PASS;
+three Windows-specific skips are covered by Linux. Status: LOCAL source review
+PASS; hosted CI/registry certification remain NOT_RUN/BLOCKED.
+
+### BL-135 · P3 · Kịch bản lỗi mạng bị lẫn giới hạn đọc tài chính
+
+Repeated TEST Admin reloads exhausted the existing 30/minute financial-read
+budget, producing 429 during the separate storefront-mode failure scenario.
+The unsuccessful acceptance is retained outside Git. The Browser harness now
+paces the two fault scenarios across normal budget windows, preserves the rate
+limit and asserts no unexpected HTTP errors. This is test fault isolation, not
+an exemption from API throttling or a claim of unlimited dashboard refresh.
+No production policy or application code changed. Status: TEST harness corrected; final bounded full-stack run PASS (75 HTTP,
+89 combined inventory checks and eight Browser cases). Hosted certification
+and all LIVE commercial gates remain separate and blocked.

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_DIR = ROOT / "backend/migrations"
 P2_MANIFEST = json.loads((MIGRATION_DIR / "commercial_p2_manifest.json").read_text(encoding="utf-8"))
 PG_IMAGE = "pgvector/pgvector:0.8.7-pg16-trixie"
+OPERATIONAL_PG_IMAGE = "pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f"
 ORIGIN = "https://pilot.flower.test"
 DB = "ai_flower_commercial"
 MEMBERS = ("CUSTOMER", "SELLER", "DRIVER", "ADMIN")
@@ -125,7 +126,8 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False):
+def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False):
+    pg_image = OPERATIONAL_PG_IMAGE if operational_only else PG_IMAGE
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -204,6 +206,11 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
+    if operational_only:
+        fixture_video = ROOT / "frontend/e2e/fixture-commercial-product.webm"
+        if not fixture_video.is_file():
+            raise RuntimeError("Required synthetic video fixture is missing")
+        fixture += ("--mount", f"type=bind,source={fixture_video},target=/fixture-product.webm,readonly")
     media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
     clone, clone_media = f"{pg}-restored", f"{media}-restored"
 
@@ -211,7 +218,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
     try:
         docker("network", "create", edge)
         docker("volume", "create", media)
-        container(pg, PG_IMAGE, flags=(
+        container(pg, pg_image, flags=(
             "-d", "--network-alias", host, "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid",
         ), values={"POSTGRES_PASSWORD": secrets.token_hex(24)})
         for _ in range(40):
@@ -252,7 +259,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             # Initialize only this newly-created disposable volume. Runtime
             # containers retain the image's non-root user; restored/LIVE media
             # must never receive an automatic ownership rewrite.
-            container(f"{api}-media-init", PG_IMAGE, "sh", "-ec",
+            container(f"{api}-media-init", pg_image, "sh", "-ec",
                       f"test ! -e {mount_path}/old.txt; mkdir -p {media_path}; "
                       f"printf old > {mount_path}/old.txt; "
                       f"chown 10001:10001 {media_path}; chmod 0750 {media_path}",
@@ -315,6 +322,16 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                                values={**env, "STAGING_MIGRATION_DATABASE_URL": "not-a-dsn"}, check=False)
             assert denied.returncode and b"legacy staging migration credential" in denied.stderr
             print("PASS commercial pre-deploy validates PostgreSQL without the volume or migration credentials", flush=True)
+        if operational_only:
+            container(f"{api}-operational-fixture", api_image, "python", "-c",
+                      'import runpy; runpy.run_path("/fixtures/operational_launch_fixture.py")["seed"]()',
+                      values=env, flags=(*fixture, *media_mount))
+            env.update(COMMERCIAL_OPERATIONAL_GUARD_ENABLED="true", COMMERCIAL_DEMO_READ_ONLY="false",
+                       COMMERCIAL_CHECKOUT_ENABLED="false", COMMERCIAL_PUBLIC_CHECKOUT_ENABLED="false",
+                       PAYOS_ENABLED="false", PAYOS_RECONCILIATION_ENABLED="false", PAYOS_PAYOUT_ENABLED="false",
+                       COMMERCIAL_PUBLIC_PAYOS_ENABLED="false", COMMERCIAL_PAYOS_WALLET_FUNDING_ENABLED="false",
+                       COMMERCIAL_PAYOS_SELLER_FUNDING_ENABLED="false", FINANCIAL_RECONCILIATION_ENABLED="true")
+
         def prove_p2():
             costing = container(f"{api}-single-admin-costing", api_image, "python", "/fixtures/single_admin_costing_smoke.py",
                                 values={**env, "PYTHONPATH":"/app"}, flags=fixture + media_mount, check=False)
@@ -375,7 +392,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             logs = docker("logs", api, check=False)
             raise RuntimeError((logs.stderr + logs.stdout).decode(errors="replace")[-3000:])
 
-        verify_demo = os.getenv("FINAL_RC_DEMO_READ_ONLY") == "1"
+        verify_demo = not operational_only and os.getenv("FINAL_RC_DEMO_READ_ONLY") == "1"
         start_api(demo=verify_demo)
         print("PASS production-shape commercial startup with private role, provenance and media mount", flush=True)
 
@@ -404,6 +421,15 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 raise RuntimeError("Disposable HTTPS edge did not return the expected storefront mode")
 
             wait_browser_edge(verify_demo)
+            if operational_only:
+                http = docker("exec", api, "python", "-B", "-c",
+                              'import runpy; runpy.run_path("/fixtures/operational_inventory_rehearsal.py")')
+                print(http.stdout.decode(), flush=True)
+                subprocess.run(["node", str(ROOT / "frontend/e2e/operational-launch.mjs"), port,
+                                os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")],
+                               input=json.dumps(passwords), text=True, check=True, timeout=240)
+                print("PASS operational guarded actual image: four-role HTTPS Browser and PostgreSQL", flush=True)
+                return
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             if verify_demo:
                 subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser, "--demo-read-only"],
@@ -538,8 +564,11 @@ if __name__ == "__main__":
     parser.add_argument('--costing-only', action='store_true')
     parser.add_argument("--rehearsal", action="store_true")
     parser.add_argument("--wallet-rehearsal", action="store_true", help="extend the disposable P2 rehearsal through W05")
+    parser.add_argument("--operational-only", action="store_true", help="qualify nonfinancial guard on disposable P2 image/DB")
     arguments = parser.parse_args()
     if arguments.wallet_rehearsal and not arguments.rehearsal:
         parser.error("--wallet-rehearsal requires --rehearsal")
+    if arguments.operational_only and (arguments.rehearsal or arguments.costing_only or arguments.wallet_rehearsal):
+        parser.error("--operational-only requires its own disposable fixture")
     main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal,
-         wallet_rehearsal=arguments.wallet_rehearsal)
+         wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only)
