@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import false, select
 
 from app.config import settings
 from app.models import DriverEarning, FinancialCase, InventoryBatch, ProductVariant, SellerSettlement, Wallet, WalletTransaction
@@ -105,10 +105,20 @@ def check_redelivery(db, parcel, day, photo_id):
             if not batch or batch.variant_id != item.variant_id or batch.status not in {"ACTIVE", "DEPLETED"} or batch.expires_at < day:
                 raise HTTPException(409, "Lô đã giữ không còn phù hợp với ngày giao mới")
 
+def pending_cancellation_clause(parcel_id):
+    """Shared predicate for candidate selection and the locked decision."""
+    if not reconciliation.enabled():
+        return false()
+    return select(FinancialCase.id).where(
+        FinancialCase.parcel_id == parcel_id, FinancialCase.status == "PENDING",
+        FinancialCase.kind == "REFUND",
+        FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True),
+    ).exists()
+
+
 def pending_cancellation(db, job):
-    return bool(job.delivery and reconciliation.enabled() and db.scalar(select(FinancialCase.id).where(
-        FinancialCase.parcel_id == job.delivery.seller_order_id, FinancialCase.status == "PENDING",
-        FinancialCase.kind == "REFUND", FinancialCase.details["cancel_unfulfilled"].as_boolean().is_(True)).limit(1)))
+    return bool(job.delivery and reconciliation.enabled()
+                and db.scalar(select(pending_cancellation_clause(job.delivery.seller_order_id))))
 
 
 def can_cancel_prepaid(parcel, *, allow_partial=False):

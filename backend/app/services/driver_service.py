@@ -26,7 +26,7 @@ from app.services.routing_location_service import (
     original_pickup_revision, verified_payos_route,
 )
 from app.services.order_state_service import aggregate_order_status
-from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, photo_bytes_available, rescheduled_express
+from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, pending_cancellation_clause, photo_bytes_available, rescheduled_express
 from app.services.road_distance_service import MotorcycleRouteProvider, get_road_distance_km, RoadDistanceError, RoadDistanceProvider
 
 ACTIVE_JOB_STATUSES = {
@@ -78,6 +78,10 @@ def record_transition(db: Session, job: DeliveryJob, target: str, actor_user_id:
     source = job.status
     if target not in TRANSITIONS.get(source, set()):
         raise DriverWorkflowError("INVALID_TRANSITION", f"Cannot transition delivery job from {source} to {target}")
+    # Assignment alone cannot stop an issued offer or an Admin override.
+    if (settings.commercial_live and target in ((ACTIVE_JOB_STATUSES - {"RETURN_PENDING"}) | {"DELIVERED"})
+            and pending_cancellation(db, job)):
+        raise DriverWorkflowError("PENDING_CANCELLATION", "Kiện đang chờ hủy và đối soát hoàn tiền; không thể tiếp tục giao.")
     job.status = target
     job.updated_at = _utcnow()
     event = DeliveryEvent(
@@ -328,6 +332,9 @@ def _live_dispatch_inputs(db, job, driver, *, lock=False):
 
 
 def prepare_live_dispatch(db, job, driver, provider):
+    if settings.commercial_live and pending_cancellation(db, job):
+        db.rollback()
+        return None
     driver_id = driver.id
     inputs = _live_dispatch_inputs(db, job, driver)
     # This entry point owns a read phase. No ORM object crosses the network boundary.
@@ -442,7 +449,8 @@ def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None
                  road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
     if job.status != "SEARCHING_DRIVER":
         return job.driver
-    if dispatch_cutoff.dispatch_closed(job.delivery):
+    if (dispatch_cutoff.dispatch_closed(job.delivery)
+            or (settings.commercial_live and pending_cancellation(db, job))):
         return None
     if isinstance(road_provider, MotorcycleRouteProvider):
         # SEARCHING_DRIVER is durable work. A background pass will prepare
@@ -458,12 +466,18 @@ def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None
 def process_live_dispatch(db, provider):
     """Claim one durable dispatch per pass and release locks before computing its route."""
     now = _utcnow()
-    job = db.scalar(select(DeliveryJob).outerjoin(DispatchRouteClaim).where(
+    candidates = select(DeliveryJob).outerjoin(DispatchRouteClaim).where(
         DeliveryJob.status == "SEARCHING_DRIVER",
         ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"),
         or_(DispatchRouteClaim.retry_after.is_(None), DispatchRouteClaim.retry_after <= now),
-    ).order_by(DispatchRouteClaim.retry_after.asc().nulls_first(), DeliveryJob.id).limit(1)
-      .with_for_update(of=DeliveryJob, skip_locked=True))
+    )
+    if settings.commercial_live:
+        # Reject a held parcel before committing a route claim and let the next
+        # eligible job proceed, rather than repeatedly selecting the held one.
+        candidates = candidates.where(~DeliveryJob.delivery.has(
+            pending_cancellation_clause(Delivery.seller_order_id)))
+    job = db.scalar(candidates.order_by(DispatchRouteClaim.retry_after.asc().nulls_first(), DeliveryJob.id).limit(1)
+                    .with_for_update(of=DeliveryJob, skip_locked=True))
     if job is None:
         db.rollback()
         return None
@@ -507,7 +521,8 @@ def process_live_dispatch(db, provider):
 
 def begin_driver_search(db: Session, job: DeliveryJob, actor_user_id: int | None,
                         road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
-    if job.delivery and (job.delivery.provider == "GRABEXPRESS" or dispatch_cutoff.dispatch_closed(job.delivery)):
+    if (job.delivery and (job.delivery.provider == "GRABEXPRESS" or dispatch_cutoff.dispatch_closed(job.delivery))
+            or (settings.commercial_live and pending_cancellation(db, job))):
         return None
     if job.status == "CREATED":
         record_transition(db, job, "SEARCHING_DRIVER", actor_user_id)

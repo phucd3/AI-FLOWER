@@ -534,3 +534,28 @@ an exemption from API throttling or a claim of unlimited dashboard refresh.
 No production policy or application code changed. Status: TEST harness corrected; final bounded full-stack run PASS (75 HTTP,
 89 combined inventory checks and eight Browser cases). Hosted certification
 and all LIVE commercial gates remain separate and blocked.
+
+
+### BL-136 · P1 · Hồ sơ hủy/hoàn chưa chặn mọi đường nhận và chuyển tiếp giao
+
+Confirmed on fresh PostgreSQL 16.16 TEST: pending REFUND with
+cancel_unfulfilled=true did not stop direct service acceptance, the Driver
+accept endpoint or Admin status progression. Dispatcher also committed a route
+claim before checking the hold. Five baseline assertions failed with two
+positive controls passing. Shared predicate now filters worker selection,
+blocks route preparation and refuses forward state transitions under existing
+Order/Job locking. Targeted tests include a real parent-row-lock race.
+Status: FIXED/TESTED LOCAL; final release/image and complete COD qualification
+remain BLOCKED. No LIVE parcel, ledger, balance or receipt was changed.
+
+### BL-137 · P2 · Chốt chuyển tiếp bản đầu chặn nhầm giải phóng offer và trả hàng
+
+Independent review of the uncommitted BL-136 fix found SEARCHING_DRIVER and
+RETURN_PENDING also represent safe release/return operations. Five new tests
+reproduced rejection, Admin release, timeout-batch and safety-return failures.
+Guard narrowed to forward progression; dispatch/search have their own hold check.
+All 13 targeted PostgreSQL cases then passed, including eligible work after a
+held offer and parent-lock concurrency. Wider dispatch/Demo/handoff suite 46
+passes; mock payOS PostgreSQL 38 passes. Safety-return photo-count mock scope is
+explicit. The faulty intermediate version was never committed or deployed.
+Status: FIXED/TESTED LOCAL with bounded independent review; no COD/LIVE GO.
