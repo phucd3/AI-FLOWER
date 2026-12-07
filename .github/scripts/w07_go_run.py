@@ -28,7 +28,7 @@ from w07_go_record import BINARY_HASH, lock_hash
 
 LIMITS = {
     "cpus": 2,
-    "memory_bytes": 1500 * 1024 * 1024,
+    "memory_bytes": 3072 * 1024 * 1024,
     "pids": 180,
     "scanner_timeout_seconds": None,
     "job_timeout_minutes": 65,
@@ -354,7 +354,7 @@ def execute(root, work, mode):
                 "--cpus",
                 "2",
                 "--memory",
-                "1500m",
+                str(LIMITS["memory_bytes"] // (1024 * 1024)) + "m",
                 "--pids-limit",
                 "180",
                 "--mount",

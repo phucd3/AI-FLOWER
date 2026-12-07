@@ -548,3 +548,11 @@ Tái sử dụng formatter vietnamDateTime hiện có, không sửa helper hay d
 ### BL-126 · P3 · Badge loại giao dịch ví bị xuống dòng ở mobile
 
 Ảnh hosted wallet360px và Chromium fixture xác nhận badge “+ HOÀN TIỀN” có thể bị nén và xuống dòng trong bảng sáu cột. Thêm whiteSpace:nowrap chỉ cho badge, giữ vùng bảng cuộn ngang có tên và keyboard focus; không cắt nội dung hay đổi loại giao dịch. Geometry trước sửa9FAIL, sau sửa9PASS trong suite13ca. Ảnh trước/sau lưu trong wallet-time-before/after-screenshots-final; không suy rộng thành kiểm thử thiết bị thật.
+
+### BL-127 · P2 · Go source scanner bị OOM trên hosted runner
+
+Run47685697749 attempt2 tại e533c146: full regression PASS, nhưng source govulncheck thoát137 sau3,564giây, Docker OOMKilled=true; báo cáo chỉ có config, không hoàn tất inventory/finding. Binary NOT_RUN, publication SKIPPED. Diagnostic ZIP SHA256 3c438403a5fb4db35674ad3b5a5748e52bba208f89c8d05529709df9a028fedb. Đây là lỗi thực thi scanner, không phải kết luận đã tìm thấy CVE hay không có CVE. Cổng fail-closed hoạt động đúng.
+
+Nâng riêng memory cap của container scanner từ1500 lên3072MiB, ghi đúng profile vào diagnostics và sinh CLI --memory từ cùng constant. Giữ nguyên2CPU/180PID/networknone/timeout65phút, govulncheckv1.10.0, source+binary symbol scans, Go1.27.4, dependency graph, database freshness, finding policy và mọi gate downstream. Không thay runtime image, application, SQL hoặc cấu hìnhLIVE. Validator diagnostics từ chối profile cũ/không hợp lệ thay vì sửa metadata để nhận evidence cũ.
+
+LOCAL cùng toolchain/module hashes và DB mới: control1500MiB cũng PASS16,639giây (không tái hiện OOM trên máy này);3072MiB sourcePASS13,476giây vàbinaryPASS54,257giây,162modules,0finding. Không suy diễn cgroup hay host là nguyên nhân sâu hơn vì hosted chỉ có Docker OOM flag. Hai unit bổ sung khóa finite profile/daemon arguments và từ chối old/unknown profile; Windows chạy116tests normal/-O với113PASS/3Bash-onlyskip; Linux116PASS normal/-O, khôngskip. Không dùng LOCAL probe để chứng nhận image mới; release vẫn BLOCKED đến khi CI/security/post-pull trên SHA cuối đạt.

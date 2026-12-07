@@ -345,6 +345,25 @@ class GoStageTelemetry(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.execute(self.root, self.work, "binary")
 
+    def test_finite_memory_profile_is_bound_to_daemon_arguments(self):
+        result, value, commands = self.invoke()
+        self.assertEqual(result, 0)
+        create = next(call.args[0] for call in commands.call_args_list
+                      if call.args[0][:2] == ["docker", "create"])
+        self.assertEqual(value["resource_limits"]["memory_bytes"], 3072 * 1024 * 1024)
+        self.assertEqual(create[create.index("--memory") + 1], "3072m")
+        self.assertEqual(create[create.index("--cpus") + 1], "2")
+        self.assertEqual(create[create.index("--pids-limit") + 1], "180")
+        self.assertEqual(create[create.index("--network") + 1], "none")
+        self.assertEqual(value["resource_limits"]["job_timeout_minutes"], 65)
+        self.assertIn("./cmd/caddy", create)
+
+    def test_old_or_unknown_resource_profile_is_rejected(self):
+        for amount in (1500 * 1024 * 1024, 0, None, True):
+            self.change(lambda value: value["resource_limits"].update(memory_bytes=amount))
+            self.assertEqual(diag.summarize_go(self.root, CONTEXT)["error_category"],
+                             "RESOURCE_CONTEXT_MISMATCH")
+
     def test_nonzero_without_finding_is_not_called_a_cve(self):
         result, _, _ = self.invoke(2)
         safe = diag.summarize_go(self.root, CONTEXT)
