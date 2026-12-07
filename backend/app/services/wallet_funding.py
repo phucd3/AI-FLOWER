@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from app.config import settings
+from app.production_policy import operational_guard
 from app.models import User, Wallet
 from app.services import financial_ledger_w03 as ledger_control, payment_policy as policy
 from app.services.payos import PayOSCheckout, PayOSUnavailable
@@ -156,7 +157,7 @@ def view(db, row, *, role=None):
     """), {'id': row['id']})
     live_link = (not review and row['status'] == 'PENDING' and row['provider_link_id']
                  and row['expires_at'] > datetime.now(timezone.utc) and not settings.recovery_mode
-                 and not settings.demo_read_only)
+                 and not settings.demo_read_only and not operational_guard())
     return {
         'id': str(row['id']), 'provider': row['provider'], 'amount_vnd': row['amount_vnd'],
         'status': row['status'], 'requires_review': review or row['status'] == 'REVIEW',

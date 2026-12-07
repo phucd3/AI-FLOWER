@@ -6,6 +6,8 @@ import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import SellerFinanceMIS from '../components/SellerFinanceMIS'
 import FinanceW04 from '../components/FinanceW04'
 import AdminPayOSLookup from '../components/AdminPayOSLookup'
+import FinancialActionBoundary from '../components/FinancialActionBoundary'
+import { financialActionsAvailable } from '../utils/operationalMode'
 import { WalletFundingStatus } from './Wallet'
 import { vietnamDateTime as when } from '../utils/vietnamTime'
 import { useStore } from '../context/StoreContext'
@@ -38,7 +40,9 @@ const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: '
 const money = value => currency.format(Number(value))
 const automaticRef = () => crypto.randomUUID()
 
-function useFinance(load) {
+function useFinance(load, financial = false) {
+  const { storefrontMode, storefrontModeStatus } = useStore()
+  const financialLocked = financial && !financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -67,9 +71,9 @@ function useFinance(load) {
     reload()
     return () => { request.current++ }
   }, [])
-  const submit = async (event, operation, successMessage = 'Đã lưu thay đổi.') => {
+  const submit = async (event, operation, successMessage = 'Đã lưu thay đổi.', readOnly = false) => {
     event.preventDefault()
-    if (reading || inFlight.current) return
+    if ((financialLocked && !readOnly) || reading || inFlight.current) return
     const form = event.currentTarget
     const fields = Object.fromEntries(new FormData(form))
     inFlight.current = true
@@ -89,7 +93,7 @@ function useFinance(load) {
     }
   }
   const action = async (operation, successMessage) => {
-    if (reading || inFlight.current) return
+    if (financialLocked || reading || inFlight.current) return
     inFlight.current = true
     setBusy(true); setError(''); setNotice('')
     try {
@@ -103,7 +107,8 @@ function useFinance(load) {
       setBusy(false)
     }
   }
-  return { data, error, notice, busy: busy || reading, reload, submit, action }
+  return { data, error, notice, busy: busy || reading, financialLocked, reload, submit, action,
+    submitRead: (event, operation) => submit(event, operation, 'Đã tải kết quả kiểm tra.', true) }
 }
 
 function Feedback({ state }) {
@@ -211,22 +216,22 @@ function PayoutForms({ state, addBank, requestWithdrawal, driver = false }) {
         {data.summary.beneficiary_encryption_configured
           ? <>
             <p className="financeHint">Dùng tài khoản ngân hàng chính chủ. Sau khi lưu, hệ thống chỉ hiển thị bốn số cuối.</p>
-            <form className="financeForm financeBankForm" autoComplete="off" onSubmit={event => state.submit(
+            <FinancialActionBoundary><form className="financeForm financeBankForm" autoComplete="off" onSubmit={event => state.submit(
               event, fields => addBank(bankPayload(fields)), 'Đã lưu tài khoản. Admin sẽ xác minh thông tin thụ hưởng.',
             )}>
               <BankFields /><button className="secondary" disabled={state.busy}>Lưu tài khoản</button>
-            </form>
+            </form></FinancialActionBoundary>
           </>
           : <p>Đăng ký thụ hưởng đang đóng.</p>}
       </section>
       <section className="financeBox sellerFinanceStep">
         <h3><Wallet size={20} aria-hidden="true" /> Yêu cầu rút tiền</h3>
         <p className="financeHint">Mỗi lần từ {money(minimum)} đến {money(data.summary.withdrawal_max)}. Sau khi duyệt, bộ phận tài chính chuyển khoản thủ công.</p>
-        {pendingWithdrawal ? <form onSubmit={event => state.submit(event, () => withdraw(pendingWithdrawal),
+        {pendingWithdrawal ? <FinancialActionBoundary><form onSubmit={event => state.submit(event, () => withdraw(pendingWithdrawal),
           'Đã đối chiếu yêu cầu rút tiền.')}>
           <p role="alert">Cần đối chiếu yêu cầu rút {money(pendingWithdrawal.amount)} trước khi lập yêu cầu mới.</p>
           <button className="secondary" disabled={state.busy}>Đối chiếu yêu cầu rút</button>
-        </form> : canWithdraw ? <form className="financeForm" onSubmit={event => state.submit(
+        </form></FinancialActionBoundary> : canWithdraw ? <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(
           event, withdraw, 'Đã gửi yêu cầu. Khoản tiền được giữ trong lúc Admin xử lý.',
         )}>
           <label>Tài khoản đã xác minh<select name="bank_account_id" required><option value="">Chọn tài khoản</option>{verified.map(bank => <option key={bank.id} value={bank.id}>{bank.bank_code} {bank.masked_number}</option>)}</select></label>
@@ -235,7 +240,7 @@ function PayoutForms({ state, addBank, requestWithdrawal, driver = false }) {
               value={withdrawAmount} onChange={event => setWithdrawAmount(event.target.value)} />
           </label>
           <button className="primary" disabled={state.busy || !validAmount}>Gửi yêu cầu rút</button>
-        </form> : <ul className="financeWithdrawalRequirements">
+        </form></FinancialActionBoundary> : <ul className="financeWithdrawalRequirements">
           {blocked && <li>Ví đang cần đối soát. Liên hệ bộ phận vận hành để kiểm tra.</li>}
           {!verified.length && <li>{data.banks.length ? 'Admin đang chờ xác minh tài khoản nhận tiền.' : 'Thêm một tài khoản nhận tiền để Admin xác minh.'}</li>}
           {limit < minimum && <li>Số dư khả dụng {money(available)}. Cần tối thiểu {money(minimum)} để rút.
@@ -254,7 +259,7 @@ export function DriverWallet() {
       withdrawal_min: data.minimum_vnd, withdrawal_max: data.maximum_vnd,
       beneficiary_encryption_configured: data.beneficiary_encryption_configured,
     } }
-  })
+  }, true)
   const summary = state.data?.summary
   return <section className="financePanel sellerFinancePanel">
     <h3>Ví thu nhập tài xế</h3>
@@ -279,8 +284,9 @@ export function DriverWallet() {
 }
 
 function SellerFunding({ onCredit }) {
-  const { user } = useStore()
-  const state = useFinance(api.walletFundings)
+  const { user, storefrontMode, storefrontModeStatus } = useStore()
+  const actionsAllowed = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
+  const state = useFinance(api.walletFundings, true)
   const [params] = useSearchParams()
   const attempted = useRef(null)
   const [checking, setChecking] = useState(false)
@@ -293,6 +299,7 @@ function SellerFunding({ onCredit }) {
   const returned = data?.fundings.find(row => row.id === params.get('funding'))
   const current = active || returned
   const check = async id => {
+    if (!actionsAllowed) return
     setChecking(true)
     setCheckError('')
     try {
@@ -304,20 +311,20 @@ function SellerFunding({ onCredit }) {
     } finally { setChecking(false) }
   }
   useEffect(() => {
-    if (!returned || returned.status === 'PAID' || attempted.current === returned.id) return
+    if (!actionsAllowed || !returned || returned.status === 'PAID' || attempted.current === returned.id) return
     attempted.current = returned.id
     check(returned.id)
-  }, [returned])
+  }, [returned, actionsAllowed])
   if (!data) return state.error ? <Feedback state={state} /> : null
   if (!data.available && !current) return null
   return <section className="financeBox sellerFinanceStep">
     {current && <WalletFundingStatus funding={current} busy={checking} onCheck={() => check(current.id)} />}
     {checkError && <p role="alert">{checkError}</p>}
     <Feedback state={state} />
-    {data.available && !active && <>
+    {actionsAllowed && data.available && !active && <>
       <h3>Nạp tiền vào ví Seller</h3>
       <p className="financeHint">Nạp qua VietQR payOS. Tiền tự nạp được theo dõi riêng và không dùng để rút doanh thu.</p>
-      <form className="financeForm" onSubmit={event => state.submit(event, fields =>
+      <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields =>
         submitFinanceIntent(financeIntentSlot(user.id, 'wallet-funding'), Number(fields.funding_amount),
           key => api.createWalletFunding({ amount: Number(fields.funding_amount), idempotency_key: key })),
         'Đã gửi yêu cầu nạp ví. Kiểm tra trạng thái payOS bên dưới.',
@@ -325,7 +332,7 @@ function SellerFunding({ onCredit }) {
         <label>Số tiền nạp (VND)<input name="funding_amount" type="number" inputMode="numeric" required
           min={data.minimum_vnd} max={data.maximum_vnd} step="1" /></label>
         <button type="submit" className="primary" disabled={state.busy}>Tạo mã VietQR</button>
-      </form>
+      </form></FinancialActionBoundary>
     </>}
   </section>
 }
@@ -337,7 +344,7 @@ export function SellerFinance() {
       COMMERCIAL_LIVE ? api.sellerFailedAdvances().catch(() => null) : null,
     ])
     return { summary, history, banks, withdrawals, advances }
-  })
+  }, true)
   const data = state.data
   return <section id="seller-revenue-wallet" className="financePanel sellerFinancePanel">
     <SellerFinanceMIS />
@@ -421,7 +428,7 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
     <h4>{row.driver_id ? 'Tài xế #' + row.driver_id : 'Seller #' + row.seller_id} · {money(row.amount)} · {labels[row.status]}</h4>
     <p>{row.bank.bank_code} {row.bank.masked_number}</p>
     {row.can_view_beneficiary && !providerStarted && <section aria-label="Chuyển khoản thủ công">
-      <button type="button" className="secondary smallBtn" onClick={toggleBeneficiary} disabled={loadingBeneficiary}
+      <button type="button" className="secondary smallBtn" onClick={toggleBeneficiary} disabled={loadingBeneficiary || state.financialLocked}
         aria-expanded={Boolean(beneficiary)} aria-controls={beneficiaryId}>
         {beneficiary ? 'Ẩn thông tin chuyển khoản' : loadingBeneficiary ? 'Đang tải…' : 'Xem thông tin chuyển khoản'}
       </button>
@@ -437,22 +444,22 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
     </section>}
     {row.driver_id && row.can_payos_payout && <section aria-label="Chi tiền tài xế qua payOS">
       <p className="financeHint">Lệnh chi payOS sẽ chuyển tiền thật vào tài khoản đã xác minh. Tiền chỉ được trừ khỏi ví khi payOS xác nhận thành công.</p>
-      {row.payos_intent && !row.payos_payout_id ? <form className="financeForm" onSubmit={event => state.submit(
+      {row.payos_intent && !row.payos_payout_id ? <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(
         event, fields => api.adminReconcileDriverPayOSPayout(row.id, fields.payout_id, {
           title: 'Đối soát lệnh chi payOS', amount: row.amount, reference: row.id, recipient: row.bank.masked_number,
         }),
       )}>
         <p role="alert">Chưa xác định kết quả chi. Tiền vẫn đang giữ. Tra cứu mã lệnh từ payOS.</p>
         <label>Mã lệnh payOS<input name="payout_id" required minLength={6} maxLength={100} /></label>
-        <button disabled={state.busy}>Đối soát mã lệnh</button>
-      </form> : row.payos_payout_id ? <button type="button" className="secondary smallBtn" disabled={state.busy}
+        <button disabled={state.busy || state.financialLocked}>Đối soát mã lệnh</button>
+      </form></FinancialActionBoundary> : row.payos_payout_id ? <button type="button" className="secondary smallBtn" disabled={state.busy || state.financialLocked}
         onClick={() => state.action(() => api.adminReconcileDriverPayOSPayout(row.id), result =>
           result.payos_state === 'SUCCEEDED' ? 'payOS xác nhận thành công; ví tài xế đã được đối soát.' :
             result.status === 'FAILED' ? 'payOS xác nhận ngân hàng từ chối; khoản giữ đã được giải phóng.' :
             result.payos_state === 'FAILED' ? 'payOS báo thất bại; kiểm tra lại trạng thái trước khi giải phóng khoản giữ.' :
             `payOS hiện ở trạng thái ${result.payos_state}; khoản tiền vẫn đang được giữ.`)}>
         {state.busy ? 'Đang kiểm tra…' : 'Kiểm tra trạng thái payOS'}
-      </button> : <button type="button" className="secondary smallBtn" disabled={state.busy}
+      </button> : <button type="button" className="secondary smallBtn" disabled={state.busy || state.financialLocked}
         onClick={() => {
           const confirmed = window.confirm(`Tạo lệnh chuyển ${money(row.amount)} qua payOS đến ${row.bank.bank_code} ${row.bank.masked_number}? Đây là thao tác chuyển tiền thật.`)
           if (confirmed) state.action(() => api.adminCreateDriverPayOSPayout(row.id), result =>
@@ -466,7 +473,7 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
       {row.payos_payout_id && <p className="financeHint">Mã lệnh payOS: {row.payos_payout_id}</p>}
     </section>}
     <details><summary>Lịch sử xử lý</summary><History rows={row.history} /></details>
-    {options && <form className="financeForm" onSubmit={event => state.submit(event, fields => review(row.id, {
+    {options && <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => review(row.id, {
       status: fields.status, evidence_ref: fields.evidence_ref, reason: fields.reason,
       amount: fields.amount ? Number(fields.amount) : undefined, beneficiary_last_four: fields.beneficiary_last_four,
     }, {title: labels[fields.status], reference: row.id, amount: row.amount,
@@ -479,7 +486,7 @@ function WithdrawalReview({ row, state, review = api.adminReviewSellerWithdrawal
         <label>4 số cuối trên chứng từ<input name="beneficiary_last_four" pattern="[0-9]{4}" inputMode="numeric" maxLength="4" required /></label>
       </>}
       <button className="secondary" disabled={!target || state.busy}>Ghi nhận xử lý</button>
-    </form>}
+    </form></FinancialActionBoundary>}
   </article>
 }
 
@@ -502,7 +509,7 @@ function BankVerification({ bank, state, driver = false }) {
   return <details key={bank.id}>
     <summary>{driver ? `Tài xế #${bank.driver_id}` : `Seller #${bank.seller_id}`} · {bank.bank_code} {bank.masked_number}</summary>
     <p className="financeHint">Xem thông tin đã đăng ký, so khớp với chứng từ ngân hàng rồi mới xác minh.</p>
-    {!details && <button type="button" className="secondary smallBtn" onClick={reveal} disabled={loading}>
+    {!details && <button type="button" className="secondary smallBtn" onClick={reveal} disabled={loading || state.financialLocked}>
       {loading ? 'Đang tải…' : 'Xem thông tin tài khoản đã đăng ký'}
     </button>}
     {error && <p role="alert">{error}</p>}
@@ -513,13 +520,13 @@ function BankVerification({ bank, state, driver = false }) {
         <div><dt>Số tài khoản</dt><dd>{details.account_number}</dd></div>
         <div><dt>Tên chủ tài khoản</dt><dd>{details.account_holder}</dd></div>
       </dl>
-      <form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields =>
+      <FinancialActionBoundary><form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields =>
         verify(bank.id, { ...details, evidence_ref: fields.evidence_ref }))}>
         <label>Mã chứng từ ngân hàng đã đối chiếu<input name="evidence_ref" minLength="6" maxLength="100" required /></label>
         <label className="financeConfirm"><input type="checkbox" name="beneficiary_confirmed" required />
           Tôi đã so khớp ngân hàng, số tài khoản và tên chủ tài khoản với chứng từ.</label>
-        <button className="secondary" disabled={state.busy}>Xác minh từ chứng từ</button>
-      </form>
+        <button className="secondary" disabled={state.busy || state.financialLocked}>Xác minh từ chứng từ</button>
+      </form></FinancialActionBoundary>
     </>}
   </details>
 }
@@ -587,7 +594,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       {row.movement_ref && <p>Mã giao dịch {row.movement_ref}</p>}
       {row.transfer_evidence_url && <AuthorizedDeliveryPhoto url={row.transfer_evidence_url} alt="Ảnh chứng từ chuyển tiền" className="codEvidenceFull"/>}
     </details>
-    {row.status === 'PENDING' && <form className="financeForm" onSubmit={event => state.submit(event, async fields => {
+    {row.status === 'PENDING' && <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, async fields => {
       if (!closeEnough) throw new Error('Số tiền trên chứng từ khác số tiền phải xử lý')
       await api.adminDecideReconciliation(row.id, {
         status: decision, reason: positive ? 'EVIDENCE_VERIFIED' : decision === 'NEEDS_EVIDENCE' ? 'EVIDENCE_INCOMPLETE' : 'EVIDENCE_REJECTED',
@@ -620,7 +627,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
         </>}
         <button className="secondary" disabled={state.busy || !closeEnough}>Lưu thao tác</button>
       </>}
-    </form>}
+    </form></FinancialActionBoundary>}
   </article>
 }
 
@@ -679,7 +686,7 @@ export function AdminSellerFinance() {
       COMMERCIAL_LIVE ? api.adminWalletFundings().catch(() => null) : null,
     ])
     return { banks, candidates, settlements, withdrawals, shops, driverFinance, walletFundings }
-  })
+  }, true)
   const data = state.data
   return <section className="financePanel">
     <h2>Đối soát doanh thu và rút tiền</h2>
@@ -703,13 +710,13 @@ export function AdminSellerFinance() {
             {' · '}{channels[row.payment_method]} · {['PAID','PARTIALLY_REFUNDED'].includes(row.payment_status) ? 'Đã xác minh thanh toán' : 'Chưa xác minh thanh toán'}</summary>
           <p>Hàng {money(row.goods)} · Phí nền tảng {money(row.commission)} · Phí giao {money(row.shipping_charge)}</p>
           {!['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
-          <form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields,
+          <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields,
             {title: 'Quyết toán đơn #' + row.order_id, recipient: row.shop_name, amount: fields.confirmed_amount}))}>
             <label>Luồng tiền<select name="custody"><option value="PLATFORM">Nền tảng thực giữ</option>{row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}</select></label>
             <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="0.01" required /></label>
             <label>Số tiền xác minh (VND)<input name="confirmed_amount" type="number" min="0" step="0.01" defaultValue={Number(row.goods) + Number(row.shipping_charge)} required /></label>
             <ReferenceField /><button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>
-          </form>}
+          </form></FinancialActionBoundary>}
         </details>)}
         {data.settlements === null && <p role="alert">Chưa tải được lịch sử quyết toán. <button onClick={state.reload}>Tải lại lịch sử</button></p>}
         {data.settlements?.length > 0 && <details><summary>Kiện đã quyết toán</summary>
@@ -741,17 +748,17 @@ export function AdminSellerFinance() {
             <small>{row.requires_review ? 'Cần đối soát' : ({
               PAID: 'Đã ghi có', PENDING: 'Chờ thanh toán', UNKNOWN: 'Chờ kiểm tra', EXPIRED: 'Đã hết hạn',
             }[row.status] || labels[row.status] || row.status)} · {row.id}</small>
-            {row.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status) && <form
+            {(row.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(row.status)) && <FinancialActionBoundary><form
               onSubmit={event => state.submit(event, () => api.adminReconcileWalletFunding(row.id),
                 'Đã kiểm tra trạng thái giao dịch từ payOS.')}>
               <button type="submit" className="secondary smallBtn" disabled={state.busy}>Kiểm tra trạng thái payOS</button>
-            </form>}
+            </form></FinancialActionBoundary>}
           </li>)}</ul>}
       </section>}
       {COMMERCIAL_LIVE && <AdminPayOSLookup walletFundings={data.walletFundings} />}
       <section className="financeBox">
         <h3>Kiểm tra sổ cái Seller</h3>
-        <form className="financeForm" onSubmit={event => state.submit(event, async fields => {
+        <form className="financeForm" onSubmit={event => state.submitRead(event, async fields => {
           const [summary, integrity] = await Promise.all([
             api.adminSellerFinance(fields.seller_id), api.adminSellerLedgerIntegrity(fields.seller_id),
           ])
@@ -787,7 +794,7 @@ export function AdminSellerFinance() {
               </select></label>
               <button className="secondary" disabled={state.busy}>Lọc hồ sơ</button>
             </form>
-            <form className="financeForm" onSubmit={event => state.submit(event, fields => submitCase(
+            <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => submitCase(
               Number(fields.parcel_id), {
                 kind: fields.kind, reason: fields.reason, evidence_ref: fields.evidence_ref,
                 ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
@@ -820,7 +827,7 @@ export function AdminSellerFinance() {
               <label>Bên đã tài trợ<select name="funded_by"><option value="PLATFORM">Nền tảng</option><option value="SELLER">Nhà bán</option></select></label>
               <label>Công nợ cần thu hồi (VND)<input name="amount" type="number" min="0.01" step="0.01" /></label>
               <button className="secondary" disabled={state.busy}>Lập hồ sơ đối soát</button>
-            </form>
+            </form></FinancialActionBoundary>
             <h4>Hồ sơ chờ đối soát</h4>
             {!reconciliation.cases.length && <p>Chưa có hồ sơ.</p>}
             {reconciliation.cases.map(row => <ReconciliationCase key={row.id} row={row} policy={policy} state={state} refresh={() => setCaseReload(value => value + 1)}/>)}

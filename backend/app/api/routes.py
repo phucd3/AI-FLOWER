@@ -6850,6 +6850,9 @@ def checkout_recovery(
 
 @router.post("/orders/checkout",response_model=OrderOut,status_code=201)
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
+    from app.production_policy import operational_guard
+    if operational_guard():
+        raise HTTPException(403, 'Đặt hàng chưa được mở. Yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
     if settings.commercial_live and not settings.commercial_checkout_available_for(user.id):

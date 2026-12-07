@@ -19,7 +19,10 @@ demo_read_transaction = ContextVar("demo_read_transaction", default=False)
 
 
 def set_read_only(_session, _transaction, connection):
-    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+    if settings.commercial_live and settings.commercial_operational_guard_enabled:
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    else:
+        connection.exec_driver_sql("SET TRANSACTION READ ONLY")
 
 def get_db():
     db = SessionLocal()

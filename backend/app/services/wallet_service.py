@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.production_policy import require_wallet_mutation_allowed
 from app.models import User, Wallet, WalletTransaction
 from app.services import commercial_money, payment_policy
 
@@ -50,6 +51,7 @@ def topup_wallet(
     idempotency_key: str | None = None,
 ) -> WalletTransaction:
     """Simulated wallet top-up for demo & customer funding with idempotency protection."""
+    require_wallet_mutation_allowed()
     if amount <= Decimal("0"):
         raise HTTPException(400, "Số tiền nạp phải lớn hơn 0")
 
@@ -95,6 +97,7 @@ def record_payos_funding_credit(
     db: Session, user_id: int, amount: Decimal, funding_id: str,
 ) -> WalletTransaction:
     """Credit a provider-confirmed receipt in the same transaction as its reconciliation."""
+    require_wallet_mutation_allowed()
     wallet = get_or_create_wallet(db, user_id, lock=True)
     if amount <= 0 or wallet.currency != "VND" or wallet.balance + amount > Decimal("999999999999.99"):
         raise HTTPException(409, "Khoản nạp cần được đối soát thủ công.")
@@ -122,6 +125,7 @@ def pay_with_wallet(
     idempotency_key: str | None = None,
 ) -> WalletTransaction:
     """Debit wallet for order checkout. Fails with HTTP 400 if balance is insufficient."""
+    require_wallet_mutation_allowed()
     if not amount.is_finite() or amount < Decimal("0") or (
         settings.commercial_live and (amount == 0 or not commercial_money.is_whole(amount))
     ):
@@ -197,6 +201,7 @@ def refund_to_wallet(
     parcel_amount: Decimal | None = None,
 ) -> WalletTransaction | None:
     """Refund a cancelled parcel allocation or the remaining paid balance of an order."""
+    require_wallet_mutation_allowed()
     if amount <= Decimal("0"):
         return None
     if settings.financial_ledger_w03_test_enabled:
@@ -250,6 +255,7 @@ def refund_seller_order_to_wallet(
     reason: str,
 ) -> tuple[WalletTransaction, bool]:
     """Refund one returned SellerOrder exactly once without exceeding the paid order total."""
+    require_wallet_mutation_allowed()
     if amount <= Decimal("0") or maximum_amount <= Decimal("0") or amount > maximum_amount:
         raise HTTPException(400, "Refund amount is outside the eligible order amount")
     if settings.financial_ledger_w03_test_enabled:

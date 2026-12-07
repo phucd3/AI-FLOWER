@@ -12,6 +12,7 @@ from typing import Literal
 
 from app.auth import current_user
 from app.database import get_db
+from app.production_policy import operational_guard
 from app.models import User
 from app.config import settings
 from app.services import finance_approval, financial_ledger_w03, payment_policy, payos_lookup
@@ -159,7 +160,12 @@ def admin_reconcile_wallet_funding(funding_id: UUID, response: Response,
 def admin_wallet_fundings(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
         raise HTTPException(403, 'Financial Admin role required')
-    _require_funding_reconciliation(db)
+    if operational_guard():
+        # Viewing recorded liabilities does not enable provider calls or decisions.
+        if not funding.schema_exists(db):
+            raise _offline()
+    else:
+        _require_funding_reconciliation(db)
     response.headers['Cache-Control'] = 'no-store'
     rows = db.execute(text("""
         SELECT f.id, f.customer_id AS user_id, u.role, f.amount_vnd, f.status, f.created_at,

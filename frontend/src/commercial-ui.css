@@ -133,7 +133,7 @@
 .commercial-ui :is(.sellerProductPrice,.sellerProductTable td:nth-child(4),.sellerProductTable td:last-child button,.sellerProductCard button) { white-space:nowrap; }
 
 .commercial-ui.sellerShell .backOfficeTopbar { position:relative; height:auto; min-height:64px; z-index:40; background:#fff; isolation:isolate; }
-.commercial-ui .sellerTabBar { position:relative; z-index:1; }
+.commercial-ui .sellerTabBar { position:relative; top:auto; z-index:1; }
 .commercial-ui .codReportCard { display:grid; gap:8px; margin-top:12px; padding:12px; border:1px solid var(--c-border); border-radius:12px; background:#fffbf9; }
 .commercial-ui .codReportCard :is(form,label) { display:grid; gap:6px; min-width:0; }
 .commercial-ui .codReportCard :is(input,select,textarea) { width:100%; min-width:0; min-height:42px; box-sizing:border-box; }

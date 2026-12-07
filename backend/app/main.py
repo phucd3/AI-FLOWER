@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from pathlib import Path
 from app.schema_upgrade import verify_schema_ready
 from app.config import settings
+from app.production_policy import ProductionWritePolicy, operational_guard, capability_projection
 from app import commercial_runtime
 
 if settings.commercial_railway_reuse_staging:
@@ -63,7 +64,7 @@ class OAuthAccessLogFilter(logging.Filter):
 logging.getLogger('uvicorn.access').addFilter(OAuthAccessLogFilter())
 
 def _expire_driver_offers():
-    if settings.recovery_mode or settings.demo_read_only:
+    if settings.recovery_mode or settings.demo_read_only or operational_guard():
         return
     db = SessionLocal()
     try:
@@ -86,7 +87,7 @@ def _expire_driver_offers():
         db.close()
 
 def _cleanup_location_history():
-    if settings.recovery_mode or settings.demo_read_only:
+    if settings.recovery_mode or settings.demo_read_only or operational_guard():
         return
     db = SessionLocal()
     try:
@@ -138,7 +139,7 @@ async def lifespan(app):
         from app.railway_academic import verify_runtime
         verify_runtime(engine)
     configured_road_provider(settings)
-    worker = None if settings.recovery_mode or settings.demo_read_only else asyncio.create_task(_driver_offer_worker())
+    worker = None if settings.recovery_mode or settings.demo_read_only or operational_guard() else asyncio.create_task(_driver_offer_worker())
     try:
         yield
     finally:
@@ -156,6 +157,7 @@ api_app=FastAPI(
 
 api_app.add_middleware(CommercialUploadLimit)
 api_app.add_middleware(DemoReadOnlyMiddleware)
+api_app.add_middleware(ProductionWritePolicy)
 
 @api_app.middleware("http")
 async def enforce_storefront_ingress(request, call_next):
@@ -279,7 +281,10 @@ def health(): return {"status":"ok","version":"3.5.0"}
 
 @api_app.get("/api/v1/storefront-mode")
 def storefront_mode():
-    return {"demo_read_only": settings.demo_read_only}
+    result = {"demo_read_only": settings.demo_read_only}
+    if operational_guard():
+        result['operations'] = capability_projection()
+    return result
 
 @api_app.get("/ready")
 def ready():

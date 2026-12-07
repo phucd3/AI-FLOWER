@@ -2583,3 +2583,11 @@ button.iconBtn.danger:hover { background: var(--c-danger-bg); }
   .sellerForm .formGrid { grid-template-columns: minmax(0, 1fr); }
   .sellerForm :is(input:not([type=checkbox]), select, textarea) { font-size: 16px; }
 }
+
+@media (max-width: 480px) {
+  .commercial-ui .sellerCenter .sellerStatsGrid { grid-template-columns: minmax(0, 1fr); }
+  .commercial-ui .sellerCenter .aiCopilotHead { flex-wrap: wrap; }
+  .commercial-ui .sellerCenter .aiRecCard { display: grid; grid-template-columns: 24px minmax(0, 1fr); }
+  .commercial-ui .sellerCenter .aiRecBody { min-width: 0; }
+  .commercial-ui .sellerCenter .aiRecAction { grid-column: 2; justify-self: start; }
+}

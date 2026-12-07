@@ -452,12 +452,15 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
         commercial_loyalty.sync_order_award(db, order)
     return row
 
-def audit_seller_ledger(db, seller):
+def audit_seller_ledger(db, seller, *, read_only=False):
     """Read one serialized Seller account and match movements to their business records."""
     from app.models import SellerWithdrawal
     from app.services import seller_finance_service as finance
 
-    wallet = db.scalar(select(Wallet).where(Wallet.user_id == seller.user_id).with_for_update())
+    query = select(Wallet).where(Wallet.user_id == seller.user_id)
+    # A READ ONLY request cannot take a row write lock. The guarded caller
+    # obtains one REPEATABLE READ snapshot for all diagnostic SELECTs instead.
+    wallet = db.scalar(query if read_only else query.with_for_update())
     expected = {}
     errors = []
     for row in db.scalars(select(SellerSettlement).join(SellerOrder).where(SellerOrder.seller_id == seller.id)):

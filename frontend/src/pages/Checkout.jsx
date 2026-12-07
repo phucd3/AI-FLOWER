@@ -17,6 +17,7 @@ import {
 import { toast } from '../utils/toast'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import './checkout-delivery.css'
+import { walletSpendingAvailable } from '../utils/operationalMode'
 
 const amount = value => {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
@@ -34,7 +35,8 @@ const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
   ? '/orders/' + id + '/payment' : '/orders/' + id
 
 export default function Checkout() {
-  const { cart, cartStatus, user, refreshCart } = useStore()
+  const { cart, cartStatus, user, refreshCart, storefrontMode, storefrontModeStatus } = useStore()
+  const walletAllowed = walletSpendingAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const location = useLocation()
   const [voucherCode, setVoucherCode] = useState(() => String(location.state?.voucherCode || '').slice(0, VOUCHER_LENGTH))
   const [voucherPreview, setVoucherPreview] = useState(null)
@@ -103,6 +105,7 @@ export default function Checkout() {
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
   const [slot, setSlot] = useState(COMMERCIAL_LIVE ? '' : '17:00-18:00')
   const [method, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
+  useEffect(() => { if (!walletAllowed) setMethod(value => value === 'WALLET' ? 'COD' : value) }, [walletAllowed])
   const [note, setNote] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -486,7 +489,7 @@ export default function Checkout() {
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
-    || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable)
+    || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || (method === 'WALLET' && !walletAllowed)
     || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
     || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
 
@@ -955,8 +958,8 @@ export default function Checkout() {
                     id: 'WALLET',
                     title: `Ví điện tử AI FLOWER`,
                     badge: walletBadge,
-                    disabled: walletStatus !== 'ready',
-                    desc: COMMERCIAL_LIVE ? 'Dùng số dư ví để thanh toán đơn đủ điều kiện.' : 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
+                    disabled: walletStatus !== 'ready' || !walletAllowed,
+                    desc: COMMERCIAL_LIVE ? (walletAllowed ? 'Dùng số dư ví để thanh toán đơn đủ điều kiện.' : 'Thanh toán bằng ví chưa được mở. Số dư và lịch sử được giữ nguyên.') : 'Thanh toán tức thì, tự động hoàn tiền về ví khi hủy đơn.',
                     icon: <WalletIcon size={18} style={{ color: 'var(--c-botanical)' }} />,
                     warn: isWalletInsufficient ? (COMMERCIAL_LIVE ? 'Số dư không đủ. Hãy chọn phương thức thanh toán khác.' : 'Số dư không đủ để thanh toán đơn hàng này. Vui lòng nạp thêm tiền.') : null
                   },

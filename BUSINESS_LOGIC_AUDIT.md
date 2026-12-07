@@ -439,3 +439,72 @@ Owner review reproduced a common 64-character non-hex value across all three pro
 - **R11-Q06/P2:** actual pinned govulncheck streams contain identical OSV advisory repeats (361 records/329 unique/32 duplicate bodies). Initial strict parser incorrectly rejected them. Before/after actual-report outputs retained; identical bodies now counted, conflicting same-ID/singleton/finding duplicates still rejected. Existing certification code and no-findings policy unchanged.
 - Baseline64 workflow tests preserved. Final Linux normal/-O107 PASS each; Windows104 PASS/3 POSIX skips of107 each, with those3 executed on Linux. Actionlint/ShellCheck/syntax/diff checks, controlled exit137/OOM distinction, and real pinned source/binary Go scans passed LOCAL; no new runtime image certification. Source2/raw-history3/policy0 remain distinct; no ignore added.
 - Full scope, tests, warnings, checksums and local SHA pointer: [R11 report](docs/W07_M1_R11_GO_SCAN_DIAGNOSTICS.md). Historical hosted root cause remains UNKNOWN and M1/GHCR BLOCKED. No push, CI mutation, registry publication, Railway/LIVE data operation or financial transaction.
+
+
+## W07 — Official-production isolation delta (LOCAL, 07/12/2026)
+
+IDs BL-129–BL-132 are reserved after checking W08's existing maximum BL-128.
+No finding below asserts a new LIVE mutation or a completed production release.
+
+### BL-129 · P1 · Tắt Demo đồng thời mở ví và worker chưa được phê duyệt
+
+Confirmed by deployed W07 source review and fresh read-only runtime/DB checks.
+COD checkout also accepted WALLET, and removing Demo starts dispatch/retention;
+LIVE has positive Customer balances and an unresolved pending-cancellation parcel.
+A config-only activation is BLOCKED. New opt-in operational guard isolates explicit
+nonfinancial mutations, makes reads SQL READ ONLY, stops workers, closes checkout
+and direct Customer wallet mutators. Four-role real HTTP/PG, denied GET write,
+positive balance/PENDING refund fixture and duplicate inventory writes PASS.
+Remaining: separately qualify COD cash lifecycle and immutable image certification.
+See docs/W07_OPERATIONAL_WRITE_SAFETY.md. Status: IMPLEMENTED/TESTED LOCAL,
+not released; commercial activation remains BLOCKED.
+
+### BL-130 · P1 · Link nạp cũ còn hạn vẫn hiện khi chỉ khóa tạo giao dịch mới
+
+Confirmed independent review and failing unit pending-link-before.log. Under new
+operational guard, wallet_funding.view returned the old checkout_url/QR even though
+POST funding/callback were closed. Fixed output gate, preserved status/receipt and
+lookup reference; Customer and Seller pending fixtures verified by real HTTP/PG.
+UI hides external payment/check action and suppresses automatic reconciliation.
+Python -O regression PASS. Saved links outside the application are not revoked by
+this fix. Latest LIVE aggregate has no open pending attempts/fundings; no provider
+mutation performed. Status: FIXED/TESTED LOCAL; bounded independent final review PASS.
+
+### BL-131 · P2 · Capability thiếu hoặc tải lỗi làm bật lại form tài chính
+
+Confirmed source review. A present malformed operations object and loading/error
+state enabled financial UI in the initial uncommitted delta. Backend remained
+closed. Strict boolean capabilities and shared fail-closed action boundary now
+block financial forms/hooks and pending-funding checks; preserve legacy absent-
+capability contract and Academic behavior. Unit malformed/loading/error cases and
+real Browser network-abort checks PASS. A secondary GET ledger check still
+requested FOR UPDATE inside READ ONLY; the new operational diagnostic uses a
+REPEATABLE READ READ ONLY snapshot without that row lock, while legacy paths
+retain locking. Both API reads now return 200; a TEST accidental GET write
+continues to return 403 with no balance/history mutation. Admin payOS lookup/ledger/filter stay
+readable. Status: FIXED/TESTED LOCAL; no LIVE change.
+
+### BL-132 · P2 · Seller mobile: menu đè KPI, chữ và nút AI dồn quá hẹp
+
+Confirmed before screenshot SELLER-360.png and geometry check on synthetic TEST.
+Inherited top offset on a relatively positioned menu overlaps the next content;
+two KPI columns plus side-by-side AI actions compress text. Scoped Commercial
+CSS clears menu top, uses one KPI column and moves AI action below text <=480px.
+Before/after screenshots and Browser geometry regression PASS (360/1440 four
+roles); no real-device PASS claimed. The original operational allowlist also had
+an incorrect address-provider prefix and allowed whole-batch waste that could
+change reserved-stock disposition; these pre-release errors were corrected and
+covered by route negatives, actual address lookup and P2 lot replay/old-row checks.
+Status: FIXED/TESTED LOCAL, certification pending.
+
+
+### BL-133 · P3 · Lỗi resolver trong probe Browser làm lộ cookie phiên TEST trong chẩn đoán
+
+A local Playwright Node API request could not resolve the private TEST hostname
+mapped only by Chromium. Its error included a synthetic TEST cookie in transient
+tool output. No LIVE cookie or credential was involved. Subsequent TEST logins
+rotated the session; the launcher now performs same-origin Browser fetch and
+exports sanitized error kind/step without raw request headers or error bodies.
+The final provider-return Browser run PASS. No diagnostic containing the cookie
+was added to Git/artifacts. Status: FIXED/TESTED LOCAL launcher; source secret
+scan remains mandatory before commit/publication.

@@ -9,7 +9,8 @@ import AIChat from './AIChat'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
 import FinanceConfirmation from './FinanceConfirmation'
-import { api, COMMERCIAL_LIVE } from '../services/api'
+import { COMMERCIAL_LIVE } from '../services/api'
+import { operationalNotice } from '../utils/operationalMode'
 
 const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
 
@@ -31,14 +32,14 @@ const NAV_LINKS = [
 export default function Layout({ children }) {
   const nav = useNavigate()
   const location = useLocation()
-  const { cart, user, logout } = useStore()
+  const { cart, user, logout, storefrontMode, storefrontModeStatus } = useStore()
   const notifications = useNotifications(user)
   const profileMenu = useDropdown()
   const [menuOpen, setMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const [showTop, setShowTop] = useState(false)
   const [query, setQuery] = useState('')
-  const [demoReadOnly, setDemoReadOnly] = useState(false)
+  const demoReadOnly = storefrontMode?.demo_read_only === true
   const drawerRef = useRef(null)
   const menuButtonRef = useRef(null)
 
@@ -56,14 +57,9 @@ export default function Layout({ children }) {
     : null
   const demoNotice = demoReadOnly
     ? <p className="commercialTermsNotice" role="status">Chế độ trình diễn · Chỉ xem dữ liệu, giao dịch không được thực hiện.</p>
-    : null
-
-  useEffect(() => {
-    if (!COMMERCIAL_LIVE) return
-    const controller = new AbortController()
-    api.storefrontMode(controller.signal).then(mode => setDemoReadOnly(mode.demo_read_only === true)).catch(() => {})
-    return () => controller.abort()
-  }, [])
+    : COMMERCIAL_LIVE && operationalNotice(storefrontMode, storefrontModeStatus)
+      ? <p className="commercialTermsNotice" role="status">{operationalNotice(storefrontMode, storefrontModeStatus)}</p>
+      : null
 
   useEffect(() => {
     setMenuOpen(false)

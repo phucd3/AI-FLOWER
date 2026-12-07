@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     app_env: str = "development"
     commercial_checkout_enabled: bool = False
     commercial_demo_read_only: bool = False
+    # Opt-in nonfinancial launch, independent from Demo Read-Only.
+    # Checkout requires separate qualification; legacy money and workers stay closed.
+    commercial_operational_guard_enabled: bool = False
     payment_policy_test_enabled: bool = False
     financial_ledger_w03_test_enabled: bool = False
     finance_ui_w04_test_enabled: bool = False
@@ -366,6 +369,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.commercial_operational_guard_enabled:
+            if not self.commercial_live:
+                raise ValueError("Commercial operational guard requires Commercial environment")
+            if any((self.commercial_checkout_enabled, self.commercial_public_checkout_enabled,
+                    self.payos_enabled, self.payos_reconciliation_enabled, self.payos_payout_enabled,
+                    self.commercial_public_payos_enabled, self.commercial_payos_wallet_funding_enabled,
+                    self.commercial_payos_seller_funding_enabled)):
+                raise ValueError("Nonfinancial operational launch keeps checkout, provider and wallet financial writes closed")
         if not self.commercial_live:
             if self.commercial_public_email_signup_enabled:
                 raise ValueError("Commercial public email signup requires APP_ENV=commercial_live")

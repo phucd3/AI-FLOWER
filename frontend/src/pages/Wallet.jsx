@@ -8,6 +8,7 @@ import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
 import { qrSvgPath } from '../utils/qrSvg'
 import PayOSPaymentDetails from '../components/PayOSPaymentDetails';
+import { financialActionsAvailable } from '../utils/operationalMode';
 
 function money(n) { return Number(n || 0).toLocaleString('vi-VN') + ' đ'; }
 
@@ -31,6 +32,8 @@ const FUNDING_LABELS = {
 };
 
 export function WalletFundingStatus({ funding, busy, onCheck }) {
+  const { storefrontMode, storefrontModeStatus } = useStore();
+  const actionsAllowed = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus);
   const label = funding.requires_review ? FUNDING_LABELS.REVIEW : FUNDING_LABELS[funding.status];
   const qr = funding.qr_payload ? qrSvgPath(funding.qr_payload) : null;
   const checkable = funding.status === 'PENDING' || funding.status === 'UNKNOWN' || funding.requires_review;
@@ -41,11 +44,11 @@ export function WalletFundingStatus({ funding, busy, onCheck }) {
           <h2>Nạp ví qua payOS</h2>
           <p role="status">{label} · {money(funding.amount_vnd)}</p>
         </div>
-        {checkable && <button type="button" className="secondary smallBtn" disabled={busy} onClick={onCheck}>
+        {checkable && actionsAllowed && <button type="button" className="secondary smallBtn" disabled={busy} onClick={onCheck}>
           {busy ? 'Đang kiểm tra…' : 'Kiểm tra thanh toán'}
         </button>}
       </div>
-      {funding.checkout_url && <div className="walletFundingPay">
+      {actionsAllowed && funding.checkout_url && <div className="walletFundingPay">
         {qr && <svg viewBox={`0 0 ${qr.viewBoxSize} ${qr.viewBoxSize}`} role="img" aria-label="Mã VietQR nạp ví" shapeRendering="crispEdges">
           <rect width={qr.viewBoxSize} height={qr.viewBoxSize} fill="#fff" />
           <path d={qr.path} fill="#000" />
@@ -63,7 +66,8 @@ export function WalletFundingStatus({ funding, busy, onCheck }) {
 }
 
 export default function Wallet() {
-  const { user } = useStore();
+  const { user, storefrontMode, storefrontModeStatus } = useStore();
+  const actionsAllowed = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus);
   const [searchParams] = useSearchParams();
   const [wallet, setWallet] = useState(null);
   const [transactions, setTransactions] = useState([]);
@@ -82,7 +86,7 @@ export default function Wallet() {
   const submittingTopup = useRef(false);
   const topupDialog = useRef(null);
   const demoTopup = (import.meta.env.DEV || import.meta.env.MODE === 'demo' || import.meta.env.VITE_ACADEMIC_DEMO === 'true') && wallet?.demo_topup_enabled === true;
-  const liveTopup = COMMERCIAL_LIVE && fundingOptions?.available === true;
+  const liveTopup = COMMERCIAL_LIVE && actionsAllowed && fundingOptions?.available === true;
   const firstFunding = FINANCE_W04_TEST && wallet?.id === null;
   const activeFunding = fundingOptions?.fundings.find(funding => funding.requires_review || ['UNKNOWN', 'PENDING', 'REVIEW'].includes(funding.status));
   useEffect(() => {
@@ -122,6 +126,7 @@ export default function Wallet() {
   }, [user]);
 
   const checkFunding = async id => {
+    if (!actionsAllowed) return;
     setCheckingFunding(true); setError('');
     try {
       const result = await api.reconcileWalletFunding(id);
@@ -136,10 +141,10 @@ export default function Wallet() {
   };
 
   useEffect(() => {
-    if (!returnedFunding || returnedFunding.status === 'PAID' || checkedReturn.current === returnedFunding.id) return;
+    if (!actionsAllowed || !returnedFunding || returnedFunding.status === 'PAID' || checkedReturn.current === returnedFunding.id) return;
     checkedReturn.current = returnedFunding.id;
     checkFunding(returnedFunding.id);
-  }, [returnedFunding]);
+  }, [returnedFunding, actionsAllowed]);
 
   const handleTopup = async (e) => {
     e.preventDefault();

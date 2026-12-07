@@ -24,6 +24,7 @@ from app.api.routes import _acquire_sqlite_write_lock, _MEDIA_DIR, _require_driv
 from app.auth import current_user
 from app.config import settings
 from app.database import get_db
+from app.production_policy import operational_guard
 from app.models import (
     Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerBankAccount, SellerFinanceEvent,
     SellerObligationEntry, SellerOrder, SellerSettlement, SellerWithdrawal, User, Wallet, WalletTransaction,
@@ -1079,4 +1080,4 @@ def ledger_integrity(seller_id: int, user: User = Depends(current_user), db: Ses
     seller = db.get(Seller, seller_id)
     if not seller:
         raise HTTPException(404, "Không tìm thấy Seller")
-    return reconciliation.audit_seller_ledger(db, seller)
+    return reconciliation.audit_seller_ledger(db, seller, read_only=True) if operational_guard() else reconciliation.audit_seller_ledger(db, seller)

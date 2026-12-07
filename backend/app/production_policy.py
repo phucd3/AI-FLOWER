@@ -1,0 +1,101 @@
+"""Constrained commercial launch without activating legacy financial writers.
+
+This is independent of Demo/Recovery. Unknown mutations fail closed. Existing
+RBAC/ownership/CSRF still runs in every allowed handler. No DB writes occur here.
+"""
+import re
+
+from fastapi import HTTPException
+from sqlalchemy.exc import DBAPIError
+from starlette.responses import JSONResponse
+
+from app.config import settings
+from app.database import demo_read_transaction
+
+PREFIX = '/api/v1'
+MESSAGE = 'Chức năng giao dịch này chưa được mở. Yêu cầu chưa được thực hiện.'
+# Deliberate method/path inventory, not a broad /seller or /admin prefix bypass.
+SAFE_WRITES = (
+    ('POST', r'/auth/(?:register|verify-email|resend-verification|forgot-password|reset-password|login|logout|change-password)'),
+    ('PUT', r'/auth/me'),
+    ('POST', r'/auth/social/google/(?:start|unlink)'),
+    ('POST', r'/locations/address-(?:search|place|reverse)'),
+    ('POST', r'/customer/addresses'), ('PUT|DELETE', r'/customer/addresses/[1-9][0-9]*'),
+    ('POST', r'/cart/items'), ('PUT|DELETE', r'/cart/items/[1-9][0-9]*'),
+    ('POST|DELETE', r'/wishlist/[1-9][0-9]*'),
+    ('PUT', r'/seller/shop'), ('POST', r'/seller/shop/delivery-zones'),
+    ('PUT|DELETE', r'/seller/shop/delivery-zones/[1-9][0-9]*'),
+    ('PUT', r'/seller/shop/delivery-slots'),
+    ('PUT', r'/seller/shops/[1-9][0-9]*/delivery-closures/[0-9]{4}-[0-9]{2}-[0-9]{2}'),
+    ('POST', r'/seller/product-(?:image|video)'),
+    ('POST', r'/seller/products'), ('PUT|DELETE', r'/seller/products/[1-9][0-9]*'),
+    ('PUT', r'/seller/variants/[1-9][0-9]*/(?:shipping-profile|direct-stock)'),
+    ('POST', r'/seller/variants/[1-9][0-9]*/batches'),
+    ('POST', r'/ai/(?:chat|search|image-search)'), ('POST', r'/seller/ai/product-copy'),
+    ('POST', r'/admin/ai/product-embeddings/reindex'),
+    ('POST', r'/conversations'),
+    ('POST', r'/conversations/[1-9][0-9]*/(?:product|quote|messages|read)'),
+    ('POST', r'/vouchers/validate'),
+    ('POST', r'/admin/drivers'),
+    ('POST', r'/admin/onboarding/[1-9][0-9]*/decision'),
+    ('PUT|DELETE', r'/admin/routing-locations/(?:shop|customer-address)/[1-9][0-9]*'),
+    ('PUT', r'/customer/crm/profile'), ('POST', r'/customer/crm/(?:consents|tickets)'),
+    ('POST', r'/admin/crm/tickets/[1-9][0-9]*/actions'),
+    ('POST', r'/admin/catalog/categories'), ('PUT', r'/admin/catalog/categories/[1-9][0-9]*'),
+    ('PUT', r'/seller/inventory-costing/[1-9][0-9]*/suppliers/[A-Za-z0-9_-]+'),
+    ('POST', r'/seller/inventory-costing/[1-9][0-9]*/lots'),
+    ('POST', r'/seller/inventory-costing/[1-9][0-9]*/lots/[1-9][0-9]*/adjust'),
+)
+
+def operational_guard() -> bool:
+    return settings.commercial_live and settings.commercial_operational_guard_enabled
+
+def require_wallet_mutation_allowed() -> None:
+    if operational_guard():
+        raise HTTPException(403, 'Ví chưa được phê duyệt sử dụng cho giao dịch tiền thật.')
+
+def capability_projection() -> dict:
+    guarded = operational_guard()
+    return {'operational_guard': guarded,
+            'wallet_spending': not guarded,
+            'cod_checkout': False,
+            'financial_decisions': False if guarded else None,
+            'automatic_dispatch': not guarded}
+
+class ProductionWritePolicy:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if not operational_guard() or scope['type'] not in {'http', 'websocket'}:
+            return await self.app(scope, receive, send)
+        if scope['type'] == 'websocket':
+            # No unreviewed alternate writer; existing authorized HTTP fallback remains.
+            return await send({'type': 'websocket.close', 'code': 1013})
+        path = scope['path'].removeprefix(PREFIX).rstrip('/')
+        method = scope['method']
+        if not scope['path'].startswith(PREFIX + '/'):
+            return await self.app(scope, receive, send)
+        if settings.recovery_mode:
+            response = JSONResponse({'detail': 'Hệ thống đang bảo trì.'}, 503, headers={'Retry-After': '60'})
+            return await response(scope, receive, send)
+        read_only = method in {'GET', 'HEAD'} or (method == 'POST' and path == '/admin/payments/payos/lookup')
+        # OAuth callback and the existing shop-code allocator are reviewed, nonfinancial writes.
+        if method == 'GET' and (path == '/auth/social/google/callback' or path == '/seller/shop'):
+            read_only = False
+            return await self.app(scope, receive, send)
+        if read_only or method == 'OPTIONS':
+            token = demo_read_transaction.set(read_only)
+            try:
+                return await self.app(scope, receive, send)
+            except DBAPIError as error:
+                if getattr(error.orig, 'sqlstate', None) != '25006':
+                    raise
+            finally:
+                demo_read_transaction.reset(token)
+        elif any(re.fullmatch(methods, method) and re.fullmatch(pattern, path) for methods, pattern in SAFE_WRITES):
+            return await self.app(scope, receive, send)
+        webhook = path.startswith('/payments/') and path.endswith('/webhook') or path.startswith('/webhooks/')
+        response = JSONResponse({'detail': MESSAGE}, 503 if webhook else 403,
+                                headers={'Retry-After': '60', 'Cache-Control': 'no-store'} if webhook else {'Cache-Control': 'no-store'})
+        return await response(scope, receive, send)

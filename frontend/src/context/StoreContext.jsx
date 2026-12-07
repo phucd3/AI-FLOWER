@@ -14,6 +14,17 @@ export const normalizeCatalogProduct=(p,i=0)=>({...p,image_url:absoluteMedia(p.i
 export function StoreProvider({children}){
  const [products,setProducts]=useState([]); const [cart,setCart]=useState([]); const [user,setUser]=useState(null); const [loading,setLoading]=useState(true); const [error,setError]=useState(''); const [catalogLoading,setCatalogLoading]=useState(true); const [catalogAttempt,setCatalogAttempt]=useState(0)
  const [cartStatus, setCartStatus] = useState('loading')
+ const [storefrontMode, setStorefrontMode] = useState(null)
+ const [storefrontModeStatus, setStorefrontModeStatus] = useState(COMMERCIAL_LIVE ? 'loading' : 'not-applicable')
+ useEffect(() => {
+   if (!COMMERCIAL_LIVE) return
+   const controller = new AbortController()
+   api.storefrontMode(controller.signal).then(mode => {
+     if (typeof mode?.demo_read_only !== 'boolean') throw new Error('Invalid operational mode')
+     setStorefrontMode(mode); setStorefrontModeStatus('ready')
+   }).catch(() => { if (!controller.signal.aborted) setStorefrontModeStatus('error') })
+   return () => controller.abort()
+ }, [])
  const hasCartSnapshot = useRef(false)
  const cartSequence = useRef(0)
  const refreshCart = async () => {
@@ -218,6 +229,6 @@ export function StoreProvider({children}){
  const total=useMemo(()=>cart.reduce((s,x)=>s+(x.lineTotal ?? (x.price*x.quantity)),0),[cart])
  const updateProfile=async body=>{const token=getToken();const updated=await api.updateProfile(body);if(getToken()===token)setUser(updated);return updated}
  const changePassword=body=>api.changePassword(body)
- return <StoreContext.Provider value={{products,cart,cartStatus,user,loading,catalogLoading,error,retryCatalog:()=>setCatalogAttempt(n=>n+1),login,logout,refreshCart,addToCart,removeFromCart,updateCartQuantity,total,updateProfile,changePassword}}>{children}</StoreContext.Provider>
+ return <StoreContext.Provider value={{products,cart,cartStatus,user,loading,catalogLoading,error,storefrontMode,storefrontModeStatus,retryCatalog:()=>setCatalogAttempt(n=>n+1),login,logout,refreshCart,addToCart,removeFromCart,updateCartQuantity,total,updateProfile,changePassword}}>{children}</StoreContext.Provider>
 }
 export const useStore=()=>useContext(StoreContext)
