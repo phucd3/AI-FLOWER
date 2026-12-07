@@ -14,6 +14,7 @@ import { verifyQa09 } from './crm-mis-ai-qa09.mjs'
 import { verifyQa10 } from './storefront-qa10.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
 import { verifyUrgentUi } from './urgent-ui-closure.mjs'
+import { observeDemoMode } from './demo-diagnostics.mjs'
 
 const [port, apiContainer, executablePath, mode] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -94,8 +95,10 @@ if (mode === '--demo-read-only') {
       ['ADMIN', '/admin', '/admin/summary'],
     ]) {
       const context = await browser.newContext({ ignoreHTTPSErrors: true })
+      let demo
       try {
         const page = await context.newPage()
+        demo = observeDemoMode(page, role, process.env.QA08_SCREENSHOTS)
         page.on('requestfailed', failed => {
           const url = new URL(failed.url())
           if (url.origin === origin && url.pathname.startsWith('/api/v1/')) {
@@ -103,7 +106,7 @@ if (mode === '--demo-read-only') {
           }
         })
         await page.goto(origin + '/login')
-        await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
+        await demo.expect('login')
         // Sign in through the actual same-origin request and cookie jar. The
         // standard browser suite exercises the login form and its validation.
         const login = await request(page, '/auth/login', 'POST', {
@@ -116,14 +119,14 @@ if (mode === '--demo-read-only') {
         const loaded = page.waitForResponse(response => response.url().includes('/api/v1' + apiPath) && response.status() === 200)
         await page.goto(origin + dashboard)
         await loaded
-        await page.getByRole('status').filter({ hasText: 'Chế độ trình diễn' }).waitFor()
+        await demo.expect('dashboard')
         checked(await request(page, '/products'))
         const blocked = await request(page, '/orders/checkout', 'POST', {})
         assert.equal(blocked.status, 403)
         assert.match(blocked.data.detail, /Chế độ trình diễn/)
         assert.equal((await request(page, '/auth/logout', 'POST')).status, 204)
         assert.equal((await request(page, '/auth/me')).status, 401)
-      } finally { await context.close() }
+      } finally { demo?.dispose(); await context.close() }
     }
     await new Promise(resolve => process.stdout.write(
       'PASS Commercial demo browser login, dashboard, direct write denial and logout for all four roles\n', resolve))
