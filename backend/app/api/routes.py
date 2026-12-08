@@ -112,8 +112,8 @@ from app.services.embedding_service import (EmbeddingProviderError, configured_e
 from app.services.ai_quantity_service import (QuantityRequirement, match_quantity_variants,
     parse_quantity_requirement)
 from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
-from app.services import academic_gemini
-from app.services.vision_retrieval import describe_vision, rank_vision_attributes
+from app.services import academic_gemini, commercial_vision
+from app.services.vision_retrieval import describe_vision, rank_vision_matches
 from app.api.payos_routes import router as payos_router
 from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
@@ -4477,7 +4477,7 @@ def _primary_catalog_flower(product, requested_type):
     return _matches_ai_flower_type(product, _norm_text(leading_type), requested_type)
 
 
-def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, variants=None):
+def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, variants=None, availability_snapshot=None):
     if variants is None:
         variants = [v for v in (product.variants or []) if v.is_active]
     min_price = min((v.price for v in variants), default=product.base_price)
@@ -4486,7 +4486,7 @@ def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, 
     delivery_available = None; earliest = None; delivery_label = "Chưa chọn ngày giao"
     if requested_date:
         active = [v for v in variants if v.is_active]
-        checks = [availability_for_variant(v, requested_date, db) for v in active]
+        checks = [availability_for_variant(v, requested_date, db, snapshot=availability_snapshot) for v in active]
         delivery_available = any(x[0] for x in checks)
         earliest = min((x[1] for x in checks if x[1]), default=None)
         if delivery_available: delivery_label = f"Có thể giao {requested_date.strftime('%d/%m')}"
@@ -4498,13 +4498,13 @@ def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, 
                 "name": v.name, "price": v.price, "stock_quantity": sellable_stock(v, requested_date or _business_today()),
                 "availability_type": v.availability_type}
         if requested_date:
-            ok, earliest_v, remaining, reason_v = availability_for_variant(v, requested_date, db)
+            ok, earliest_v, remaining, reason_v = availability_for_variant(v, requested_date, db, snapshot=availability_snapshot)
             item.update({"available": ok, "remaining_capacity": remaining, "earliest_available_date": earliest_v, "availability_reason": reason_v})
         variant_cards.append(item)
     return AIProductCard(id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
 
 
-def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session, requested_date=None):
+def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session, requested_date=None, *, availability_snapshot=None):
     """Verify the requested sellable variant and its stock/capacity as one unit."""
     variants = [variant for variant in (product.variants or []) if variant.is_active]
     if requirement.status == "NOT_SPECIFIED":
@@ -4544,7 +4544,7 @@ def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session
                         getattr(variant, "preparation_time_days", None) or 0)
     check_date = requested_date or (_business_today() + timedelta(days=required_days))
     ok, earliest, remaining, reason = availability_for_variant(
-        variant, check_date, db, quantity=match.order_quantity, strict=True,
+        variant, check_date, db, quantity=match.order_quantity, strict=True, snapshot=availability_snapshot,
     )
     availability_type = str(getattr(variant, "availability_type", None) or "UNKNOWN").upper()
     status_for_reason = {
@@ -4604,7 +4604,7 @@ def _apply_quantity_eligibility(card: AIProductCard, requirement: QuantityRequir
     })
 
 
-def _eligible_ai_variants(variants, ctx, quantity_decision, db):
+def _eligible_ai_variants(variants, ctx, quantity_decision, db, *, availability_snapshot=None):
     selected_variant = quantity_decision["selected_variant"]
     if ctx["quantity_requirement"].status == "CLEAR":
         if not quantity_decision["eligible_to_order"] or selected_variant is None:
@@ -4631,7 +4631,7 @@ def _eligible_ai_variants(variants, ctx, quantity_decision, db):
             continue
         if dates_open:
             day += timedelta(days=max(variant.minimum_preorder_days or 0, variant.preparation_time_days or 0))
-        if availability_for_variant(variant, day, db, quantity=quantity, strict=True)[0]:
+        if availability_for_variant(variant, day, db, quantity=quantity, strict=True, snapshot=availability_snapshot)[0]:
             available.append(variant)
     return available
 
@@ -5050,8 +5050,11 @@ def _search_catalog(payload, user, db, ctx):
             "Kỷ niệm": "Chúc mừng ngày kỷ niệm thật nhiều yêu thương, gắn bó và những khoảnh khắc đáng nhớ!",
             "Tình yêu": "Gửi bạn những đóa hoa tươi thắm nhất cùng thật nhiều yêu thương và bình yên mỗi ngày.",
         }.get(event or ctx["occasion"], "Bạn muốn viết lời chúc cho dịp gì và gửi đến ai?")
+        source = "openrouter" if settings.commercial_live and settings.ai_generation_provider == "openrouter_free" else "gemini"
         return AIChatOut(intent="CARD_MESSAGE", reply=draft or template,
-                         retrieval_mode="gemini_card" if draft else "deterministic_fallback")
+                         retrieval_mode=(source + "_card") if draft else "deterministic_fallback",
+                         ai_provider=source if draft else None,
+                         ai_model=(settings.ai_openrouter_model if source == "openrouter" else academic_gemini.MODEL) if draft else None)
     chat_payload = AIChatMessageIn(message=payload.message, conversation=payload.conversation,
                                    max_products=payload.max_products)
     if ctx["delivery_deadline"] or ctx["unsupported_time"]:
@@ -5336,21 +5339,150 @@ def _color_hit(color: str, hay: str, words: set[str]) -> bool:
     return False
 
 
-@router.post("/ai/image-search", response_model=AIChatOut)
-async def ai_image_search(file: UploadFile = File(...), conversation: str | None = Form(None),
-                          db: Session = Depends(get_db), request: Request = None):
-    """Visual-search beta powered by local colour analysis (no paid AI key needed).
+def _local_visual_descriptor():
+    from app.services import image_vector_store as store
+    return {'model_id':store.MODEL_ID,'model_revision':store.MODEL_REVISION,
+            'weights_sha256':store.WEIGHTS_SHA256,'preprocessing_version':store.PREPROCESSING_VERSION}
 
-    Only saturated pixels drive the result, so a white studio background or the
-    green foliage of a bouquet no longer decides the detected flower tone.
-    """
-    raw = await file.read(MAX_IMAGE_BYTES + 1)
+
+@router.get('/ai/capabilities')
+def ai_capabilities():
+    """Public static capabilities; no keys, account data or provider requests."""
     try:
-        insight = analyze_flower_palette(raw, file.content_type)
-    except ImageSearchError as exc:
-        status_code = 413 if exc.code == "IMAGE_TOO_LARGE" else 400
-        raise HTTPException(status_code, exc.message)
+        descriptor=_local_visual_descriptor()
+    except ImportError:
+        descriptor=None
+    return {'local_visual_search':{'enabled':bool(settings.commercial_live and settings.ai_local_visual_search_enabled
+                                                 and not settings.recovery_mode and descriptor),
+                                  'descriptor':descriptor,'dimensions':768,'image_sent_to_provider':False,
+                                  'download_required':True,'weights_bytes':63267466,
+                                  'requires_active_customer':True,'species_recognition':False},
+            'external_vision':{'enabled':bool(settings.commercial_live and settings.commercial_vision_customer_uploads_enabled
+                                              and settings.ai_gemini_vision_enabled and not settings.recovery_mode),
+                               'requires_explicit_consent':True}}
 
+
+def _local_visual_snapshot(rows,ctx,db):
+    """Read availability/calendar once per request, preserving existing rules."""
+    variants=[variant for product in rows for variant in product.variants if variant.is_active]
+    today=_business_today()
+    dates={ctx['requested_date'] or today}
+    for variant in variants:
+        days=(variant.minimum_preorder_days or 0,variant.preparation_time_days or 0)
+        if all(type(value) is int and 0<=value<=3650 for value in days):
+            dates.add(ctx['requested_date'] or today+timedelta(days=max(days)))
+    variant_ids=[variant.id for variant in variants]
+    shop_ids={product.shop_id for product in rows}
+    snapshot={'batches':{variant.id:list(variant.inventory_batches) for variant in variants},
+              'calendars':{},'closures':set(),'reservations':{},'express_reservations':{},'slots':{}}
+    if variant_ids:
+        snapshot['calendars']={(row.variant_id,row.available_date):row for row in db.scalars(select(AvailabilityCalendar).where(
+            AvailabilityCalendar.variant_id.in_(variant_ids),AvailabilityCalendar.available_date.in_(dates)))}
+    if shop_ids and (ctx['requested_date'] or ctx['requested_time_slot'] or ctx['delivery_type']):
+        for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id.in_(shop_ids))):
+            snapshot['slots'].setdefault(row.shop_id,{})[row.time_slot]=row
+        snapshot['closures']={(row.shop_id,row.date) for row in db.scalars(select(ShopDeliveryClosure).where(
+            ShopDeliveryClosure.shop_id.in_(shop_ids),ShopDeliveryClosure.date.in_(dates)))}
+        snapshot['reservations']={(shop,day,slot):count for shop,day,slot,count in db.execute(
+            select(Delivery.shop_id,Delivery.delivery_date,Delivery.time_slot,func.count(Delivery.id)).where(
+                Delivery.shop_id.in_(shop_ids),Delivery.delivery_date.in_(dates),Delivery.status.notin_(['CANCELLED','DELIVERED']))
+            .group_by(Delivery.shop_id,Delivery.delivery_date,Delivery.time_slot))}
+    return snapshot
+
+
+def _local_visual_search(vector,ctx,db):
+    from app.services.image_vector_store import rank_image_candidates
+    rows=db.scalars(select(Product).options(selectinload(Product.shop),selectinload(Product.options),
+        selectinload(Product.variants).selectinload(ProductVariant.inventory_batches)).join(Shop).where(
+            Product.status=='ACTIVE',Shop.status=='ACTIVE').order_by(Product.id).limit(5001)).all()
+    if len(rows)>5000:
+        raise HTTPException(503,'Danh mục tìm ảnh vượt giới hạn xử lý. Bạn có thể tìm bằng mô tả.')
+    snapshot=_local_visual_snapshot(rows,ctx,db)
+    eligible={}
+    day=ctx['requested_date'] or _business_today()
+    references=_ai_reference_filter(ctx)
+    for product in rows:
+        if references is not None and product.id not in references:
+            continue
+        if not _shop_matches_area(product.shop,ctx['city'],ctx['district']):
+            continue
+        kind=_norm_text(product.flower_type or product.name)
+        if ctx['flower_type'] and not _matches_ai_flower_type(product,kind,ctx['flower_type']):
+            continue
+        if any(_matches_ai_flower_type(product,kind,excluded) for excluded in ctx['excluded_flowers']):
+            continue
+        if ctx['color'] and not _color_hit(ctx['color'],_norm_text(product.color),set(_norm_text(product.color).split())):
+            continue
+        requirement=ctx['quantity_requirement']
+        decision=_quantity_eligibility(product,requirement,db,ctx['requested_date'],availability_snapshot=snapshot)
+        variants=_eligible_ai_variants([variant for variant in product.variants if variant.is_active],ctx,decision,db,
+                                       availability_snapshot=snapshot)
+        if not variants:
+            continue
+        if ctx['requested_date'] or ctx['requested_time_slot'] or ctx['delivery_type']:
+            configuration=snapshot['slots'].get(product.shop_id,{})
+            candidates=[ctx['requested_time_slot']] if ctx['requested_time_slot'] else [slot for slot,row in configuration.items() if row.is_active]
+            if not any(_shop_slot_state(product.shop,day,slot,db,'STANDARD',configuration=configuration,snapshot=snapshot)[0]
+                       for slot in candidates):
+                continue
+        eligible[product.id]=(product,variants,requirement,decision)
+    try:
+        matches=rank_image_candidates(db,vector,list(eligible),**_local_visual_descriptor(),limit=6)
+    except (SQLAlchemyError,ValueError):
+        raise HTTPException(503,'Chỉ mục tìm ảnh hiện chưa sẵn sàng. Bạn có thể tìm bằng mô tả.') from None
+    cards=[]
+    import math
+    for product_id,score in matches:
+        if product_id not in eligible or type(score) not in (float,int) or not math.isfinite(score):
+            continue
+        product,variants,requirement,decision=eligible[product_id]
+        card=_product_ai_card(product,db,ctx['requested_date'],
+            'Ảnh sản phẩm có đặc điểm thị giác tương tự; chưa xác nhận cùng loài hoa hoặc mẫu trùng khớp.',
+            variants=variants,availability_snapshot=snapshot)
+        card=_apply_quantity_eligibility(card,requirement,decision)
+        card.relevance_score=max(-1.0,min(1.0,float(score)))
+        cards.append(card)
+    return AIChatOut(intent='VISUAL_SEARCH' if cards else 'NO_MATCH',retrieval_mode='local_image_similarity',
+        reply=('Các ảnh sản phẩm bên dưới có đặc điểm thị giác tương tự. Mình chưa xác nhận loại hoa từ ảnh. '
+               'Bạn có thể nêu loại hoa, màu hoặc ngân sách để lọc thêm.' if cards else
+               'Chưa tìm thấy ảnh sản phẩm phù hợp với các điều kiện hiện tại. Bạn có thể nêu loại hoa hoặc tìm bằng mô tả.'),
+        products=cards,visual_similarity=True,vision_status='similarity_only',
+        vision_reason='similar_catalog_images' if cards else 'no_eligible_catalog_match',
+        vision_provider='browser_siglip2',vision_model=_local_visual_descriptor()['model_id'],
+        suggestions=['So sánh các mẫu này','Mẫu nào rẻ hơn?','Có mẫu giao ngày mai không?'])
+
+
+@router.post("/ai/image-search", response_model=AIChatOut)
+async def ai_image_search(file: UploadFile | None = File(None), conversation: str | None = Form(None),
+                          db: Session = Depends(get_db), request: Request = None,
+                          consent: bool = Form(False), response: Response = None,
+                          local_embedding: str | None = Form(None), local_model: str | None = Form(None)):
+    """Consented commercial Vision, or the explicitly labeled legacy color mode."""
+    local_mode=isinstance(local_embedding,str)
+    raw = await file.read(MAX_IMAGE_BYTES + 1) if file is not None and not local_mode else b''
+    customer_uploads = settings.commercial_live and settings.commercial_vision_customer_uploads_enabled
+    principal = None
+    if customer_uploads or local_mode:
+        token = request.cookies.get(ACADEMIC_SESSION) if request is not None else None
+        if not token:
+            raise HTTPException(401, "Hãy đăng nhập tài khoản Khách hàng để phân tích ảnh.")
+        principal = current_user(token, db)
+        if principal.role != "CUSTOMER":
+            raise HTTPException(403, "Chỉ tài khoản Khách hàng được phân tích ảnh.")
+        if local_mode and (not settings.commercial_live or not settings.ai_local_visual_search_enabled or settings.recovery_mode):
+            raise HTTPException(503,'Tìm ảnh cục bộ hiện chưa được mở. Bạn có thể tìm bằng mô tả.')
+        if not local_mode and file is None:
+            raise HTTPException(422,'Hãy chọn ảnh để phân tích.')
+        insight = {"colors": []}
+    else:
+        try:
+            insight = analyze_flower_palette(raw, file.content_type if file is not None else None)
+        except ImageSearchError as exc:
+            status_code = 413 if exc.code == "IMAGE_TOO_LARGE" else 400
+            raise HTTPException(status_code, exc.message)
+
+    if conversation and len(conversation) > 80_000:
+        raise HTTPException(422, "Ngữ cảnh hội thoại quá dài.")
     try:
         image_conversation = json.loads(conversation) if conversation else []
     except json.JSONDecodeError:
@@ -5362,8 +5494,52 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
     if image_ctx["delivery_deadline"] or image_ctx["unsupported_time"] or image_ctx["delivery_type"] in {"FAST", "EXPRESS"}:
         return AIChatOut(intent="DELIVERY_CLARIFICATION",
                          reply="Hãy nhắn ngày và khung giờ giao cụ thể để mình kiểm tra lịch cửa hàng.")
+    if local_mode:
+        import math
+        if len(local_embedding)>32_768 or not isinstance(local_model,str) or len(local_model)>2048:
+            raise HTTPException(422,'Vector hoặc thông tin model không hợp lệ.')
+        try:
+            vector=json.loads(local_embedding);descriptor=json.loads(local_model)
+            expected=_local_visual_descriptor()
+            if (not isinstance(vector,list) or len(vector)!=768
+                    or any(type(value) not in (float,int) or abs(value)>1.001 or not math.isfinite(value) for value in vector)
+                    or abs(math.hypot(*vector)-1)>1e-3 or descriptor!=expected):
+                raise ValueError
+        except (ValueError,TypeError,RecursionError):
+            raise HTTPException(422,'Vector phải gồm 768 giá trị hữu hạn đã chuẩn hóa từ đúng model được công bố.') from None
+        return await run_in_threadpool(_local_visual_search,vector,image_ctx,db)
     vision = None
-    if request is not None and settings.protected_storefront and settings.ai_gemini_vision_enabled:
+    vision_meta = {}
+    if customer_uploads:
+        analysis = await run_in_threadpool(commercial_vision.analyze_customer_image, raw, file.content_type,
+                                          customer_id=principal.id, consent=consent is True)
+        vision_meta = {"vision_status": analysis.status, "vision_reason": analysis.reason,
+                       "vision_attributes": analysis.attributes.model_dump() if analysis.attributes else None,
+                       "vision_provider": analysis.provider,
+                       "vision_model": analysis.model,
+                       "retry_after_seconds": analysis.retry_after_seconds}
+        if analysis.status != "recognized":
+            if response is not None:
+                response.status_code = analysis.http_status
+                if analysis.retry_after_seconds:
+                    response.headers["Retry-After"] = str(analysis.retry_after_seconds)
+            message = {
+                "consent_required": "Bạn cần đồng ý gửi ảnh đến dịch vụ AI được thông báo để nhận diện. Ảnh không được lưu vào hệ thống.",
+                "no_flowers": "Ảnh này chưa có hoa được xác nhận. Hãy chọn ảnh hoa rõ hơn hoặc tìm bằng mô tả.",
+                "image_unclear": "Ảnh chưa đủ rõ để xác định hoa đáng tin cậy. Hãy chụp gần và rõ phần bông hoa.",
+                "species_uncertain": "Mình chưa đủ chắc chắn về loại hoa. Bạn có thể cho biết tên hoa hoặc gửi ảnh rõ hơn.",
+                "vision_quota": "Đã đạt giới hạn phân tích ảnh. Bạn có thể tìm bằng mô tả và thử lại sau.",
+                "provider_quota": "Dịch vụ nhận diện đang giới hạn lượt dùng. Bạn có thể tìm bằng mô tả và thử lại sau.",
+                "generation_busy": "Dịch vụ nhận diện đang bận. Bạn có thể tìm bằng mô tả và thử lại sau.",
+                "image_too_large": "Ảnh quá lớn. Hãy chọn ảnh dưới 8MB.",
+                "invalid_image": "Hãy chọn ảnh JPEG, PNG hoặc WebP tĩnh và hợp lệ.",
+                "invalid_media_type": "Hãy chọn ảnh JPEG, PNG hoặc WebP tĩnh và hợp lệ.",
+                "empty_image": "Ảnh đang trống. Hãy chọn một ảnh khác.",
+            }.get(analysis.reason, "Dịch vụ nhận diện hiện chưa sẵn sàng. Bạn có thể tìm hoa bằng mô tả.")
+            return AIChatOut(intent="NO_MATCH" if analysis.status == "rejected" else "VISION_UNAVAILABLE",
+                             reply=message, retrieval_mode="vision_unavailable", **vision_meta)
+        vision = analysis.attributes
+    elif request is not None and settings.protected_storefront and settings.ai_gemini_vision_enabled:
         token = request.cookies.get(ACADEMIC_SESSION)
         if token:
             try:
@@ -5424,14 +5600,22 @@ async def ai_image_search(file: UploadFile = File(...), conversation: str | None
                                     variants=variants)
             scored.append((index, -_review_score(product), _apply_quantity_eligibility(card, requirement, decision)))
     if vision is not None:
-        ids = rank_vision_attributes(vision, (entry[0] for entry in vision_products.values()), limit=6)
+        matches = rank_vision_matches(vision, (entry[0] for entry in vision_products.values()), limit=6)
+        ids = [match.product_id for match in matches]
+        for match in matches:
+            vision_products[match.product_id][1].recommendation_reason = match.explanation
+        if customer_uploads and not ids:
+            vision_meta["vision_reason"] = "no_eligible_catalog_match"
         return AIChatOut(intent="VISUAL_SEARCH" if ids else "NO_MATCH",
-                         retrieval_mode="gemini_vision_attributes",
-                         reply=describe_vision(vision) + (
+                         retrieval_mode=("openrouter_vision_attributes" if vision_meta.get("vision_provider") == "openrouter"
+                                         else "gemini_vision_attributes"),
+                         reply=describe_vision(vision, "OpenRouter" if vision_meta.get("vision_provider") == "openrouter" else "Gemini") + (
                              " Các sản phẩm đã được đối chiếu với catalog." if ids
                              else " Chưa có sản phẩm phù hợp với thuộc tính nhận diện và bộ lọc của bạn."
                          ),
-                         products=[vision_products[id_][1] for id_ in ids])
+                         products=[vision_products[id_][1] for id_ in ids],
+                         suggestions=["So sánh các mẫu này", "Mẫu nào rẻ hơn?", "Có mẫu giao ngày mai không?"],
+                         **vision_meta)
     scored.sort(key=lambda row: row[:2])
     cards = [card for _, _, card in scored[:6]]
     reply = (f"Mình ước lượng tông màu ảnh là {tone}. Các mẫu bên dưới khớp tông và điều kiện đã kiểm tra."
@@ -6138,7 +6322,7 @@ def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, 
     return line_discounts, loyalty_checkout.price(db, customer_id, points, remaining, lock=lock)
 
 
-def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=False):
+def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=False, snapshot=None):
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1 or delivery_date is None:
         return False, None, None, "availability_unknown"
     raw_required_days = (variant.minimum_preorder_days, variant.preparation_time_days)
@@ -6154,13 +6338,16 @@ def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=F
     if strict and availability_type == "PRE_ORDER" and any(value is None for value in raw_required_days):
         return False, earliest, None, "availability_unknown"
     if availability_type == "IN_STOCK":
-        batch_count = db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant.id)) or 0
+        batch_count = (len(snapshot['batches'].get(variant.id, [])) if snapshot is not None else
+                       db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant.id)) or 0)
         if batch_count:
-            batch_stock = db.scalar(select(func.coalesce(func.sum(InventoryBatch.available_quantity), 0)).where(
+            batch_stock = (sum(row.available_quantity for row in snapshot['batches'].get(variant.id, [])
+                               if row.status == 'ACTIVE' and row.expires_at >= delivery_date) if snapshot is not None else
+                           db.scalar(select(func.coalesce(func.sum(InventoryBatch.available_quantity), 0)).where(
                 InventoryBatch.variant_id == variant.id,
                 InventoryBatch.status == "ACTIVE",
                 InventoryBatch.expires_at >= delivery_date,
-            )) or 0
+            )) or 0)
             if batch_stock < quantity:
                 return False, earliest, batch_stock, "stock"
         else:
@@ -6172,7 +6359,7 @@ def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=F
     elif strict and availability_type not in {"PRE_ORDER"}:
         return False, earliest, None, "availability_unknown"
 
-    cal = db.scalar(
+    cal = snapshot['calendars'].get((variant.id, delivery_date)) if snapshot is not None else db.scalar(
         select(AvailabilityCalendar).where(
             AvailabilityCalendar.variant_id == variant.id,
             AvailabilityCalendar.available_date == delivery_date,
@@ -6207,7 +6394,7 @@ def _ensure_shop_delivery_slots(db, shop):
     db.flush()
 
 def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False,
-                     configuration=None):
+                     configuration=None, snapshot=None):
     try:
         normalize_slot(slot)
     except DeliveryValidationError:
@@ -6216,7 +6403,7 @@ def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *,
         start, _ = delivery_window(delivery_date, slot)
         if start <= datetime.now(timezone.utc) + timedelta(minutes=settings.delivery_preparation_minutes):
             return False, 0, shop.hourly_delivery_capacity or 5, "past_or_preparation"
-        if db.get(ShopDeliveryClosure, (shop.id, delivery_date)):
+        if ((shop.id, delivery_date) in snapshot['closures'] if snapshot is not None else db.get(ShopDeliveryClosure, (shop.id, delivery_date))):
             return False, 0, shop.hourly_delivery_capacity or 5, "shop_closed_date"
     if configuration is None:
         configured = db.scalar(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.time_slot == slot))
@@ -6247,9 +6434,11 @@ def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *,
     if delivery_type == "EXPRESS" and not shop.express_enabled:
         return False, 0, shop.hourly_delivery_capacity or 5, "express_disabled"
     cap=int(configured_capacity or shop.hourly_delivery_capacity or 5)
-    reserved=db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.time_slot==slot, Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0
+    reserved=(snapshot['reservations'].get((shop.id, delivery_date, slot),0) if snapshot is not None else
+              db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.time_slot==slot, Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0)
     if delivery_type == "EXPRESS":
-        express_reserved=db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.delivery_type=="EXPRESS", Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0
+        express_reserved=(snapshot['express_reservations'].get((shop.id,delivery_date),0) if snapshot is not None else
+                          db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.delivery_type=="EXPRESS", Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0)
         if express_reserved >= int(shop.express_capacity or 5):
             return False, int(reserved), cap, "express_capacity_full"
     available = reserved < cap and (delivery_type != "EXPRESS" or express_reserved < int(shop.express_capacity or 5))

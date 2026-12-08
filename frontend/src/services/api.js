@@ -85,6 +85,7 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
           : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
     const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
+    if (path === '/ai/image-search' && typeof data.vision_reason === 'string') error.visionReason = data.vision_reason
     if (typeof data.detail?.code === 'string') error.code = data.detail.code
     const retryAfter = res.headers.get('Retry-After')
     if (retryAfter) {
@@ -314,9 +315,22 @@ export const api = {
   shop: (id, page) => request(`/shops/${id}${page ? `?page=${page}` : ''}`),
   aiChat: (body, signal) => request('/ai/chat',{method:'POST',body:JSON.stringify(body),signal}),
   aiSearch: (body, signal) => request('/ai/search',{method:'POST',body:JSON.stringify(body),signal}),
-  aiImageSearch: (file, conversation = [], signal) => {
+  aiCapabilities: signal => request('/ai/capabilities', { signal }),
+  aiImageSearch: (file, conversation = [], signal, local) => {
     const form = new FormData()
-    form.append('file', file)
+    if (local) {
+      const vector = local.local_embedding
+      if (!Array.isArray(vector) || vector.length !== 768 || !vector.every(value => typeof value === 'number' && Number.isFinite(value))
+        || Math.abs(Math.hypot(...vector) - 1) > .001 || !local.local_model || typeof local.local_model !== 'object') {
+        throw new Error('Đặc trưng ảnh trên thiết bị không hợp lệ.')
+      }
+      // Local search never attaches a File, filename, image bytes or object URL.
+      form.append('local_embedding', JSON.stringify(vector))
+      form.append('local_model', JSON.stringify(local.local_model))
+    } else {
+      if (COMMERCIAL_LIVE) throw new Error('Tìm ảnh thương mại cần xử lý trên thiết bị trước khi gửi.')
+      form.append('file', file)
+    }
     form.append('conversation', JSON.stringify(conversation))
     return request('/ai/image-search', { method: 'POST', body: form, signal })
   },

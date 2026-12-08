@@ -348,7 +348,10 @@ jobs:
 
       - name: PostgreSQL catalog benchmark
         if: contains(fromJSON('["codex/qa-10-security-performance-test","codex/qa-11-final-acceptance-test","codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test","codex/official-cod-release-candidate"]'), github.ref_name)
-        run: python backend/tests/integration/run_disposable.py --target test_catalog_qa10_postgres.py
+        run: |
+          python backend/tests/integration/run_disposable.py --target test_catalog_qa10_postgres.py
+          python backend/tests/integration/run_disposable.py --target test_local_image_vectors.py
+          python backend/tests/integration/run_disposable.py --target test_vision_quota.py
 
       - name: Commercial migration from populated baseline and encrypted restore
         env:

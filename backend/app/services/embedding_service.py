@@ -234,6 +234,10 @@ def _bounded_gemini_provider(version, key, timeout, daily_limit, minute_limit):
 
 
 def configured_embedding_provider() -> EmbeddingProvider | None:
+    if settings.commercial_live and not settings.ai_gemini_free_tier_verified:
+        # Zero-cost commercial policy also covers legacy semantic calls. The
+        # local browser embedding index has a separate model/version namespace.
+        return None
     if settings.academic_demo or settings.commercial_live:
         if settings.recovery_mode or not settings.ai_gemini_embedding_enabled:
             return None

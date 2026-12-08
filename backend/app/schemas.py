@@ -763,6 +763,15 @@ class AIChatOut(BaseModel):
     comparison: AIComparison|None = None
     retrieval_mode: str = "deterministic_fallback"
     semantic_enabled: bool = False
+    vision_status: str | None = None
+    vision_reason: str | None = None
+    vision_attributes: dict | None = None
+    vision_provider: str | None = None
+    vision_model: str | None = None
+    retry_after_seconds: int | None = None
+    ai_provider: str | None = None
+    ai_model: str | None = None
+    visual_similarity: bool = False
 
 
 class ConversationCreateIn(BaseModel):

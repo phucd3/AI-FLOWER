@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2 } from 'lucide-react'
-import { sendAIMessage, sendAIImage, formatMoney } from '../services/aiService'
+import { sendAIMessage, sendAIImage, formatMoney, localImageCapability, imageSearchError } from '../services/aiService'
+import { api, COMMERCIAL_LIVE } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AIProductCard from './AIProductCard'
 import './ai-assistant-ui.css'
@@ -29,6 +30,18 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   const [requestError, setRequestError] = useState(null)
   const [attachmentError, setAttachmentError] = useState('')
   const [preview, setPreview] = useState(null)
+  const [localModel, setLocalModel] = useState(null)
+  const [imageCapabilityLoading, setImageCapabilityLoading] = useState(COMMERCIAL_LIVE)
+  const [modelConsent, setModelConsent] = useState(false)
+  const [imageProgress, setImageProgress] = useState('')
+  useEffect(() => {
+    if (!COMMERCIAL_LIVE) return
+    const controller = new AbortController()
+    api.aiCapabilities(controller.signal).then(result => {
+      if (!controller.signal.aborted) setLocalModel(localImageCapability(result))
+    }).catch(() => {}).finally(() => { if (!controller.signal.aborted) setImageCapabilityLoading(false) })
+    return () => controller.abort()
+  }, [])
   const [conversation, setConversation] = useState([])
   const [history, setHistory] = useState(() => loadHistory().filter(item => !standalone || item.accountId === user?.id))
   const [sessionId, setSessionId] = useState(() => newSessionId())
@@ -142,20 +155,26 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   }
   const sendImage = async () => {
     if (!preview?.file || pending.current) return
+    if (COMMERCIAL_LIVE && (!localModel || !modelConsent)) {
+      setAttachmentError(localModel ? 'Đồng ý tải mô hình về thiết bị để tiếp tục. Ảnh không được gửi đến provider AI.' : 'Tìm ảnh chưa sẵn sàng. Bạn có thể tìm bằng mô tả.')
+      return
+    }
     const before = [...messages, { role: 'user', image: preview.url, text: 'Tìm hoa tương tự ảnh này' }]
     setRequestError(null)
     const controller = startRequest()
     try {
-      const result = await sendAIImage(preview.file, conversation.slice(-40), controller.signal)
+      const result = await sendAIImage(preview.file, conversation.slice(-40), controller.signal,
+        { localModel, onStatus: setImageProgress })
       if (pending.current !== controller) return
       const finalConversation = [...conversation, { role: 'user', content: 'Tìm hoa tương tự ảnh này' }, { role: 'assistant', content: result.text, product_ids: (result.products || []).map(p => p.id) }]
       const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation); setPreview(null)
-    } catch {
+    } catch (error) {
       if (pending.current !== controller) return
+      setAttachmentError(imageSearchError(error))
       setRequestError({ image: true })
     }
-    finally { finishRequest(controller) }
+    finally { setImageProgress(''); finishRequest(controller) }
   }
 
   const renderChatBody = () => (
@@ -166,7 +185,12 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
             {m.image && <img className="chatImage" src={m.image} alt="Ảnh hoa mẫu"/>}
             {m.text && <div className="msgText">{m.text}</div>}
             {m.retrievalMode && <small className="retrievalMode">
-              {m.retrievalMode === 'gemini_vision_attributes' ? 'Gemini nhận diện thuộc tính ảnh mẫu' :
+              {m.retrievalMode === 'local_image_similarity' ? 'Ảnh tương đồng trên thiết bị · chưa xác nhận loại hoa' :
+                m.retrievalMode === 'openrouter_vision_attributes' ? 'Nhận diện thuộc tính ảnh từ provider đã kiểm tra' :
+                m.retrievalMode === 'vision_unavailable' ? 'Nhận diện ảnh chưa sẵn sàng' :
+                m.retrievalMode === 'gemini_vision_attributes' ? 'Gemini nhận diện thuộc tính ảnh mẫu' :
+                m.retrievalMode === 'openrouter_catalog_advice' ? 'AI miễn phí tư vấn từ catalog đã kiểm tra' :
+                m.retrievalMode === 'openrouter_card' ? 'Lời chúc từ model AI miễn phí' :
                 m.retrievalMode === 'gemini_catalog_advice' ? 'Gemini tư vấn từ catalog đã kiểm tra' :
                 m.retrievalMode === 'gemini_card' ? 'Lời chúc do Gemini soạn' :
                 ['image_palette', 'color_fallback'].includes(m.retrievalMode) ? 'Gợi ý theo tông màu ảnh' :
@@ -218,7 +242,15 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           <img src={preview.url} alt="Ảnh chuẩn bị gửi"/>
           <div className="attachmentInfo"><b>Ảnh hoa mẫu</b><button type="button" className="assistantChangeImage" onClick={() => fileRef.current?.click()} disabled={loading}>Đổi ảnh</button></div>
           <button type="button" className="attachmentRemove" aria-label="Bỏ ảnh mẫu" onClick={() => { removePreview(); setRequestError(null) }} disabled={loading}><X size={18}/></button>
-          <button type="button" className="imageSend" onClick={sendImage} disabled={loading}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Phân tích ảnh'}</button>
+          {COMMERCIAL_LIVE && <div className="localImageConsent">
+            {imageCapabilityLoading ? <p role="status">Đang kiểm tra tính năng tìm ảnh…</p> : localModel
+              ? <label><input type="checkbox" checked={modelConsent} onChange={event => setModelConsent(event.target.checked)} disabled={loading}/>
+                Đồng ý tải mô hình khoảng 63 MB cùng bộ xử lý khoảng 15 MB, miễn phí API, và lưu mô hình trên thiết bị. Ảnh được xử lý tại đây; chỉ vector đặc trưng được gửi đến AI FLOWER, không gửi ảnh đến provider AI.</label>
+              : <p role="status">Tìm ảnh hiện chưa sẵn sàng. Bạn có thể mô tả loại hoa, màu và ngân sách.</p>}
+          </div>}
+          <button type="button" className="imageSend" onClick={sendImage} disabled={loading || (COMMERCIAL_LIVE && (!modelConsent || !localModel))}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Tìm ảnh tương đồng'}</button>
+          {loading && <button type="button" className="secondary smallBtn" onClick={cancelRequest}>Dừng xử lý ảnh</button>}
+          {imageProgress && <p role="status" aria-live="polite">{imageProgress}</p>}
         </div>}
         {!preview && messages.length === 1 && <div className="assistantQuickQuestions" aria-label="Câu hỏi gợi ý">
           {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}

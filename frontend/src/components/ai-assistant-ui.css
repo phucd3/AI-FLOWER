@@ -39,3 +39,10 @@
  .assistant-ui .chatHeadTitle span { display:none; }
  .assistant-ui .fullChatLayout { min-height:0; }
 }
+.assistant-ui .localImageConsent { grid-column:1/-1; padding:8px 2px; font-size:12px; line-height:1.65; }
+.assistant-ui .imagePreview > p[role="status"], .assistant-ui .imagePreview > .secondary { grid-column:1/-1; }
+.assistant-ui .localImageConsent label { display:flex; align-items:flex-start; gap:9px; }
+.assistant-ui .localImageConsent input[type="checkbox"] { width:18px; min-width:18px; height:18px; margin-top:3px; }
+.assistant-ui .chatHeadTitle > span,
+.assistant-ui .recentHeader > div > small,
+.assistant-ui .recentItem span > small { color:#655850; }

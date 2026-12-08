@@ -785,3 +785,39 @@ It reproduces the same KeyError before the fix. No binding/provenance check,
 security gate, mandatory job or vulnerability expectation is relaxed.
 Evidence: C:/AI-FLOWER.tmp/cod-go-live-20261208/retry2/bind-env-before.log and
 hosted/run-48001410672/147272454846-redacted.log under the release evidence root.
+
+## BL-152 — Zero-cost AI privacy, namespace and input failures (P2, fixed)
+
+New OpenRouter adapter verifies current model/endpoint all-zero prices before
+sending a prompt; explicit free allowlist, zero max_price, no retries/model or
+paid fallback, actual cost0 and strict schema/model/finish checks. Production
+terms flag defaults false; NVIDIA trial production explicitly blocked. Private
+inputs require verified strict account ZDR and reviewed endpoints. Gemini
+Commercial generation/embedding requires verified free eligibility. Images are
+never cached. Independent review found a private-endpoint alias could bypass
+NVIDIA trial restrictions; model and endpoint guards now reject it with tests.
+Live external Vision is not qualified: Qwen Vision Free unavailable upstream,
+Gemma endpoints429; NVIDIA research18calls cost0 but terms exclude production.
+No model quality or availability is inferred from those refusals.
+
+Browser SigLIP2 Q4 performs real CPU inference with checksum-pinned public
+weights; explicit download consent, only unit768D vectors sent to API, no photo
+or vector in localStorage. Separate image table/pinned four-field namespace,
+SELECT-only runtime grant, offline ACTIVE Admin import and atomic batch savepoint;
+image snapshot changes exclude stale vectors. Existing business/date/stock/budget
+eligibility filters precede cosine ranking, with bounded SELECT count. Parent
+independent store/migration review found JSON-null gallery iteration failure;
+NULLIF normalization and PostgreSQL regression fix it. Independent catalog_backend
+final review found optional missing Customer image and10**400 JSON vector could
+raise500; both now422 with direct API/store regressions. No business rows changed.
+Final5file126PASS,3 PostgreSQL-only skips; separate real-PG store35PASS and
+run_disposable migration/index/ranking/ACL/idempotency/batchrollback1PASS.
+Actual Chrome390/1440 CPU worker search, quota429 and cancellation PASS; no raw
+photo upload, no runtime error, Axe0. Offline index CLI actual CPU1image PASS,
+provider calls0/database writes0. Prior frontend115PASS and both builds PASS;
+subsequent full exact-source hosted gate still required. Independent final core,
+API/browser/import review: live-vision-final-critical-review-evidence.log under
+C:/AI-FLOWER.tmp. Store author self-review limit explicitly separated from parent
+independent review. Benchmark/resource/legal evidence and remaining LIVE activation
+requirements are in docs/AI_ZERO_COST_OPERATIONS.md. No migration/index or AI flag
+has been applied to LIVE; this is code acceptance, not release completion.

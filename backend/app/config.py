@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     commercial_owner_customer_ids: set[int] = Field(default_factory=set)
     commercial_owner_signup_roles: dict[str, Literal["CUSTOMER", "SELLER", "DRIVER"]] = Field(default_factory=dict, max_length=50)
     commercial_vision_image_sha256: set[str] = Field(default_factory=set, max_length=50)
+    commercial_vision_customer_uploads_enabled: bool = False
+    commercial_vision_customer_rpm: int = Field(default=2, ge=1, le=5)
+    commercial_vision_customer_rpd: int = Field(default=8, ge=1, le=30)
+    commercial_vision_timeout_seconds: float = Field(default=20, ge=5, le=20)
+    ai_local_visual_search_enabled: bool = False
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
@@ -197,6 +202,15 @@ class Settings(BaseSettings):
     ai_gemini_seller_copilot_enabled: bool = False
     ai_gemini_admin_logistics_copilot_enabled: bool = False
     ai_gemini_api_key: SecretStr = SecretStr("")
+    ai_generation_provider: Literal["gemini", "openrouter_free"] = "gemini"
+    ai_gemini_free_tier_verified: bool = False
+    ai_openrouter_api_key: SecretStr = SecretStr("")
+    ai_openrouter_model: str = ""
+    ai_openrouter_free_model_allowlist: set[str] = Field(default_factory=set, max_length=10)
+    ai_openrouter_private_provider_slugs: set[str] = Field(default_factory=set, max_length=10)
+    ai_openrouter_zdr_only_verified: bool = False
+    ai_openrouter_production_terms_verified: bool = False
+    ai_openrouter_structured_mode: Literal['json_schema', 'json_object'] = 'json_schema'
     ai_gemini_generation_rpm: int = Field(default=3, ge=1, le=10)
     ai_gemini_generation_rpd: int = Field(default=24, ge=1, le=100)
     ai_gemini_generation_input_tpm: int = Field(default=12000, ge=4096, le=60000)
@@ -374,6 +388,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.commercial_vision_customer_uploads_enabled and (
+            not self.commercial_live or not self.ai_gemini_vision_enabled
+        ):
+            raise ValueError("Customer Vision uploads require Commercial Vision")
         if self.commercial_cod_checkout_enabled:
             if (not self.commercial_live or not self.commercial_operational_guard_enabled
                     or not self.commercial_checkout_enabled or self.commercial_cod_new_orders_from is None
@@ -507,12 +525,26 @@ class Settings(BaseSettings):
             raise ValueError("Commercial payOS requires reconciliation, checkout, an amount cap and an explicit pilot allowlist or public payOS")
         if self.ai_embedding_url:
             raise ValueError("Commercial non-Gemini embedding endpoints are unavailable")
-        if any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled,
-                self.ai_gemini_admin_logistics_copilot_enabled)) and not self.ai_gemini_api_key.get_secret_value().strip():
+        if (self.ai_generation_provider == "gemini"
+                and any((self.ai_gemini_llm_enabled, self.ai_gemini_vision_enabled, self.ai_gemini_seller_copilot_enabled,
+                         self.ai_gemini_admin_logistics_copilot_enabled))
+                and not self.ai_gemini_api_key.get_secret_value().strip()):
             raise ValueError("Commercial generation requires a configured Gemini key")
+        if self.ai_generation_provider == "openrouter_free" and (
+            not self.ai_openrouter_api_key.get_secret_value().strip()
+            or self.ai_openrouter_model not in self.ai_openrouter_free_model_allowlist
+        ):
+            raise ValueError("OpenRouter requires a key and an explicitly reviewed free model")
+        if any(not re.fullmatch(r"(?!openai/)[a-z0-9-]+/[a-z0-9._-]+:free", model)
+               for model in self.ai_openrouter_free_model_allowlist):
+            raise ValueError("Only explicit non-OpenAI :free models are allowed")
+        if any(not re.fullmatch(r"[a-z0-9-]+", slug) or slug == "openai"
+               for slug in self.ai_openrouter_private_provider_slugs):
+            raise ValueError("Invalid private provider allowlist")
         if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in self.commercial_vision_image_sha256):
             raise ValueError("Commercial Vision requires lowercase SHA-256 digests")
-        if self.ai_gemini_vision_enabled and (not self.commercial_owner_customer_ids or not self.commercial_vision_image_sha256):
+        if (self.ai_gemini_vision_enabled and not self.commercial_vision_customer_uploads_enabled
+                and (not self.commercial_owner_customer_ids or not self.commercial_vision_image_sha256)):
             raise ValueError("Commercial Vision requires approved images and Owner Customer accounts")
         if self.ai_gemini_embedding_enabled and (
             self.ai_embedding_provider != "gemini" or self.ai_embedding_model != "gemini-embedding-2"

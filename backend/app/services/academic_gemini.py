@@ -6,10 +6,12 @@ from hashlib import sha256
 import json
 from threading import Lock
 from time import monotonic
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
 from app.services.intent_model import GeminiIntentProvider, IntentModelError, IntentQuotaError, SellerProductFacts
 from app.services.vision_retrieval import normalized, whole_name
+from app.services.generation_provider import configured_generation_provider
 
 
 DEMO_SHOP = "ACADEMIC-FLOWERS"
@@ -113,14 +115,20 @@ class GenerationBudget:
 GENERATION_BUDGET = GenerationBudget()
 
 
-@lru_cache(maxsize=64)
-def _generate(mode, *values):
+def _uncached_generate(mode, *values):
     if not GENERATION_BUDGET.reserve():
         raise IntentModelError("Gemini generation budget unavailable")
     error = None
     try:
-        provider = GeminiIntentProvider(MODEL, settings.ai_gemini_api_key.get_secret_value(),
-                                        timeout_seconds=4, vision_timeout_seconds=5, vision_max_edge=448)
+        if settings.commercial_live:
+            # Shared durable budget covers every uncached commercial generation
+            # mode, across processes/restarts. Vision's direct provider path
+            # uses this same reservation and never calls this wrapper twice.
+            from app.services.commercial_vision import _reserve_quotas
+            retry_after = _reserve_quotas()
+            if retry_after:
+                raise IntentQuotaError(retry_after)
+        provider = configured_generation_provider(public_inputs_only=mode in {"catalog_advice", "card", "seller"})
         if mode == "vision":
             return provider.analyze_evaluation_image(*values)
         if mode == "card":
@@ -138,9 +146,34 @@ def _generate(mode, *values):
         return provider.extract(values[0]).occasion
     except (IntentModelError, ValueError) as caught:
         error = caught
+        if settings.commercial_live and (isinstance(caught, IntentQuotaError)
+                or isinstance(caught, IntentModelError) and caught.http_status == 503):
+            from app.services.commercial_vision import _record_cooldown
+            try:
+                _record_cooldown(caught.retry_after_seconds or 60)
+            except SQLAlchemyError:
+                raise IntentModelError("Generation quota unavailable", code="quota_storage") from None
         raise
+    except SQLAlchemyError:
+        error = IntentModelError("Generation quota unavailable", code="quota_storage")
+        raise error from None
     finally:
         GENERATION_BUDGET.finish(error)
+
+
+@lru_cache(maxsize=64)
+def _cached_generate(provider_namespace, mode, *values):
+    return _uncached_generate(mode, *values)
+
+
+def _generate(mode, *values):
+    # Image bytes must never become lru_cache keys, even for reviewed photos.
+    namespace = (settings.ai_generation_provider, settings.ai_openrouter_model, settings.ai_gemini_free_tier_verified)
+    return _uncached_generate(mode, *values) if mode == "vision" else _cached_generate(namespace, mode, *values)
+
+
+_generate.cache_clear = _cached_generate.cache_clear
+_generate.cache_info = _cached_generate.cache_info
 
 
 def logistics_priority(alert_keys: tuple[str, ...], *, total: int, pending: int, express: int, cancelled: int) -> int | None:
@@ -247,7 +280,9 @@ def commercial_advice(result, context):
     return result.model_copy(update={
         "reply": f"Trong các mẫu phù hợp với yêu cầu của bạn, mình ưu tiên {chosen.name}.{variant}{quantity_prompt}",
         "products": [chosen, *(card for card in result.products if card.id != chosen.id)],
-        "retrieval_mode": "gemini_catalog_advice",
+        "retrieval_mode": "openrouter_catalog_advice" if settings.ai_generation_provider == "openrouter_free" else "gemini_catalog_advice",
+        "ai_provider": "openrouter" if settings.ai_generation_provider == "openrouter_free" else "gemini",
+        "ai_model": settings.ai_openrouter_model if settings.ai_generation_provider == "openrouter_free" else MODEL,
     })
 
 

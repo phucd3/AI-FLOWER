@@ -1,5 +1,7 @@
 import { reviewRating } from './reviewRating'
-import { ACADEMIC_DEMO, api } from './api'
+import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from './api'
+import { embedLocalImage } from './localImage'
+import { matchesLocalImageModel, MODEL_BYTES } from '../utils/localImageModel'
 import { academicCatalogImage } from '../utils/academicCatalog'
 
 import { absoluteMedia } from './media'
@@ -140,10 +142,38 @@ export async function sendAIMessage({ message, conversation = [], maxProducts = 
 export const formatMoney = money
 
 
-export async function sendAIImage(file, conversation = [], signal) {
-  const result = await api.aiImageSearch(file, conversation, signal)
+export function localImageCapability(data) {
+  const value = data?.local_visual_search
+  return value?.enabled === true && value.dimensions === 768 && value.image_sent_to_provider === false
+    && value.species_recognition === false && value.requires_active_customer === true && value.download_required === true
+    && value.weights_bytes === MODEL_BYTES && matchesLocalImageModel(value.descriptor) ? value.descriptor : null
+}
+
+export function imageSearchError(error) {
+  if (error?.status === 429) return 'Đã đạt giới hạn lượt tìm kiếm. Bạn có thể tìm bằng mô tả và thử lại sau.'
+  if (error?.status === 401) return 'Hãy đăng nhập lại tài khoản Khách hàng để tìm ảnh.'
+  if (error?.status === 403) return 'Tài khoản chưa có quyền tìm ảnh. Bạn vẫn có thể tìm bằng mô tả.'
+  if (error?.status === 413) return 'Ảnh quá lớn. Chọn ảnh JPG, PNG hoặc WebP tối đa 8 MB.'
+  if (error?.status === 422) return 'Dữ liệu tìm ảnh chưa hợp lệ hoặc mô hình đã thay đổi. Hãy tải lại trang và thử bằng mô tả.'
+  if (error?.status >= 500) return 'Dịch vụ tìm ảnh chưa sẵn sàng. Bạn có thể tìm bằng mô tả.'
+  return 'Thiết bị chưa xử lý được ảnh hoặc kết nối bị gián đoạn. Hãy thử ảnh rõ hơn, đổi thiết bị hoặc tìm bằng mô tả.'
+}
+
+export async function sendAIImage(file, conversation = [], signal, { localModel, onStatus } = {}) {
+  let local
+  if (COMMERCIAL_LIVE) {
+    if (!matchesLocalImageModel(localModel)) throw new Error('Chưa xác minh được mô hình tìm ảnh.')
+    const result = await embedLocalImage(file, { signal, onStatus, model: localModel })
+    signal?.throwIfAborted()
+    local = { local_embedding: result.vector, local_model: result.model }
+    onStatus?.('Đang đối chiếu với sản phẩm trong catalog…')
+  }
+  const result = await api.aiImageSearch(COMMERCIAL_LIVE ? null : file, conversation, signal, local)
   if (typeof result.reply !== "string") throw new Error("Phản hồi phân tích ảnh không hợp lệ.")
   const products = enrichProducts(result.products)
   return {text: result.reply, products, intent: result.intent, suggestions: result.suggestions || [],
-    comparison: result.comparison || null, retrievalMode: result.retrieval_mode || 'color_fallback'}
+    comparison: result.comparison || null, retrievalMode: result.retrieval_mode || (COMMERCIAL_LIVE ? 'local_image_similarity' : 'color_fallback'),
+    visionStatus: result.vision_status, visionProvider: result.vision_provider, visionModel: result.vision_model,
+    visionAttributes: result.vision_status === 'recognized' && result.vision_provider && result.retrieval_mode !== 'local_image_similarity'
+      ? result.vision_attributes : null }
 }

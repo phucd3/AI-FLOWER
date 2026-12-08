@@ -20,6 +20,7 @@
     "leaflet": "1.9.4",
     "lucide-react": "latest",
     "maplibre-gl": "6.20.0",
+    "onnxruntime-web": "1.31.1",
     "qrcode": "1.5.4",
     "react": "latest",
     "react-dom": "latest",
