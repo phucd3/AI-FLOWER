@@ -15,6 +15,9 @@ from w07_go_record import CADDY, CADDY_COMMIT, BINARY_HASH, build_modules, lock_
 
 REVISION = "a" * 40
 ENV = {
+    # Legacy W07 evidence is synthetic and must not inherit a hosted COD branch.
+    # Dedicated COD tests override this and require the complete COD proof.
+    "GITHUB_REF_NAME": "codex/w07-security-hotfix",
     "GITHUB_SHA": REVISION,
     "GITHUB_RUN_ID": "123",
     "GITHUB_RUN_ATTEMPT": "1",

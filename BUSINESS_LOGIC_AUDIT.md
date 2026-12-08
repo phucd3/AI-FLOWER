@@ -758,3 +758,16 @@ screenshots and artifact checksums are retained in
 C:/AI-FLOWER.tmp/official-cod-live-20261208/hosted/failure-evidence.json.
 The failed run is retained as FAIL and cannot qualify any release. A new exact-SHA
 hosted run and actual image certification are required after the fixture correction.
+
+## BL-145 — Certification unit fixtures inherited the hosted COD branch (P2, CI)
+
+Run 47996719492 passed all three prerequisite jobs, including the full Commercial
+Browser/PostgreSQL regression. Certification unit tests then inherited the real
+GITHUB_REF_NAME while using synthetic legacy W07 evidence with no COD contract.
+The production gate correctly required cod-contract.json. Reproduction under the
+hosted branch environment: test_w07_bound_evidence.py ran 17 tests with 51 errors.
+The shared TEST environment now explicitly identifies its synthetic W07 branch;
+dedicated COD contract tests continue overriding that branch and requiring full
+COD proof, including negative missing/tampered evidence. No production gate,
+scanner, assertion or mandatory workflow job is disabled. Before evidence:
+C:/AI-FLOWER.tmp/cod-go-live-20261208/retry1/ambient-branch-before.log.
