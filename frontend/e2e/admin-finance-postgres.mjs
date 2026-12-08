@@ -38,7 +38,7 @@ async function login(email, route) {
 }
 
 async function openFinance(page) {
-  await page.getByRole('button', { name: 'Đối soát nhà bán' }).click()
+  await page.getByRole('tab', { name: 'Đối soát nhà bán' }).click()
   await page.getByRole('heading', { name: 'Đối soát doanh thu và rút tiền' }).waitFor()
 }
 

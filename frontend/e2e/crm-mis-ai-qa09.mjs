@@ -91,7 +91,7 @@ export async function verifyQa09(browser, origin) {
       await search.scrollIntoViewIfNeeded()
       await snap('crm-filter')
 
-      await page.goto(origin + '/admin')
+      await page.goto(origin + '/admin?tab=mis')
       const mis = page.getByRole('region', { name: 'MIS tài chính Admin' })
       await mis.getByText('Cần xử lý trong phạm vi báo cáo').waitFor()
       await mis.getByRole('button', { name: 'Lợi nhuận', exact: true }).click()

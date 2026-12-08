@@ -54,8 +54,8 @@ try {
   await pending.context().close()
 
   const admin = await signIn('academic-admin@example.com', passwords.admin,
-    page => page.getByRole('button', { name: 'Duyệt hồ sơ' }).waitFor())
-  await admin.getByRole('button', { name: 'Duyệt hồ sơ' }).click()
+    page => page.getByRole('tab', { name: 'Duyệt hồ sơ' }).waitFor())
+  await admin.getByRole('tab', { name: 'Duyệt hồ sơ' }).click()
   await admin.getByRole('button', { name: /Synthetic User · SELLER/ }).click()
   await admin.getByRole('heading', { name: 'Lịch sử xét duyệt' }).waitFor()
   await admin.getByText('Fixture only', { exact: true }).waitFor()

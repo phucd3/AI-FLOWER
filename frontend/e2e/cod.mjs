@@ -63,7 +63,7 @@ async function exerciseBrowser() {
     }
   }
   async function navigateToQueue(page) {
-    await page.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
+    await page.getByRole('tab', { name: /Vận đơn & Tuyến giao/ }).click()
     return page.locator('section').filter({ has: page.getByRole('heading', { name: 'Đối soát COD' }) }).last()
   }
   try {

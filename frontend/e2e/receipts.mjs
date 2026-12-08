@@ -37,7 +37,7 @@ export async function exerciseReceipts({driver, customer, admin, signIn, open, o
   await customer.getByText('Chờ đối soát', {exact:true}).waitFor()
 
   await admin.reload()
-  await admin.getByRole('button', {name:/Vận đơn & Tuyến giao/}).click()
+  await admin.getByRole('tab', {name:/Vận đơn & Tuyến giao/}).click()
   const queue = admin.getByRole('region', {name:'Biên nhận cần đối soát'})
   await queue.locator('.receiptDetails summary').click()
   const resolve = queue.getByRole('form', {name:'Lưu quyết định đối soát'})
@@ -56,7 +56,7 @@ export async function exerciseReceipts({driver, customer, admin, signIn, open, o
   assert.equal(await queue.getByRole('form', {name:'Lưu quyết định điều chỉnh'}).count(), 0)
 
   const second = await signIn('second-admin', '/admin')
-  await second.getByRole('button', {name:/Vận đơn & Tuyến giao/}).click()
+  await second.getByRole('tab', {name:/Vận đơn & Tuyến giao/}).click()
   const secondQueue = second.getByRole('region', {name:'Biên nhận cần đối soát'})
   await secondQueue.locator('.receiptDetails summary').click()
   const decision = secondQueue.getByRole('form', {name:'Lưu quyết định điều chỉnh'})

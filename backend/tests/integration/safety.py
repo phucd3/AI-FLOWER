@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from sqlalchemy.engine import make_url
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 
 CONTAINER_FORMAT = (
@@ -265,6 +265,25 @@ def prepare_schema() -> None:
 
     install_write_guard(engine)
     upgrade_schema()
+    # These deployment-owned read-contract tables are deliberately absent from
+    # ORM bootstrap. Commercial catalog tests use the same provenance predicate
+    # as production, and the in-process API runs the existing counter cleanup.
+    # Prepare empty fixtures on this verified disposable target; never invent an
+    # order origin or weaken the production query when its schema is missing.
+    with engine.begin() as connection:
+        connection.execute(text("""CREATE TABLE IF NOT EXISTS public.commercial_order_origin (
+            order_id integer PRIMARY KEY REFERENCES public.orders(id),
+            data_mode text NOT NULL, source text NOT NULL, money_version smallint,
+            CHECK ((data_mode='TEST' AND source='TEST') OR
+                   (data_mode='LIVE' AND source IN ('LIVE_OWNER_PILOT','LIVE_CUSTOMER'))))
+        """))
+        connection.execute(text("""CREATE TABLE IF NOT EXISTS public.academic_rate_buckets (
+            scope varchar(100) NOT NULL, subject char(64) NOT NULL,
+            window_end bigint NOT NULL, hits integer NOT NULL CHECK (hits>0),
+            PRIMARY KEY (scope,subject,window_end))
+        """))
+        connection.execute(text("""CREATE INDEX IF NOT EXISTS ix_academic_rate_buckets_expiry
+                                   ON public.academic_rate_buckets(window_end)"""))
     verify_schema_ready()
 
 

@@ -21,3 +21,12 @@ export function productPrice(product) {
 export function formatProductPrice(price) {
   return price == null ? 'Chưa có giá mua' : price.toLocaleString('vi-VN') + 'đ'
 }
+
+export function soldQuantity(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+export function soldQuantityLabel(value) {
+  const quantity = soldQuantity(value)
+  return quantity == null ? 'Đã bán: chưa xác định' : `Đã bán ${quantity.toLocaleString('vi-VN')}`
+}

@@ -1,9 +1,10 @@
+import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
 import {
   AlertTriangle, ArrowRight, BarChart3, Boxes, CalendarClock, CheckCircle2, ChevronRight,
   Clock3, Eye, EyeOff, ImagePlus, Info, Loader2, LockKeyhole, MapPin, MessageCircle, Package, Pencil, Pin, Plus,
   RefreshCw, Save, Search, ShieldCheck, ShoppingBag, Sparkles, Star, Store, TrendingUp, Truck, Users, Wallet, X,
 } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { SellerDeliveryClosures, SellerFinance, SellerPackingProfiles } from './SellerFinance'
@@ -24,6 +25,8 @@ import DeliveryIncident from '../components/DeliveryIncident'
 import { status as deliveryStatus } from '../components/FinanceMISParts'
 import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { productPrice } from '../utils/storefrontProduct'
+import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderTimeline, OrderFilter } from '../components/RoleWorkspace'
+import { SELLER_WORKSPACES, workspaceGroups, workspaceParams, filterOrderRows, sellerFinanceSnapshot, overdueLabel, recordActionAvailable } from '../utils/roleWorkspace'
 import { CART_INTEGER_MAX } from '../utils/cartCheckout'
 import { businessDate } from '../utils/checkoutSchedule'
 import { vietnamDateTime } from '../utils/vietnamTime'
@@ -62,17 +65,8 @@ const SEVERITY = {
   info: { label: 'Thông tin', icon: <Info size={15} />, tone: 'isInfo' },
   good: { label: 'Ổn định', icon: <CheckCircle2 size={15} />, tone: 'isGood' },
 }
-const TABS = [
-  { key: 'overview', label: 'Tổng quan', icon: <BarChart3 size={15} /> },
-  { key: 'shop', label: 'Cửa hàng', icon: <Store size={15} /> },
-  { key: 'products', label: 'Sản phẩm', icon: <Package size={15} /> },
-  { key: 'inventory', label: 'Tồn kho', icon: <Boxes size={15} /> },
-  { key: 'orders', label: 'Đơn hàng', icon: <ShoppingBag size={15} /> },
-  ...(COMMERCIAL_LIVE ? [{ key:'incidents', label:'Sự cố đơn hàng', icon:<AlertTriangle size={15}/> }] : []),
-  { key: 'finance', label: 'Ví doanh thu', icon: <Wallet size={15} /> },
-  ...(COMMERCIAL_LIVE ? [{ key:'crm', label:'Khách hàng', icon:<Users size={15}/> }] : []),
-  { key: 'settings', label: 'Bảo mật', icon: <ShieldCheck size={15} /> },
-]
+const SELLER_GROUPS = workspaceGroups(SELLER_WORKSPACES, COMMERCIAL_LIVE)
+const TABS = SELLER_GROUPS.flatMap(group => group.items)
 const saleStatusLabel = { ACTIVE: 'Đang bán', INACTIVE: 'Đang ẩn', FUTURE: 'Đặt theo lịch', OUT_OF_STOCK: 'Hết hàng' }
 
 function SectionHeading({ eyebrow, title, text, icon, actions }) {
@@ -1290,6 +1284,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
 const NEXT_STATUSES = { CONFIRMED: 'PREPARING', PREPARING: 'READY' }
 
 function SellerCODReportForm({ order, onRefresh }) {
+  const { storefrontMode, storefrontModeStatus } = useStore()
   const [outcome, setOutcome] = useState('COLLECTED')
   const expected = Number(order.subtotal || 0)
   const [amount, setAmount] = useState(String(expected))
@@ -1343,6 +1338,7 @@ function SellerCODReportForm({ order, onRefresh }) {
     finally { setBusy(false) }
   }
 
+  if (!recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'can_report_cod')) return null
   if (order.payment_method !== 'COD' || !['ARRIVED_AT_SHOP', 'PICKED_UP', 'DRIVER_TO_CUSTOMER', 'ARRIVED_AT_CUSTOMER', 'DELIVERED', 'RETURN_PENDING', 'FAILED'].includes(order.delivery?.job?.status) || expected <= 0) return null
   return <section className="codReportCard">
     <b>{legacy ? 'Chứng từ thu hộ cũ' : 'Biên nhận tiền hoa từ tài xế'}</b>
@@ -1372,12 +1368,18 @@ function SellerCODReportForm({ order, onRefresh }) {
 }
 
 function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = false, pageLoading = false, onIncident }) {
+  const { storefrontMode, storefrontModeStatus } = useStore()
+  const [params, setParams] = useWorkspaceSearchParams()
+  const filter = ['ALL','ACTIVE','OVERDUE','DONE'].includes(params.get('orders_filter')) ? params.get('orders_filter') : 'ALL'
+  const query = params.get('orders_q') || ''
+  const statusFilter = Object.hasOwn(statusLabels, params.get('orders_status')) ? params.get('orders_status') : 'ALL'
+  const updateFilter = (key, value) => setParams(current => { const next = new URLSearchParams(current); if (!value || value === 'ALL') next.delete(key); else next.set(key, value); return next }, { replace: true })
+  const setFilter = value => updateFilter('orders_filter', value)
+  const setQuery = value => updateFilter('orders_q', value)
   const [orders, setOrders] = useState(initialOrders)
   const [hasLoaded, setHasLoaded] = useState(initialLoaded)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(null)
-  const [filter, setFilter] = useState('ALL')
-  const [query, setQuery] = useState('')
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
@@ -1390,17 +1392,16 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
   const summary = useMemo(() => summarizeSellerOrders(orders, hasLoaded), [orders, hasLoaded])
 
   const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    const matches = order => !needle || [order.order_code, order.order_id, order.customer_name, order.customer_phone, order.shipping_address].some(value => String(value || '').toLowerCase().includes(needle))
-    if (filter === 'ACTIVE') return orders.filter(o => matches(o) && isSellerOrderActive(o))
-    if (filter === 'OVERDUE') return orders.filter(o => matches(o) && isOverdueOrder(o))
-    if (filter === 'DONE') return orders.filter(o => matches(o) && !isSellerOrderActive(o))
-    return orders.filter(matches)
-  }, [orders, filter, query])
+    const rows = filterOrderRows(orders, query, statusFilter)
+    if (filter === 'ACTIVE') return rows.filter(isSellerOrderActive)
+    if (filter === 'OVERDUE') return rows.filter(isOverdueOrder)
+    if (filter === 'DONE') return rows.filter(order => !isSellerOrderActive(order))
+    return rows
+  }, [orders, filter, query, statusFilter])
 
   const advanceStatus = async order => {
     const next = NEXT_STATUSES[order.status]
-    if (!next) return
+    if (!next || !recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'can_prepare')) return
     if (!window.confirm(`Chuyển đơn #${order.order_id} sang “${statusLabels[next]}”?`)) return
     setBusy(order.id); setError(''); setNotice('')
     try {
@@ -1426,12 +1427,12 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
       <StatCard icon={<ShoppingBag size={17} />} label="Tổng đơn" value={summary?.total ?? '—'} tone="default" />
       <StatCard icon={<Truck size={17} />} label="Đang xử lý" value={summary?.active ?? '—'} tone="warning" />
       <StatCard icon={<AlertTriangle size={17} />} label="Trễ hạn" value={summary?.overdue ?? '—'} tone={summary?.overdue > 0 ? 'critical' : 'good'} />
-      <StatCard icon={<Wallet size={17} />} label="Doanh thu dự kiến" value={summary ? compactMoney(summary.revenue) : '—'} hint={summary ? money(summary.settled) + " đã quyết toán" : ''} tone="good" />
+      <StatCard icon={<Wallet size={17} />} label="Doanh thu dự kiến (VND)" value={summary ? money(summary.revenue) : '—'} hint={summary ? money(summary.settled) + " đã quyết toán" : ''} tone="good" />
     </div>
     <div className="sellerFilters">
       {[['ALL', 'Tất cả'], ['ACTIVE', 'Đang xử lý'], ['OVERDUE', 'Trễ hạn'], ['DONE', 'Đã kết thúc']].map(([value, label]) => <button key={value} type="button" className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}
     </div>
-    <div className="sellerSearch orderSearch"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Tìm theo mã đơn, tên khách hoặc địa chỉ..." /></div>
+    <OrderFilter query={query} onQuery={setQuery} status={statusFilter} onStatus={value => updateFilter('orders_status', value)} statuses={Object.entries(statusLabels)} count={visible.length}/>
     {pageLoading && !hasLoaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải đơn hàng...</div>
       : !hasLoaded
@@ -1441,7 +1442,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
         : <div className="sellerOrderList">{visible.map(order => {
           const legacyBooking = order.delivery?.provider === 'GRABEXPRESS'
           const cutoff = order.delivery?.dispatch_cutoff
-          const next = legacyBooking || (cutoff && cutoff.state !== 'WARNING') ? null : NEXT_STATUSES[order.status]
+          const next = legacyBooking || (cutoff && cutoff.state !== 'WARNING') || !recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'can_prepare') ? null : NEXT_STATUSES[order.status]
           const overdue = isOverdueOrder(order)
           return <article key={order.id} className={`premiumOrderCard${overdue ? ' overdueOrder' : ''}`}>
             <div className="orderCardTop">
@@ -1463,7 +1464,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
               </div>
             </div>
             <DispatchCutoffNotice cutoff={cutoff} seller/>
-            {overdue && (!cutoff || cutoff.state === 'WARNING') && <div className="overdueBanner"><AlertTriangle size={13} /> Đơn đã quá khung giờ giao — ưu tiên xử lý ngay.</div>}
+            {overdue && (!cutoff || cutoff.state === 'WARNING') && <div className="overdueBanner"><AlertTriangle size={13} /> {overdueLabel(order)} · ưu tiên xử lý ngay.</div>}
             <div className="sellerOrderItems">
               {(order.items || []).map((item, index) => <div key={index} className="dataRow">
                 <b>{item.quantity}×</b>
@@ -1482,8 +1483,10 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
                 {next && <button type="button" className="primary smallBtn" onClick={() => advanceStatus(order)} disabled={busy === order.id}>→ {statusLabels[next]}</button>}
               </div>
             </div>
+            <OrderTimeline events={[["Tạo đơn", order.created_at], ["Phân công", order.delivery?.job?.assigned_at], ["Lấy hàng", order.delivery?.job?.picked_up_at], ["Giao thành công", order.delivery?.job?.delivered_at]]}/>
+            {order.operations?.locked_reason && <p className="roleLockNotice">{order.operations.locked_reason} Chỉ tra cứu hồ sơ và bằng chứng.</p>}
             <SellerCODReportForm order={order} onRefresh={onRefresh} />
-            <AdvanceReturn cod={order.delivery?.job?.cod} id={order.id} status={order.delivery?.job?.status} seller reload={onRefresh} />
+            {recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'business_write_allowed') && <AdvanceReturn cod={order.delivery?.job?.cod} id={order.id} status={order.delivery?.job?.status} seller reload={onRefresh} />}
           </article>
         })}</div>}
   </section>
@@ -1600,12 +1603,17 @@ function MiniBars({ data }) {
 
 export default function SellerDashboard() {
   const { user } = useStore()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useWorkspaceSearchParams()
   const requestedTab = searchParams.get('tab')
   const tab = TABS.find(item => item.key === requestedTab)?.key ?? 'overview'
   const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && !!user)
   const incidentParcel = Number(searchParams.get('incident')) || null
-  const openIncident = id => setSearchParams(id ? {tab:'orders', incident:String(id)} : {tab:'orders'})
+  const openIncident = id => setSearchParams(current => {
+    const next = new URLSearchParams(current)
+    next.set('tab', 'orders')
+    if (id) next.set('incident', String(id)); else next.delete('incident')
+    return next
+  })
   const [shop, setShop] = useState(null)
   const [needsShop, setNeedsShop] = useState(false)
   const [products, setProducts] = useState([])
@@ -1616,7 +1624,7 @@ export default function SellerDashboard() {
   const [feedErrors, setFeedErrors] = useState({})
   const [error, setError] = useState('')
   const loadInFlight = useRef(null)
-  const insights = useSellerInsights(Boolean(user), tab === 'overview')
+  const insights = useSellerInsights(Boolean(user), ['overview', 'copilot'].includes(tab))
 
   const load = useCallback(() => {
     if (loadInFlight.current) return loadInFlight.current
@@ -1669,29 +1677,17 @@ export default function SellerDashboard() {
     }, 30000)
     return () => { active = false; window.clearInterval(timer) }
   }, [user, tab, ordersLoaded, needsShop])
-  const setTab = (key, options) => setSearchParams(key === 'overview' ? {} : { tab: key }, options)
-  const moveTabFocus = event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-    const buttons = [...event.currentTarget.querySelectorAll('[role="tab"]')]
-    const current = buttons.indexOf(event.target)
-    if (current < 0) return
-    event.preventDefault()
-    let index = current + (event.key === 'ArrowLeft' ? -1 : 1)
-    if (event.key === 'Home') index = 0
-    if (event.key === 'End') index = buttons.length - 1
-    index = (index + buttons.length) % buttons.length
-    buttons[index].focus()
-    if (index !== current) setTab(TABS[index].key, { replace: true })
-  }
+  const setTab = (key, options) => setSearchParams(current => workspaceParams(current, key), options)
 
+
+  const financeSnapshot = sellerFinanceSnapshot(orders, ordersLoaded)
+  const orderSummary = summarizeSellerOrders(orders, ordersLoaded)
+  const pendingIncidents = incidentQueue.rows == null ? null : incidentQueue.rows.filter(row => row.pending).length
   const metrics = insights.data?.metrics
-  const orderCount = metrics?.total_orders ?? (ordersLoaded ? orders.length : null)
-  const activeOrders = ordersLoaded ? orders.filter(o => isSellerOrderActive(o)).length : null
-  const activeProducts = metrics?.active_products ?? (loaded ? products.length : null)
 
   if (!user) return <main className="page sellerDashboard"><div className="empty"><div>🏪</div><h2>Đăng nhập để quản lý shop</h2><p>Kênh người bán chỉ dành cho tài khoản seller.</p><Link className="primary" to="/login">Đăng nhập</Link></div></main>
 
-  return <main className={`page sellerDashboard sellerCenter${tab === 'overview' ? '' : ' sellerWorkTab'}`}>
+  return <main className={`page sellerDashboard sellerCenter roleWorkspace${tab === 'overview' ? '' : ' sellerWorkTab'}`}>
     <div className="sellerHero">
       <div>
         <span className="eyebrow">TRUNG TÂM NGƯỜI BÁN</span>
@@ -1707,13 +1703,10 @@ export default function SellerDashboard() {
         <button type="button" className="ghostLight" onClick={() => { load(); insights.refresh() }}><RefreshCw size={15} /> Làm mới</button>
       </div>
     </div>
-    <div className={COMMERCIAL_LIVE ? "workDashboard" : undefined}>
-    <div className="sellerTabBar" role="tablist" aria-label="Quản lý shop" onKeyDown={moveTabFocus}>
-      {TABS.map(item => <button key={item.key} type="button" role="tab" id={`seller-tab-${item.key}`}
-        aria-selected={tab === item.key} aria-controls="seller-workspace-panel" tabIndex={tab === item.key ? 0 : -1}
-        className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}{item.key === "incidents" && incidentQueue.rows && <small className="admin-tab-count">{incidentQueue.rows.filter(row => row.pending).length}</small>}</button>)}
-    </div>
-    <div className="workDashboardMain" id="seller-workspace-panel" role="tabpanel" aria-labelledby={`seller-tab-${tab}`} tabIndex={0}>
+    <div className="roleWorkGrid">
+    <WorkspaceNav groups={SELLER_GROUPS} tab={tab} onChange={setTab} role="seller" counts={{ incidents: pendingIncidents }}/>
+    <div className="workDashboardMain roleMain" id="seller-workspace-panel" role="tabpanel" aria-labelledby={`seller-tab-${tab}`} tabIndex={0}>
+    <WorkspaceHeading groups={SELLER_GROUPS} tab={tab}/>
     {(tab === 'products' || tab === 'inventory') && feedErrors.products && <p className="formError" role="alert">
       Chưa tải được danh mục mới nhất. <button type="button" className="secondary" onClick={load}>Thử lại danh mục</button>
     </p>}
@@ -1723,30 +1716,39 @@ export default function SellerDashboard() {
     {error && <div className="formError sellerPageError" role="alert"><span>{error}</span><button type="button" className="secondary smallBtn" onClick={load}>Thử lại</button></div>}
     {needsShop && tab !== 'shop' && tab !== 'settings' && <section className="dataCard"><h2>Tạo cửa hàng để bắt đầu</h2><button type="button" className="primary" onClick={() => setTab('shop')}>Khởi tạo cửa hàng</button></section>}
     {tab === 'overview' && !needsShop && <>
-      <div className="sellerStatsGrid">
-        <StatCard icon={<Wallet size={17} />} label={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} value={metrics ? compactMoney(metrics.revenue) : '—'} hint={metrics ? money(metrics.revenue) : ''} tone="good" />
-        <StatCard icon={<ShoppingBag size={17} />} label="Đơn hàng" value={orderCount ?? '—'} hint={activeOrders == null ? 'Chưa tải được dữ liệu' : activeOrders ? `${activeOrders} đang xử lý` : 'Không có đơn chờ'} tone="default" />
-        <StatCard icon={<Package size={17} />} label="Sản phẩm" value={activeProducts ?? '—'} hint={metrics?.out_of_stock_count ? `${metrics.out_of_stock_count} hết hàng` : loaded || metrics ? 'Danh mục sẵn sàng' : 'Chưa tải được dữ liệu'} tone={metrics?.out_of_stock_count > 0 ? 'critical' : 'default'} />
-        <StatCard icon={<Star size={17} />} label="Tỉ lệ giao thành công" value={metrics?.delivery_rate != null ? `${metrics.delivery_rate.toLocaleString('vi-VN')}%` : 'Chưa có mẫu'} hint={metrics ? `Huỷ ${metrics.cancellation_rate}%` : ''} tone="default" />
+      {loading && !loaded && <p role="status">Đang tải dữ liệu cửa hàng…</p>}
+      {(feedErrors.products || feedErrors.orders || insights.error) && <p className="roleLockNotice" role="alert">Một số số liệu chưa tải được hoặc đang thuộc lần tải trước. <button type="button" className="secondary" onClick={() => { load(); insights.refresh() }}>Thử lại dữ liệu</button></p>}
+      <div className="roleMetrics">
+        <WorkspaceMetric label="Doanh thu dự kiến" value={financeSnapshot.expected == null ? null : money(financeSnapshot.expected)} unit="VND" period="Toàn bộ đơn đã tải" source="Đơn hàng của shop / seller_payout" definition="Khoản dự kiến của đơn đang xử lý hoặc đã giao chưa quyết toán, loại đơn đã hoàn tiền. Đây chưa phải tiền đã ghi nhận quyết toán." onClick={() => setTab('finance')}/>
+        <WorkspaceMetric label="Đã quyết toán" value={financeSnapshot.settled == null ? null : money(financeSnapshot.settled)} unit="VND" period="Toàn bộ đơn đã tải" source="Đơn hàng của shop / settled_revenue" definition="Chỉ cộng khoản quyết toán được Backend trả về cho từng đơn. Không suy ra từ trạng thái giao hàng hoặc số dư ví." onClick={() => setTab('finance')}/>
+        <WorkspaceMetric label="Cần đối soát" value={financeSnapshot.unresolved} unit="Đơn" period="Trạng thái hiện tại" source="Đơn hàng của shop" definition="Đơn đã giao còn nằm trong khoản dự kiến và chưa có settled_revenue; cần mở hồ sơ để xác định nghĩa vụ." onClick={() => setTab('finance')}/>
+        <WorkspaceMetric label="Đơn đang xử lý" value={orderSummary?.active} unit="Đơn" period="Trạng thái hiện tại" source="Đơn hàng của shop / trạng thái đơn và chuyến" definition="Đơn chưa thuộc trạng thái kết thúc theo hợp đồng vận hành." onClick={() => setSearchParams({ tab:'orders', orders_filter:'ACTIVE' })}/>
+        <WorkspaceMetric label="Sản phẩm trong danh mục" value={loaded ? products.length : null} unit="Sản phẩm" period="Lần tải hiện tại" source="Danh mục Seller" definition="Số sản phẩm Backend trả về cho shop, gồm cả sản phẩm đang ẩn; không đồng nghĩa tất cả đều đang bán." onClick={() => setTab('products')}/>
+        <WorkspaceMetric label="Sản phẩm hết hàng" value={metrics?.out_of_stock_count} unit="Sản phẩm" period="Ảnh chụp insights hiện tại" source="Seller insights / out_of_stock_count" definition="Theo tính khả dụng được Backend tổng hợp. Chọn Tồn kho để kiểm tra từng biến thể và lô." onClick={() => setTab('inventory')}/>
       </div>
-      <div className="sellerOverviewGrid">
-        <SellerAICopilot insights={insights} refreshing={insights.refreshing} onRefresh={insights.refresh} onNavigate={path => window.location.assign(path)} />
-        <div className="sellerSide">
-          <section className="dataCard">
-            <SectionHeading eyebrow="7 NGÀY GẦN ĐÂY" title={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} icon={<TrendingUp size={20} />} />
-            <MiniBars data={insights.data?.revenue_7d} />
-          </section>
-          <section className="dataCard">
-            <SectionHeading eyebrow="THAO TÁC NHANH" title="Đi tới công việc" icon={<ArrowRight size={20} />} />
-            <div className="quickLinks">
-              <button type="button" onClick={() => setTab('orders')}><ShoppingBag size={15} /> Xử lý đơn hàng <ChevronRight size={14} /></button>
-              <button type="button" onClick={() => setTab('inventory')}><Boxes size={15} /> Nhập lô hoa mới <ChevronRight size={14} /></button>
-              <button type="button" onClick={() => setTab('products')}><Package size={15} /> Thêm sản phẩm <ChevronRight size={14} /></button>
-              <Link to="/messages"><MessageCircle size={15} /> Trả lời khách <ChevronRight size={14} /></Link>
-            </div>
-          </section>
-        </div>
+      <PriorityWork note="Số liệu phản ánh dữ liệu đã tải; khoản tiền dự kiến và quyết toán được tách riêng." items={[
+        { label:'Đơn trễ hạn', count:orderSummary?.overdue, text:'Xem hạn giao và bước xử lý của từng đơn.', onClick:() => setSearchParams({tab:'orders',orders_filter:'OVERDUE'}) },
+        { label:'Đơn đang xử lý', count:orderSummary?.active, text:'Chuẩn bị hàng, theo dõi bàn giao và cập nhật trạng thái.', onClick:() => setSearchParams({tab:'orders',orders_filter:'ACTIVE'}) },
+        ...(COMMERCIAL_LIVE ? [{label:'Sự cố cần tiếp nhận',count:pendingIncidents,text:'Mở hồ sơ để xác minh nguyên nhân và vai trò xử lý.',onClick:() => setTab('incidents')}] : []),
+        { label:'Đã giao cần đối soát', count:financeSnapshot.unresolved, text:'Đối chiếu doanh thu và nghĩa vụ trong workspace Tài chính.', onClick:() => setTab('finance') },
+      ]}/>
+      <section className="roleCard"><header><div><span className="roleEyebrow">CỬA HÀNG</span><h3>Đi tới công việc</h3></div></header><div className="quickLinks">
+        <button type="button" onClick={() => setTab('inventory')}><Boxes size={15}/> Kiểm tra tồn kho và lô hàng <ChevronRight size={14}/></button>
+        <button type="button" onClick={() => setTab('products')}><Package size={15}/> Quản lý sản phẩm và biến thể <ChevronRight size={14}/></button>
+        <button type="button" onClick={() => setTab('copilot')}><Sparkles size={15}/> Xem cảnh báo AI Copilot <ChevronRight size={14}/></button>
+        <Link to="/messages"><MessageCircle size={15}/> Trả lời khách <ChevronRight size={14}/></Link>
+      </div></section>
+    </>}
+    {tab === 'copilot' && !needsShop && <>
+      <div className="roleMetrics">
+        <WorkspaceMetric label={COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'} value={metrics?.revenue == null ? null : money(metrics.revenue)} unit="VND" period="Toàn bộ lịch sử trong insights" source="Seller insights / revenue" definition={COMMERCIAL_LIVE ? 'Tổng seller_net từ các quyết toán mà Backend tổng hợp cho Seller; không đồng nghĩa số dư hiện có trong ví.' : 'Tổng seller_payout được hệ thống Academic tổng hợp theo trạng thái đơn.'}/>
+        <WorkspaceMetric label="Tỷ lệ giao thành công" value={metrics?.delivery_rate == null ? null : `${metrics.delivery_rate.toLocaleString('vi-VN')}%`} unit="Phần trăm" period="Toàn bộ kết quả giao trong insights" source="Seller insights / delivery_rate" definition={COMMERCIAL_LIVE ? "Số kiện đã giao chia cho tổng kiện đã giao, giao thất bại, hết hạn hoặc đã trả hàng; không gồm kiện đang giao hay đã hủy. Đây không phải tỷ lệ đúng hạn SLA." : "Số đơn đã giao chia cho tổng số đơn trong Seller insights của môi trường Academic."}/>
+        <WorkspaceMetric label="Tỷ lệ hủy" value={metrics?.cancellation_rate == null ? null : `${metrics.cancellation_rate.toLocaleString('vi-VN')}%`} unit="Phần trăm" period="Toàn bộ đơn trong insights" source="Seller insights / cancellation_rate" definition="Tỷ lệ đơn có trạng thái hủy trên tổng số đơn trong tập dữ liệu của Seller insights."/>
       </div>
+      <SellerAICopilot insights={insights} refreshing={insights.refreshing} onRefresh={insights.refresh} onNavigate={path => window.location.assign(path)}/>
+      <section className="roleCard"><header><div><span className="roleEyebrow">7 NGÀY GẦN ĐÂY · VND</span><h3>{COMMERCIAL_LIVE ? 'Doanh thu đã đối soát' : 'Doanh thu ước tính'}</h3></div></header>
+        <p className="roleMuted">Nguồn: Seller insights / revenue_7d. Mỗi cột theo ngày; chỉ đọc số liệu Backend trả về.</p><MiniBars data={insights.data?.revenue_7d}/>
+      </section>
     </>}
     {tab === 'shop' && (shop || needsShop
       ? <><ShopForm shop={shop} onSaved={savedShop => { setShop(savedShop); setNeedsShop(false); load() }} />

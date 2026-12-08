@@ -335,6 +335,7 @@ export const api = {
     return request('/ai/image-search', { method: 'POST', body: form, signal })
   },
   catalogPage: (query, signal) => request(`/products?${query}`, { signal, catalogMetadata: true }),
+  catalogSuggestions: (query, signal) => request(`/catalog/suggestions?${new URLSearchParams({ q: query, limit: '8' })}`, { signal }),
   product: id => request(`/products/${id}`),
   reviews: productId => request(`/products/${productId}/reviews`),
   createReview: (productId, body) => request(`/products/${productId}/reviews`, {method:'POST', body:JSON.stringify(body)}),

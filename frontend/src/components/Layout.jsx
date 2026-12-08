@@ -6,6 +6,8 @@ import { useNotifications } from '../hooks/useNotifications'
 import { useDropdown } from '../hooks/useDropdown'
 import { maskEmail } from '../utils/privacy'
 import AIChat from './AIChat'
+import CatalogSearch from './CatalogSearch'
+import { suggestionDestination } from '../utils/catalogSuggestions'
 import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
 import FinanceConfirmation from './FinanceConfirmation'
@@ -109,11 +111,9 @@ export default function Layout({ children }) {
     }
   }, [menuOpen])
 
-  const submitSearch = event => {
-    event.preventDefault()
-    const value = query.trim()
+  const submitSearch = (value, item) => {
     setMenuOpen(false)
-    nav(value ? `/search?q=${encodeURIComponent(value)}` : '/search')
+    nav(suggestionDestination(value, item))
   }
 
   const signOut = () => {
@@ -220,16 +220,9 @@ export default function Layout({ children }) {
         <Link to="/" className="brand" onClick={() => setMenuOpen(false)}><span>🌸</span><div><b>AI FLOWER</b><small>Chợ hoa trực tuyến</small></div></Link>
         <button type="button" className="drawerClose" onClick={closeDrawer} aria-label="Đóng menu"><X size={18} /></button>
       </div>
-      <form className="drawerSearch" onSubmit={submitSearch} role="search">
-        <Search size={16} />
-        <input
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-          placeholder="Tìm hoa theo dịp, màu, ngân sách..."
-          aria-label="Tìm kiếm sản phẩm"
-        />
-        <button type="submit">Tìm</button>
-      </form>
+      <CatalogSearch value={query} onChange={setQuery} onSubmit={submitSearch}
+        label="Tìm kiếm sản phẩm" placeholder="Tìm hoa theo dịp, màu, ngân sách…"
+        buttonLabel="Tìm" enabled={menuOpen}/>
       <div className="drawerLinks">
         {NAV_LINKS.map(link => <NavLink key={link.to} to={link.to} end={link.end} className={({ isActive }) => `drawerLink${isActive ? ' isActive' : ''}`}>{link.label}</NavLink>)}
         {roleLink && <NavLink to={roleLink.to} className={({ isActive }) => `drawerLink${isActive ? ' isActive' : ''}`}>{roleLink.icon} {roleLink.label}</NavLink>}
