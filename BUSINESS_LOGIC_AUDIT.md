@@ -871,3 +871,23 @@ and 10,000 products: PASS with the original assertions; bounded catalog requests
 used 7 SELECTs at both sizes. Harness guard regression: 145 PASS. Evidence:
 C:/AI-FLOWER.tmp/live-catalog-qa10-bootstrap-fixed.log. Failed hosted run retained;
 publication still requires a fresh complete certification.
+
+## BL-151 — Role workspaces and authoritative historical-action hints (P2)
+
+Seller/Admin navigation now separates overview, operations, catalog, finance,
+incidents, CRM and MIS while retaining existing controls. URL state, keyboard,
+responsive views, explicit KPI sources/periods and source errors are covered.
+Backend batch operation capabilities use the existing COD cohort predicate;
+independent frontend review found WALLET/PAYOS finance-review hints could be
+shown outside the supported method and added method guards plus regressions.
+No mutation permission, historical record or financial calculation was changed.
+Independent cross review: catalog_frontend reviewed backend; parent reviewed
+frontend and fixed mobile money wrapping. Evidence: role-center-browser/results.json
+(6 role/viewport combinations, Axe 0, runtime errors 0, writes 0),
+role-center-review-closure.log, live-role-backend-evidence.log under
+C:/AI-FLOWER.tmp. Backend real PostgreSQL 11 PASS, focused SQLite 12 PASS and
+1 PostgreSQL-only skip, existing backend 26 PASS and full journey 2 PASS.
+Catalog integration conflict was imports only, preserving both services.
+Combined focused backend: 55 PASS, 1 PostgreSQL-only skip; frontend 124 PASS;
+Academic build PASS. Release gate remains OPEN until exact-source hosted CI,
+image certification, fresh encrypted backup/restore and LIVE readback pass.
