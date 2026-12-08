@@ -3,6 +3,7 @@
 from base64 import b64decode
 from io import BytesIO
 import json
+import sys
 
 from PIL import Image
 import pytest
@@ -168,6 +169,18 @@ def test_new_json_schema_requires_every_observation_explicitly(monkeypatch):
     client.analyze_evaluation_image(photo(),'image/png')
     schema=json.loads(calls[-1].data)['response_format']['json_schema']['schema']
     assert set(schema['required']) == set(schema['properties'])
+
+
+def test_mandatory_reasoning_free_model_keeps_bounded_room_for_complete_schema(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], 'MODEL', 'meta/muse-ember-1.1:free')
+    client = provider()
+    calls = mock_transport(monkeypatch, client, endpoint_changes={'tag': 'meta'})
+    assert client.analyze_evaluation_image(photo(), 'image/png').primary_species == 'rose'
+    payload = json.loads(calls[-1].data)
+    assert payload['reasoning'] == {'effort': 'minimal', 'exclude': True}
+    assert payload['max_tokens'] == 2048
+    assert payload['provider']['max_price']['prompt'] == 0
+    assert payload['provider']['allow_fallbacks'] is False
 
 
 def test_commercial_openrouter_requires_reviewed_production_terms_before_any_network(monkeypatch):

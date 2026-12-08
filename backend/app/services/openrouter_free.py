@@ -159,6 +159,13 @@ class OpenRouterFreeProvider(GeminiIntentProvider):
                         if self.structured_mode == "json_schema" else {"type": "json_object"})}
         if self.model.startswith("nvidia/nemotron-3.5-super-vl"):
             payload["reasoning"] = {"enabled": False}
+        if self.model == 'meta/muse-ember-1.1:free':
+            # This model mandates reasoning; its default max effort consumed
+            # the whole bounded output and returned length/null in real trials.
+            # Minimal effort is explicitly supported. Incomplete output still
+            # fails below; this never retries or changes models/pricing caps.
+            payload['reasoning'] = {'effort': 'minimal', 'exclude': True}
+            payload['max_tokens'] = 2048
         request = Request(API + "/chat/completions", data=json.dumps(payload).encode(),
                           headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.api_key})
         start = perf_counter()

@@ -78,6 +78,19 @@ Chrome/WASM một thread trên 18 ảnh: khoảng 1.0–1.1 giây inference/ản
 Holdout mở rộng loài khó hơn có Precision@1=0.30; không dùng kết quả 50 ảnh
 để tuyên bố nhận diện loài đáng tin cậy hoặc độ chính xác toàn catalog LIVE.
 
+Benchmark bổ sung Meta Muse Ember 1.1 Free: mặc định reasoning max đã làm
+3 output bị cắt (length/null); giữ nguyên kết quả thất bại này. Cấu hình minimal
+effort được model hỗ trợ và giới hạn 2048 output tokens: 17/17 JSON hợp lệ,
+13/13 ca loài strict đúng (Precision/Recall/F1=1 trên tập nhỏ này), màu
+Precision=0.80, Recall=0.96, F1=0.8727; p50=2691 ms, p95=4739 ms. Loại ảnh catalog
+có người khỏi lượt benchmark này. Ảnh mờ bị đánh dấu không chắc chắn, ảnh không
+có hoa bị từ chối. Hai bài tiếng Việt tổng hợp (thiệp sinh nhật, ngân sách và
+loại hoa bị loại trừ) đúng yêu cầu; mọi lượt xác minh cost=0. Đây là ứng viên
+free tốt nhất trong các model đã trả kết quả, không phải cam kết chất lượng
+trên mọi ảnh. [Điều khoản Meta](https://dev.meta.ai/legal/terms-of-service) §1
+cho phép sản phẩm thương mại; policy vùng và quyền riêng tư vẫn cần thỏa theo
+đúng endpoint/account trước khi gửi dữ liệu riêng tư.
+
 NVIDIA: 18 lượt ảnh cost=0, primary đúng 10/14 ca strict (F1=0.80), màu F1=0;
 text tiếng Việt có ca thiệp bị cắt từ dù finish_reason=stop. Adapter đã thêm
 kiểm đủ trường/kết câu. Qwen Vision Free vắng trong catalog upstream tại lúc
