@@ -381,7 +381,7 @@ def summarize_go(root, expected):
             value["builder_id"] = raw["builder_id"]
         value["resource_limits"] = {
             "cpus": 2,
-            "memory_bytes": 1500 * 1024 * 1024,
+            "memory_bytes": 3072 * 1024 * 1024,
             "pids": 180,
             "scanner_timeout_seconds": None,
             "job_timeout_minutes": 65,

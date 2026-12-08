@@ -79,3 +79,9 @@ media/
 /test_login_*.mjs
 /visual_qa_runner.mjs
 /railway-plan*.json
+
+# Version the acceptance contracts referenced by AGENTS and the current W08 handoff.
+!/BUSINESS_LOGIC_AUDIT.md
+!/docs/DEVELOPMENT_ACCEPTANCE.md
+!/docs/W08_URGENT_FINAL_ACCEPTANCE.md
+!/docs/W08_OWNER_TEST_GUIDE.md

@@ -366,8 +366,10 @@ function OrderTracking({ id }) {
     <main className="page customerOrderPage" style={{ background: 'var(--c-canvas)' }}>
       <div style={{ maxWidth: 800, margin: '60px auto', padding: '0 24px' }}>
         <div style={{ padding: 20, background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 12, color: '#c53030' }}>
+          <h1>Không tải được đơn hàng</h1>
           <p role="alert">{error}</p>
           <button type="button" onClick={() => refreshOrder.current?.()}>Thử tải lại đơn hàng</button>
+          <Link to="/profile?tab=orders">Quay về đơn hàng của tôi</Link>
         </div>
       </div>
     </main>

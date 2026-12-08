@@ -317,6 +317,8 @@ def release_variant_capacity(db, variant_id: int, delivery_date: date, quantity:
 
 
 def release_item_reservation(db, item, delivery_date):
+    from app.commercial_cod import require_order
+    require_order(db, item.order_id)
     allocation = item.inventory_reservation
     if allocation is not None and not isinstance(allocation, dict):
         raise reconciliation_error()
@@ -340,6 +342,8 @@ def release_item_reservation(db, item, delivery_date):
 
 
 def release_order_reservations(db, order, previously_cancelled_shops=()) -> None:
+    from app.commercial_cod import require_order
+    require_order(db, order.id)
     """Release inventory and calendar reservations for all items of an order."""
     if not order or not getattr(order, "items", None):
         return

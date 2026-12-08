@@ -154,6 +154,8 @@ def store_hosted_link(db: Session, order, hosted):
 
 
 def apply_observation(db: Session, order, attempt, observation):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     if observation.provider_link_id:
         bind_payos_link(db, attempt, observation.provider_link_id)
     if observation.status != PaymentStatus.PAID:

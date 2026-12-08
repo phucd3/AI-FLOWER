@@ -1,2 +1,47 @@
 # Executed directly in Linux images, including clean Windows checkouts.
 frontend/healthcheck.sh text eol=lf
+# Preserve legacy CRLF files; check actual trailing spaces/tabs while recognizing CRLF.
+.gitignore -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/tests/integration/run_wallet_policy_w02.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/.dockerignore -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/Dockerfile -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/e2e/account-wallet.mjs -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/package-lock.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/package.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/components/Layout.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/hooks/useNotifications.js -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/DriverDashboard.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/OrderDetail.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/premium-driver.css -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/premium.css -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+BUSINESS_LOGIC_AUDIT.md text eol=lf
+backend/Dockerfile.commercial text eol=lf
+backend/tests/integration/commercial_release_fixture.py text eol=lf
+backend/tests/integration/run_commercial_release.py text eol=lf
+backend/tests/integration/w06_browser_restore.py text eol=lf
+frontend/e2e/commercial-release.mjs text eol=lf
+frontend/src/commercial-ui.css text eol=lf
+frontend/src/components/CRMWorkspace.jsx text eol=lf
+frontend/src/components/financialMIS.css text eol=lf
+frontend/src/crm-workspace.css text eol=lf
+frontend/src/styles.css text eol=lf
+.github/scripts/*.sh text eol=lf
+.github/scripts/*.py text eol=lf
+.github/scripts/tests/*.py text eol=lf
+.github/scripts/w07_contract/*.py text eol=lf
+.github/workflows/checkout-address-release-regression.yml text eol=lf
+
+.gitattributes text eol=lf
+.github/scripts/w07_contract/*.caddy text eol=lf
+
+.gitleaksignore text eol=lf
+docs/W08_URGENT_FINAL_ACCEPTANCE.md text eol=lf
+
+backend/app/schema_upgrade.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/tests/integration/run_academic_public.py text eol=lf
+frontend/e2e/academic-public.mjs text eol=lf
+backend/tests/integration/test_ai_semantic_search_integration.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/Wallet.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/test/vietnamTime.test.js text eol=lf
+frontend/e2e/demo-diagnostics.mjs text eol=lf
+frontend/test/demoDiagnostics.test.js text eol=lf

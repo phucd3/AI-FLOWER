@@ -232,6 +232,8 @@
   box-shadow: 0 4px 14px var(--c-admin-glow);
 }
 .admin-tab-count {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 0.72rem;
   background: rgba(255,255,255,0.25);
   color: inherit;

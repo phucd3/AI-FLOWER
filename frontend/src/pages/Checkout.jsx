@@ -17,7 +17,7 @@ import {
 import { toast } from '../utils/toast'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
 import './checkout-delivery.css'
-import { walletSpendingAvailable } from '../utils/operationalMode'
+import { walletSpendingAvailable, codCheckoutAvailable } from '../utils/operationalMode'
 
 const amount = value => {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
@@ -37,6 +37,7 @@ const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
 export default function Checkout() {
   const { cart, cartStatus, user, refreshCart, storefrontMode, storefrontModeStatus } = useStore()
   const walletAllowed = walletSpendingAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
+  const codAllowed = codCheckoutAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const location = useLocation()
   const [voucherCode, setVoucherCode] = useState(() => String(location.state?.voucherCode || '').slice(0, VOUCHER_LENGTH))
   const [voucherPreview, setVoucherPreview] = useState(null)
@@ -118,6 +119,7 @@ export default function Checkout() {
   const [quoteError, setQuoteError] = useState('')
   const [quoteAttempt, setQuoteAttempt] = useState(0)
   const [loyaltyPoints, setLoyaltyPoints] = useState('')
+  useEffect(() => { if (!walletAllowed) setLoyaltyPoints('') }, [walletAllowed])
   const [slotSnapshot, setSlotSnapshot] = useState(null)
   const [slotError, setSlotError] = useState(false)
   const [slotAttempt, retrySlots] = useState(0)
@@ -489,7 +491,7 @@ export default function Checkout() {
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
-    || !checkoutAllowed || !slotAvailable || (method === 'PAYOS' && !payosAvailable) || (method === 'WALLET' && !walletAllowed)
+    || !checkoutAllowed || !slotAvailable || (method === 'COD' && !codAllowed) || (method === 'PAYOS' && !payosAvailable) || (method === 'WALLET' && !walletAllowed)
     || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
     || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
 
@@ -1071,7 +1073,7 @@ export default function Checkout() {
                 <label className="checkoutVoucher">Mã ưu đãi
                   <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={VOUCHER_LENGTH} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
                 </label>
-                {COMMERCIAL_LIVE && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
+                {COMMERCIAL_LIVE && walletAllowed && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
                   <div className="checkoutVoucher">
                     <label htmlFor="checkout-loyalty-points">Điểm thưởng muốn đổi</label>
                     <input id="checkout-loyalty-points" inputMode="numeric" value={loyaltyPoints} placeholder="0" maxLength={10}

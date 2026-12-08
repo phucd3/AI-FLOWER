@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
 
 from app.config import settings
+from app import commercial_cod
 from app.database import demo_read_transaction
 
 PREFIX = '/api/v1'
@@ -47,6 +48,23 @@ SAFE_WRITES = (
     ('POST', r'/seller/inventory-costing/[1-9][0-9]*/lots/[1-9][0-9]*/adjust'),
 )
 
+COD_WRITES = (
+    ('POST', r'/delivery-incidents/(?P<parcel>[1-9][0-9]*)/(?:return-inspection|cancel-unpaid)'),
+    ('POST', r'/orders/(?P<order>[1-9][0-9]*)/cancel'),
+    ('PATCH', r'/seller/orders/(?P<parcel>[1-9][0-9]*)/status'),
+    ('POST', r'/seller/orders/(?P<parcel>[1-9][0-9]*)/(?:delivery|delivery/cancel|cod-collection/report|cod-advance-return)'),
+    ('POST', r'/drivers/jobs/(?P<job>[1-9][0-9]*)/(?:accept|reject|arrived-shop|picked-up|arrived-customer|complete|failed-attempt|complete-return|photos|cod-advance|cod-collection|cod-advance-return-confirm)'),
+    ('DELETE', r'/drivers/jobs/(?P<job>[1-9][0-9]*)/photos/[1-9][0-9]*'),
+    ('POST', r'/admin/delivery-jobs/(?P<job>[1-9][0-9]*)/(?:assign|release-driver|status)'),
+    ('POST', r'/admin/cod-collection/reports/(?P<report>[1-9][0-9]*)/review'),
+    ('POST', r'/admin/finance/settlements/(?P<parcel>[1-9][0-9]*)'),
+    ('PUT', r'/seller/inventory-costing/[1-9][0-9]*/dispatches/(?P<parcel>[1-9][0-9]*)'),
+    ('POST', r'/seller/inventory-costing/[1-9][0-9]*/returns/(?P<item>[1-9][0-9]*)'),
+    ('POST', r'/drivers/jobs/(?P<job>[1-9][0-9]*)/receipt/handoffs'),
+    ('POST', r'/orders/(?P<order>[1-9][0-9]*)/receipt/handoffs/[1-9][0-9]*/confirm'),
+)
+
+
 def operational_guard() -> bool:
     return settings.commercial_live and settings.commercial_operational_guard_enabled
 
@@ -58,7 +76,7 @@ def capability_projection() -> dict:
     guarded = operational_guard()
     return {'operational_guard': guarded,
             'wallet_spending': not guarded,
-            'cod_checkout': False,
+            'cod_checkout': commercial_cod.enabled(),
             'financial_decisions': False if guarded else None,
             'automatic_dispatch': not guarded}
 
@@ -95,6 +113,22 @@ class ProductionWritePolicy:
                 demo_read_transaction.reset(token)
         elif any(re.fullmatch(methods, method) and re.fullmatch(pattern, path) for methods, pattern in SAFE_WRITES):
             return await self.app(scope, receive, send)
+        elif commercial_cod.enabled():
+            if method == 'POST' and path in {'/orders/checkout', '/delivery-estimate', '/delivery-quote', '/drivers/status', '/drivers/location', '/admin/finance/confirmation'}:
+                return await self.app(scope, receive, send)
+            for methods, pattern in COD_WRITES:
+                match = re.fullmatch(pattern, path)
+                if re.fullmatch(methods, method) and match:
+                    kind, value = next(iter(match.groupdict().items()))
+                    from starlette.concurrency import run_in_threadpool
+                    def eligible():
+                        from app.database import SessionLocal
+                        with SessionLocal() as db:
+                            return commercial_cod.order_allowed(db, commercial_cod.resource_order(db, kind, int(value)))
+                    allowed = await run_in_threadpool(eligible)
+                    if allowed:
+                        return await self.app(scope, receive, send)
+                    break
         webhook = path.startswith('/payments/') and path.endswith('/webhook') or path.startswith('/webhooks/')
         response = JSONResponse({'detail': MESSAGE}, 503 if webhook else 403,
                                 headers={'Retry-After': '60', 'Cache-Control': 'no-store'} if webhook else {'Cache-Control': 'no-store'})

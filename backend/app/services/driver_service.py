@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
+from app import commercial_cod
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DispatchRouteClaim,
                         DriverEarning, DriverProfile,
                         Order, SellerOrder, Shop, User, MIN_DELIVERY_PHOTOS)
@@ -75,6 +76,7 @@ class DriverWorkflowError(Exception):
 
 def record_transition(db: Session, job: DeliveryJob, target: str, actor_user_id: int | None,
                       event_type: str | None = None, metadata: dict | None = None) -> DeliveryEvent:
+    commercial_cod.require_resource(db, 'job', job.id)
     source = job.status
     if target not in TRANSITIONS.get(source, set()):
         raise DriverWorkflowError("INVALID_TRANSITION", f"Cannot transition delivery job from {source} to {target}")
@@ -335,6 +337,7 @@ def prepare_live_dispatch(db, job, driver, provider):
     if settings.commercial_live and pending_cancellation(db, job):
         db.rollback()
         return None
+    commercial_cod.require_resource(db, 'job', job.id)
     driver_id = driver.id
     inputs = _live_dispatch_inputs(db, job, driver)
     # This entry point owns a read phase. No ORM object crosses the network boundary.
@@ -351,6 +354,7 @@ def prepare_live_dispatch(db, job, driver, provider):
 
 def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int | None,
                           road_provider: RoadDistanceProvider | None = None, *, prepared=None) -> bool:
+    commercial_cod.require_resource(db, 'job', job.id)
     delivery = db.scalar(select(Delivery).options(
         joinedload(Delivery.shop), joinedload(Delivery.seller_order).joinedload(SellerOrder.order)
     ).where(Delivery.id == job.delivery_id).with_for_update(of=Delivery).execution_options(populate_existing=True))
@@ -447,6 +451,7 @@ def _dispatch_candidates(db, job, *, lock=False):
 
 def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None,
                  road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.status != "SEARCHING_DRIVER":
         return job.driver
     if (dispatch_cutoff.dispatch_closed(job.delivery)
@@ -465,6 +470,8 @@ def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None
 
 def process_live_dispatch(db, provider):
     """Claim one durable dispatch per pass and release locks before computing its route."""
+    if commercial_cod.guarded():
+        return None
     now = _utcnow()
     candidates = select(DeliveryJob).outerjoin(DispatchRouteClaim).where(
         DeliveryJob.status == "SEARCHING_DRIVER",
@@ -530,6 +537,8 @@ def begin_driver_search(db: Session, job: DeliveryJob, actor_user_id: int | None
 
 
 def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | None = None) -> int:
+    if commercial_cod.guarded():
+        return 0
     cutoff = _utcnow() - ASSIGNMENT_TIMEOUT
     expired_offer = (DeliveryJob.status == "DRIVER_ASSIGNED", DeliveryJob.assigned_at < cutoff,
                      ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"))
@@ -578,6 +587,7 @@ def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | N
 
 
 def accept_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.driver_id != driver.id or job.status != "DRIVER_ASSIGNED":
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     accepted_at = _utcnow()
@@ -618,6 +628,7 @@ def reject_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_
 
 def complete_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int, otp: str) -> None:
     """Legacy OTP-based completion — kept for backward compatibility only."""
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "ARRIVED_AT_CUSTOMER":
@@ -656,6 +667,7 @@ def count_job_photos(db: Session, job: DeliveryJob, phase: str) -> int:
 
 def complete_job_with_photos(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
     """Photo-based delivery completion (replaces OTP requirement)."""
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status == "DELIVERED":
@@ -726,6 +738,7 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
 
 def report_failed_delivery(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int,
                            reason_code: str, contact_outcome: str) -> None:
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "ARRIVED_AT_CUSTOMER":
@@ -742,6 +755,7 @@ def report_failed_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
 
 
 def complete_failed_return(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
+    commercial_cod.require_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "RETURN_PENDING":

@@ -335,6 +335,9 @@ def sync_spent_refunds(db, order, *, now=None):
 
 def sync_order_award(db, order, *, now=None):
     """Recompute entitlements from durable paid/delivery/refund facts in the order lock."""
+    from app.commercial_cod import require_order
+    if order is not None:
+        require_order(db, order.id)
     if not enabled(db) or order is None or not order.payment:
         return
     # Sessions disable autoflush. The current review/refund must be visible to

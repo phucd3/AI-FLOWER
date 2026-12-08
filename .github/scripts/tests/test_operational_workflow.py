@@ -9,13 +9,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from w07_registry import require_publication_scope
 
 ROOT=Path(__file__).resolve().parents[3]
-BRANCH='codex/w07-official-commerce-test'
+BRANCH='codex/official-cod-release-candidate'
 
 class OperationalWorkflow(unittest.TestCase):
     def test_owner_manual_scope_only_for_the_two_qualified_branch_names(self):
         env={'GITHUB_REF_NAME':BRANCH,'GITHUB_EVENT_NAME':'workflow_dispatch',
              'W07_PUBLISH_APPROVED':'true','GITHUB_ACTOR':'phucd3','GITHUB_REPOSITORY':'phucd3/AI-FLOWER'}
-        for branch in (BRANCH,'codex/w07-security-hotfix'):
+        for branch in (BRANCH,'codex/w07-security-hotfix','codex/w07-official-commerce-test','codex/w08-urgent-final-test'):
             with patch.dict(os.environ,{**env,'GITHUB_REF_NAME':branch},clear=True):require_publication_scope()
         for key,bad in [('GITHUB_REF_NAME','main'),('GITHUB_REF_NAME',BRANCH+'-other'),
                         ('GITHUB_EVENT_NAME','push'),('W07_PUBLISH_APPROVED','false'),
@@ -25,11 +25,11 @@ class OperationalWorkflow(unittest.TestCase):
 
     def test_workflow_has_the_same_release_gates_and_safe_defaults(self):
         text=(ROOT/'.github/workflows/checkout-address-release-regression.yml').read_text(encoding='utf-8')
-        self.assertIn('codex/w07-security-hotfix, '+BRANCH+']',text)
+        self.assertIn('branches: [codex/w08-urgent-final-test]',text)
         self.assertIn('default: false',text)
         self.assertIn('cancel-in-progress: false',text)
-        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w07-security-hotfix\",\"codex/w07-official-commerce-test\"]'), github.ref_name) }}",text)
-        self.assertIn('run: node --test test/*.test.js',text)
+        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w08-urgent-final-test\",\"codex/official-cod-release-candidate\"]'), github.ref_name) }}",text)
+        self.assertIn('node --test test/*.test.js',text)
         self.assertIn('--reuse-staging --operational-only',text)
         pre=text.split('  w07-hotfix-certification:\n',1)[1].split('  w07-hotfix-registry:\n',1)[0]
         self.assertIn(BRANCH,pre)

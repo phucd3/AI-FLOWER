@@ -105,6 +105,24 @@ export default function AdminCODReviewPanel({ focusReport }) {
     finally { setBusyId(null) }
   }
 
+  async function settleDirect(event, report) {
+    event.preventDefault()
+    if (busyId !== null || loading || loadFailed || report.can_direct_settle !== true) return
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    setBusyId(report.report_id); setDecisionError(null); setNotice('')
+    try {
+      const result = await api.adminSettleParcel(report.seller_order_id, {
+        custody: 'DIRECT', evidence_ref: fields.evidence_ref,
+        shipping_cost: fields.shipping_cost, confirmed_amount: report.amount,
+      }, { title: 'Đối soát COD trực tiếp', reference: 'Kiện #' + report.seller_order_id,
+           amount: report.amount, recipient: 'Seller của kiện #' + report.seller_order_id })
+      if (Number(result.credit) !== 0 || result.custody !== 'DIRECT') throw new Error('Unexpected COD custody')
+      setNotice('Đã đối soát COD trực tiếp. Không ghi có ví hoặc tạo chuyển khoản.')
+      await load()
+    } catch { setDecisionError(report.report_id) }
+    finally { setBusyId(null) }
+  }
+
   const pending = reports.filter(row => row.status === 'PENDING')
   const history = reports.filter(row => row.status !== 'PENDING')
   const visible = filter === 'PENDING' ? pending : filter === 'HISTORY' ? history : [...pending, ...history]
@@ -157,7 +175,7 @@ export default function AdminCODReviewPanel({ focusReport }) {
               </button>
             </div>}
           </div>
-          {report.status === 'PENDING' ? <div className="codDecision">
+          {report.status === 'PENDING' && report.business_write_allowed === false ? <p role="status">Hồ sơ lịch sử đang chờ đối soát; chưa cho phép thay đổi.</p> : report.status === 'PENDING' ? <div className="codDecision">
             <label htmlFor={'cod-review-reason-' + report.report_id}>Lý do quyết định</label>
             <textarea id={'cod-review-reason-' + report.report_id} aria-label={'Lý do duyệt báo cáo ' + report.report_id}
               rows={2} maxLength={500} disabled={busyId !== null}
@@ -185,6 +203,17 @@ export default function AdminCODReviewPanel({ focusReport }) {
             {report.review_reason && <p><strong>Lý do quyết định</strong> {report.review_reason}</p>}
             {report.reviewed_at && <small>{reviewedTime(report.reviewed_at)}</small>}
           </div>}
+          {report.can_direct_settle === true && <form className="codDecision" aria-label={'Đối soát COD trực tiếp kiện ' + report.seller_order_id}
+            onSubmit={event => settleDirect(event, report)}>
+            <p>Chỉ ghi nhận tiền đã được đối chiếu ngoài ví. Thao tác không chuyển tiền.</p>
+            <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="1" required
+              defaultValue={report.shipping_charge} disabled={busyId !== null}/></label>
+            <label>Mã chứng từ đối soát<input name="evidence_ref" required minLength={3} maxLength={100}
+              autoComplete="off" disabled={busyId !== null}/></label>
+            <button type="submit" className="secondary workflowButton" disabled={busyId !== null || loading || loadFailed}>Ghi nhận đối soát COD</button>
+            {decisionError === report.report_id && <p className="formError" role="alert">Chưa ghi nhận đối soát. Làm mới để kiểm tra trạng thái trước khi thử lại.</p>}
+          </form>}
+          {report.direct_settled === true && <p role="status">Đã đối soát COD trực tiếp · Không ghi có ví.</p>}
         </article>)}
     </div>
     {evidence && <EvidenceDialog report={evidence} close={() => setEvidence(null)}/>}

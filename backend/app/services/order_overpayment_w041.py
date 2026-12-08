@@ -74,7 +74,10 @@ def proposal(db, reference, action, beneficiary_id, payer_proof, right_proof, ac
     if (stored["beneficiary_id"],stored["payer_proof"],stored["entitlement_proof"]) != (
             beneficiary_id,payer_proof,right_proof):
         raise HTTPException(409,"W03_IDEMPOTENCY_CONFLICT")
-    return case
+    if "evidence_version" in case:
+        return case
+    return resolution.verify_proposal(db,case,resolution.receipt(db,reference),actor,key,
+                                      "order-overpayment",right_proof,proof=stored)
 
 
 def proof(db, case_id):

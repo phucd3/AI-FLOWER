@@ -21,6 +21,8 @@ def active(db):
 
 def post(db, event, source, debit, credit, amount, *, subject=None, order_id=None,
          parcel_id=None, payment_id=None, refund_case_id=None, wallet_ledger_id=None, actor=None):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     if not active(db):
         return
     if isinstance(amount, float) or amount <= 0 or Decimal(amount) != int(amount):

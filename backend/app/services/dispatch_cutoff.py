@@ -227,6 +227,9 @@ def _stop_locked(db, delivery, job):
 
 
 def stop_due_jobs(db, on_commit, *, limit=50):
+    from app.commercial_cod import guarded
+    if guarded():
+        return 0
     from app.services.driver_service import ensure_delivery_job
 
     start = active_from()

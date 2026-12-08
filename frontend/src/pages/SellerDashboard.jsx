@@ -73,6 +73,7 @@ const TABS = [
   ...(COMMERCIAL_LIVE ? [{ key:'crm', label:'Khách hàng', icon:<Users size={15}/> }] : []),
   { key: 'settings', label: 'Bảo mật', icon: <ShieldCheck size={15} /> },
 ]
+const saleStatusLabel = { ACTIVE: 'Đang bán', INACTIVE: 'Đang ẩn', FUTURE: 'Đặt theo lịch', OUT_OF_STOCK: 'Hết hàng' }
 
 function SectionHeading({ eyebrow, title, text, icon, actions }) {
   return <div className="sectionTitle">
@@ -1031,8 +1032,8 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
             <td>{product.occasion || product.flower_type || '—'}</td>
             <td><b>{priceLabel}</b></td>
             <td><span className={`stockBadge ${stock <= 0 ? 'isOut' : stock <= 5 ? 'isLow' : 'isOk'}`}>{stock}</span></td>
-            <td><span className={`sellerLifecycleBadge ${status.toLowerCase()}`}>{status === 'ACTIVE' ? 'Đang bán' : status === 'INACTIVE' ? 'Đang ẩn' : status === 'FUTURE' ? 'Đặt theo lịch' : 'Hết hàng'}</span></td>
-            <td><div className="rowActions"><button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Pencil size={13}/> Sửa</button>{status !== 'INACTIVE' ? <button type="button" className="ghostDanger smallBtn" onClick={() => setPendingHide(product)} disabled={deleting === product.id}><EyeOff size={13}/>{deleting === product.id ? 'Đang ẩn...' : 'Ẩn'}</button> : <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Eye size={13}/> Hiện</button>}</div></td>
+            <td><span className={`sellerLifecycleBadge ${status.toLowerCase()}`}>{saleStatusLabel[status]}</span></td>
+            <td><div className="rowActions"><button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Pencil size={13}/> Sửa</button>{status !== 'INACTIVE' ? <button type="button" className="ghostDanger smallBtn" onClick={() => setPendingHide(product)} disabled={deleting === product.id}><EyeOff size={13}/>{deleting === product.id ? 'Đang ẩn...' : 'Ẩn'}</button> : <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Eye size={13}/> Chỉnh hiển thị</button>}</div></td>
           </tr>
           })}</tbody>
         </table>
@@ -1040,6 +1041,7 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
       <div className="sellerProductMobileGrid">
         {pageRows.map(product => {
           const stock = stockOf(product)
+          const status = sellingStatus(product)
           const price = product.status === 'INACTIVE' ? null : productPrice({
             variants: product.variants.map(variant => ({ ...variant, stock_quantity: sellableStock(variant) })),
           })
@@ -1052,13 +1054,14 @@ function ProductManager({ products, onReload, startCreating = false, onCloseAdd 
             <div className="sellerProductBody">
               <b>{product.name}</b>
               <small>{product.flower_type || 'Chưa xác định loại hoa'}{product.occasion ? ` · ${product.occasion}` : ''}</small>
+              <span className={`sellerLifecycleBadge ${status.toLowerCase()}`}>{saleStatusLabel[status]}</span>
               <div className="sellerProductMeta">
                 <span className="sellerProductPrice">{priceLabel}</span>
                 <span className="sellerProductVariants">{product.variants.length} biến thể</span>
               </div>
               <div className="rowActions">
                 <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Pencil size={13} /> Sửa</button>
-                {product.status === 'INACTIVE' ? <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Eye size={13}/> Hiện</button> : <button type="button" className="ghostDanger smallBtn" onClick={() => setPendingHide(product)} disabled={deleting === product.id}><EyeOff size={13} /> {deleting === product.id ? 'Đang ẩn...' : 'Ẩn'}</button>}
+                {status === 'INACTIVE' ? <button type="button" className="secondary smallBtn" onClick={() => setEditing(product)}><Eye size={13}/> Chỉnh hiển thị</button> : <button type="button" className="ghostDanger smallBtn" onClick={() => setPendingHide(product)} disabled={deleting === product.id}><EyeOff size={13} /> {deleting === product.id ? 'Đang ẩn...' : 'Ẩn'}</button>}
               </div>
             </div>
           </article>
@@ -1598,7 +1601,8 @@ function MiniBars({ data }) {
 export default function SellerDashboard() {
   const { user } = useStore()
   const [searchParams, setSearchParams] = useSearchParams()
-  const tab = searchParams.get('tab') || 'overview'
+  const requestedTab = searchParams.get('tab')
+  const tab = TABS.find(item => item.key === requestedTab)?.key ?? 'overview'
   const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && !!user)
   const incidentParcel = Number(searchParams.get('incident')) || null
   const openIncident = id => setSearchParams(id ? {tab:'orders', incident:String(id)} : {tab:'orders'})
@@ -1665,7 +1669,20 @@ export default function SellerDashboard() {
     }, 30000)
     return () => { active = false; window.clearInterval(timer) }
   }, [user, tab, ordersLoaded, needsShop])
-  const setTab = key => setSearchParams(key === 'overview' ? {} : { tab: key })
+  const setTab = (key, options) => setSearchParams(key === 'overview' ? {} : { tab: key }, options)
+  const moveTabFocus = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    const buttons = [...event.currentTarget.querySelectorAll('[role="tab"]')]
+    const current = buttons.indexOf(event.target)
+    if (current < 0) return
+    event.preventDefault()
+    let index = current + (event.key === 'ArrowLeft' ? -1 : 1)
+    if (event.key === 'Home') index = 0
+    if (event.key === 'End') index = buttons.length - 1
+    index = (index + buttons.length) % buttons.length
+    buttons[index].focus()
+    if (index !== current) setTab(TABS[index].key, { replace: true })
+  }
 
   const metrics = insights.data?.metrics
   const orderCount = metrics?.total_orders ?? (ordersLoaded ? orders.length : null)
@@ -1691,10 +1708,12 @@ export default function SellerDashboard() {
       </div>
     </div>
     <div className={COMMERCIAL_LIVE ? "workDashboard" : undefined}>
-    <div className="sellerTabBar" role="tablist" aria-label="Quản lý shop">
-      {TABS.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}{item.key === "incidents" && incidentQueue.rows && <small className="admin-tab-count">{incidentQueue.rows.filter(row => row.pending).length}</small>}</button>)}
+    <div className="sellerTabBar" role="tablist" aria-label="Quản lý shop" onKeyDown={moveTabFocus}>
+      {TABS.map(item => <button key={item.key} type="button" role="tab" id={`seller-tab-${item.key}`}
+        aria-selected={tab === item.key} aria-controls="seller-workspace-panel" tabIndex={tab === item.key ? 0 : -1}
+        className={tab === item.key ? 'active' : ''} onClick={() => setTab(item.key)}>{item.icon} {item.label}{item.key === "incidents" && incidentQueue.rows && <small className="admin-tab-count">{incidentQueue.rows.filter(row => row.pending).length}</small>}</button>)}
     </div>
-    <div className="workDashboardMain">
+    <div className="workDashboardMain" id="seller-workspace-panel" role="tabpanel" aria-labelledby={`seller-tab-${tab}`} tabIndex={0}>
     {(tab === 'products' || tab === 'inventory') && feedErrors.products && <p className="formError" role="alert">
       Chưa tải được danh mục mới nhất. <button type="button" className="secondary" onClick={load}>Thử lại danh mục</button>
     </p>}

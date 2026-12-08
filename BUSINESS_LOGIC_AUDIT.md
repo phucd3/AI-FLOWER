@@ -388,63 +388,180 @@ Checkout trên PostgreSQL với cơ chế voucher và loyalty thật tính đư�
 
 Bằng chứng W05 chỉ dùng PostgreSQL cô lập và giấy tờ fixture. Khoản phí Driver thiếu bút toán gốc, COD thiếu quyền nhận/bàn giao và dự phòng thiếu phân bổ giữ REVIEW. [Nghiệm thu W05](docs/W05_COMMERCIAL_RC_ACCEPTANCE.md)
 
+## W08.3 · Bảo mật và vận hành TEST
 
-## W07 CI — Independent review remediation (LOCAL/TEST, 06/12/2026)
+### BL-101 · P1 · TESTED · Hồ sơ REVIEW chưa có thời hạn hiệu lực
 
-Theo các mã CI-01 đến CI-06 do Owner cung cấp; không cấp lại mã BL đã dùng ở nhánh khác.
+Một hồ sơ RETURN trên PostgreSQL TEST, được ghi mốc tạo cách 48 giờ từ lúc seed, vẫn chuyển từ PENDING sang RETURNED khi checker hợp lệ xác nhận bằng chứng mock. Quyết định kiểm trạng thái và quyền, chưa có TTL hoặc bước tái xác minh. Không có chuyển tiền. Cổng nghiệm thu hết hạn FAIL. Cần chính sách TTL được duyệt, giữ nghĩa vụ khi hết hạn và hồi quy timestamp, cạnh tranh, audit trước khi đóng. [W08.3](docs/W08_3_SECURITY_OPERATIONS_ACCEPTANCE.md)
 
-- CI-01 · P1 · Gate nhận runtime/bindings thuộc image khác inventory. Đã tái hiện trước sửa và bổ sung kiểm daemon/exported config/ordered DiffIDs/archive bytes/context.
-- CI-02 · P1 · Go inventory không liên quan vẫn đủ điều kiện. Đã ràng buộc Caddy binary trích từ image, graph/checksum/build-info/toolchain/scanner/DB.
-- CI-03 · P1 · Thiếu OS exit và tái dùng scan trước publish có thể qua post-pull. Đã tách receipt/thư mục từng phase, kiểm đủ exit/report/freshness và registry digest.
-- CI-04 · P1/P3 · Chưa thực thi đầy đủ image-config/Dockerfile checks. Gate đã sửa; image release BLOCKED do Backend root DS-0002 HIGH và hai image thiếu HEALTHCHECK DS-0026 LOW. Không miễn trừ.
-- CI-05 · P1 · Runtime proof thiếu kiểm soát bắt buộc và safety assert có thể bị tắt bởi Python -O. Đã yêu cầu đủ trường và dùng kiểm tra explicit.
-- CI-06 · P2 · Review phát hiện raw failure artifact có thể lộ config, chẩn đoán lỗi sớm thiếu stage và attempt JSON ghi dở. Đã có sanitized outcome-only diagnostic, atomic replace và regression.
+### BL-102 · P1 · TESTED · Khóa intake không khóa quyết định REVIEW
 
-Bằng chứng trước/sau, 50 unittest thường/-O/Linux, Docker P2/runtime, Go 162 module, lint và review độc lập: [W07 CI remediation](docs/W07_CI_INDEPENDENT_REVIEW_REMEDIATION.md). Chưa chạy hosted CI/GHCR. Không đổi LIVE hoặc dữ liệu nghiệp vụ. Các finding runtime giữ BLOCKED chờ Owner duyệt xử lý.
+Trên TEST với một hồ sơ RETURN mới, tắt `POLICY_RECONCILIATION_ENABLED` vẫn cho phép xác nhận RETURNED và ghi journal bằng chứng mock. Cờ hiện kiểm intake, API quyết định W03 dùng guard khác. Recovery đã chặn quyết định 503 và giữ nguyên snapshot trong ca kiểm riêng. Cổng vận hành tạm dừng quyết định theo nhóm FAIL. W08.4 cần tách quyền ghi nhận khoản đã nhận và quyền chốt hồ sơ, rồi kiểm cả API lẫn phục hồi. [W08.3](docs/W08_3_SECURITY_OPERATIONS_ACCEPTANCE.md)
+
+**W08.4 · Bằng chứng sau sửa.** TTL mặc định 24 giờ và phiên bản xác minh bất biến chặn quyết định đúng mốc hết hạn, hồ sơ 48 giờ, thiếu dữ kiện hoặc phiên bản cũ. Tắt intake hoặc khóa quyết định tương ứng chặn thao tác, kể cả khi đã chuẩn bị ledger rồi khóa được tắt trước bước chốt. Snapshot ledger, số dư, receipt và audit giữ nguyên. Playwright kiểm tái xác minh và yêu cầu checker khác. [Nghiệm thu W08.4](docs/W08_4_SECURITY_REMEDIATION.md)
+## W08.4.1 · Phản biện cổng REVIEW
+
+### BL-103 · P1 · Quyết định sau khi hoán đổi người xác minh
+
+Ràng buộc cũ so người duyệt với người lập ban đầu. Sau khi Admin khác xác minh lại, Backend so theo phiên bản mới nhưng DB vẫn có thể từ chối người duyệt độc lập, khiến hai Admin không xử lý được hồ sơ. Ràng buộc terminal và API nay đối chiếu cùng phiên bản, gồm cả quyết định từ chối. Runtime chỉ được INSERT cột lập hồ sơ để giữ PENDING làm trạng thái khởi tạo. Thu hồi quyền phê duyệt trên UI yêu cầu lựa chọn lại rõ ràng. Ca TEST hoán đổi hai người, từ chối phiên bản cũ và replay chỉ ghi kết quả một lần.
+
+### BL-104 · P2 · Biểu mẫu giữ đúng ý định khi quyền duyệt thay đổi
+
+Trong lần phản biện riêng W08.4.1, nhánh UI xử lý khi khóa đóng có thể tự đổi lựa chọn APPROVE sang REJECT. Bản sửa để trống lựa chọn, vô hiệu hóa gửi và yêu cầu người vận hành chọn lại. Unit test kiểm ba trường hợp có quyền duyệt, mất quyền duyệt và người dùng chọn từ chối rõ ràng. Kiểm thử tương tác Browser của thay đổi này còn chờ toolchain build cô lập phù hợp.
+
+## W08.4.2 · Build và đối soát UI
+
+### BL-105 · P2 · Khóa phê duyệt thay đổi khi biểu mẫu đang mở
+
+Finance W04 chỉ đọc capability lúc tải trang. Phản hồi khóa W084 xác định không ghi dữ liệu lại bị giao diện xử lý như lỗi mạng không rõ kết quả. Giao diện đọc lại capability và hàng đợi sau lỗi xác định hoặc khi người vận hành bấm cập nhật. Một phản hồi 503 xác định của W084 trên lần gửi đầu giải phóng khóa thao tác cục bộ. Giữ idempotency của lỗi mạng chưa rõ kết quả. Playwright đã đóng khóa trong PostgreSQL sau khi mở biểu mẫu, kiểm thông báo, số dư, trạng thái lựa chọn và hồ sơ hết hạn.
+
+### BL-106 · P2 · Cài native binding theo hệ điều hành
+
+Cùng một lockfile có binding GNU, musl và MSVC. Bộ node_modules Windows chỉ có binding MSVC. Linux gắn thư mục đó tái hiện lỗi thiếu GNU. npm ci sạch trong từng hệ điều hành chọn đúng binding. Tài liệu hiện yêu cầu Node dòng 22, npm ci và giữ dependency directory riêng. Không đổi package hoặc lockfile.
+
+### BL-107 · P1 · Dependency của image cục bộ
+
+Trivy báo thư viện đi kèm pip, package Alpine của Academic và các module trong binary Caddy. Loại pip khỏi runtime Commercial, chuyển inventory sang importlib.metadata, áp bản vá Alpine cho cả hai frontend image. Giữ cổng Caddy mở tới khi có artifact quét đạt. Chi tiết và giới hạn trong báo cáo W08.4.2.
+
+### BL-108 · P3 · Bộ đếm và nhãn lý do ở trang quản trị
+
+Ảnh TEST trước sửa cho thấy số có hai chữ số trong sidebar bị ngắt thành hai dòng. Layout nay giữ badge nguyên chiều rộng. Nhãn lý do order-overpayment được Việt hóa. Playwright kiểm mỗi chữ số cùng một dòng ở năm viewport khi chạy bộ hồi quy.
+
+## W08.4.3 · Container Frontend
+
+### BL-109 · P2 · Caddy chạy bằng root theo mặc định
+
+Cả hai image Frontend ở W08.4.2 kế thừa user root từ Caddy Official Image. Hai cổng HTTP 8080/8081 không yêu cầu quyền root. Dockerfile giữ phiên bản Caddy chính thức theo digest, tạo UID/GID 10001, cấp thư mục `/config` và `/data` cho user runtime, rồi hạ quyền trước khởi động. Cấu hình Caddy và route ứng dụng giữ nguyên. Bản hardening không cập nhật Go dependency bên trong Caddy. Kết quả chạy và blocker CVE được ghi trong báo cáo W08.4.3.
+
+### BL-110 · P2 · CVE-2026-4738 trong dependency zlib của image
+
+Trivy DB ngày 05/12/2026 nhận diện zlib 1.3.2-r1 ở hai image W07 và cả ba image W08.4.3 trước khi cập nhật. Alpine v3.24 xác nhận gói 1.4-r0 trong kho main. Áp ngưỡng zlib 1.4-r0 khi build Backend Commercial và hai Frontend. Kiểm theo artifact mới. Bản vá zlib độc lập với các phát hiện trong binary Caddy.
+
+### BL-111 · P3 · Nút AI phủ lên bảng lịch sử ví ở 360px
+
+Ảnh Customer TEST trong W08.4.3 cho thấy nút AI nổi phủ vùng mô tả của bảng lịch sử khi bảng nằm ở mép dưới viewport. Playwright không phát hiện tràn trang. Bảng vẫn cuộn ngang và người dùng có thể cuộn cả trang để đọc vùng bị che. Ghi nhận chờ Owner duyệt xử lý vị trí nút trong lượt UI. Không có thay đổi layout trong lần chứng nhận container. [W08.4.3](docs/W08_4_3_CONTAINER_SECURITY_CERTIFICATION.md)
+
+## W08.4.4 · Launcher trợ lý AI trên Commercial
+
+### BL-111 · Sửa nút nổi che nội dung
+
+Commercial chuyển lối vào trợ lý sang điều hướng và trang /ai đã kiểm quyền. Tính năng lịch sử theo tài khoản, so sánh và tư vấn giữ nguyên. Khi rời trang, yêu cầu đang xử lý được hủy và bản nháp chưa gửi kết thúc cùng màn hình. Lượt thử kiểm vùng ví, các trang Customer, điều hướng bằng phím, chiều ngang và viewport ngắn.
+
+### BL-112 · P3 · Landmark main lồng trong trang AI
+
+Trang AI đầy đủ có hai landmark main lồng nhau. Dùng section có nhãn cho vùng chat và giữ một main cấp trang. Lượt nghiệm thu đối chiếu focus tiêu đề, nhãn ô nhập và điều hướng ở viewport hẹp.
+
+### BL-113 · P1 · CA bị ảnh hưởng trong pip bootstrap
+
+Exact image W07 có emSign ECC Root CA - G3 trong certifi đi kèm pip và không có CA đó trong Alpine bundle của Python SSL. App dùng urllib.request. Cài dependency trong build dùng pip và có thể nạp CA bundled. W07 hotfix/W08 candidate ghim wheel pip 26.3 bằng SHA-256, bootstrap chỉ với Alpine CA, rồi gỡ pip khỏi runtime. Không có bằng chứng kết nối LIVE bị ảnh hưởng. [Đánh giá W07](docs/W07_SECURITY_HOTFIX_ASSESSMENT.md)
+
+### BL-114 · P3 · Tải lại liên tiếp khi probe phiên đang chạy trên TEST
+
+Trong Playwright bearer TEST, chuyển tài liệu trước khi StoreContext nạp xong hồ sơ có thể làm mất token TEST và chuyển sang đăng nhập. Harness chờ trạng thái đã xác thực trước khi chuyển route, vì mục tiêu ca BL-111 là kiểm UI sau tải phiên. Chưa xác định cùng hành vi trên môi trường cookie Commercial. Ghi cho Owner xem xét kiểm riêng, không đổi chính sách token ở lượt hotfix. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
+
+### BL-115 · P3 · Dòng hướng dẫn chat bị cắt ở viewport rất thấp
+
+Ảnh TEST 390×320 sau resize cho thấy dòng hướng dẫn phía dưới ô nhập bị cắt bởi chiều cao panel chat. Ô nhập và nút gửi vẫn hiện, focus giữ nguyên. Ghi nhận chờ Owner xem xét cùng đợt kiểm bàn phím ảo thật. Không coi kết quả BL-111 là chứng nhận toàn bộ UI AI. [W08.4.4](docs/W08_4_4_FINAL_SECURITY_REVIEW.md)
+
+## W08.4.5 · Closure BL-114 và BL-115
+
+- **BL-114.** Probe TEST với kết nối bị ngắt khi GET /auth/me trước sửa xóa token và chuyển tới đăng nhập. Hợp đồng mới giữ credential khi lỗi tạm thời, khóa route cần xác thực và cung cấp thử lại. Phản hồi 401 từ Backend vẫn chấm dứt phiên. Hủy probe khi rời tài liệu và bỏ qua phản hồi đã hủy trước khi xử lý trạng thái hoặc ghi marker. Đọc lại phiên khi tài liệu trở về từ back-forward cache.
+- **BL-115.** Probe 390×320 trước sửa xác nhận phần hướng dẫn vượt đáy panel. Panel trang AI có chiều cao tối thiểu và dùng viewport động. Viewport rất thấp cuộn trang, còn vùng tin nhắn được phép co để giữ điều khiển và hướng dẫn. Kiểm geometry và focus trên Chromium TEST. Thiết bị có bàn phím ảo thật có cổng nghiệm thu riêng.
+### BL-116 · P3 · Phản hồi kiểm phiên sai cấu trúc vẫn mở giao diện riêng tư
+
+- Chromium TEST dùng thiết lập cookie nhận HTTP 200 HTML tại GET /auth/me. Hàm đọc JSON trả đối tượng rỗng, giao diện chấp nhận dữ liệu và không hiện thử lại. Marker trong header của phản hồi GET cũng có thể thay đổi. Backend vẫn áp dụng quyền riêng.
+- Xác minh ID và vai trò trước khi chấp nhận hồ sơ hoặc marker. Bỏ phản hồi probe cũ khi marker thay đổi. Tab nạp lại khi phiên chung đổi trong lúc đang khởi tạo.
+- Test trước sửa thất bại vì không có nút thử lại. Sau sửa, giao diện giữ khóa, bảo toàn marker và thử lại. Ca hai tab kiểm tra việc bỏ phản hồi cũ và dùng marker mới. LOG ui-review-before-correct-build.log và ui-final.log.
+
+### BL-117 · P3 · Không mở được trình chọn ảnh chat bằng bàn phím
+
+- Nhãn ảnh màu không tham gia thứ tự Tab, input được ẩn hoàn toàn. Trong Chromium TEST, Shift+Tab từ ô nhập không tới nút chọn ảnh.
+- Thay nhãn bằng nút có tên truy cập và focus nhìn thấy, giữ bộ chọn tệp native và validation ảnh. Regression xác nhận Shift+Tab tới nút và Enter mở file chooser. LOG ui-review-before-correct-build.log và ui-final.log.
+
+### BL-118 · P3 · Tab Seller thiếu điều hướng bàn phím
+
+Chromium HTTPS trên PostgreSQL TEST tái hiện ArrowRight không di chuyển focus trong tablist quản lý shop. Mỗi tab tham gia thứ tự Tab và thiếu liên kết đến panel. Áp dụng một Tab stop, phím mũi tên, Home/End và liên kết panel. Lõi tài chính và nghiệp vụ không đổi.
+
+### BL-119 · P3 · Card Seller trên mobile thiếu trạng thái bán
+
+Chromium HTTPS trên PostgreSQL TEST tái hiện sản phẩm INACTIVE còn tồn có nhãn Còn nhưng thiếu Đang ẩn. Desktop có trạng thái ẩn; nút Hiện thực tế mở editor. Dùng cùng trạng thái đã tính cho desktop/mobile, giữ số tồn riêng và đặt nhãn Chỉnh hiển thị cho thao tác mở editor.
+
+Bằng chứng W08.4.6 nằm trong W08_4_6_EXHAUSTIVE_QUALITY_ACCEPTANCE.md. Test module frontend/e2e/seller-w0846.mjs kiểm focus, tabpanel và trạng thái mobile/desktop.
+
+## W08.4.6 · Vấn đề còn mở qua review
+
+- W0846-02 · P3 · Source xác nhận profile Customer dùng menu/menuitem trong khi helper mới xử lý toggle và Escape. Thiếu hợp đồng focus và phím mũi tên theo role khai báo. Cần sửa semantic disclosure hoặc hoàn thiện menu, regression browser. Cổng còn mở.
+- W0846-03 · P3 · Drawer gắn unseenCount của tất cả nguồn thông báo vào nhãn Đơn hàng. Có thể gồm tin nhắn và sự cố. Cần chọn đúng tập đơn hoặc đổi nhãn. Chuỗi Marketplace chưa Việt hóa. Cổng còn mở.
+- W0846-04 · P3 · STATUS_LABEL thiếu EXPIRED, RETURN_PENDING và RETURNED, hàm buildItems fallback về enum tiếng Anh. Cần bổ sung mapping và test thông báo. Cổng còn mở.
+- W0846-06 · P3 · AGENTS.md tham chiếu docs/DEVELOPMENT_ACCEPTANCE.md chưa thuộc Git tree hai nhánh mặc dù tệp có tại worktree chính. Clean checkout thiếu hướng dẫn. Cần chốt và theo dõi tài liệu. Cổng còn mở.
+- W0846-07 · NEEDS_VALIDATION · /orders/999 error-state chưa có heading nhìn thấy trong một smoke HTTPS. Chưa đủ kết luận lỗi dữ liệu hoặc quyền, cần ca kiểm chờ lỗi ổn định và snapshot.
+- CR-W07-01 đến CR-W07-04 · Release BLOCKED · Nhánh được Owner duyệt không kích hoạt workflow đầy đủ, job quét image chỉ kiểm OS packages, còn thiếu govulncheck/contract runtime và chứng nhận lại image đã pull. Đã giữ đúng d57d43b, chưa push. Hồ sơ và diff đề xuất nằm trong docs/W07_SECURITY_HOTFIX_CI_READINESS.md, cần duyệt thay đổi SHA trước push.
+
+BL-118/119 có bằng chứng sau sửa và trong hồi quy full-stack W08.4.6. Các vấn đề còn mở chưa được Owner duyệt hoãn. Thiết bị thật, BFCache persisted=true, accessibility đầy đủ và LEGAL/PAYMENT-PROVIDER tiếp tục chặn cổng tương ứng.
 
 
-## W07 CI-04 — Runtime hardening (LOCAL/TEST)
+## W08 urgent closure · 06/12/2026 · TEST only
 
-- CI04-R01 · P1 · Commercial build context lacked the P2 manifest/SQL and the new health probe. Reproduced Docker COPY failure; added an explicit 40-SQL allowlist (28 P2 + 12 bootstrap), excluding W02–W05 overlays. SQL contents unchanged.
-- CI04-R02 · P2 · First local Frontend health probe followed redirects before rejecting the final response. Reproduced 15 requests to a synthetic redirect target while exit=1. Replaced wget with one bounded numeric-loopback HTTP/1.0 request; regression requires zero redirect-target requests.
-- CI04-R03 · P2 · A rollback filesystem probe using rglob could silently skip unreadable directories and report a vacuous success. Replaced enumeration with exact snapshot file paths and retained UID/mode evidence. Old root image under cap-drop ALL cannot read UID10001 private media; this remains an operational rollback constraint.
-- CI04-R04 · P2 · CI04 proof initially accepted incomplete matrices. It now binds health timing/status/body-related failures, actual default Caddy 8080, PID1 port 8081, legacy directory/file metadata, exact rollback URI/config/revision and Owner compatibility gates. Missing/swapped proof fields fail closed.
-- CI04-R05 · P3 · Windows autocrlf could break the directly executed Frontend shell probe. Added a narrow LF attribute. No broad line-ending rewrite.
-- CI04-R06 · P1 · A non-exec shell retained PORT=8080 while Caddy used 8081; the PID1-based probe falsely accepted a healthy maintenance listener with a dead application listener. Reproduced exit=0 on the prior image. The probe now reads the sole Caddy executable's environment, rejects duplicate/invalid PORT and proc-read failures, preserves NUL record boundaries, and verifies process identity before/after the request. Real-Caddy negative/positive fixtures cover hold-only, wrapped app and an unrelated multiline environment value. Previous image certification is superseded.
-- CI04-R07 · P2 · Raw netcat input reached EOF before a proxied health response, causing Caddy HTTP499 and a false unhealthy result. The same endpoint returned HTTP200 using a normal HTTP client. A private FIFO now keeps the send side open until the bounded response completes. The real Caddy reverse-proxy matrix is the regression; no health expectation was weakened.
-- CI04-R08 · P2 · Independent review reproduced Backend liveness accepting complete JSON in an incomplete HTTP frame (Content-Length99, body15 bytes). The new regression failed before the fix. Both probes now require bounded, complete HTTP framing; Backend rejects absent/duplicate length, encoding headers, invalid/oversized length and short bodies. Actual socket fixtures include valid JSON with inflated length, independently from malformed JSON.
+- W0846-02 CLOSED TEST: semantic disclosure/group thay menu giả; Enter/Tab/Escape/focus + account browser regression PASS. Nav trung gian làm lệch layout đã được test bắt và sửa trước bàn giao.
+- W0846-03 CLOSED TEST: badge chỉ đếm order/seller-order; drawer “Chợ hoa trực tuyến”; notification tests và real browser PASS.
+- W0846-04 CLOSED TEST: EXPIRED/RETURN_PENDING/RETURNED Việt hóa cho hai vai trò; unit trước sửa FAIL, sau sửa PASS.
+- W0846-06 CLOSED SOURCE: theo dõi docs/DEVELOPMENT_ACCEPTANCE.md trong Git để clean checkout có checklist.
+- W0846-07 CONFIRMED/CLOSED TEST: API404 ổn định thiếu heading/recovery link; bổ sung h1 và đường về lịch sử; giữ error/404/retry thực. Browser trước/sau được lưu.
 
-Owner authorized runtime changes from d90fba0. Backend now defaults to UID/GID10001 with private writable home/media directories; application, migrations and CA remain root-owned/readable. Liveness uses /health, independent of readiness and database availability. No startup chown, privileged container, sudo or chmod777.
+### BL-120 · P3 · Tương phản chữ ở màn hình Commercial và hồ sơ Driver
 
-Interim evidence: 57 workflow unit tests; Backend 1252 passed/17 PostgreSQL-only skips, closed separately by 38 payOS and 25 dispatch/Demo PG tests; Frontend94; four-role browser; encrypted P2 restore/up-down-up and real socket Recovery/DB-outage checks. Clean-image certification is pending; final results belong to docs/W07_CI04_RUNTIME_HARDENING.md and its external evidence manifest. No hosted CI/GHCR/LIVE action occurred.
+Axe trên actual HTTPS TEST phát hiện 216 node contrast ở 42 màn hình ban đầu; kiểm tab Driver thực tế phát hiện thêm hai nhãn contrast4.06. Sửa foreground token và vùng đã đo, giữ background/semantic. Sau sửa 46 route/tab ở 320/360/390/768/1024/1440: axe0, overflow0, pageerror0; media200 và không có HTTP bất thường. Không suy rộng thành toàn bộ dynamic states hoặc thiết bị thật PASS.
 
-Final runtime image source e0e9ca5af4a8f3e383f3739e57719f4bf790d582: actual-image certification PASS LOCAL (29 health cases, five volume fixtures, ten strict HTTP framing cases, P2 14/14, exact graceful exit0, fresh Trivy/config/secret/SBOM and Go source/binary). Workflow regression is 59 tests, Windows/Linux normal and optimized. Reviewed baseline Gitleaks false positives remain explicitly disclosed. Owner release approval, hosted CI/registry certification and real target ownership/rollback qualification remain open; no LIVE volume ownership change or quality exemption. See the dedicated report for full-harness final exit and warnings; TEST fixture outcomes do not certify Railway or historical financial obligations.
+### BL-121 · P3 · Bảng CRM cuộn không có keyboard focus
 
-### CI04-R09 · P1 · Runtime timezone changed historical delivery OTP derivation
+Axe xác nhận vùng danh sách Customer CRM không tiếp cận bằng bàn phím khi cuộn. Thêm tabIndex0, named region và focus outline. Regression actual API/axe sau sửa PASS. Không thay đổi quyền/API/dữ liệu CRM.
 
-Independent Owner review identified TZ=Asia/Ho_Chi_Minh added by CI04. LOCAL immutable W07 image defaults to UTC; e0e9ca5 uses UTC+7. Four synthetic naive UTC expiration boundaries produced a 25,200-second epoch difference and OTP_KEY_MISMATCH, including pre-upgrade OTP verification. The new strict cross-image gate fails before remediation. Minimal fix removes the new TZ override, retaining existing zoneinfo and explicit Vietnam business timezone logic; no OTP algorithm, expiration, financial timestamp or historical record is edited. New mandatory proof covers legacy -> candidate -> rollback, exact expiration, UTC/VN day boundaries, delivery calendar, voucher, JWT session and financial/receipt clocks. Source/API inventory and before/after identity/security evidence belong to docs/W07_CI04_R09_TARGETED_REVIEW.md. Prior e0 image certification is superseded for release by this confirmed regression. No LIVE access or OTP regeneration.
+### BL-122 · P3 · Hồ sơ Driver lộ mã phương tiện tiếng Anh
 
-### CI04-R10 · P3 · Timezone certification accepted malformed OTP digest
+Actual profile hiển thị MOTORBIKE và emoji ô tô cho xe máy. Dùng label tiếng Việt cho mã đã biết, giữ mô tả tùy chỉnh và fallback rỗng; không sửa vehicle_type lưu trong DB. Unit và actual Driver profile PASS, không còn nhãn MOTORBIKE.
 
-Owner review reproduced a common 64-character non-hex value across all three profiles passing the length-only check. Regression before remediation also accepted a 64-element list and uppercase digest, and raised TypeError for null/integer inputs instead of controlled rejection. Validator now requires a string and exact lowercase SHA-256 hexadecimal via fullmatch([0-9a-f]{64}); profile equality still rejects a valid-format digest swapped in one stage. Negative tests cover common malformed replacement across all profiles, short/long/newline/uppercase/null/integer/list values and individual stage swaps. No application, Docker context, runtime, SQL, financial or OTP business logic changes. Existing sealed LOCAL evidence is revalidated under the new certification code, not relabeled or rebuilt. Warning disposition and commit chain are recorded in docs/W07_CI04_R10_FINAL_NARROW_FIX.md. Canonical format/equality do not authenticate a fabricated, consistently replaced valid-format digest; no such authenticity claim is made.
-
-## M1-R11 — Go failure diagnostics (LOCAL/TEST, hosted cause UNKNOWN)
-
-- **R11-Q07/P2:** Owner independent review of 30bbf09/blob073d38e9595b240f837f63fd90151a7c0a52dc8b reproduced a live child/open pipes when the first or second Thread.start raised; execute retained IN_PROGRESS instead of the capture failure class. Reproduced locally with the exact Git blob and real sleeping subprocesses (fixture teardown reaped all). Popen ownership now includes reader construction/start, failure reaps the child, joins only started readers, closes unbuffered pipes, and persists CAPTURE_ERROR/FAILED with binary NOT_RUN. Added three regressions covering both start positions, construction and execute propagation. Linux110 normal/-O PASS; Windows107PASS/3POSIXskip each. Resource limits/security policy unchanged; this does not establish the historical hosted failure cause. Owner's urgent directive separately authorizes continuous CI/GHCR and safe cutover gates.
-
-- **R11-F01/P2:** baseline shell fixture source exit42 became wrapper exit1. Helper now retains Docker CLI and observed process exits separately, plus signal/timeout/OOM/lifecycle and independent cleanup outcome. Full shell fixture after fix returns42, sourceFAILED/binaryNOT_RUN; no certified Go record.
-- **R11-F02/P1 release-evidence:** historical run47631393540 uploaded only Trivy-oriented diagnostics, without raw Go exit/result. Added bounded pretty-printed JSON-stream parsing and allowlisted DIAGNOSTIC_ONLY envelope; missing/malformed/provenance/foreign-image/context data do not become zero findings. Raw stderr is private scratch, never in upload/archive tree.
-- **R11-F03/P1 release-evidence:** success-only certification upload skipped on Go failure. Kept certification/archive/registry success gates intact, added always() only to the single sanitized pre-diagnostic path, with safe generation-failure exit1/fallback and cancellation/runner-loss limits. No permission or publish policy relaxation.
-- **R11-Q01–Q05:** independent source review caught intermediate raw-stderr archive exposure, attach-versus-process misclassification, masked cleanup failure, stale-init finalization and overinterpreted partial report counts. Fixed and regression-tested; primary error/exit survives cleanup errors; confirmed absence requires successful exact-name empty listing, not a nonzero inspect.
-- **R11-Q06/P2:** actual pinned govulncheck streams contain identical OSV advisory repeats (361 records/329 unique/32 duplicate bodies). Initial strict parser incorrectly rejected them. Before/after actual-report outputs retained; identical bodies now counted, conflicting same-ID/singleton/finding duplicates still rejected. Existing certification code and no-findings policy unchanged.
-- Baseline64 workflow tests preserved. Final Linux normal/-O107 PASS each; Windows104 PASS/3 POSIX skips of107 each, with those3 executed on Linux. Actionlint/ShellCheck/syntax/diff checks, controlled exit137/OOM distinction, and real pinned source/binary Go scans passed LOCAL; no new runtime image certification. Source2/raw-history3/policy0 remain distinct; no ignore added.
-- Full scope, tests, warnings, checksums and local SHA pointer: [R11 report](docs/W07_M1_R11_GO_SCAN_DIAGNOSTICS.md). Historical hosted root cause remains UNKNOWN and M1/GHCR BLOCKED. No push, CI mutation, registry publication, Railway/LIVE data operation or financial transaction.
+Evidence LOCAL: C:/AI-FLOWER.tmp/w08-urgent-final-evidence; docs/W08_URGENT_FINAL_ACCEPTANCE.md. Full Backend1259 PASS/17SQLite skips được PG suites cover; Frontend99 PASS. Artifact/hosted CI và real-device/LEGAL/PAYMENT-PROVIDER còn cổng riêng. Không thay đổi LIVE hoặc #4–#6.
 
 
-## W07 — Official-production isolation delta (LOCAL, 07/12/2026)
+### BL-123 · P1 · Academic fresh bootstrap không qua readiness do CRM Commercial
 
-IDs BL-129–BL-132 are reserved after checking W08's existing maximum BL-128.
-No finding below asserts a new LIVE mutation or a completed production release.
+Trên PostgreSQL TEST mới với APP_ENV=academic_demo, bootstrap/seed thành công nhưng API startup từ chối do thiếu bảy bảng CRM. Main import router Commercial đăng ký thêm ORM tables dù router chỉ được mount trong Commercial. Bootstrap Academic và các helper loyalty/voucher của Academic không dùng CRM. Đây là lỗi kiểm tra schema theo profile, không phải thiếu migration LIVE.
+
+Sửa verify_schema_ready bỏ qua đúng immutable set bảy tên CRM chỉ khi settings.academic_demo. Vẫn kiểm vector/index, bảng/cột lõi, bảng mới ngoài set và toàn bộ CRM trong Commercial; không dùng startswith hoặc tạo CRM DDL vào Academic. Unit trước sửa: 2 FAIL/3 PASS; sau sửa: 5 PASS. Full Backend sau bản sửa: 1264 PASS, 17 ca PostgreSQL-only skip trên SQLite, 12 subtests PASS. Các ca PostgreSQL đã được chạy riêng và trên CI trước đó.
+
+HTTPS Academic source-fix trên dependency image ứng viên đã qua bốn vai trò, AI catalog fallback, checkout DEMO, CSRF/cookie/logout, phân quyền và restore; CRM API trả404. Harness bổ sung kiểm tra không có CRM table, Commercial thiếu CRM bị chặn và Academic thiếu users.full_name bị chặn rồi khôi phục cột. Reviewer phát hiện thêm hai lỗi harness: diagnostic chưa bao phủ RESEND_API_KEY và lỗi Docker inspect có thể bị coi là đã dọn tài nguyên. Đã đổi sang allowlisted error categories, positive labelled resource listing và fail-closed khi không xác minh được cleanup; có regression riêng.
+
+Hosted W08 run47667609037 có ba job tiền đề PASS đã được dừng trước publication khi chứng nhận image còn chạy, do finding này. Không gọi lượt bị dừng là RC PASS. Chờ packaged-image/hosted qualification trên SHA sửa cuối. W07 LIVE, Academic LIVE và 28 SQL không thay đổi.
+
+### BL-124 · P2 · Oracle ngày của integration AI phụ thuộc timezone runner
+
+Hosted W08 run47675932116 tại17:25UTC06/12/2026 thất bại ở test semantic PostgreSQL: ứng dụng trả ngày Việt Nam07/12 đúng hợp đồng, nhưng fixture so với date.today() của runner UTC06/12. Ba vị trí dùng ngày host gồm oracle ngôn ngữ “hôm nay”, ngày kiểm slot và ngày kiểm tồn. Không có bằng chứng lỗi runtime hoặc dữ liệu AI ở ca này.
+
+Tái hiện trên PostgreSQL TEST bằng clock UTC cố định ngay trước/sau17:00UTC và chuyển năm: oracle host cũ2FAIL/1PASS trên Windows, sau sửa3PASS. Fixture mới dùng ngày Việt Nam kỳ vọng khai báo độc lập theo từng instant; giữ nguyên toàn bộ assertion ranking, ngân sách, tồn, lịch giao, Express, quyền, privacy và fallback. Linux image UTC cũng qua cả ba biên ngày của parser/thời gian nghiệp vụ, không phải thay thế PostgreSQL/E2E. Reviewer độc lập xác nhận sửa oracle sai, không nới hợp đồng. Không đổi runtimeTZ, business_date, deadline, financial timestamp, provider hoặc dữ liệu LIVE. Hosted qualification trên SHA mới vẫn là cổng bắt buộc; không dùng job bị thất bại để chứng nhận image.
+
+### BL-125 · P2 · Thời gian lịch sử ví phụ thuộc timezone trình duyệt
+
+Wallet.jsx đọc timestamp UTC naive của WalletTransaction.created_at bằng new Date(value).toLocaleString('vi-VN'), trong khi các khoản hoàn W04 hiển thị theo giờ Việt Nam. Ảnh hosted TEST cho cùng khoảng thời gian có ngày khác nhau giữa hai vùng. Chromium component regression với ba timezone UTC/Asia-Ho_Chi_Minh/America-New_York và ba biểu diễn cùng instant (UTC naive/Z/+07:00): trước sửa7FAIL/2PASS, có ảnh và giá trị thực tế. Không có bằng chứng sai số tiền hoặc sai timestamp đã lưu.
+
+Tái sử dụng formatter vietnamDateTime hiện có, không sửa helper hay dữ liệu: timestamp naive được đọc theo hợp đồngUTC, hiển thị Asia/Ho_Chi_Minh. Bốn unit mới kiểm cùng instant, đổi ngày/đổi năm, options không ghi đè timezone và input thiếu/sai. Sau sửa103frontend testsPASS và13browser casesPASS (9timezone +4account/privacy/RBAC/logout hiện có). Đây là component suite dùng API fixture, không được gọi full-stack PostgreSQL. Cổng CI bổ sung chính suite này và ảnh bắt buộc; hồi quy full-stack bốn vai trò vẫn giữ nguyên. Không thay đổi timezone runtime, API, schema, ledger hoặc dữ liệu LIVE.
+
+### BL-126 · P3 · Badge loại giao dịch ví bị xuống dòng ở mobile
+
+Ảnh hosted wallet360px và Chromium fixture xác nhận badge “+ HOÀN TIỀN” có thể bị nén và xuống dòng trong bảng sáu cột. Thêm whiteSpace:nowrap chỉ cho badge, giữ vùng bảng cuộn ngang có tên và keyboard focus; không cắt nội dung hay đổi loại giao dịch. Geometry trước sửa9FAIL, sau sửa9PASS trong suite13ca. Ảnh trước/sau lưu trong wallet-time-before/after-screenshots-final; không suy rộng thành kiểm thử thiết bị thật.
+
+### BL-127 · P2 · Go source scanner bị OOM trên hosted runner
+
+Run47685697749 attempt2 tại e533c146: full regression PASS, nhưng source govulncheck thoát137 sau3,564giây, Docker OOMKilled=true; báo cáo chỉ có config, không hoàn tất inventory/finding. Binary NOT_RUN, publication SKIPPED. Diagnostic ZIP SHA256 3c438403a5fb4db35674ad3b5a5748e52bba208f89c8d05529709df9a028fedb. Đây là lỗi thực thi scanner, không phải kết luận đã tìm thấy CVE hay không có CVE. Cổng fail-closed hoạt động đúng.
+
+Nâng riêng memory cap của container scanner từ1500 lên3072MiB, ghi đúng profile vào diagnostics và sinh CLI --memory từ cùng constant. Giữ nguyên2CPU/180PID/networknone/timeout65phút, govulncheckv1.10.0, source+binary symbol scans, Go1.27.4, dependency graph, database freshness, finding policy và mọi gate downstream. Không thay runtime image, application, SQL hoặc cấu hìnhLIVE. Validator diagnostics từ chối profile cũ/không hợp lệ thay vì sửa metadata để nhận evidence cũ.
+
+LOCAL cùng toolchain/module hashes và DB mới: control1500MiB cũng PASS16,639giây (không tái hiện OOM trên máy này);3072MiB sourcePASS13,476giây vàbinaryPASS54,257giây,162modules,0finding. Không suy diễn cgroup hay host là nguyên nhân sâu hơn vì hosted chỉ có Docker OOM flag. Hai unit bổ sung khóa finite profile/daemon arguments và từ chối old/unknown profile; Windows chạy116tests normal/-O với113PASS/3Bash-onlyskip; Linux116PASS normal/-O, khôngskip. Không dùng LOCAL probe để chứng nhận image mới; release vẫn BLOCKED đến khi CI/security/post-pull trên SHA cuối đạt.
+
+### BL-128 · P2 · Thiếu diagnostics khi kiểm tra banner Demo trên CI thất bại
+
+Run47724934924 tại4d677429: banner Demo sau dashboard không xuất hiện theo locator trong30giây. Khác run47685697749/attempt1 ERR_NETWORK_CHANGED, lượt này không có transport failure trong log. Chưa xác định đây là response mode, visibility, session hay nguyên nhân khác; không kết luận lỗi application hoặc gộp với OOM. Image prerequisite từ chối, publicationSKIPPED; không deploy.
+
+Bổ sung observer chỉ ởE2E: khi assertion cũ thất bại, ghi status/boolean của public storefront-mode, transport category cho tập path cố định, pageerror count, DOM geometry/hidden ancestor và ảnh fixtureTEST. Không đọc/ghi header/cookie/token/body auth, không retry, không đổi locator/timeout/assertion hoặc application. Diagnostics body wait hữu hạn1giây, screenshot5giây; luôn ném lại assertion gốc. Bộ unit kiểm privacy, giữ nguyên PASS/FAIL và response chưa hoàn tất; LOCAL FastAPI/PostgreSQL/HTTPS Demo bốn vai trò PASS với helper mới. Đây là đóng khoảng trống quan sát, **chưa** xác nhận nguyên nhân timeout hosted hoặc gọi lỗi đó đã sửa. Cổng release cần chứng nhận CI và Private QA đúng artifact, giữ log FAIL lịch sử.
 
 ### BL-129 · P1 · Tắt Demo đồng thời mở ví và worker chưa được phê duyệt
 
@@ -559,3 +676,48 @@ held offer and parent-lock concurrency. Wider dispatch/Demo/handoff suite 46
 passes; mock payOS PostgreSQL 38 passes. Safety-return photo-count mock scope is
 explicit. The faulty intermediate version was never committed or deployed.
 Status: FIXED/TESTED LOCAL with bounded independent review; no COD/LIVE GO.
+
+
+## BL-138 — Prospective COD and historical financial isolation (P1)
+
+W07 config-only Demo disable would reopen shared Wallet/worker paths. New cohort guards
+require PostgreSQL origin, COD method, money version, activation and ID watermark.
+API, core service/SQL roots and ORM checks deny legacy writes; workers remain stopped.
+LOCAL synthetic evidence: official-cod-release-20261208, 28 cohort tests plus pending
+refund races; full Browser COD and history comparisons. LIVE is unchanged. Hosted and
+cutover qualification remain required, not PASS by source inspection.
+
+## BL-139 — Approved partial Seller handoff accepted for DIRECT settlement (P1)
+
+Independent review confirmed approval state alone did not prove full cash receipt.
+Latest current-attempt Driver/Seller proofs must both be COLLECTED, approved and equal
+full goods. The same predicate controls the Admin CTA; parent paid state and full buyer
+cash are also required. Regression includes partial, NOT_COLLECTED, stale/replaced proof,
+NaN and no Wallet/settlement/obligation change on denial; happy settlement Browser PASS.
+
+## BL-140 — Fully discounted COD parcel cannot complete cash advance workflow (P2)
+
+Zero goods with positive freight cannot use positive-only advance evidence. Shared
+quote/checkout validation rejects that parcel before inventory reservation, with a
+Vietnamese actionable explanation. Each parcel is checked, not only the order total.
+No invented 0-VND proof or broadened financial workflow.
+
+## BL-141 — COD quote and failed-return paths inconsistent with allowed writes (P2)
+
+Guarded quote now rejects points/Platform-funded voucher consistently with checkout;
+points control is unavailable in COD-only UI. Exact cohort-bound return-inspection and
+cancel-unpaid endpoints are admitted with original RBAC/ownership and service guards.
+Failed COD Browser covers advance return, inspection, stock restore and idempotent replay.
+Read-only history and prepaid Driver-credit/loyalty roots stay independently fenced.
+
+
+## BL-142 — Returned damaged flowers could enter available inventory (P1)
+
+Independent review reproduced source path: current return-inspection ID was required,
+but its condition was not checked before payload GOOD increased sellable stock. Backend
+now requires inspection GOOD for GOOD restock. Synthetic full-stack negative DAMAGED→GOOD
+returns409 before movement; subsequent authorized TEST reinspection and matching return
+restores stock7→7 with exactlyone movement after same-key replay. Successful delivery
+consumes7→6. No Driver credit, historical reservation, receipt or ledger changes. Both
+PostgreSQL readbacks are hash-bound to the image/run certification proof, not inferred
+solely from Browser HTTP200. LOCAL only; hosted certification remains outstanding.

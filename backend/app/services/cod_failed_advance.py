@@ -107,6 +107,8 @@ def exclude_duplicate_reference(db, reference, case_id=None, *, payout=False):
 
 
 def append(db, job_id, actor_id, key, action, reference, details):
+    from app.commercial_cod import require_resource
+    require_resource(db, 'job', job_id)
     exclude_duplicate_reference(db, reference)
     event = db.execute(text("""
         INSERT INTO cod_failed_advance_events(job_id,actor_id,request_key,action,reference,details)

@@ -36,6 +36,8 @@ def lock_parcel(db, parcel_id):
     parcel = db.scalar(select(SellerOrder).where(SellerOrder.id == parcel_id)
                        .options(selectinload(SellerOrder.delivery).selectinload(Delivery.job))
                        .execution_options(populate_existing=True))
+    from app.commercial_cod import require_order
+    require_order(db, order.id)
     return order, parcel
 
 
@@ -96,6 +98,8 @@ def seller_obligation(db, seller_id, kind):
 
 
 def post_obligation(db, parcel_id, kind, amount, source, actor):
+    from app.commercial_cod import require_resource
+    require_resource(db, 'parcel', parcel_id)
     if amount:
         db.add(SellerObligationEntry(parcel_id=parcel_id, kind=kind, amount=amount, source_ref=source, actor_id=actor))
 
@@ -255,6 +259,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
 
 
 def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     from app.services import seller_finance_service as finance
 
     order, parcel = lock_parcel(db, parcel_id)
@@ -296,6 +302,8 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
 
 
 def apply_refund(db, order, parcel, row, actor):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     from app.services import seller_finance_service as finance
 
     details = row.details
@@ -387,6 +395,8 @@ def apply_refund(db, order, parcel, row, actor):
 
 
 def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, verified_amount, *, transfer_proof=None):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     from app.services import seller_finance_service as finance
 
     parcel_id = db.scalar(select(FinancialCase.parcel_id).where(FinancialCase.id == case_id))

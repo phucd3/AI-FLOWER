@@ -4,7 +4,7 @@
 .financeMISTitle>span,.sellerFinanceMISHead>div>span { display:grid; place-items:center; flex:0 0 42px; height:42px; border-radius:12px; background:#f8edf0; color:#853c51; }
 .financeMISHead h2,.financeMISHead p,.sellerFinanceMISHead h3,.sellerFinanceMISHead p { margin:0; }
 .financeMISHead h2 { color:#1e3b2e; font-size:1.25rem; }
-.financeMISHead p,.sellerFinanceMISHead p { margin-top:3px; color:#81736e; font-size:.84rem; }
+.financeMISHead p,.sellerFinanceMISHead p { margin-top:3px; color:var(--c-muted); font-size:.84rem; }
 .financeMISFilters,.sellerFinanceMISFilters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); align-items:end; gap:10px; padding:14px; border:1px solid #e9dfe1; border-radius:14px; background:#fcf9f8; }
 .financeMISFilters label,.sellerFinanceMISFilters label { display:grid; gap:5px; min-width:0; color:#625751; font-size:.78rem; font-weight:650; }
 .financeMISFilters label span,.sellerFinanceMISFilters label span { display:flex; align-items:center; gap:5px; }
@@ -30,7 +30,7 @@
 .financeMISCard>small { display:block; margin-top:8px; color:#877a75; font-size:.72rem; }
 .financeMISDetail { padding:0; overflow:hidden; scroll-margin-top:110px; }
 .financeMISDetailHead { padding:16px; flex-wrap:wrap; }
-.financeMISDetailHead h3,.financeMISDetailHead p { margin:0; }.financeMISDetailHead p { margin-top:3px; color:#847873; font-size:.78rem; }
+.financeMISDetailHead h3,.financeMISDetailHead p { margin:0; }.financeMISDetailHead p { margin-top:3px; color:var(--c-muted); font-size:.78rem; }
 .financeMISDrill { display:flex; flex-wrap:wrap; gap:6px; }
 .financeMISDrill button { min-height:36px; padding:6px 10px; border:1px solid #e7d9dc; border-radius:999px; background:#fff; color:#6c3545; cursor:pointer; }
 .financeMISDrill button:hover { background:#fbf0f3; }
@@ -41,7 +41,7 @@
 .financeMITable td small,.sellerFinanceMISTable td small { display:block; margin-top:3px; color:#938681; white-space:normal; }
 .financeMISStatus { display:inline-block; padding:4px 8px; border-radius:999px; background:#fff5e5; color:#805500; font-size:.7rem; }
 .financeMISStatus.settled { background:#e9f6ee; color:#217047; }.financeMISEmpty { padding:24px!important; text-align:center!important; color:#8c7e79; }
-.financeMISHint { color:#847873; font-size:.82rem; }
+.financeMISHint { color:var(--c-muted); font-size:.82rem; }
 .sellerFinanceMIS { display:grid; gap:14px; padding:16px; border:1px solid #e9dfe1; border-radius:16px; background:linear-gradient(145deg,#fff,#fcf8f7); }
 .sellerFinanceMISHead { flex-wrap:wrap; }.sellerFinanceMISHead>div { justify-content:flex-start; }
 .sellerFinanceMISHead h3 { color:#1e3b2e; font-size:1.08rem; }

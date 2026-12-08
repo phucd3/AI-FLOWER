@@ -315,6 +315,8 @@ def confirm_dispatch(shop_id: int, parcel_id: int, payload: PickupIn,
     parent = db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
     if parent is None:
         raise HTTPException(404, "Không tìm thấy kiện thuộc shop")
+    from app.commercial_cod import require_order
+    require_order(db, parent)
     parcel = db.get(SellerOrder, parcel_id)
     prior = costing.confirmed(db, parcel.id)
     if prior:
@@ -347,6 +349,8 @@ def _return_proofs(db, parcel, payload):
     inspection = _incident_return_inspection(job)
     if not inspection or inspection.id != payload.incident_event_id:
         raise HTTPException(409, "Cần xác nhận kiểm hàng trả của lần giao cuối")
+    if payload.condition == 'GOOD' and (inspection.metadata_json or {}).get('condition') != 'GOOD':
+        raise HTTPException(409, "Biên bản kiểm hàng chưa xác nhận hàng tốt để nhập tồn khả dụng")
     if case and case.details.get("failed_return") and case.details.get("return_check_id") == inspection.id:
         return
     if not case and parcel.order.payment and parcel.order.payment.method == "COD" and any(
@@ -367,6 +371,8 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
     order = db.scalar(select(Order).where(Order.id == item_order).with_for_update())
     if not order:
         raise HTTPException(404, "Không tìm thấy dòng đơn thuộc shop")
+    from app.commercial_cod import require_order
+    require_order(db, order.id)
     item = db.get(OrderItem, item_id)
     parcel = db.scalar(select(SellerOrder).where(SellerOrder.order_id == order.id, SellerOrder.shop_id == shop_id))
     batch = _batch(db, shop_id, payload.batch_id)

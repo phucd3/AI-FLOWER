@@ -14,7 +14,7 @@ from app.auth import hash_password
 from app.commercial_runtime import pilot_capacity_available, verify_provenance
 from app.config import settings
 from app.database import SessionLocal, engine
-from app.models import Category, DeliverySlot, DeliveryZone, DriverProfile, InventoryBatch, Order, Product, ProductVariant, Seller, Shop, User
+from app.models import Cart, Category, DeliverySlot, DeliveryZone, DriverProfile, InventoryBatch, Order, Product, ProductVariant, Seller, Shop, User
 
 
 def guard():
@@ -31,6 +31,8 @@ def seed():
                         password_hash=hash_password(os.environ[f"FIXTURE_{role}_PASSWORD"]),
                         status="ACTIVE", email_verified_at=datetime.now(timezone.utc).replace(tzinfo=None)))
         db.flush()
+        # Mirror the cart created by real Customer registration/onboarding.
+        db.add(Cart(user_id=1))
         db.add(DriverProfile(user_id=3, full_name="Fixture Driver", phone="0900000001", vehicle_type="MOTORBIKE",
                              status="AVAILABLE", current_lat=Decimal("10.773"), current_lng=Decimal("106.70"),
                              location_updated_at=datetime.now(timezone.utc).replace(tzinfo=None)))
@@ -45,6 +47,26 @@ def seed():
                     DeliveryZone(shop=shop, zone_name="Fixture Zone", radius_km=12, pricing_modifier=1),
                     InventoryBatch(variant=variant, batch_code="TEST-ROSE", quantity=10, available_quantity=10,
                                    expires_at=datetime.now(timezone.utc).date().replace(year=2099))])
+    seed_media()
+
+
+def seed_media():
+    """Public synthetic product media only; never read or copy a LIVE volume."""
+    import struct
+    import zlib
+
+    guard()
+    media = settings.media_root.resolve()
+    media.mkdir(parents=True, exist_ok=True)
+    def chunk(kind, data):
+        return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
+    pixels = (b'\x00' + bytes((157, 92, 101)) * 80) * 120
+    image = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!IIBBBBB', 80, 120, 8, 2, 0, 0, 0))
+    image += chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+    (media / 'fixture-cover.png').write_bytes(image)
+    video = Path('/fixture-product.webm')
+    if video.is_file():
+        (media / 'fixture-product.webm').write_bytes(video.read_bytes())
 
 
 def prove_password_recovery():
@@ -230,37 +252,17 @@ def prove_seller_inventory():
 
 
 def install():
-    from binascii import crc_hqx
-    from urllib.parse import urlsplit
-
     from app.api import address_search
     from app.api import routes
-    from app.services.payos import PayOSCheckout, sign_data
-    from app.services.payment_providers import PaymentProtocolError
+    from app.services.payos import PayOSCheckout
     from app.services.road_distance_service import MotorcycleRoute
     guard()
-
+    provider_type = runpy.run_path(str(Path(__file__).with_name('mock_payos_fixture.py')))['FixturePayOSProvider']
+    provider = provider_type(settings.payos_checksum_key.get_secret_value(),
+                             settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value())
     def payos_request(self, method, suffix='', payload=None):
-        if method != "POST" or not payload:
-            raise PaymentProtocolError("No live payOS calls from the fixture")
-        redirect = urlsplit(payload["returnUrl"])
-        prefix = {"/wallet": "AFV", "/seller": "AFS"}.get(redirect.path)
-        description = payload["description"]
-        if (not prefix or "funding=" not in redirect.query
-                or not re.fullmatch(prefix + r"[A-Z0-9]{6}", description)
-                or int(description[3:], 36) + 1_000_000_000_000 != payload["orderCode"]):
-            raise PaymentProtocolError("Unexpected TEST payOS wallet funding description")
-        signed = {key: value for key, value in payload.items() if key not in {"signature", "expiredAt"}}
-        assert payload["signature"] == sign_data(self.checksum_key, signed)
-        link_id = format(payload["orderCode"], "032x")
-        total = str(payload["amount"])
-        qr = f"000201010212530370454{len(total):02}{total}5802VN62130809{description}6304"
-        qr += f"{crc_hqx(qr.encode(), 0xffff):04X}"
-        data = {"orderCode": payload["orderCode"], "amount": payload["amount"], "currency": "VND",
-                "status": "PENDING", "paymentLinkId": link_id, "checkoutUrl": f"https://pay.payos.vn/web/{link_id}",
-                "qrCode": qr}
-        return {"code": "00", "data": data, "signature": sign_data(self.checksum_key, data)}
-
+        return provider.transport(method, '/v2/payment-requests'+suffix, payload,
+                                  {'x-client-id':self.client_id,'x-api-key':self.api_key})
     PayOSCheckout._request = payos_request
 
     def mail(email, code, _purpose):
@@ -301,6 +303,31 @@ def install():
             return MotorcycleRoute(coordinates[:2], coordinates[2:], Decimal(2000), Decimal(780), "VIETMAP", datetime.now(timezone.utc))
 
     routes._road_distance_provider = RouteFixture
+
+    # Explicit mock-provider controls, installed only by this TEST harness.
+    # They produce signed external notifications; business writes still go
+    # through the real webhook over Caddy, never through a ledger shortcut.
+    from fastapi import APIRouter, Depends, HTTPException
+    from app.auth import current_user
+    from app.main import api_app
+    provider_router = APIRouter(prefix='/api/v1/_test/payos')
+    def operator(user):
+        guard()
+        if user.role != 'ADMIN' or user.id not in settings.financial_admin_user_ids:
+            raise HTTPException(403,'Financial Admin TEST required')
+    @provider_router.get('/links')
+    def links(user: User = Depends(current_user)):
+        operator(user)
+        return {'mock':True,'links':provider.snapshot()}
+    @provider_router.post('/links/{reference}/paid')
+    def paid(reference: int, new_transfer: bool = False, user: User = Depends(current_user)):
+        operator(user)
+        try:
+            body = provider.notification(reference, new_transfer=new_transfer)
+        except KeyError:
+            raise HTTPException(404,'Unknown TEST provider link') from None
+        return {'mock':True,'callback_path':'/api/v1/payments/payos/webhook','body':body}
+    api_app.include_router(provider_router)
 
 
 

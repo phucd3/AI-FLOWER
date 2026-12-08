@@ -14,7 +14,8 @@ from app.config import settings
 from app.database import get_db
 from app.models import Order, SellerOrder, User
 from app.services import financial_reconciliation as order_recon, payment_policy
-from app.services import financial_ledger_w03 as ledger, funding_resolution_w03 as resolution, order_refund_w03, seller_capital_w03
+from app.services import financial_ledger_w03 as ledger, funding_resolution_w03 as resolution, order_refund_w03
+from app.services import review_controls_w084 as review_controls, seller_capital_w03
 
 router = APIRouter()
 Evidence = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")]
@@ -36,6 +37,18 @@ class ReviewDecision(BaseModel):
     movement_ref: Evidence | None = None
 
 
+class FundingDecision(ReviewDecision):
+    evidence_version: Annotated[int, Field(gt=0, le=2**31-1, strict=True)] | None = None
+
+
+class ReviewVerification(BaseModel):
+    expected_version: Annotated[int, Field(gt=0, le=2**31-1, strict=True)] | None
+    beneficiary_id: Annotated[int, Field(gt=0, le=2**31-1, strict=True)] | None
+    amount_vnd: Amount
+    reason: Evidence
+    evidence: Evidence
+
+
 def require_enabled(db):
     if not ledger.active(db) or settings.recovery_mode:
         raise HTTPException(503, "W03_TEST_ONLY")
@@ -50,7 +63,8 @@ def admin(db, user):
 def review_view(row):
     return {key:row[key] for key in (
         "id","action","status","maker_id","maker_reason","maker_evidence","created_at",
-        "checker_id","checker_reason","checker_evidence","decision_at","ledger_id"
+        "checker_id","checker_reason","checker_evidence","decision_at","ledger_id","evidence_version",
+        "verifier_id","verified_at","expires_at","decided_evidence_version"
     )}
 
 
@@ -64,15 +78,17 @@ def reconciliation(user: User = Depends(current_user), db=Depends(get_db)):
 def funding_reviews(limit: Annotated[int, Query(ge=1, le=100)] = 50,
                     offset: Annotated[int, Query(ge=0)] = 0, user: User = Depends(current_user), db=Depends(get_db)):
     admin(db, user)
-    return {"items":[dict(row) for row in db.execute(text("""
+    review_controls.require_schema(db)
+    return {"items":[dict(row) for row in db.execute(text(f"""
         SELECT r.transaction_id,r.amount_vnd,r.created_at,r.wallet_funding_id AS funding_id,a.order_id,
                coalesce(p.reason,CASE WHEN a.order_id IS NOT NULL THEN 'ORDER_PAYMENT_REVIEW' END) AS reason,
-               d.id AS case_id,coalesce(d.status,'UNASSIGNED') AS status
+               d.id AS case_id,coalesce(d.status,'UNASSIGNED') AS status,{review_controls.LATEST_FIELDS}
         FROM public.external_payment_receipts r
         LEFT JOIN public.external_payment_attempts a ON a.id=r.attempt_id
         LEFT JOIN public.payment_funding_reviews p ON p.provider=r.provider AND p.transaction_id=r.transaction_id
         LEFT JOIN public.w03_funding_resolution d ON d.provider=r.provider AND d.transaction_id=r.transaction_id
               AND d.status <> 'REJECTED'
+        {review_controls.LATEST_JOIN}
         WHERE r.disposition='REVIEW'
         ORDER BY r.created_at DESC,r.transaction_id DESC LIMIT :limit OFFSET :offset
     """), {"limit":limit,"offset":offset}).mappings()]}
@@ -88,10 +104,20 @@ def open_funding_review(payload: OpenReview, key: Annotated[UUID, Header(alias="
 
 
 @router.post("/admin/finance/w03/funding-reviews/{case_id}/decision")
-def decide_funding_review(case_id: UUID, payload: ReviewDecision, user: User = Depends(current_user), db=Depends(get_db)):
+def decide_funding_review(case_id: UUID, payload: FundingDecision, user: User = Depends(current_user), db=Depends(get_db)):
     admin(db, user)
     row = resolution.decide(db, case_id, user.id, payload.decision, payload.amount_vnd, payload.reason,
-                            payload.evidence, payload.movement_ref)
+                            payload.evidence, payload.movement_ref, evidence_version=payload.evidence_version)
+    db.commit()
+    return review_view(row)
+
+
+@router.post("/admin/finance/w03/funding-reviews/{case_id}/verifications", status_code=201)
+def reverify_funding_review(case_id: UUID, payload: ReviewVerification, key: Annotated[UUID, Header(alias="Idempotency-Key")],
+                            user: User = Depends(current_user), db=Depends(get_db)):
+    admin(db,user)
+    row = resolution.reverify(db,case_id,user.id,key,payload.expected_version,payload.beneficiary_id,
+                              payload.amount_vnd,payload.reason,payload.evidence)
     db.commit()
     return review_view(row)
 

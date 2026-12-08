@@ -1,7 +1,7 @@
 from contextvars import ContextVar
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from app.config import settings
 
 class Base(DeclarativeBase):
@@ -34,3 +34,80 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+@event.listens_for(Session, 'before_flush')
+def protect_cod_scope_identity(db, _context, _instances):
+    from app import commercial_cod
+    if not commercial_cod.guarded():
+        return
+    from fastapi import HTTPException
+    from sqlalchemy import inspect
+    from app.models import Order, Payment
+    for row in db.dirty:
+        fields = ('id', 'created_at', 'customer_id') if isinstance(row, Order) else ('id', 'order_id', 'method') if isinstance(row, Payment) else ()
+        state = inspect(row)
+        if any(state.attrs[field].history.has_changes() for field in fields):
+            raise HTTPException(409, 'Không được đổi danh tính, thời gian hoặc phương thức của hồ sơ COD.')
+
+    from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverEarning,
+                            FinancialCase, OrderItem, SellerOrder, Wallet, WalletTransaction)
+    from sqlalchemy import select
+    for row in set(db.new) | set(db.dirty) | set(db.deleted):
+        state = inspect(row)
+        if state.persistent:
+            # Parent identity cannot be changed to move old records into the cohort.
+            keys = {'id', 'order_id', 'seller_order_id', 'delivery_id', 'delivery_job_id',
+                    'driver_id', 'shop_id', 'seller_id', 'variant_id', 'product_id', 'wallet_id'}
+            changed_key = any(state.attrs[k].history.has_changes() for k in keys if k in state.attrs)
+            changed_parent = any(state.attrs[r.key].history.has_changes()
+                                 for r in state.mapper.relationships
+                                 if r.direction.name == 'MANYTOONE')
+            if changed_key or changed_parent:
+                # Job reassignment is an existing authorized operation. Its Driver
+                # changes under parent/job/Driver locks; delivery identity cannot move.
+                if not isinstance(row, DeliveryJob) or any(state.attrs[k].history.has_changes()
+                    for k in ('id','delivery_id')) or state.attrs['delivery'].history.has_changes():
+                    raise HTTPException(409, 'Không được chuyển hồ sơ sang đơn, kiện hoặc nguồn khác.')
+        if isinstance(row, WalletTransaction) or isinstance(row, FinancialCase):
+            commercial_cod.require_finance_closed()
+        if isinstance(row, Wallet):
+            if row in db.new:
+                if row.balance not in (None, 0):
+                    commercial_cod.require_finance_closed()
+            elif row in db.deleted or any(state.attrs[f].history.has_changes() for f in ('balance','user_id','currency')):
+                commercial_cod.require_finance_closed()
+        if isinstance(row, Order):
+            if row in db.new:
+                if db.info.get('cod_checkout_pending_order') is not row:
+                    raise HTTPException(409, 'Đơn COD mới phải được tạo qua checkout.')
+            else:
+                commercial_cod.require_order(db, row.id)
+        elif isinstance(row, (Payment, SellerOrder, OrderItem)):
+            commercial_cod.require_order(db, row.order_id)
+        elif isinstance(row, Delivery):
+            commercial_cod.require_resource(db, 'parcel', row.seller_order_id)
+        elif isinstance(row, (DeliveryEvent, DeliveryPhoto, DriverEarning)):
+            commercial_cod.require_resource(db, 'job', row.delivery_job_id)
+        elif isinstance(row, DeliveryJob):
+            parent = db.scalar(select(Delivery.seller_order_id).where(Delivery.id == row.delivery_id))
+            commercial_cod.require_resource(db, 'parcel', parent)
+
+
+@event.listens_for(Session, 'before_commit')
+def verify_created_cod_contract(db):
+    from app import commercial_cod
+    if not commercial_cod.guarded() or not db.info.get('cod_creating_orders'):
+        return
+    from fastapi import HTTPException
+    db.flush()
+    for order_id in db.info['cod_creating_orders']:
+        if not commercial_cod.order_allowed(db, order_id, include_creating=False):
+            raise HTTPException(409, 'Đơn COD chưa có đủ provenance hoặc phương thức hợp lệ.')
+
+
+@event.listens_for(Session, 'after_transaction_end')
+def clear_cod_creation_scope(db, transaction):
+    if transaction.parent is None:
+        db.info.pop('cod_checkout_pending_order', None)
+        db.info.pop('cod_creating_orders', None)

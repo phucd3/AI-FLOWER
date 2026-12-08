@@ -47,3 +47,15 @@
 !migrations/20261205_commercial_single_admin_decision.up.sql
 !migrations/20261205_commercial_voucher_approvals.down.sql
 !migrations/20261205_commercial_voucher_approvals.up.sql
+!migrations/20261205_wallet_policy_test.up.sql
+!migrations/20261205_wallet_policy_test.down.sql
+!migrations/20261205_financial_ledger_w03_test.up.sql
+!migrations/20261205_financial_ledger_w03_test.down.sql
+!migrations/20261205_finance_ui_w04_test.up.sql
+!migrations/20261205_finance_ui_w04_test.down.sql
+!migrations/20261205_financial_closure_w041_test.up.sql
+!migrations/20261205_financial_closure_w041_test.down.sql
+!migrations/20261205_financial_sources_w05_test.up.sql
+!migrations/20261205_financial_sources_w05_test.down.sql
+!migrations/20261205_review_controls_w084_test.up.sql
+!migrations/20261205_review_controls_w084_test.down.sql

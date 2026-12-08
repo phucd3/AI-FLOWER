@@ -32,7 +32,8 @@ def seed():
         seller = db.scalar(select(User).where(User.email == 'seller@example.org'))
         admin = db.scalar(select(User).where(User.email == 'admin@example.org'))
         shop = db.scalar(select(Shop).where(Shop.seller.has(user_id=seller.id)))
-        db.add(Cart(user_id=customer.id))
+        if db.scalar(select(Cart.id).where(Cart.user_id == customer.id)) is None:
+            db.add(Cart(user_id=customer.id))
         credit(db, customer.id, Decimal(42000), 'TEST-ONLY-OPS-FUNDING')
         order = Order(order_code='OPS-SYNTHETIC-HISTORY', customer_id=customer.id, total_amount=189000,
                       subtotal=180000, delivery_fee=9000, shipping_address='Synthetic historical TEST address',

@@ -83,13 +83,13 @@ def summarize(root, phase):
         "unit",
         "build",
         "bind",
+        "operational",
         "go",
         "p2",
         "runtime",
         "certify",
         "registry",
         "ci04",
-        "operational",
     }
     value["stages"] = {}
     try:

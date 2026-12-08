@@ -60,9 +60,11 @@ def request_case(api, reference, action, actor=15):
 
 
 def resolve(api, case_id, actor, decision="APPROVE", amount=1_400_000, movement=None):
+    version = w02.query("SELECT max(version) FROM public.w084_review_verification WHERE case_id=:id",id=case_id)
     return post(api,f"/admin/finance/w03/funding-reviews/{case_id}/decision",actor,
                 {"decision":decision,"amount_vnd":amount,"reason":"fixture-checked",
-                 "evidence":"fixture-bank-proof","movement_ref":movement})
+                 "evidence":"fixture-bank-proof","movement_ref":movement,
+                 "evidence_version":version})
 
 
 def expect_http(code, fn):
@@ -402,6 +404,9 @@ def main():
             w02.sql_file(conn,revision)
     assert w02.query("SELECT NOT has_table_privilege('flower_commercial_api','public.w03_custody_checkpoint','INSERT,UPDATE,DELETE')")
     w02.passed("W03 PostgreSQL up/down/up and privileged custody ACL")
+    with engine.begin() as conn:
+        w02.sql_file(conn,"20261205_review_controls_w084_test.up.sql")
+        conn.exec_driver_sql("UPDATE public.w084_review_control SET release_enabled=true,return_enabled=true")
     api=client()
     w02.publish()
     w02.publish(role="SELLER")
@@ -436,8 +441,8 @@ def main():
     execute("UPDATE public.wallets SET is_active=false WHERE user_id=2")
     assert resolve(api,chosen["id"],16).status_code==409
     execute("UPDATE public.wallets SET is_active=true WHERE user_id=2")
-    decisions=w02.concurrent(lambda:resolve(api,chosen["id"],16).status_code,lambda:resolve(api,chosen["id"],16).status_code)
-    assert decisions==[200,200]
+    decisions=w02.concurrent(lambda:resolve(api,chosen["id"],16),lambda:resolve(api,chosen["id"],16))
+    assert [r.status_code for r in decisions]==[200,200], [r.json().get("detail") for r in decisions]
     assert w02.query("SELECT count(*) FROM public.w03_journal WHERE event='REVIEW_RELEASE' AND source_ref='W03REF002'")==1
     w02.try_conflict(lambda:execute("UPDATE public.w03_funding_resolution SET checker_reason='not-allowed' WHERE id=:id",
                                     id=chosen["id"]))

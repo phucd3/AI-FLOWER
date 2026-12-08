@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -492,6 +493,9 @@ def verify_pair(
     bindings = load(directory / "w07-image-bindings.json")
     require(bindings["context"] == context, "Bindings came from another workflow run")
     producer = bindings["subjects"]
+    if os.environ.get("GITHUB_REF_NAME") == "codex/official-cod-release-candidate":
+        from w07_cod_contract import validate as validate_cod
+        validate_cod(directory, producer, context)
     require(set(producer) == {"backend", "frontend"}, "Incomplete image pair")
     for component, actual in observed.items():
         if transferred:

@@ -102,6 +102,7 @@ from app.services.delivery_geofence import (
     haversine_distance_meters, require_minimum_distance, require_recipient_proximity,
 )
 from app.config import settings
+from app import commercial_cod
 from app.password_policy import bcrypt_input_supported, new_password_error
 from app.services.location_service import (calculate_distance_km,
     estimate_eta_with_provider as estimate_eta, express_eligibility, should_record_location_event)
@@ -369,10 +370,11 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
 def _lock_job_order(db: Session, job_id: int) -> None:
     _acquire_sqlite_write_lock(db, "Another delivery or payment update is in progress")
     dispatch_cutoff.lock_order_for_job(db, job_id)
+    commercial_cod.require_resource(db, 'job', job_id)
 
 
 def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bool = False) -> DeliveryJob:
-    if lock_order:
+    if lock_order or (lock and commercial_cod.guarded()):
         _lock_job_order(db, job_id)
     stmt = select(DeliveryJob).where(DeliveryJob.id == job_id)
     if lock:
@@ -976,6 +978,7 @@ def _require_cod_advance(job: DeliveryJob) -> None:
 
 async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, status="PENDING_ADMIN_REVIEW", *,
                            prefetched=None):
+    commercial_cod.require_resource(db, 'job', job.id)
     if cod.report_state(job.events, event_type) in {"PENDING", "APPROVED"}:
         raise HTTPException(409, "Đã có chứng từ đang chờ duyệt hoặc đã được duyệt")
     data = await evidence_file.read(_MAX_PHOTO_SIZE_BYTES + 1) if prefetched is None else prefetched
@@ -995,7 +998,20 @@ async def _save_cod_report(db, job, user, event_type, metadata, evidence_file, s
         db.rollback()
         path.unlink(missing_ok=True)
         raise
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        # A connection failure can occur after the server committed. Never
+        # delete a possibly committed proof merely because the response was lost.
+        db.rollback()
+        try:
+            committed = db.scalar(select(DeliveryEvent.id).where(DeliveryEvent.id == report_id,
+                DeliveryEvent.metadata_json["evidence_file_path"].as_string() == str(path)))
+        except Exception:
+            committed = True  # Ambiguous: preserve bytes for reconciliation.
+        if not committed:
+            path.unlink(missing_ok=True)
+        raise
     return {"report_id": report_id, "status": status}
 
 
@@ -1433,8 +1449,24 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
         seller_order = db.get(SellerOrder, delivery.seller_order_id) if delivery else None
         review = review_by_report.get(event.id)
         review_metadata = (review.metadata_json or {}) if review else {}
+        settlement = db.get(SellerSettlement, seller_order.id) if seller_order else None
+        payment = seller_order.order.payment if seller_order else None
+        eligible = not commercial_cod.guarded() or commercial_cod.order_allowed(db, seller_order.order_id if seller_order else None)
+        direct_allowed = bool(
+            eligible and commercial_cod.enabled() and finance_reconciliation.can_review(user) and not settlement
+            and event.event_type == cod.COLLECTION and review_metadata.get("approved") is True
+            and job and job.status == "DELIVERED"
+              and payment and payment.status == 'PAID' and seller_order.order.payment_status == 'PAID'
+              and payment.paid_at and payment.transaction_code
+              and cod.confirmed_collections(db, seller_order.order_id).get(seller_order.id, Decimal(0)) == seller_order.subtotal + delivery.delivery_fee
+            and cod.matched_full_advance(job, seller_order.subtotal))
         result.append({
+            "can_direct_settle": direct_allowed,
+            "shipping_charge": str(delivery.delivery_fee) if delivery else None,
+            "direct_settled": bool(settlement and settlement.custody == "DIRECT"),
             "report_id": event.id,
+            "business_write_allowed": not commercial_cod.guarded() or commercial_cod.order_allowed(
+                db, seller_order.order_id if seller_order else None),
             "kind": cod.report_kind(event),
             "delivery_job_id": event.delivery_job_id,
             "seller_order_id": metadata.get("seller_order_id"),
@@ -1492,6 +1524,9 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
+    if settings.commercial_live and not finance_reconciliation.can_review(user):
+        raise HTTPException(403, "Cần Financial Admin để duyệt tiền COD")
+    commercial_cod.require_resource(db, 'report', report_id)
     _acquire_sqlite_write_lock(db, "Another Admin review is being processed; retry after it finishes")
     db.scalar(select(Order.id).join(SellerOrder, SellerOrder.order_id == Order.id)
               .join(Delivery, Delivery.seller_order_id == SellerOrder.id)
@@ -1522,6 +1557,10 @@ def admin_review_cod_collection(report_id: int, payload: AdminCODCollectionRevie
     if not seller_order or not payment or payment.method != "COD":
         raise HTTPException(409, "COD payment is unavailable for this report")
     amount = Decimal(str(metadata.get("amount", "0")))
+    if not amount.is_finite() or amount < 0:
+        raise HTTPException(409, "Cần đối soát số tiền thu của chứng từ")
+    finance_approval.enforce_limit(amount)
+    commercial_cod.require_order(db, order.id)
     confirms_buyer_cash = payload.approved and report.event_type == cod.COLLECTION and metadata.get("outcome") == "COLLECTED"
     if confirms_buyer_cash:
         if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
@@ -1723,6 +1762,9 @@ def _record_driver_location(db: Session, profile: DriverProfile, user: User,
         DeliveryJob.driver_id == profile.id,
         DeliveryJob.status.in_(ACTIVE_JOB_STATUSES | {"DRIVER_ASSIGNED"}),
     ).with_for_update(skip_locked=True)).all()
+    if commercial_cod.guarded():
+        active_jobs = [job for job in active_jobs if commercial_cod.order_allowed(
+            db, commercial_cod.resource_order(db, 'job', job.id))]
     if settings.commercial_live and not active_jobs:
         return []
     latest = db.scalar(select(DriverLocation).where(DriverLocation.driver_id == profile.id)
@@ -1767,7 +1809,7 @@ def driver_update_status(payload: DriverStatusIn, user: User = Depends(current_u
     db.commit()
     for job in active_jobs:
         _publish_delivery_update(job, "delivery.location.updated")
-    if profile.status == "AVAILABLE":
+    if profile.status == "AVAILABLE" and not commercial_cod.guarded():
         waiting = db.scalar(select(DeliveryJob).where(
                             DeliveryJob.status == "SEARCHING_DRIVER",
                             ~DeliveryJob.delivery.has(Delivery.provider == "GRABEXPRESS"))
@@ -2546,6 +2588,7 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
     reason = payload.reason.strip() if payload.reason else None
     if reason is not None and len(reason) < 5:
         raise HTTPException(422, "Nhập lý do phân công ít nhất 5 ký tự")
+    commercial_cod.require_resource(db, 'job', job_id)
     provider = _road_distance_provider()
     prepared = None
     if isinstance(provider, MotorcycleRouteProvider):
@@ -6059,6 +6102,10 @@ def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=F
             raise HTTPException(409, "Nguồn tài trợ voucher đang chờ phê duyệt")
         commercial_vouchers.require_segment(db, voucher, terms, customer_id)
         commercial_vouchers.validate_budget(db, voucher.id, discount, terms["budget_vnd"])
+    if commercial_cod.guarded():
+        funding = commercial_vouchers.funding_policy(db, voucher)
+        if funding and funding['platform_bps'] > 0:
+            raise HTTPException(403, 'COD đợt mở này chỉ sử dụng voucher do Seller tài trợ.')
     return voucher, discount, eligible_subtotal, set(eligible)
 
 
@@ -6078,6 +6125,8 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> D
 
 
 def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, voucher_discount, *, lock=False):
+    if commercial_cod.guarded() and points:
+        raise HTTPException(403, 'Điểm thưởng chưa được mở sử dụng cho COD đợt này.')
     line_discounts = {}
     if voucher_discount:
         eligible = {line: amounts[line] for line in voucher_lines}
@@ -6085,6 +6134,7 @@ def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, 
             eligible.items(), sum(eligible.values()), voucher_discount, commercial_money.quantum())
     remaining = {item.id: (item.product.shop.id, amounts[item.id] - line_discounts.get(item.id, 0))
                  for item in items}
+    commercial_cod.require_positive_parcels(remaining)
     return line_discounts, loyalty_checkout.price(db, customer_id, points, remaining, lock=lock)
 
 
@@ -6824,6 +6874,7 @@ def _checkout_replay(db, user, key, request_hash, response):
         return None
     if prior.request_hash != request_hash:
         raise HTTPException(409, "Idempotency-Key was already used for a different checkout request")
+    commercial_cod.require_order(db, prior.order_id)
     response.status_code = 200
     return get_order(prior.order_id, user, db)
 
@@ -6851,10 +6902,14 @@ def checkout_recovery(
 @router.post("/orders/checkout",response_model=OrderOut,status_code=201)
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     from app.production_policy import operational_guard
-    if operational_guard():
-        raise HTTPException(403, 'Đặt hàng chưa được mở. Yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
+    if operational_guard() and (not commercial_cod.enabled() or payload.payment_method != 'COD'):
+        raise HTTPException(403, 'Chỉ COD được mở; yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
+    if commercial_cod.guarded():
+        commercial_cod.require_activation(db)
+        if payload.loyalty_points:
+            raise HTTPException(403, 'COD đợt mở này chưa sử dụng điểm thưởng được tài trợ.')
     if settings.commercial_live and not settings.commercial_checkout_available_for(user.id):
         raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
     if settings.payment_policy_test_enabled:
@@ -7116,6 +7171,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount)
     loyalty_policy = redemption.policy
     voucher_policy = commercial_vouchers.funding_policy(db, voucher)
+    if commercial_cod.guarded() and voucher_policy and voucher_policy['platform_bps'] > 0:
+        raise HTTPException(403, 'COD đợt mở này chỉ sử dụng voucher do Seller tài trợ.')
     quote_id = None
     if live_routing or settings.delivery_calendar_enabled or pricing:
         digest = delivery_quote_digest(
@@ -7153,6 +7210,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                 Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT",
                 Payment.method == "PAYOS").limit(1)) is not None:
             raise HTTPException(409, "PAYOS_PENDING_ORDER_EXISTS")
+    if commercial_cod.guarded() and total > settings.commercial_cod_max_order_vnd:
+        raise HTTPException(409, 'Tổng đơn COD vượt hạn mức đang áp dụng.')
     if ((live_routing or settings.delivery_calendar_enabled or pricing) and payload.expected_total is None) or (
         payload.expected_total is not None and payload.expected_total != total
     ):
@@ -7207,7 +7266,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     initial_order_status = "CONFIRMED" if (is_cod or is_wallet) else "PENDING_PAYMENT"
     initial_payment_status = "PAID" if is_wallet else "UNPAID"
     order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount+loyalty_discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
+    if commercial_cod.guarded():
+        order.created_at = db.scalar(text("SELECT timezone('UTC', clock_timestamp())"))
+        db.info['cod_checkout_pending_order'] = order
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
+    if commercial_cod.guarded():
+        db.info.pop('cod_checkout_pending_order', None)
+        db.info.setdefault('cod_creating_orders', set()).add(order.id)
     if settings.commercial_live:
         source = order_origin(settings.commercial_data_mode, customer_id, settings.commercial_owner_customer_ids)
         db.execute(text("INSERT INTO public.commercial_order_origin (order_id, data_mode, source, money_version) VALUES (:id, :mode, :source, 1)"),
@@ -7506,6 +7571,18 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
 
 
 def _cancel_locked_order(db: Session, order: Order, actor_id: int | None, *, payment_status="CANCELLED"):
+    commercial_cod.require_order(db, order.id)
+    # Keep Driver workload updates serialized with assignment on another order.
+    driver_ids = sorted({so.delivery.job.driver_id for so in order.seller_orders
+                         if so.delivery and so.delivery.job and so.delivery.job.driver_id is not None})
+    job_ids = sorted({so.delivery.job.id for so in order.seller_orders
+                      if so.delivery and so.delivery.job})
+    for job_id in job_ids:
+        db.scalar(select(DeliveryJob).where(DeliveryJob.id == job_id).with_for_update()
+                  .execution_options(populate_existing=True))
+    for driver_id in driver_ids:
+        db.scalar(select(DriverProfile).where(DriverProfile.id == driver_id).with_for_update()
+                  .execution_options(populate_existing=True))
     previously_cancelled = {so.shop_id for so in order.seller_orders if so.status == "CANCELLED"}
     order.status = "CANCELLED"
     if order.payment:
@@ -8174,6 +8251,7 @@ def _locked_parcel(db: Session, parcel_id: int, seller: Seller | None) -> Seller
                                                  SellerOrder.order_id == parent_id).with_for_update())
     if parcel is None:
         raise HTTPException(404, "Seller order not found")
+    commercial_cod.require_order(db, parent_id)
     return parcel
 
 
@@ -8267,6 +8345,13 @@ def cancel_seller_order_delivery(seller_order_id: int, user: User = Depends(curr
 
 def _cancel_parcel(db: Session, order: Order, so: SellerOrder, actor_id: int | None, event_type: str, *, reason=None, refund_already_recorded=False):
     """Release one locked parcel, its reservations and eligible payment in the caller's transaction."""
+    commercial_cod.require_order(db, order.id)
+    if so.delivery and so.delivery.job:
+        db.scalar(select(DeliveryJob).where(DeliveryJob.id == so.delivery.job.id).with_for_update()
+                  .execution_options(populate_existing=True))
+    if so.delivery and so.delivery.job and so.delivery.job.driver_id is not None:
+        db.scalar(select(DriverProfile).where(DriverProfile.id == so.delivery.job.driver_id).with_for_update()
+                  .execution_options(populate_existing=True))
     if so.status in {"DELIVERED", "CANCELLED"}:
         raise HTTPException(409, f"Seller order is already {so.status}")
     if (settings.commercial_live and not refund_already_recorded and so.delivery and so.delivery.job

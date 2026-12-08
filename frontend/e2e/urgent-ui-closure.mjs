@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict'
+
+export async function verifyUrgentUi(page, origin) {
+  await page.setViewportSize({width:1440,height:900})
+  await page.goto(origin+'/profile')
+  const trigger=page.getByRole('button',{name:'Mở menu tài khoản',exact:true})
+  await trigger.waitFor()
+  await trigger.focus()
+  await trigger.press('Enter')
+  assert.equal(await trigger.getAttribute('aria-haspopup'),null,'Account disclosure must not advertise an incomplete ARIA menu')
+  assert.equal(await trigger.getAttribute('aria-expanded'),'true')
+  const links=page.getByRole('group',{name:'Liên kết tài khoản',exact:true})
+  await links.waitFor()
+  await page.keyboard.press('Tab')
+  assert(await links.getByRole('link',{name:'Tài khoản của tôi',exact:true}).evaluate(node=>node===document.activeElement))
+  await page.keyboard.press('Escape')
+  await links.waitFor({state:'detached'})
+  assert(await trigger.evaluate(node=>node===document.activeElement))
+  for(const width of [320,360,390,768]){
+    await page.setViewportSize({width,height:900})
+    await page.getByRole('button',{name:'Mở menu',exact:true}).click()
+    const drawer=page.getByRole('dialog',{name:'Menu điều hướng'})
+    await drawer.waitFor()
+    assert.equal(await drawer.getByText('Marketplace',{exact:true}).count(),0)
+    const orderBadge=drawer.locator('.drawerQuickItem').filter({hasText:'Đơn hàng'}).locator('b')
+    assert.match((await orderBadge.textContent()).trim(),/^\d+$/)
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({state:'hidden'})
+  }
+  await page.goto(origin+'/orders/2147483647')
+  await page.getByRole('heading',{name:'Không tải được đơn hàng',exact:true}).waitFor()
+  await page.getByRole('alert').filter({hasText:'Không tìm thấy đơn hàng.'}).waitFor()
+  const retried=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/orders/2147483647'&&response.status()===404)
+  await page.getByRole('button',{name:'Thử tải lại đơn hàng',exact:true}).click()
+  await retried
+  await page.getByRole('heading',{name:'Không tải được đơn hàng',exact:true}).waitFor()
+  assert.equal(await page.getByRole('link',{name:'Quay về đơn hàng của tôi',exact:true}).getAttribute('href'),'/profile?tab=orders')
+  await page.getByRole('link',{name:'Quay về đơn hàng của tôi',exact:true}).click()
+  await page.waitForURL(url=>url.pathname==='/profile'&&url.searchParams.get('tab')==='orders')
+  console.log('PASS W0846-02/03/07: disclosure keyboard, Vietnamese drawer, order badge, real API404/retry and recovery link')
+}

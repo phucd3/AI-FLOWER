@@ -98,6 +98,32 @@ def report_state(events, event_type):
     return "APPROVED" if review.metadata_json.get("approved") else "REJECTED"
 
 
+def matched_full_advance(job, goods):
+    """Latest proofs of the same current-attempt cash handoff, never two receipts."""
+    from app.services.delivery_attempts import attempt_marker
+    marker = attempt_marker(job)
+    if goods <= 0:
+        return False
+    for kind in (DRIVER_ADVANCE, SELLER_RECEIPT):
+        report = max((event for event in job.events if event.event_type == kind
+                      and (marker is None or event.id > marker.id)),
+                     key=lambda event: event.id, default=None)
+        if report is None:
+            return False
+        info = report.metadata_json or {}
+        review = max((event for event in job.events if event.event_type == REVIEW
+                      and (event.metadata_json or {}).get('report_event_id') == report.id),
+                     key=lambda event: event.id, default=None)
+        try:
+            amount = collection_amount(info)
+        except HTTPException:
+            return False
+        if (info.get('outcome') != 'COLLECTED' or amount != goods
+                or not review or (review.metadata_json or {}).get('approved') is not True):
+            return False
+    return True
+
+
 def job_cod(job):
     delivery = job.delivery
     parcel = delivery.seller_order if delivery else None

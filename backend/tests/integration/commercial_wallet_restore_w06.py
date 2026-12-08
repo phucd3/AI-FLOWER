@@ -334,7 +334,7 @@ def rehearse_wallet(docker, container, source, network, host, mount, source_medi
                       "post_checkpoint_receipts_preserved":1,"balance_vnd_change":0}),flush=True)
             finally:
                 docker("network","connect","--alias",host,network,source)
-            print("PASS W06 old immutable Backend Demo, writer/callback freeze, down refusal, independent forward restore and replay",flush=True)
+            print("PASS W06 candidate Backend Demo, writer/callback freeze, down refusal, independent forward restore and replay",flush=True)
     finally:
         for server in (forward,wallet):
             docker("stop","-t","2",server,check=False)

@@ -19,6 +19,9 @@ def schema_exists(db):
 
 
 def credit_prepaid_delivery(db, earning_id):
+    from app.commercial_cod import guarded
+    if guarded():
+        return  # COD cash custody must never create a prepaid wallet credit.
     if not schema_exists(db):
         return
     credit = db.execute(text("""
@@ -114,6 +117,8 @@ def bank(db, bank_id, *, lock=False):
 
 
 def create_withdrawal(db, driver, bank_id, amount, key, actor_id):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     lock_driver(db, driver.id)
     values = {'driver': driver.id, 'bank': bank_id, 'amount': amount, 'key': key}
     prior = db.execute(text("""
@@ -169,6 +174,8 @@ def reserve_payout_evidence(db, reference, *, driver: bool):
 
 
 def review(db, withdrawal_id, actor, terms):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     row = db.execute(text("SELECT * FROM public.driver_withdrawals WHERE id = :id FOR UPDATE"),
                      {'id': withdrawal_id}).one_or_none()
     if row is None:

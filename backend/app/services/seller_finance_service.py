@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.services import commercial_money, commercial_subsidies, finance_approval, payment_policy
 from app.models import (
-    Order, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
+    Order, User, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
 )
 from app.services import cod_service as cod
@@ -58,6 +58,8 @@ def available(db, wallet_id: int) -> Decimal:
 
 
 def movement(db, wallet, kind, reference, amount, after):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     if not ZERO <= after <= Decimal("999999999999.99"):
         raise HTTPException(409, "Số dư doanh thu ngoài phạm vi sổ cái")
     entry = WalletTransaction(wallet_id=wallet.id, amount=amount, balance_after=after,
@@ -76,6 +78,8 @@ def locked_wallet(db, user_id):
 
 
 def credit_payos_funding(db, user_id, amount, funding_id):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     wallet = locked_wallet(db, user_id)
     own_funding = db.scalar(select(func.coalesce(func.sum(WalletTransaction.amount), ZERO)).where(
         WalletTransaction.wallet_id == wallet.id, WalletTransaction.tx_type == PAYOS_FUNDING,
@@ -86,6 +90,15 @@ def credit_payos_funding(db, user_id, amount, funding_id):
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
     # Same parent lock as cancellation and failed-return refund.
+    from app.commercial_cod import guarded, require_resource
+    require_resource(db, 'parcel', parcel_id)
+    if guarded() and custody != "DIRECT":
+        raise HTTPException(403, "Chỉ đối soát COD trực tiếp, không ghi có ví.")
+    if guarded():
+        operator = db.get(User, actor)
+        if not operator or operator.status != 'ACTIVE' or not reconciliation.can_review(operator):
+            raise HTTPException(403, 'Cần Financial Admin đang hoạt động để đối soát COD.')
+        finance_approval.enforce_limit(confirmed_amount)
     order, parcel = reconciliation.lock_parcel(db, parcel_id)
     prior = db.get(SellerSettlement, parcel_id)
     if prior:
@@ -131,6 +144,8 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         if retained_subsidy < ZERO or seller_net < ZERO:
             raise HTTPException(409, "Phân bổ hoàn tiền vượt quyền lợi Seller đã xác minh")
     if payment.method == "COD":
+        if guarded() and not cod.matched_full_advance(delivery.job, goods):
+            raise HTTPException(409, 'Cần chứng từ ứng tiền của Driver và nhận tiền của Seller đã được duyệt.')
         if cod.confirmed_collections(db, order.id).get(parcel_id, ZERO) != goods + shipping_charge:
             raise HTTPException(409, "Kiện hàng chưa có đủ chứng từ thu tiền COD đã duyệt")
         if cod.open_cash_handoff(delivery.job) and custody != "DIRECT":
@@ -194,6 +209,8 @@ def expected_receipt(goods, fee, seller_net, custody):
 
 
 def request_withdrawal(db, seller, bank_id, amount, key):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     wallet = locked_wallet(db, seller.user_id)
     prior = db.scalar(select(SellerWithdrawal).where(
         SellerWithdrawal.wallet_id == wallet.id, SellerWithdrawal.request_key == key))
@@ -265,6 +282,8 @@ def validate_payout_transition(row, beneficiary, actor, terms):
 
 
 def review_withdrawal(db, withdrawal_id, actor, terms):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     row = db.scalar(select(SellerWithdrawal).where(SellerWithdrawal.id == withdrawal_id)
                     .with_for_update().execution_options(populate_existing=True))
     if row is None:

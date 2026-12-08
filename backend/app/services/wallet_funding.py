@@ -115,6 +115,8 @@ def reserved_customer_funds(db):
 
 
 def reserve(db, customer_id, idempotency_key, amount):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     owner = db.scalar(select(User).where(User.id == customer_id).with_for_update()
                       .execution_options(populate_existing=True))
     if owner is None or not can_create(db, owner):
@@ -169,6 +171,8 @@ def view(db, row, *, role=None):
 
 
 def _change(db, row, *, status, link=None, qr=None, ledger_id=None):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     if row['provider_link_id'] and link not in (None, row['provider_link_id']):
         raise PaymentProtocolError('Conflicting payOS wallet link ID')
     db.execute(text("""
@@ -179,11 +183,15 @@ def _change(db, row, *, status, link=None, qr=None, ledger_id=None):
 
 
 def store_link(db, row, hosted):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     status = 'PENDING' if row['status'] == 'UNKNOWN' else row['status']
     _change(db, row, status=status, link=hosted.provider_link_id, qr=hosted.qr_payload)
 
 
 def record_receipt(db, row, transaction_id, amount, disposition):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     ledger_control.validate_callback_binding(db, transaction_id, row['reference'], row['provider_link_id'], amount)
     values = {'id': row['id'], 'tx': transaction_id, 'amount': amount, 'disposition': disposition}
     added = db.scalar(text("""
@@ -245,6 +253,8 @@ def review_payment(db, row, transaction_id, amount):
 
 
 def apply_observation(db, row, result: PaymentObservation):
+    from app.commercial_cod import require_finance_closed
+    require_finance_closed()
     row, owner, wallet = locked_observation(db, row)
     status, link = result.status, result.provider_link_id
     if row['provider_link_id'] and link != row['provider_link_id']:

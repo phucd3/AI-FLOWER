@@ -264,3 +264,10 @@
   font-weight: 600;
   text-decoration: underline;
 }
+
+/* Verified on the light Commercial shop surfaces and the published terms. */
+.commercial-ui .shopHeroText .eyebrow,
+.commercial-ui .shopStatusPill.isClosed,
+.commercial-ui .sellerCardActions a { color: var(--c-primary-dark); }
+.commercial-ui [data-terms-version] a { text-decoration: underline; }
+.crmTableWrap:focus-visible { outline: 2px solid var(--c-primary-dark); outline-offset: 2px; }

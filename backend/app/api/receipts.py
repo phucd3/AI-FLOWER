@@ -125,6 +125,8 @@ def parcel_view(db, job):
 
 
 def save(db, job, user, kind, metadata, status, *, product=None):
+    from app.commercial_cod import require_resource
+    require_resource(db, 'job', job.id)
     row = receipt.append_event(db, job, user, kind, metadata)
     if product is not None:
         receipt.refresh_existing_review(db, job.delivery.seller_order.order_id, product)

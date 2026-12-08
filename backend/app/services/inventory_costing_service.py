@@ -33,6 +33,8 @@ def confirmed(db, parcel_id):
 
 
 def confirm(db, parcel_id, actor_id, evidence, lots):
+    from app.commercial_cod import require_resource
+    require_resource(db, 'parcel', parcel_id)
     db.execute(text("""
         INSERT INTO inventory_pickup_confirmations(parcel_id,actor_id,evidence_ref,allocation)
         VALUES (:parcel,:actor,:evidence,CAST(:allocation AS jsonb))
@@ -40,6 +42,9 @@ def confirm(db, parcel_id, actor_id, evidence, lots):
 
 
 def record_pickup(db, parcel, event):
+    from app.commercial_cod import require_order
+    if parcel is not None:
+        require_order(db, parcel.order_id)
     if not parcel or not enabled(db):
         return
     proof = confirmed(db, parcel.id)

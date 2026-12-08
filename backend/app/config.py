@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # Opt-in nonfinancial launch, independent from Demo Read-Only.
     # Checkout requires separate qualification; legacy money and workers stay closed.
     commercial_operational_guard_enabled: bool = False
+    commercial_cod_checkout_enabled: bool = False
+    commercial_cod_max_order_vnd: int = Field(default=5_000_000, ge=1, le=5_000_000)
+    commercial_cod_new_orders_from: AwareDatetime | None = None
+    commercial_cod_after_order_id: int | None = Field(default=None, ge=0)
     payment_policy_test_enabled: bool = False
     financial_ledger_w03_test_enabled: bool = False
     finance_ui_w04_test_enabled: bool = False
@@ -64,6 +68,7 @@ class Settings(BaseSettings):
     policy_wallet_spending_enabled: bool = False
     policy_public_checkout_enabled: bool = False
     policy_reconciliation_enabled: bool = False
+    review_verification_ttl_seconds: int = Field(default=86400, ge=1, le=604800)
     policy_refund_enabled: bool = False
     policy_withdrawal_enabled: bool = False
     policy_provider_payout_enabled: bool = False
@@ -369,11 +374,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.commercial_cod_checkout_enabled:
+            if (not self.commercial_live or not self.commercial_operational_guard_enabled
+                    or not self.commercial_checkout_enabled or self.commercial_cod_new_orders_from is None
+                    or self.commercial_cod_after_order_id is None
+                    or not self.seller_finance_enabled or not self.financial_reconciliation_enabled):
+                raise ValueError("Guarded COD requires Commercial, checkout, UTC cohort, watermark and reconciliation guards")
         if self.commercial_operational_guard_enabled:
             if not self.commercial_live:
                 raise ValueError("Commercial operational guard requires Commercial environment")
-            if any((self.commercial_checkout_enabled, self.commercial_public_checkout_enabled,
-                    self.payos_enabled, self.payos_reconciliation_enabled, self.payos_payout_enabled,
+            if not self.commercial_cod_checkout_enabled and (self.commercial_checkout_enabled or self.commercial_public_checkout_enabled):
+                raise ValueError("Nonfinancial operational launch: checkout requires separately qualified guarded COD")
+            if any((self.payos_enabled, self.payos_reconciliation_enabled, self.payos_payout_enabled,
                     self.commercial_public_payos_enabled, self.commercial_payos_wallet_funding_enabled,
                     self.commercial_payos_seller_funding_enabled)):
                 raise ValueError("Nonfinancial operational launch keeps checkout, provider and wallet financial writes closed")

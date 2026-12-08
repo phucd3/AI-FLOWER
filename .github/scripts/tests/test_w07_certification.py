@@ -185,7 +185,7 @@ class Certification(unittest.TestCase):
                 {
                     "RUNNER_TEMP": directory,
                     "GITHUB_SHA": "a" * 40,
-                    "GITHUB_REF_NAME": "codex/w07-security-hotfix",
+                    "GITHUB_REF_NAME": "codex/w08-urgent-final-test",
                     "GITHUB_EVENT_NAME": "workflow_dispatch",
                     "W07_PUBLISH_APPROVED": "true",
                     "GITHUB_ACTOR": "phucd3",
@@ -306,7 +306,7 @@ class Certification(unittest.TestCase):
                         {
                             "RUNNER_TEMP": directory,
                             "GITHUB_SHA": revision,
-                            "GITHUB_REF_NAME": "codex/w07-security-hotfix",
+                            "GITHUB_REF_NAME": "codex/w08-urgent-final-test",
                             "GITHUB_EVENT_NAME": "workflow_dispatch",
                             "W07_PUBLISH_APPROVED": "true",
                             "GITHUB_ACTOR": "phucd3",
@@ -351,15 +351,15 @@ class Certification(unittest.TestCase):
 
                 def fetch(repository, reference, **kwargs):
                     tag_calls[repository] = tag_calls.get(repository, 0) + int(
-                        reference.startswith("w07-sha-")
+                        reference.startswith("w08-sha-")
                     )
                     if (
-                        reference.startswith("w07-sha-")
+                        reference.startswith("w08-sha-")
                         and not existing
                         and tag_calls[repository] == 1
                     ):
                         raise HTTPError("fixture", 404, "absent", {}, None)
-                    if reference.startswith("w07-sha-") and wrong_existing:
+                    if reference.startswith("w08-sha-") and wrong_existing:
                         bad = json.loads(raw)
                         bad["config"]["digest"] = "sha256:" + "0" * 64
                         bad_raw = json.dumps(bad).encode()
@@ -368,7 +368,7 @@ class Certification(unittest.TestCase):
                             + sha256(bad_raw).hexdigest()
                         }
                     if (
-                        reference.startswith("w07-sha-")
+                        reference.startswith("w08-sha-")
                         and tag_changed
                         and tag_calls[repository] > 1
                     ):

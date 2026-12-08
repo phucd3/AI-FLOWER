@@ -57,6 +57,8 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   const fileRef = useRef(null)
   const objectURLs = useRef(new Set())
   const messagesEndRef = useRef(null)
+  const chatBodyRef = useRef(null)
+  const headingRef = useRef(null)
   const [messages, setMessages] = useState([{ role: 'ai', text: WELCOME }])
 
   useEffect(() => () => { for (const url of objectURLs.current) URL.revokeObjectURL(url) }, [])
@@ -70,9 +72,14 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   }
   useEffect(() => {
     if (open) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+      const body = chatBodyRef.current
+      if (standalone && body) body.scrollTop = body.scrollHeight
+      else messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [messages, loading, open])
+  }, [messages, loading, open, standalone])
+  useEffect(() => {
+    if (standalone && full) headingRef.current?.focus()
+  }, [standalone, full])
 
   const saveSession = (nextMessages, nextConversation) => {
     const firstUser = nextMessages.find(m => m.role === 'user' && m.text)
@@ -152,7 +159,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   }
 
   const renderChatBody = () => (
-    <div className="chatBody">
+    <div className="chatBody" ref={chatBodyRef}>
       {messages.map((m, i) => (
         <div key={i} className={`msg ${m.role} ${m.products?.length > 0 ? 'hasProducts' : ''}`}>
           <div>
@@ -188,7 +195,9 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
       <div className="chatPanel">
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>
-          <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>
+          {standalone && full
+            ? <div className="chatHeadTitle"><b>AI FLOWER Assistant</b><span>Tìm kiếm · So sánh · Tư vấn · Đặt hoa</span></div>
+            : <button className="chatHeadTitle" onClick={() => compact && navigate('/ai')}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>}
           <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
           {compact && <button className="continueChat" aria-label="Mở trang AI đầy đủ" onClick={() => navigate('/ai')}><MessageSquare size={14}/> Trò chuyện thêm</button>}
           {compact && <button className="close" aria-label="Đóng trợ lý AI" onClick={() => setOpen(false)}><X size={18}/></button>}
@@ -198,7 +207,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
             <div className="recentHeader"><div><b>Cuộc trò chuyện</b><small>Gần đây</small></div><button onClick={() => reset(true)}><MessageSquare size={15}/> Mới</button></div>
             {history.length === 0 ? <div className="recentEmpty"><Clock3 size={18}/><span>Các cuộc trò chuyện gần đây sẽ được lưu ở đây.</span></div> : history.map(item => <div key={item.id} className={`recentItem ${item.id === sessionId ? 'active' : ''}`}><button className="recentOpen" onClick={() => loadChat(item)}><MessageSquare size={14}/><span><b>{item.title}</b><small>{new Date(item.updatedAt).toLocaleString('vi-VN',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</small></span></button><button className="recentDelete" title="Xóa" onClick={() => removeHistory(item.id)}><Trash2 size={13}/></button></div>)}
           </aside>
-          <main className="chatMain">{renderChatBody()}</main>
+          <section className="chatMain" aria-label="Nội dung trò chuyện">{renderChatBody()}</section>
         </div> : renderChatBody()}
         {attachmentError && <p className="assistantFeedback" role="alert">{attachmentError}</p>}
         {requestError && <div className="assistantFeedback" role="status">
@@ -215,7 +224,9 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}
         </div>}
         <div className="chatInput">
-          <label title="Tìm hoa bằng hình ảnh"><Image size={19}/><input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh hoa mẫu" disabled={loading} onChange={onFile}/></label>
+          <button type="button" className="assistantPickImage" aria-label="Chọn ảnh hoa mẫu" title="Tìm hoa bằng hình ảnh"
+            onClick={() => fileRef.current?.click()} disabled={loading}><Image size={19} aria-hidden="true"/></button>
+          <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={loading} onChange={onFile}/>
           <input value={text} onChange={e => setText(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) preview ? sendImage() : send()
@@ -228,7 +239,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     </div>}
   </>
   return standalone && full ? <main className="aiPage">
-    <div><h1>Trợ lý chọn hoa</h1><p>Mô tả dịp tặng, ngân sách hoặc chọn ảnh mẫu để tìm hoa trong catalog.</p></div>
+    <div><h1 ref={headingRef} tabIndex={-1}>Trợ lý chọn hoa</h1><p>Mô tả dịp tặng, ngân sách hoặc chọn ảnh mẫu để tìm hoa trong catalog.</p></div>
     {assistant}
   </main> : assistant
 }

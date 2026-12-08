@@ -5,10 +5,12 @@ import hashlib
 import argparse
 from base64 import urlsafe_b64encode
 import os
+import re
 from pathlib import Path
 import secrets
 import string
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import uuid4
@@ -126,8 +128,15 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False):
+def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False):
+    operational_only = operational_only or cod_only
     pg_image = OPERATIONAL_PG_IMAGE if operational_only else PG_IMAGE
+    if os.name == 'nt':
+        # Fixture proof labels contain Vietnamese and arrows. Redirection on a
+        # clean Windows console must not fail after a successful database check.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, 'reconfigure'):
+                stream.reconfigure(encoding='utf-8')
     suffix = uuid4().hex[:10]
     network, edge, pg, api, web, media = [f"flower-pilot-{suffix}-{name}" for name in ("test", "edge", "db", "api", "web", "media")]
     migrator, runtime = (secrets.token_hex(24) for _ in range(2))
@@ -206,11 +215,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                VIETMAP_ADDRESS_API_KEY="fixture-only")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
-    if operational_only:
-        fixture_video = ROOT / "frontend/e2e/fixture-commercial-product.webm"
-        if not fixture_video.is_file():
-            raise RuntimeError("Required synthetic video fixture is missing")
-        fixture += ("--mount", f"type=bind,source={fixture_video},target=/fixture-product.webm,readonly")
+    fixture += ("--mount", f"type=bind,source={ROOT / 'frontend/e2e/fixture-commercial-product.webm'},target=/fixture-product.webm,readonly")
     media_mount = ("--mount", f"type=volume,source={media},target={mount_path}")
     clone, clone_media = f"{pg}-restored", f"{media}-restored"
 
@@ -297,7 +302,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + sql)
         print("PASS P2 up/down/up before operational data", flush=True)
         container(f"{api}-fixtures", api_image, "python", "-c", 'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["seed"]()',
-                  values=env, flags=fixture)
+                  values=env, flags=fixture + media_mount)
         admin = {**jobs, "COMMERCIAL_INITIAL_ADMIN_EMAIL": "admin@example.org", "COMMERCIAL_INITIAL_ADMIN_PASSWORD": passwords["ADMIN"]}
         args = ("python", "-m", "app.railway_commercial", "provision-first-admin")
         assert b"Commercial Admin provisioned" in container(f"{api}-admin", api_image, *args, values=admin).stdout
@@ -323,14 +328,30 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             assert denied.returncode and b"legacy staging migration credential" in denied.stderr
             print("PASS commercial pre-deploy validates PostgreSQL without the volume or migration credentials", flush=True)
         if operational_only:
-            container(f"{api}-operational-fixture", api_image, "python", "-c",
-                      'import runpy; runpy.run_path("/fixtures/operational_launch_fixture.py")["seed"]()',
-                      values=env, flags=(*fixture, *media_mount))
+            if cod_only:
+                # Fixture-only sequence reservation through the disposable DBA,
+                # never widening the application role's sequence privileges.
+                docker(*psql, "-d", DB, data=b"DO $$ BEGIN IF EXISTS(SELECT FROM orders) THEN RAISE EXCEPTION 'Refuse fixture reseed'; END IF; END $$; SELECT setval(pg_get_serial_sequence('orders','id'),3,true); SELECT setval(pg_get_serial_sequence('seller_orders','id'),3,true); SELECT setval(pg_get_serial_sequence('deliveries','id'),3,true); SELECT setval(pg_get_serial_sequence('delivery_jobs','id'),3,true);")
+            seed_name = 'cod_launch_fixture' if cod_only else 'operational_launch_fixture'
+            seeded = container(f"{api}-operational-fixture", api_image, "python", "-c",
+                      f'import runpy; runpy.run_path("/fixtures/{seed_name}.py")["seed"]()',
+                      values=env, flags=(*fixture, *media_mount), check=False)
+            if seeded.returncode:
+                failures = [line for line in seeded.stderr.decode(errors="replace").splitlines()
+                            if re.match(r"^(?:TypeError|ValueError|NameError|AttributeError|RuntimeError|AssertionError|sqlalchemy\.exc\.[A-Za-z]+|psycopg\.errors\.[A-Za-z]+):", line)]
+                raise RuntimeError("Disposable COD fixture failed: " + " | ".join(failures)[:600])
+            cod_baseline = json.loads(seeded.stdout.decode().splitlines()[-1]) if cod_only else None
             env.update(COMMERCIAL_OPERATIONAL_GUARD_ENABLED="true", COMMERCIAL_DEMO_READ_ONLY="false",
                        COMMERCIAL_CHECKOUT_ENABLED="false", COMMERCIAL_PUBLIC_CHECKOUT_ENABLED="false",
                        PAYOS_ENABLED="false", PAYOS_RECONCILIATION_ENABLED="false", PAYOS_PAYOUT_ENABLED="false",
                        COMMERCIAL_PUBLIC_PAYOS_ENABLED="false", COMMERCIAL_PAYOS_WALLET_FUNDING_ENABLED="false",
                        COMMERCIAL_PAYOS_SELLER_FUNDING_ENABLED="false", FINANCIAL_RECONCILIATION_ENABLED="true")
+
+        if cod_only:
+            env.update(COMMERCIAL_COD_CHECKOUT_ENABLED="true", COMMERCIAL_CHECKOUT_ENABLED="true",
+                       COMMERCIAL_PUBLIC_CHECKOUT_ENABLED="true", COMMERCIAL_OWNER_PILOT_ONLY="false",
+                       COMMERCIAL_COD_NEW_ORDERS_FROM=cod_baseline['start'],
+                       COMMERCIAL_COD_AFTER_ORDER_ID=str(cod_baseline['floor']))
 
         def prove_p2():
             costing = container(f"{api}-single-admin-costing", api_image, "python", "/fixtures/single_admin_costing_smoke.py",
@@ -402,6 +423,10 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             # Chromium remaps the synthetic HTTPS host to Docker's ephemeral
             # loopback port. Use one transport for the probe and the browser.
             cfg = cfg.replace("servers {", "servers {\n\t\tprotocols h1", 1)
+            # The isolated TLS fixture exposes only443 on host loopback. Preserve
+            # the image's HTTP liveness contract on an unpublished listener;
+            # all other paths there remain unavailable rather than bypass ingress.
+            cfg += '\nhttp://:8080 {\n handle /frontend-health {\n respond "ok" 200\n }\n respond "TEST maintenance" 503\n}\n'
             caddy.write_text(cfg.replace("http://:{$PORT:8080} {", f"{ORIGIN}:443 {{\n\ttls internal", 1), encoding="utf-8")
             container(web, web_image, values={"BACKEND_UPSTREAM": "http://api:8000", "COMMERCIAL_PROXY_SECRET": env["COMMERCIAL_PROXY_SECRET"]},
                       flags=("-d", "-p", "127.0.0.1::443", "--mount", f"type=bind,source={caddy},target=/etc/caddy/Caddyfile,readonly"),
@@ -421,6 +446,27 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 raise RuntimeError("Disposable HTTPS edge did not return the expected storefront mode")
 
             wait_browser_edge(verify_demo)
+            if cod_only:
+                subprocess.run(["node", str(ROOT / "frontend/e2e/cod-commercial-launch.mjs"), port,
+                                os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")],
+                               input=json.dumps(passwords), text=True, check=True, timeout=300)
+                checked = docker("exec", api, "python", "-B", "-c",
+                    'import json,runpy; print(json.dumps(runpy.run_path("/fixtures/cod_launch_fixture.py")["snapshot"]()))')
+                cod_after = json.loads(checked.stdout.decode().splitlines()[-1])
+                if cod_after != cod_baseline['history']:
+                    raise RuntimeError('Protected synthetic history or positive wallet changed')
+                schema_probe = docker(*psql, '-d', DB, data=b"SELECT to_regclass('public.payment_policy_rules') IS NULL AND to_regclass('public.w03_journal') IS NULL;")
+                if schema_probe.stdout.strip() != b't' or len(P2_MANIFEST['steps']) != 14:
+                    raise RuntimeError('Unexpected COD test schema topology')
+                stock_check = docker('exec', api, 'python', '-B', '-c',
+                    'import json,runpy; ns=runpy.run_path("/fixtures/cod_launch_fixture.py"); print(json.dumps(ns["verify_new_stock"]('+repr(cod_baseline['stock'])+','+repr(os.getenv('COD_BROWSER_FAILED_RETURN') == '1')+')))')
+                cod_output = Path(os.environ['COD_BROWSER_EVIDENCE'])
+                (cod_output / 'stock-readback.json').write_text(stock_check.stdout.decode().splitlines()[-1],encoding='utf-8')
+                (cod_output / 'protected-history.json').write_text(json.dumps({
+                    'status':'PASS','scope':'SYNTHETIC_TEST_ONLY','p2_topology_steps':len(P2_MANIFEST['steps']),'wallet_schema_present':False,
+                    'before':cod_baseline['history'],'after':cod_after},indent=2),encoding='utf-8')
+                print('PASS COD full-stack and protected historical snapshots unchanged',flush=True)
+                return
             if operational_only:
                 http = docker("exec", api, "python", "-B", "-c",
                               'import runpy; runpy.run_path("/fixtures/operational_inventory_rehearsal.py")')
@@ -565,10 +611,11 @@ if __name__ == "__main__":
     parser.add_argument("--rehearsal", action="store_true")
     parser.add_argument("--wallet-rehearsal", action="store_true", help="extend the disposable P2 rehearsal through W05")
     parser.add_argument("--operational-only", action="store_true", help="qualify nonfinancial guard on disposable P2 image/DB")
+    parser.add_argument("--cod-only", action="store_true", help="qualify new COD cohort on isolated P2, never LIVE")
     arguments = parser.parse_args()
     if arguments.wallet_rehearsal and not arguments.rehearsal:
         parser.error("--wallet-rehearsal requires --rehearsal")
-    if arguments.operational_only and (arguments.rehearsal or arguments.costing_only or arguments.wallet_rehearsal):
+    if (arguments.operational_only or arguments.cod_only) and (arguments.rehearsal or arguments.costing_only or arguments.wallet_rehearsal):
         parser.error("--operational-only requires its own disposable fixture")
     main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal,
-         wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only)
+         wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only, cod_only=arguments.cod_only)

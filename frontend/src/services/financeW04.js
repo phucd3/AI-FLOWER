@@ -18,6 +18,15 @@ const labels = {
   PAYMENT_POLICY_REQUIRED:'Thiếu chính sách hiệu lực', PAYMENT_POLICY_LIMIT:'Vượt hạn mức chính sách',
   ORDER_PAYMENT_REVIEW:'Thanh toán đơn hàng cần kiểm tra', AMOUNT_MISMATCH:'Số tiền không khớp',
   EVIDENCE_VERIFIED:'Đã kiểm chứng từ', EVIDENCE_REJECTED:'Chứng từ không hợp lệ',
+  'order-overpayment':'Thanh toán thừa của đơn hàng',
+  W084_REVIEW_VERIFICATION_REQUIRED:'Hồ sơ cần được xác minh trước khi duyệt.',
+  W084_REVIEW_VERIFICATION_EXPIRED:'Xác minh đã hết hạn. Hãy tải lại và xác minh lại hồ sơ.',
+  W084_REVIEW_EVIDENCE_VERSION_CHANGED:'Phiên bản xác minh đã thay đổi. Hãy tải lại hồ sơ.',
+  W084_REVIEW_SOURCE_CHANGED:'Nguồn tiền đã thay đổi. Cần xác minh lại hồ sơ.',
+  W084_NEW_VERIFICATION_EVIDENCE_REQUIRED:'Hãy nhập mã chứng từ của lần xác minh mới.',
+  W084_INDEPENDENT_CHECKER_EVIDENCE_REQUIRED:'Người duyệt cần mã chứng từ kiểm tra độc lập.',
+  W084_REVIEW_DECISION_DISABLED:'Quyết định tài chính đang khóa. Hồ sơ tiếp tục chờ xử lý.',
+  W084_REVIEW_INTAKE_DISABLED:'Tiếp nhận đối soát đang tạm dừng.',
 }
 const requestErrors = {
   401:'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
@@ -48,3 +57,7 @@ export const acknowledgedFinanceW04 = result => Boolean(result &&
   (typeof result.id === 'string' || typeof result.case_id === 'string') &&
   (result.accepted_at || Object.hasOwn(statuses,result.status)))
 export const canCheck = (row, actor, enabled) => enabled && row.status === 'PENDING' && Number.isSafeInteger(row.maker_id) && row.maker_id !== actor
+export const explicitFinanceDecision = (decision, approvalAllowed) => decision==='APPROVE' && !approvalAllowed ? '' : decision
+export const isFinanceReviewStop = error => error.status===503 && (
+  error.message==='W084_REVIEW_DECISION_DISABLED' || error.message==='W084_REVIEW_INTAKE_DISABLED'
+)
