@@ -933,3 +933,16 @@ C:/AI-FLOWER.tmp. Store author self-review limit explicitly separated from paren
 independent review. Benchmark/resource/legal evidence and remaining LIVE activation
 requirements are in docs/AI_ZERO_COST_OPERATIONS.md. No migration/index or AI flag
 has been applied to LIVE; this is code acceptance, not release completion.
+
+Followup independent review PASS: pure provider configuration policy now runs
+before process/durable quota reservation, so unavailable private/ZDR or free-tier
+conditions cannot drain the shared budget or block valid public modes. The factory
+rechecks before construction; network metadata remains after reservation. New
+regression denies5privatecalls with0counterrows then permits1publiccard charge.
+79focused tests PASS; independent83PASS; Academic4PASS. Meta mandatory default
+reasoning produced3length/null research failures. Explicit supported minimal
+effort plus bounded2048tokens produced17/17validcost0,13/13strictspecies, color
+F1.8727, and2correct Vietnamese synthetic tasks. Original failures preserved.
+Runtime generation for private Customer/Admin inputs remains closed pending
+verified privacy/account/age/region conditions; no consent or legal gate bypass.
+Evidence: live-vision-policy-reasoning-independent-evidence.log under C:/AI-FLOWER.tmp.

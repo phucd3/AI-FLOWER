@@ -204,6 +204,7 @@ def test_quota_storage_failure_fails_closed_before_provider(enabled, monkeypatch
 
 
 def test_commercial_text_and_vision_share_one_durable_generation_budget(enabled, monkeypatch):
+    monkeypatch.setattr(settings, 'ai_gemini_free_tier_verified', True)
     monkeypatch.setattr(academic_gemini, "GENERATION_BUDGET", vision.GENERATION_BUDGET)
     monkeypatch.setattr(academic_gemini, "configured_generation_provider", lambda *args, **kwargs: SimpleNamespace(
         draft_evaluation_card_message=lambda *args: SimpleNamespace(message="fixture")))
@@ -212,6 +213,25 @@ def test_commercial_text_and_vision_share_one_durable_generation_budget(enabled,
     with enabled.connect() as db:
         assert db.scalar(text("SELECT hits FROM academic_rate_buckets WHERE scope='generation:global:day'")) == 2
         assert db.scalar(text("SELECT count(*) FROM academic_rate_buckets WHERE scope='vision:customer:day'")) == 1
+
+
+def test_unavailable_private_generation_does_not_drain_shared_quota_or_block_public_mode(enabled, monkeypatch):
+    monkeypatch.setattr(settings, 'ai_generation_provider', 'openrouter_free')
+    monkeypatch.setattr(settings, 'ai_openrouter_model', 'meta/muse-ember-1.1:free')
+    monkeypatch.setattr(settings, 'ai_openrouter_production_terms_verified', True)
+    monkeypatch.setattr(settings, 'ai_openrouter_zdr_only_verified', False)
+    monkeypatch.setattr(academic_gemini, 'GENERATION_BUDGET', vision.GENERATION_BUDGET)
+    monkeypatch.setattr(academic_gemini, 'configured_generation_provider', lambda **kwargs: SimpleNamespace(
+        draft_evaluation_card_message=lambda *args: SimpleNamespace(message='fixture')))
+    for _ in range(5):
+        with pytest.raises(IntentModelError, match='ZDR'):
+            academic_gemini._uncached_generate('intent', 'private fixture')
+    with enabled.connect() as db:
+        assert db.scalar(text('SELECT count(*) FROM academic_rate_buckets')) == 0
+    assert vision.GENERATION_BUDGET.in_flight is False
+    assert academic_gemini._uncached_generate('card', 'birthday', 'mother') == 'fixture'
+    with enabled.connect() as db:
+        assert db.scalar(text("SELECT hits FROM academic_rate_buckets WHERE scope='generation:global:day'")) == 1
 
 
 @pytest.mark.parametrize("changes", [dict(confidence=float("nan")), dict(confidence=1.1),

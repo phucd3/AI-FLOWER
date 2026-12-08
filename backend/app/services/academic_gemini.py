@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import settings
 from app.services.intent_model import GeminiIntentProvider, IntentModelError, IntentQuotaError, SellerProductFacts
 from app.services.vision_retrieval import normalized, whole_name
-from app.services.generation_provider import configured_generation_provider
+from app.services.generation_provider import configured_generation_provider, validate_generation_policy
 
 
 DEMO_SHOP = "ACADEMIC-FLOWERS"
@@ -116,6 +116,7 @@ GENERATION_BUDGET = GenerationBudget()
 
 
 def _uncached_generate(mode, *values):
+    validate_generation_policy(public_inputs_only=mode in {"catalog_advice", "card", "seller"})
     if not GENERATION_BUDGET.reserve():
         raise IntentModelError("Gemini generation budget unavailable")
     error = None
