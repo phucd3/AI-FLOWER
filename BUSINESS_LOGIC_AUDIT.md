@@ -860,3 +860,14 @@ units because none of those fixture orders has verified provenance. Independent
 review by catalog_frontend and parent: PASS. Exact affected PostgreSQL batch:
 68 PASS, no skips; C:/AI-FLOWER.tmp/live-catalog-cutoff-fixture-fixed.log. Original
 failure retained in live-catalog-cutoff-repro.log. Fresh hosted run required.
+
+Run 48113758660 then reached QA-10 and found the same incomplete bootstrap in
+the shared disposable integration harness (also missing the deployed rate-counter
+table). After existing Docker/DB identity and write guards, prepare_schema now
+creates these empty deployment tables with constraints and the expiration index.
+No provenance is invented and no production query changes. Independent fixture
+review by catalog_frontend and parent: PASS. Official PostgreSQL QA-10 at 1,000
+and 10,000 products: PASS with the original assertions; bounded catalog requests
+used 7 SELECTs at both sizes. Harness guard regression: 145 PASS. Evidence:
+C:/AI-FLOWER.tmp/live-catalog-qa10-bootstrap-fixed.log. Failed hosted run retained;
+publication still requires a fresh complete certification.
