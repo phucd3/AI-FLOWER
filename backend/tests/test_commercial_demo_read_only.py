@@ -43,6 +43,15 @@ def demo(sessions, monkeypatch):
           scope text NOT NULL, subject text NOT NULL, window_end bigint NOT NULL, hits integer NOT NULL,
           PRIMARY KEY (scope, subject, window_end))
         """))
+        # Base.metadata intentionally excludes the deployed provenance table.
+        # Commercial catalog reads now verify sales against it; an empty table
+        # keeps every unproven fixture order outside the verified sales count.
+        db.execute(text("""CREATE TABLE commercial_order_origin (
+          order_id integer PRIMARY KEY REFERENCES orders(id), data_mode text NOT NULL,
+          source text NOT NULL, money_version smallint,
+          CHECK ((data_mode='TEST' AND source='TEST') OR
+                 (data_mode='LIVE' AND source IN ('LIVE_OWNER_PILOT','LIVE_CUSTOMER'))))
+        """))
         for actor in range(1, 5):
             db.get(User, actor).password_hash = password
         assert db.get(Shop, 1).code is None
@@ -106,7 +115,10 @@ def test_demo_login_reads_and_logout_keep_rbac_and_data(demo, monkeypatch):
         assert client.post("/api/v1/auth/login", json={"username": f"cutoff-{name}@example.org", "password": PASSWORD}).status_code == 204
         assert client.get("/api/v1/auth/me").json()["role"] == role
         assert client.get("/api/v1/storefront-mode").json() == {"demo_read_only": True}
-        assert client.get("/api/v1/products").status_code == 200
+        products = client.get("/api/v1/products")
+        assert products.status_code == 200
+        assert all(product['sold_quantity'] == 0 for product in products.json())
+        assert all(variant['sold_quantity'] == 0 for product in products.json() for variant in product['variants'])
         status = client.get("/api/v1" + endpoint)
         assert status.status_code == 200, endpoint
         assert client.get("/api/v1" + denied).status_code == 403

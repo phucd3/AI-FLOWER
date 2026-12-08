@@ -846,3 +846,17 @@ Evidence: C:/AI-FLOWER.tmp/live-catalog-academic-hotfix-https.log. Parent separa
 reviewed the minimal mode guard and null semantics. The failed hosted evidence is
 retained under C:/AI-FLOWER.tmp/catalog-live-upgrade-20261208/hosted/run-48109729825;
 no assertion, prerequisite or scanner was skipped. A fresh exact-SHA run is required.
+
+## BL-150 — Demo PostgreSQL fixture omitted the verified-sales provenance table (P2, CI)
+
+Run 48111595591 passed Backend units, secret scanning and the corrected Academic
+HTTPS gate, then the existing Demo read-only PostgreSQL test failed because its
+Base.metadata-only fixture omitted commercial_order_origin. The deployed schema
+already requires that table; production behavior and provenance checks stay intact.
+The isolated TEST fixture now creates an empty provenance table with the deployed
+PK/FK and mode/source CHECK contract, including money_version. No origin or sale
+row is invented. The existing four-role GET test additionally verifies zero sold
+units because none of those fixture orders has verified provenance. Independent
+review by catalog_frontend and parent: PASS. Exact affected PostgreSQL batch:
+68 PASS, no skips; C:/AI-FLOWER.tmp/live-catalog-cutoff-fixture-fixed.log. Original
+failure retained in live-catalog-cutoff-repro.log. Fresh hosted run required.
