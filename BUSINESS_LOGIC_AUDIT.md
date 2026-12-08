@@ -771,3 +771,17 @@ dedicated COD contract tests continue overriding that branch and requiring full
 COD proof, including negative missing/tampered evidence. No production gate,
 scanner, assertion or mandatory workflow job is disabled. Before evidence:
 C:/AI-FLOWER.tmp/cod-go-live-20261208/retry1/ambient-branch-before.log.
+
+## BL-146 — Image binding step consumed next-step variables too early (P2, CI)
+
+Run 48001410672 passed all prerequisite jobs, certification unit tests and clean
+image builds. Bind exact image IDs failed with KeyError COMMERCIAL_TEST_API_IMAGE:
+GITHUB_ENV only exports values for subsequent steps, while w07_bind.py executes
+inside the current step. Explicit shell exports now provide the same immutable
+image IDs to the current process; GITHUB_ENV retains them for later steps.
+A Linux Bash regression executes the actual workflow step with a safe child
+environment probe and checks both current-process values and next-step file.
+It reproduces the same KeyError before the fix. No binding/provenance check,
+security gate, mandatory job or vulnerability expectation is relaxed.
+Evidence: C:/AI-FLOWER.tmp/cod-go-live-20261208/retry2/bind-env-before.log and
+hosted/run-48001410672/147272454846-redacted.log under the release evidence root.

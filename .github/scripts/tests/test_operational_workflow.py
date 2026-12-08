@@ -1,7 +1,11 @@
 """LOCAL branch/publication contract; never a hosted CI or registry PASS."""
 import os
+import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +16,25 @@ ROOT=Path(__file__).resolve().parents[3]
 BRANCH='codex/official-cod-release-candidate'
 
 class OperationalWorkflow(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'Executes the hosted Linux Bash step')
+    def test_bind_step_exposes_exact_images_to_current_and_subsequent_processes(self):
+        text=(ROOT/'.github/workflows/checkout-address-release-regression.yml').read_text(encoding='utf-8')
+        block=text.split('      - name: Bind exact image IDs\n',1)[1].split('      - name:',1)[0]
+        script=textwrap.dedent(block.split('        run: |\n',1)[1])
+        command='python .github/scripts/w07_bind.py "$RUNNER_TEMP/demo-public-images"'
+        self.assertEqual(script.count(command),1)
+        probe="import json,os; print(json.dumps({k:os.environ[k] for k in ('COMMERCIAL_TEST_API_IMAGE','COMMERCIAL_TEST_WEB_IMAGE')}))"
+        script=script.replace(command,'python -c '+repr(probe))
+        images={'COMMERCIAL_TEST_API_IMAGE':'sha256:'+'1'*64,'COMMERCIAL_TEST_WEB_IMAGE':'sha256:'+'2'*64}
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'github-env'
+            env={k:v for k,v in os.environ.items() if k not in images}
+            env.update(GITHUB_ENV=str(target),RUNNER_TEMP=directory,DEMO_RELEASE_BACKEND_ID=images['COMMERCIAL_TEST_API_IMAGE'],DEMO_RELEASE_FRONTEND_ID=images['COMMERCIAL_TEST_WEB_IMAGE'])
+            run=subprocess.run(['bash','-eu','-c',script],env=env,capture_output=True,text=True,timeout=10)
+            self.assertEqual(run.returncode,0,run.stderr)
+            self.assertEqual(json.loads(run.stdout),images)
+            self.assertEqual(dict(line.split('=',1) for line in target.read_text().splitlines()),images)
+
     def test_owner_manual_scope_only_for_the_two_qualified_branch_names(self):
         env={'GITHUB_REF_NAME':BRANCH,'GITHUB_EVENT_NAME':'workflow_dispatch',
              'W07_PUBLISH_APPROVED':'true','GITHUB_ACTOR':'phucd3','GITHUB_REPOSITORY':'phucd3/AI-FLOWER'}

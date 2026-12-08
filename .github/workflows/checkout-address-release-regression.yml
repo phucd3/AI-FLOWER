@@ -534,6 +534,8 @@ jobs:
       - name: Bind exact image IDs
         id: w07_bind
         run: |
+          export COMMERCIAL_TEST_API_IMAGE="$DEMO_RELEASE_BACKEND_ID"
+          export COMMERCIAL_TEST_WEB_IMAGE="$DEMO_RELEASE_FRONTEND_ID"
           echo "COMMERCIAL_TEST_API_IMAGE=$DEMO_RELEASE_BACKEND_ID" >> "$GITHUB_ENV"
           echo "COMMERCIAL_TEST_WEB_IMAGE=$DEMO_RELEASE_FRONTEND_ID" >> "$GITHUB_ENV"
           python .github/scripts/w07_bind.py "$RUNNER_TEMP/demo-public-images"
