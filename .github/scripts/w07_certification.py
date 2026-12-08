@@ -25,7 +25,7 @@ def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
-def go_scan(path, mode, expected_modules=None, database_modified=None):
+def go_scan(path, mode, expected_modules=None, database_modified=None, *, upstream_exception=False):
     content = Path(path).read_text(encoding="utf-8-sig").strip()
     events = []
     decoder = json.JSONDecoder()
@@ -77,7 +77,12 @@ def go_scan(path, mode, expected_modules=None, database_modified=None):
             modules == expected_modules, "Go scanner module graph differs from binary"
         )
     modified = datetime.fromisoformat(config["db_last_modified"].replace("Z", "+00:00"))
-    if not 0 <= (datetime.now(timezone.utc) - modified).total_seconds() <= 172800:
+    now = datetime.now(timezone.utc)
+    if upstream_exception:
+        from w07_go_database import START, DEADLINE
+        require(START <= now <= DEADLINE, "Go upstream exception expired")
+    age = (now - modified).total_seconds()
+    if age < 0 or (age > 172800 and not upstream_exception):
         raise ValueError("Stale Go vulnerability database")
     return modules
 
@@ -684,6 +689,9 @@ def verify_pair(
         and re.search(r"(?m)^\s*mod\s+golang.org/x/vuln\s+v1\.10\.0\s+h1:", tool_info),
         "Go scanner module build provenance mismatch",
     )
+    from w07_go_database import validate as validate_go_upstream
+
+    upstream_exception = validate_go_upstream(directory, go, context)
     for name in ("source", "binary"):
         if (directory / f"go-{name}.exit").read_text().strip() != "0":
             raise ValueError("Go vulnerability scan failed")
@@ -696,6 +704,7 @@ def verify_pair(
             name,
             go["modules"],
             load(directory / "go-db-metadata.json")["modified"],
+            upstream_exception=upstream_exception,
         )
     runtime = load(directory / "runtime-contract.json")
     runtime_contract(runtime, producer, context)

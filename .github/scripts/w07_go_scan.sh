@@ -39,23 +39,7 @@ docker run --rm --cpus 2 --memory 1200m --pids-limit 160 \
 cp "$work/tool.txt" "$evidence/govulncheck-build-info.txt"
 python .github/scripts/w07_go_run.py metadata "$evidence" "$work" "$builder"
 python .github/scripts/w07_go_run.py stage "$evidence" database
-curl --fail --silent --show-error --location --retry 2 --max-time 120 \
-  https://vuln.go.dev/vulndb.zip -o "$work/db.zip"
-sha256sum "$work/db.zip" > "$evidence/go-db.sha256"
-cp "$work/db.zip" "$evidence/go-db.zip"
-python - "$work" <<'PY'
-from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
-import sys
-root = Path(sys.argv[1])
-with ZipFile(root/"db.zip") as archive:
-    for item in archive.infolist():
-        path = PurePosixPath(item.filename)
-        if path.is_absolute() or ".." in path.parts or "\\" in item.filename:
-            raise ValueError("Unsafe vulnerability database path")
-    archive.extractall(root/"db")
-PY
-cp "$work/db/index/db.json" "$evidence/go-db-metadata.json"
+python .github/scripts/w07_go_database.py "$evidence" "$work"
 python .github/scripts/w07_go_run.py metadata "$evidence" "$work" "$builder"
 python .github/scripts/w07_go_run.py stage "$evidence" extracting
 container=$(docker create --network none "$COMMERCIAL_TEST_WEB_IMAGE")

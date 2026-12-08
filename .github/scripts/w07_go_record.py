@@ -80,6 +80,7 @@ def record(directory, binary):
         ),
         "db_metadata_sha256": file_hash(directory / "go-db-metadata.json"),
         "db_archive_sha256": (directory / "go-db.sha256").read_text().split()[0],
+        "db_upstream_sha256": file_hash(directory / "go-db-upstream.json"),
     }
     (directory / "go-evidence.json").write_text(json.dumps(result, indent=2) + "\n")
 

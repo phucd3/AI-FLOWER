@@ -721,3 +721,24 @@ restores stock7→7 with exactlyone movement after same-key replay. Successful d
 consumes7→6. No Driver credit, historical reservation, receipt or ledger changes. Both
 PostgreSQL readbacks are hash-bound to the image/run certification proof, not inferred
 solely from Browser HTTP200. LOCAL only; hosted certification remains outstanding.
+
+## BL-143 — Go DB wall-clock freshness blocks unchanged official upstream (P2)
+
+Owner authorized a bounded exception on 2026-12-08. Official Go documentation explicitly
+states index/db.json modified must not be compared to wall-clock time for cache validity.
+Fresh HTTPS downloads of official index before/after vulndb.zip matched archive metadata
+2026-12-04T21:12:45Z; observed archive SHA256
+2852263518bdd713669e9933f20b63e6574d361ef7849c77df4038d806bdbe80.
+This checksum records downloaded bytes; it is not an upstream signature.
+The release exception requires current-run provenance and a recent verified fetch within
+a fixed expiry; original timestamps, scanner execution and rejection of every finding remain.
+Independent current OSV query covers 170 pinned source graph entries with zero findings.
+Caddy source 23ef0d17ecbf79da414e48e2918886d4d1356d34 is 187 commits after fixed v2.11.5;
+the independent query uses its corresponding Go pseudo-version, not an older Caddy release.
+Redacted evidence: C:/AI-FLOWER.tmp/cod-go-live-20261208/official-upstream.json,
+osv-independent-current.json and caddy-v2.11.5-ancestry.json.
+Independent source review by /root/release_review; hosted image scans, publication,
+checkpoint/restore and LIVE activation require actual subsequent evidence. No claim of
+LIVE readiness follows from this entry alone. Residual risk: an unpublished upstream
+advisory remains possible; current Trivy pre/post scans and the independent OSV query
+reduce that risk without proving absence of unknown vulnerabilities.
