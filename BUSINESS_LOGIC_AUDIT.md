@@ -915,3 +915,16 @@ Actual restore PASS:96tables55sequences47media14P2steps, including historical
 financial projections. Next image switch used fresh exact data/media comparisons;
 no business row exclusions. Evidence under C:/AI-FLOWER.tmp/catalog-live-upgrade-20261208,
 checkpoint cod-e1f199e-20261208T232020Z. Independent helper/probe review PASS.
+
+## BL-155 — QA-10 keyboard harness targeted the former Admin MIS landing (P2, CI)
+
+Exact run48187271879/e655e51 passed backend units, secret scan, Academic gate,
+PG catalog benchmark and QA02–QA09 browser suites. QA10 keyboard timed out
+waiting for financeMISAlerts at /admin because the approved redesign places
+MIS under /admin?tab=mis. The harness now loads that explicit workspace, retaining
+the same visible MIS heading, first-tab skip-link, banner count, four roles,
+320/390/1440 widths and main-content focus assertions. No production route,
+permission, expected business outcome, scanner or mandatory step was removed.
+Actual local Chrome exact keyboard function PASS across12role/viewport cases.
+Failed hosted evidence remains under role-center-live-upgrade-20261209/hosted/run-48187271879.
+A fresh exact-source hosted run is required; the failed candidate is not deployed.
