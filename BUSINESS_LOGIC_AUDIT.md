@@ -830,3 +830,19 @@ review found and fixed the no-unit “dưới 500” shorthand regression with a
 regression test. Grouped VND and ranges require a single eligible variant inside
 both bounds. The actual PostgreSQL suite covers this query contract. These TEST
 results do not claim a LIVE readback; hosted certification and deployment pending.
+
+## BL-149 — Verified sales aggregate queried Commercial tables in Academic (P2)
+
+Hosted run 48109729825 correctly failed the Academic HTTPS regression: public
+catalog GETs returned 500 because the shared serializer queried financial tables
+that the Academic bootstrap intentionally omits. The serializer now calls the
+verified Commercial aggregate only in Commercial mode; Academic product/variant
+sold quantities remain null (unknown), with no fabricated zero and no new tables.
+A regression physically removes optional financial tables before actual catalog,
+detail and shop requests. Focused regression: 50 PASS. Full disposable PostgreSQL
+Academic HTTPS four-role gate: PASS, including Browser catalog/detail at 390/1440,
+cookies/CSRF/RBAC, synthetic checkout/processing, logout and backup/restore.
+Evidence: C:/AI-FLOWER.tmp/live-catalog-academic-hotfix-https.log. Parent separately
+reviewed the minimal mode guard and null semantics. The failed hosted evidence is
+retained under C:/AI-FLOWER.tmp/catalog-live-upgrade-20261208/hosted/run-48109729825;
+no assertion, prerequisite or scanner was skipped. A fresh exact-SHA run is required.

@@ -288,6 +288,27 @@ def test_public_queries_do_not_grow_per_product_and_cannot_mutate(catalog):
         assert not db.scalar(select(Order.id))
 
 
+def test_academic_catalog_omits_commercial_aggregate_and_returns_unknown(catalog, monkeypatch):
+    client, _, engine = catalog
+    from app.models import FINANCIAL_RECONCILIATION_TABLES, SELLER_FINANCE_TABLES
+    # Reproduce the Academic bootstrap: these optional Commercial tables do not exist.
+    Base.metadata.drop_all(engine, tables=[Base.metadata.tables[name] for name in (
+        FINANCIAL_RECONCILIATION_TABLES | SELLER_FINANCE_TABLES)])
+    monkeypatch.setattr(settings, 'app_env', 'academic_demo')
+    statements = []
+    event.listen(engine, 'before_cursor_execute', lambda conn, cursor, stmt, params, context, many: statements.append(stmt))
+    for path in ('/products', '/products/1', '/shops/1'):
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        rows = body if isinstance(body, list) else body['products'] if path.startswith('/shops/') else [body]
+        assert rows
+        assert all(row['sold_quantity'] is None for row in rows)
+        assert all(variant['sold_quantity'] is None for row in rows for variant in row['variants'])
+    assert not any('sum(order_items.quantity)' in stmt.lower() for stmt in statements)
+    # Fixture cleanup handles the reduced schema too.
+
+
 def test_suggestions_real_catalog_diacritics_rank_budget_and_limits(catalog):
     client, _, engine = catalog
     statements = []

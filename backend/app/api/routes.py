@@ -3224,9 +3224,10 @@ def _public_product(product: Product, sales=None) -> ProductOut:
     result = ProductOut.model_validate(product)
     stocks = {v.id: sellable_stock(v, _business_today()) for v in product.variants}
     product_sales, variant_sales = sales if sales is not None else ({}, {})
+    known_sales = settings.commercial_live
     return result.model_copy(update={
-        "sold_quantity": product_sales.get(product.id, 0),
-        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id], "sold_quantity": variant_sales.get(v.id, 0)}) for v in result.variants],
+        "sold_quantity": product_sales.get(product.id, 0) if known_sales else None,
+        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id], "sold_quantity": variant_sales.get(v.id, 0) if known_sales else None}) for v in result.variants],
         "shop_name": product.shop.name if product.shop else None,
         "shop_city": None,
         "shop_district": None,
@@ -3235,7 +3236,9 @@ def _public_product(product: Product, sales=None) -> ProductOut:
 
 def _public_catalog_products(db, rows):
     rows = list(rows)
-    sales = verified_quantities(db, [row.id for row in rows])
+    # Academic deliberately omits Commercial financial/reconciliation tables.
+    # Missing evidence there is unknown, not zero, and must not query that schema.
+    sales = verified_quantities(db, [row.id for row in rows]) if settings.commercial_live else None
     return [_public_product(row, sales) for row in rows]
 
 
