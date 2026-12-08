@@ -840,6 +840,8 @@ class SellerOrderManageOut(BaseModel):
     payment_status: str|None = None
     settled_revenue: Decimal|None = None
     sla: dict|None = None
+    operations: dict | None = None
+    created_at: datetime | None = None
     items: list[SellerOrderItemManageOut] = Field(default_factory=list)
 
 

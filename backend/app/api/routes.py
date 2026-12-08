@@ -46,6 +46,7 @@ from app.services import grab_webhook_log
 from app.services import receipt_service
 from app.services.catalog_sales import verified_quantities, verified_units_query
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
+from app.services import operations_capabilities
 from app.services import commercial_subsidies, loyalty_checkout
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
@@ -1873,14 +1874,22 @@ def admin_list_drivers(user: User = Depends(current_user), db: Session = Depends
 def admin_list_delivery_jobs(user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
-    jobs = db.scalars(select(DeliveryJob).order_by(DeliveryJob.created_at.desc()).limit(500)).all()
+    jobs = db.scalars(select(DeliveryJob).options(
+        selectinload(DeliveryJob.delivery).selectinload(Delivery.seller_order).selectinload(SellerOrder.order).selectinload(Order.payment),
+        selectinload(DeliveryJob.events),
+    ).order_by(DeliveryJob.created_at.desc()).limit(500)).all()
+    eligible = operations_capabilities.eligible_orders(db, [job.delivery.seller_order.order for job in jobs
+                                                            if job.delivery and job.delivery.seller_order])
     output = []
     for job in jobs:
         preview = _admin_refund_preview(db, job)
         if preview and preview["eligible"] and settings.commercial_live and settings.financial_reconciliation_enabled:
             approval = _incident_refund_approval(db, job.id)
             preview["pending_approval"] = not approval or approval.metadata_json.get("amount") != preview["amount"]
-        output.append({**_driver_job_payload(job), "failed_return_refund": preview})
+        operations = operations_capabilities.for_parcel(job.delivery.seller_order if job.delivery else None, user, eligible)
+        if preview and not operations['business_write_allowed']:
+            preview['eligible'] = False
+        output.append({**_driver_job_payload(job), "failed_return_refund": preview, "operations": operations})
     return output
 
 
@@ -2062,7 +2071,8 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
     return_evidence = [{"id": photo.id, "url": f"/api/v1/delivery-photos/{photo.id}/content"}
                        for photo in (job.photos if job else ()) if attempts.current_photo(job, photo)
                        and _photo_phase(photo, job) == "RETURN_TO_SHOP"]
-    return {
+    operations = operations_capabilities.for_parcel(parcel, user, operations_capabilities.eligible_orders(db, [order]))
+    payload = {
         "order_id": order.id, "order_code": order.order_code, "parcel_id": parcel.id, "parcel_status": parcel.status,
         "job_id": job.id if job else None, "job_status": job.status if job else None,
         "driver": job.driver.full_name if job and job.driver else None,
@@ -2114,6 +2124,7 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
         "requests": _incident_requests(job, audit, refund, proposal, cases, user) if job else [],
         **parcel_sla(delivery, parcel.status, _legacy_utc_now()),
     }
+    return operations_capabilities.mask_locked_incident(payload, operations)
 
 
 @router.post("/delivery-incidents/{parcel_id}/request")
@@ -7796,8 +7807,10 @@ def seller_orders(user:User=Depends(current_user), db:Session=Depends(get_db)):
         selectinload(SellerOrder.order).selectinload(Order.payment),
         selectinload(SellerOrder.delivery),
         selectinload(SellerOrder.delivery).selectinload(Delivery.job),
+        selectinload(SellerOrder.delivery).selectinload(Delivery.job).selectinload(DeliveryJob.events),
     ).where(SellerOrder.seller_id==seller.id).order_by(SellerOrder.id.desc())).all()
     out=[]
+    eligible = operations_capabilities.eligible_orders(db, [row.order for row in rows])
     settlements = dict(db.execute(select(SellerSettlement.seller_order_id, SellerSettlement.seller_net)
         .join(SellerOrder, SellerOrder.id == SellerSettlement.seller_order_id)
         .where(SellerOrder.seller_id == seller.id)).all()) if settings.commercial_live else {}
@@ -7846,6 +7859,8 @@ def seller_orders(user:User=Depends(current_user), db:Session=Depends(get_db)):
             payment_status=order.payment.status if order.payment else None, settled_revenue=settlements.get(so.id),
             sla=parcel_sla(so.delivery, so.status, _legacy_utc_now()) if settings.commercial_live else None,
             cod_collection_report=cod_report,
+            operations=operations_capabilities.for_parcel(so, user, eligible),
+            created_at=order.created_at,
             items=[SellerOrderItemManageOut(product_name=i.product_name,variant_name=i.variant_name,quantity=i.quantity,unit_price=i.unit_price,line_total=i.line_total,option_summary=i.option_summary) for i in items]
         ))
     return out
@@ -8279,11 +8294,13 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
         .options(
             selectinload(Order.payment),
             selectinload(Order.seller_orders).selectinload(SellerOrder.shop),
+            selectinload(Order.seller_orders).selectinload(SellerOrder.delivery).selectinload(Delivery.job).selectinload(DeliveryJob.events),
         )
         .order_by(Order.id.desc())
         .limit(200)
     ).all()
     user_map = {u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_([o.customer_id for o in orders] or [-1]))).all()}
+    eligible = operations_capabilities.eligible_orders(db, orders)
     return [
         {
             "id": o.id,
@@ -8294,6 +8311,11 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
             "status": o.status,
             "payment_status": o.payment_status,
             "payment_method": o.payment.method if o.payment else "COD",
+            "paid_at": o.payment.paid_at if o.payment else None,
+            "delivered_at": (max(parcel.delivery.job.delivered_at for parcel in o.seller_orders)
+                             if o.seller_orders and all(parcel.status == 'DELIVERED' and parcel.delivery
+                                                        and parcel.delivery.job and parcel.delivery.job.delivered_at
+                                                        for parcel in o.seller_orders) else None),
             "delivery_type": o.delivery_type,
             "requested_delivery_date": o.requested_delivery_date,
             "requested_time_slot": o.requested_time_slot,
@@ -8301,6 +8323,7 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
             "shipping_city": o.shipping_city,
             "shipping_district": o.shipping_district,
             "created_at": o.created_at,
+            "operations": operations_capabilities.for_order(o, user, eligible),
         }
         for o in orders
     ]

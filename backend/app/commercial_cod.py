@@ -35,6 +35,10 @@ def order_allowed(db, order_id, *, include_creating=True):
         FROM public.orders o JOIN public.payments p ON p.order_id=o.id
         JOIN public.commercial_order_origin x ON x.order_id=o.id WHERE o.id=:id
     """), {'id':order_id}).one_or_none()
+    return _stored_order_allowed(row, start)
+
+
+def _stored_order_allowed(row, start):
     if row is None or row.created_at is None or row.method != 'COD' or row.money_version != 1:
         return False
     sources = {'TEST'} if settings.commercial_data_mode == 'TEST' else {'LIVE_OWNER_PILOT','LIVE_CUSTOMER'}
@@ -42,6 +46,30 @@ def order_allowed(db, order_id, *, include_creating=True):
     now = row.now_utc.replace(tzinfo=timezone.utc) if row.now_utc.tzinfo is None else row.now_utc
     return (row.data_mode == settings.commercial_data_mode and row.source in sources
             and start <= created <= now)
+
+
+def allowed_orders(db, order_ids):
+    """Read-only batch of the same persisted contract as order_allowed.
+
+    Never accepts checkout's transient creating-order exception. This is for
+    list projections only; mutation handlers retain their existing recheck.
+    """
+    if not enabled() or db.get_bind().dialect.name != 'postgresql':
+        return set()
+    start, floor = settings.commercial_cod_new_orders_from, settings.commercial_cod_after_order_id
+    if start is None or floor is None:
+        return set()
+    ids = list({value for value in order_ids if value is not None and value > floor})
+    if not ids:
+        return set()
+    from sqlalchemy import bindparam
+    rows = db.execute(text("""
+        SELECT o.id, o.created_at, p.method, x.data_mode, x.source, x.money_version,
+               timezone('UTC', clock_timestamp()) AS now_utc
+        FROM public.orders o JOIN public.payments p ON p.order_id=o.id
+        JOIN public.commercial_order_origin x ON x.order_id=o.id WHERE o.id IN :ids
+    """).bindparams(bindparam('ids', expanding=True)), {'ids': ids})
+    return {row.id for row in rows if _stored_order_allowed(row, start)}
 
 
 def require_order(db, order_id):

@@ -1,10 +1,10 @@
+import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
 import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import ReviewManagement from '../components/ReviewManagement'
 import AdminOnboarding from '../components/onboarding/AdminOnboarding'
 import AdminCatalogCategories from '../components/AdminCatalogCategories'
 import AdminCODReviewPanel from '../components/AdminCODReviewPanel'
 import AdminFailedAdvances from '../components/AdminFailedAdvances'
-import { useLocation } from 'react-router-dom'
 import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
@@ -20,11 +20,16 @@ import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import DeliveryReceipt, { ReceiptQueue } from '../components/DeliveryReceipt'
 import { deliveryPhotoPhaseLabel } from '../utils/deliveryPhotoPhase'
 import '../premium-admin.css'
+import { useStore } from '../context/StoreContext'
+import { financialActionsAvailable } from '../utils/operationalMode'
+import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderFilter, OrderTimeline } from '../components/RoleWorkspace'
+import { ADMIN_WORKSPACES, workspaceGroups, workspaceTab, workspaceParams, filterOrderRows, recordActionAvailable, overdueLabel } from '../utils/roleWorkspace'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { maskEmail, maskPhone } from '../utils/privacy'
 
+const ADMIN_GROUPS = workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE)
 const money = n => n == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 2 }).format(Number(n))
-const percent = (part, total) => total ? `${((part / total) * 100).toFixed(1)}%` : '0.0%'
+const percent = (part, total) => part == null || total == null || Number(total) <= 0 ? 'Chưa có mẫu' : `${((part / total) * 100).toFixed(1)}%`
 const rate = (metrics, key, fallback) => metrics ? (metrics[key] == null ? 'Chưa có mẫu' : metrics[key].toLocaleString('vi-VN') + '%') : fallback
 const DRIVER_STATUS_LABELS = { AVAILABLE: 'Sẵn sàng', BUSY: 'Đang giao', OFFLINE: 'Ngoại tuyến', SUSPENDED: 'Đã đình chỉ' }
 const JOB_STATUS_LABELS = {
@@ -75,18 +80,24 @@ function FailedReturnRefund({ job, onChange }) {
 }
 
 export default function AdminDashboard() {
-  const [tab, setTab] = useState('overview')
-  const { search } = useLocation()
+  const [onboardingEnabled, setOnboardingEnabled] = useState(COMMERCIAL_LIVE)
+  const [searchParams, setSearchParams] = useWorkspaceSearchParams()
+  const tab = workspaceTab(searchParams, workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding']))
+  const setTab = (key, options) => setSearchParams(current => workspaceParams(current, key), options)
+  const search = searchParams.toString()
+  const { storefrontMode, storefrontModeStatus } = useStore()
+  const financialAvailable = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE)
   const [incidentParcel, setIncidentParcel] = useState(null)
   useEffect(() => {
     const params = new URLSearchParams(search)
     const target = params.get('tab')
-    if (['incidents', 'deliveries', 'sellerFinance', 'wallets', 'crm'].includes(target)) setTab(target)
     const parcel = Number(params.get('parcel'))
-    if (parcel > 0 && target === 'incidents') setIncidentParcel(parcel)
+    setIncidentParcel(parcel > 0 && target === 'incidents' ? parcel : null)
   }, [search])
   const [codTarget, setCodTarget] = useState(null)
+  const [misVisited, setMisVisited] = useState(false)
+  useEffect(() => { if (tab === 'mis') setMisVisited(true) }, [tab])
   const [workCounts, setWorkCounts] = useState(null)
   useEffect(() => {
     if (!COMMERCIAL_LIVE) return
@@ -110,7 +121,6 @@ export default function AdminDashboard() {
   const [summary, setSummary] = useState(null)
   const [jobs, setJobs] = useState([])
   const [drivers, setDrivers] = useState([])
-  const [onboardingEnabled, setOnboardingEnabled] = useState(COMMERCIAL_LIVE)
   useEffect(() => {
     if (COMMERCIAL_LIVE) return
     let mounted = true
@@ -120,6 +130,11 @@ export default function AdminDashboard() {
   const [wallets, setWallets] = useState([])
   const [walletTxs, setWalletTxs] = useState([])
   const [orders, setOrders] = useState([])
+  const orderQuery = searchParams.get('orders_q') || ''
+  const orderStatus = searchParams.get('orders_status') || 'ALL'
+  const setOrderFilter = (key, value) => setSearchParams(current => { const next = new URLSearchParams(current); if (!value || value === 'ALL') next.delete(key); else next.set(key, value); return next }, {replace:true})
+  const filteredOrders = filterOrderRows(orders, orderQuery, orderStatus)
+  const [orderTimeline, setOrderTimeline] = useState(null)
   const [usersList, setUsersList] = useState([])
   const [shopsList, setShopsList] = useState([])
   const [available, setAvailable] = useState({})
@@ -269,7 +284,7 @@ export default function AdminDashboard() {
   }
 
   return (
-    <main className="page admin-page">
+    <main className="page admin-page roleWorkspace roleAdmin">
       {/* Admin Header */}
       <div className="admin-header">
         <div className="admin-header-deco">⚙️</div>
@@ -292,92 +307,17 @@ export default function AdminDashboard() {
       </div>
 
 
-      {/* KPI Cards Strip */}
-      {available.summary && summary && (
-        <div className="admin-kpi-grid">
-          <div className="admin-kpi-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="admin-kpi-icon"><Wallet size={20} /></div>
-              <span className="badge badge-info">Tổng GMV</span>
-            </div>
-            <div className="admin-kpi-value">{money(summary.gmv)}</div>
-            <div className="admin-kpi-label">Tổng giá trị tiền hàng</div>
-            <div className="admin-kpi-sub">
-              {summary.monetary_metrics_unavailable_reason ? 'Chưa cấu hình tiền tệ' : 'Tiền hàng của các đơn thương mại, mọi trạng thái'}
-            </div>
-          </div>
-
-          <div className="admin-kpi-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="admin-kpi-icon" style={{ background: '#EAF7EF', color: '#2E7D52' }}><ShoppingCart size={20} /></div>
-              <span className="badge badge-success">{summary.delivered_orders} đã giao</span>
-            </div>
-            <div className="admin-kpi-value">{summary.total_orders.toLocaleString('vi-VN')}</div>
-            <div className="admin-kpi-label">Tổng đơn hàng</div>
-            <div className="admin-kpi-sub">
-              Hoàn thành: {rate(summary.delivery_metrics, "order_completion_pct", percent(summary.delivered_orders, summary.total_orders))}
-            </div>
-          </div>
-
-          <div className="admin-kpi-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="admin-kpi-icon" style={{ background: '#FFF8E6', color: '#B26A00' }}><Store size={20} /></div>
-              <span className="badge badge-warning">{summary.active_sellers} hoạt động</span>
-            </div>
-            <div className="admin-kpi-value">{summary.total_sellers}</div>
-            <div className="admin-kpi-label">Đối tác Cửa hàng (Sellers)</div>
-            <div className="admin-kpi-sub">Mạng lưới nhà cung cấp</div>
-          </div>
-
-          {available.drivers && available.jobs && <div className="admin-kpi-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="admin-kpi-icon" style={{ background: '#ede9fe', color: '#5b21b6' }}><Bike size={20} /></div>
-              <span className="badge badge-purple">{drivers.filter(d => d.status === 'AVAILABLE').length} sẵn sàng</span>
-            </div>
-            <div className="admin-kpi-value">{drivers.length}</div>
-            <div className="admin-kpi-label">Đội ngũ Tài xế</div>
-            <div className="admin-kpi-sub">Đang thực hiện {jobs.filter(j => !['DELIVERED', 'CANCELLED', 'FAILED', 'EXPIRED'].includes(j.status)).length} chuyến</div>
-          </div>}
-        </div>
-      )}
-
-      <div className={COMMERCIAL_LIVE ? "workDashboard" : undefined}>
-      {/* Tab Navigation */}
-      <nav className="admin-tabs" aria-label="Điều hướng quản trị">
-        {[
-          { key: 'overview', label: 'Tổng quan & AI Copilot', icon: <Store size={15} />, count: null },
-          ...(COMMERCIAL_LIVE ? [{ key: 'incidents', label: 'Yêu cầu đơn hàng', icon: <ShieldAlert size={15}/>,
-            count: (incidentQueue.rows?.filter(row => row.pending).length || 0) + (workCounts?.finance || 0) + (workCounts?.withdrawals || 0) + (workCounts?.cod || 0) }] : []),
-          { key: 'deliveries', label: 'Vận đơn & Tuyến giao', icon: <Truck size={15} />, count: available.jobs ? jobs.length : null },
-          { key: 'drivers', label: 'Đội ngũ Tài xế', icon: <Bike size={15} />, count: available.drivers ? drivers.length : null },
-          { key: 'wallets', label: 'Ví & Dòng tiền', icon: <Wallet size={15} />, count: COMMERCIAL_LIVE ? workCounts?.withdrawals : available.wallets ? wallets.length : null },
-          { key: 'sellerFinance', label: 'Đối soát nhà bán', icon: <FileText size={15} />, count: workCounts?.finance },
-          ...(COMMERCIAL_LIVE ? [{ key:'crm', label:'Khách hàng & CRM', icon:<Users size={15}/>, count:null }] : []),
-          { key: 'orders', label: 'Toàn bộ Đơn hàng', icon: <ShoppingCart size={15} />, count: available.orders ? orders.length : null },
-          { key: 'reviews', label: 'Đánh giá sản phẩm', icon: <Store size={15} />, count: null },
-          ...(onboardingEnabled ? [{ key: 'onboarding', label: 'Duyệt hồ sơ', icon: <Users size={15} />, count: null }] : []),
-          ...(COMMERCIAL_LIVE ? [{ key: 'catalogCategories', label: 'Danh mục sản phẩm', icon: <FolderOpen size={15} />, count: null }] : []),
-          { key: 'users', label: 'Người dùng & Cửa hàng', icon: <Users size={15} />, count: available.users ? usersList.length : null },
-        ].map(t => (
-          <button
-            key={t.key}
-            type="button"
-            className={`admin-tab-btn ${tab === t.key ? 'active' : ''}`}
-            aria-pressed={tab === t.key}
-            onClick={() => setTab(t.key)}
-          >
-            {t.icon}
-            {t.label}
-            {t.count !== null && <span className="admin-tab-count">{t.count}</span>}
-          </button>
-        ))}
-      </nav>
-
-      <div className="workDashboardMain">
+      <div className="roleWorkGrid">
+      <WorkspaceNav groups={workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding'])}
+        tab={tab} onChange={setTab} role="admin" counts={{incidents:incidentQueue.rows?.filter(row => row.pending).length,
+          deliveries:available.jobs ? jobs.filter(job => ['CREATED','SEARCHING_DRIVER'].includes(job.status)).length : null,
+          sellerFinance:workCounts?.finance}}/>
+      <div className="workDashboardMain roleMain" id="admin-workspace-panel" role="tabpanel" aria-labelledby={`admin-tab-${tab}`} tabIndex={0}>
+      <WorkspaceHeading groups={ADMIN_GROUPS} tab={tab}/>
       {/* Notices */}
-      <div style={{ padding: '0 24px' }}>
+      <div>
         {error && (
-          <div className="notice" style={{ background: '#fff5f5', color: '#c53030', borderColor: '#feb2b2', marginBottom: 16 }}>
+          <div className="notice" role="alert" style={{ background: '#fff5f5', color: '#c53030', borderColor: '#feb2b2', marginBottom: 16 }}>
             {error}
           </div>
         )}
@@ -403,16 +343,43 @@ export default function AdminDashboard() {
           if (assign) { setSelectedDriverId(''); setAssignError(''); setAssignReason(''); setAssigningJobId(jobId) }
           setTab('deliveries')
         }}/>}
-        {COMMERCIAL_LIVE && <div hidden={tab !== 'overview'}><CommercialMIS onIncident={setIncidentParcel} onCOD={id => { setCodTarget(id); setTab('deliveries') }}/></div>}
+        {COMMERCIAL_LIVE && (misVisited || tab === 'mis') && <div hidden={tab !== 'mis'}><CommercialMIS onIncident={setIncidentParcel} onCOD={id => { setCodTarget(id); setTab('deliveries') }}/></div>}
+        {!COMMERCIAL_LIVE && tab === 'mis' && <section className="roleCard"><h3>Báo cáo theo môi trường</h3><p>Báo cáo MIS thương mại được cung cấp trong môi trường Commercial. Xem các chỉ số hiện có tại AI Copilot vận hành.</p><button type="button" className="secondary" onClick={() => setTab('copilot')}>Xem chỉ số hiện có</button></section>}
 
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
         {tab === 'reviews' && <ReviewManagement admin />}
         {tab === 'crm' && COMMERCIAL_LIVE && <CRMWorkspace role="ADMIN" />}
         {tab === 'sellerFinance' && <AdminSellerFinance />}
+        {tab === 'overview' && <>
+          {loading && <p role="status">Đang đồng bộ các nguồn dữ liệu vận hành…</p>}
+          <div className="roleMetrics">
+            <WorkspaceMetric label="Tổng giá trị tiền hàng" value={available.summary && summary?.gmv != null ? money(summary.gmv) : null} unit="VND" period="Toàn bộ đơn thương mại" source="Admin summary / gmv" definition="Tiền hàng của đơn thương mại ở mọi trạng thái. Đây là GMV, chưa phải doanh thu đã thu hoặc đã quyết toán." onClick={() => setTab('mis')}/>
+            <WorkspaceMetric label="Đơn hàng" value={available.summary ? summary?.total_orders : null} unit="Đơn" period="Toàn bộ đơn thương mại" source="Admin summary / total_orders" definition="Tổng đơn trong tập dữ liệu mà Backend cho phép xem, gồm các trạng thái chưa hoàn tất." onClick={() => setTab('orders')}/>
+            <WorkspaceMetric label="Cần điều phối" value={available.jobs ? jobs.filter(job => ['CREATED','SEARCHING_DRIVER'].includes(job.status)).length : null} unit="Chuyến" period="Trạng thái hiện tại" source="Danh sách chuyến giao Admin" definition="Chuyến mới tạo hoặc đang tìm tài xế. Mở Vận đơn để kiểm tra quyền điều phối và các hồ sơ bị khóa." onClick={() => setTab('deliveries')}/>
+            <WorkspaceMetric label="Sự cố cần tiếp nhận" value={incidentQueue.rows?.filter(row => row.pending).length} unit="Kiện" period="Trạng thái hiện tại" source="Hàng đợi sự cố / pending" definition="Kiện có yêu cầu chưa xử lý xong theo hàng đợi Backend. Không cộng thêm các hồ sơ tài chính để tránh đếm trùng." onClick={() => setTab('incidents')}/>
+            <WorkspaceMetric label="Hồ sơ tài chính" value={workCounts?.finance} unit="Hồ sơ" period="Trạng thái hiện tại" source="Admin finance work queue / cases" definition="Số hồ sơ tài chính đang cần xử lý được API trả về. Không đồng nghĩa số tiền còn phải trả hoặc số hồ sơ được phép duyệt." onClick={() => setTab('sellerFinance')}/>
+            <WorkspaceMetric label="COD cần đối soát" value={workCounts?.cod} unit="Báo cáo" period="Trạng thái hiện tại" source="Admin finance work queue / cod" definition="Số báo cáo thu hộ COD cần kiểm tra. Chỉ hồ sơ đủ quyền và điều kiện mới có hành động nghiệp vụ." onClick={() => setTab('deliveries')}/>
+          </div>
+          <PriorityWork note="Các hàng đợi có thể giao nhau. Mở từng workspace để kiểm chứng hồ sơ; số lượng không tự tạo quyền thao tác." items={[
+            {label:'Đơn chờ xử lý',count:available.summary ? summary?.pending_orders : null,text:'Tìm và đối chiếu trạng thái từng đơn.',onClick:() => setTab('orders')},
+            {label:'Cần điều phối',count:available.jobs ? jobs.filter(job => ['CREATED','SEARCHING_DRIVER'].includes(job.status)).length : null,text:'Kiểm tra điểm giao nhận và quyền phân công.',onClick:() => setTab('deliveries')},
+            {label:'Chuyến giao trễ',count:available.jobs ? jobs.filter(job => job.delivery?.sla_breached === true && !['DELIVERED','CANCELLED','FAILED','EXPIRED'].includes(job.status)).length : null,text:'Ưu tiên kiểm chứng SLA và nguyên nhân sự cố.',onClick:() => setTab('deliveries')},
+            {label:'Sự cố đang chờ',count:incidentQueue.rows?.filter(row => row.pending).length,text:'Nguyên nhân, chứng từ và vai trò phụ trách.',onClick:() => setTab('incidents')},
+            {label:'Hồ sơ đối soát',count:workCounts?.finance,text:'Đối chiếu nghĩa vụ và chứng từ tài chính.',onClick:() => setTab('sellerFinance')},
+            {label:'Lệnh rút cần xử lý',count:workCounts?.withdrawals,text:'Chỉ xem hoặc xử lý theo cổng tài chính hiện hành.',onClick:() => setTab('sellerFinance')},
+          ]}/>
+          <section className="roleCard"><header><div><span className="roleEyebrow">PHÂN TÍCH THEO KỲ</span><h3>MIS ở một workspace riêng</h3></div></header><p className="roleMuted">Chọn khoảng ngày, cửa hàng, phương thức thanh toán và nguồn dữ liệu; đi từ biểu đồ xuống từng kiện, giữ định nghĩa doanh số, quyết toán và lãi gộp riêng biệt.</p><button type="button" className="secondary" onClick={() => setTab('mis')}>Mở Báo cáo & Phân tích</button></section>
+        </>}
         {/* TAB 1: OVERVIEW */}
-        {tab === 'overview' && available.summary && summary && (
+        {tab === 'copilot' && available.summary && summary && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <div className="roleMetrics">
+              <WorkspaceMetric label="Đối tác nhà bán" value={summary.total_sellers} unit="Seller" period="Trạng thái hiện tại" source="Admin summary / total_sellers" definition="Số hồ sơ nhà bán trong dữ liệu quản trị, gồm mọi trạng thái. Không đồng nghĩa số cửa hàng đang hoạt động." onClick={() => setTab('users')}/>
+              <WorkspaceMetric label="Nhà bán hoạt động" value={summary.active_sellers} unit="Seller" period="Trạng thái hiện tại" source="Admin summary / active_sellers" definition="Số nhà bán hoạt động do Backend tổng hợp, được giữ riêng với tổng hồ sơ nhà bán." onClick={() => setTab('users')}/>
+              <WorkspaceMetric label="Tài xế sẵn sàng" value={available.drivers ? drivers.filter(driver => driver.status === 'AVAILABLE').length : null} unit="Tài xế" period="Lần tải hiện tại" source="Danh sách tài xế / trạng thái AVAILABLE" definition="Số tài xế có trạng thái sẵn sàng trong danh sách đã tải. Việc phân công vẫn cần Backend kiểm tra điều kiện thực tế." onClick={() => setTab('drivers')}/>
+            </div>
+            <p className="roleMuted">Chỉ số dưới đây từ Admin summary, toàn bộ tập đơn thương mại hiện có: tỷ lệ giao thành công là số kiện đã giao trên các kiện đã có kết quả giao (thành công, thất bại, hết hạn hoặc đã trả); tỷ lệ hủy là số đơn hủy trên tổng đơn. AOV là tiền hàng bình quân trên đơn (VND). Các hàng đợi là số hồ sơ hiện tại. Xem MIS để lọc kỳ và đối chiếu từng kiện.</p>
             <div className="admin-overview-columns">
               {/* Operational Stats */}
               <section className="admin-card">
@@ -438,7 +405,7 @@ export default function AdminDashboard() {
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span style={{ color: 'var(--c-muted)', fontSize: '0.88rem' }}>Thanh toán cần rà soát</span>
                     <strong style={{ color: summary.payment_status_review_orders > 0 ? '#B26A00' : 'var(--c-text)' }}>
-                      {summary.payment_status_review_orders || 0} đơn
+                      {summary.payment_status_review_orders ?? 'Chưa xác định'} đơn
                     </strong>
                   </div>
                 </div>
@@ -463,11 +430,11 @@ export default function AdminDashboard() {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 8 }}>
                     <div style={{ padding: '10px 14px', background: 'var(--c-admin-bg)', borderRadius: 10, textAlign: 'center' }}>
                       <div style={{ fontSize: '0.75rem', color: 'var(--c-admin)', fontWeight: 700 }}>ĐƠN CHỜ XỬ LÝ</div>
-                      <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--c-admin-dark)' }}>{summary.pending_orders || 0}</div>
+                      <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--c-admin-dark)' }}>{summary.pending_orders ?? 'Chưa xác định'}</div>
                     </div>
                     <div style={{ padding: '10px 14px', background: '#FDF2F1', borderRadius: 10, textAlign: 'center' }}>
                       <div style={{ fontSize: '0.75rem', color: '#C0392B', fontWeight: 700 }}>Đơn giao nhanh</div>
-                      <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#C0392B' }}>{summary.express_orders || 0}</div>
+                      <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#C0392B' }}>{summary.express_orders ?? 'Chưa xác định'}</div>
                     </div>
                   </div>
                 </div>
@@ -485,7 +452,7 @@ export default function AdminDashboard() {
               <div className="admin-card-body">
                 {summary.top_products === null ? (
                   <p style={{ color: 'var(--c-muted)', margin: 0 }}>{summary.top_products_unavailable_reason || 'Không đủ dữ liệu mặt hàng để tổng hợp.'}</p>
-                ) : summary.top_products.length ? (
+                ) : summary.top_products?.length ? (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14 }}>
                     {summary.top_products.map((item, idx) => (
                       <div key={item.product_id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', background: 'var(--c-canvas)', borderRadius: 12, border: '1px solid var(--c-border)' }}>
@@ -563,16 +530,17 @@ export default function AdminDashboard() {
                       {job.delivery?.type === 'STANDARD' && <div className="dispatchSla">
                         {job.delivery.route_eta_minutes != null ? <span>ETA toàn tuyến {job.delivery.route_eta_minutes} phút</span> : <span>Chưa có ETA toàn tuyến</span>}
                         {job.delivery.sla_deadline_at && <span>Hạn giao {dispatchTime(job.delivery.sla_deadline_at)}</span>}
-                        {job.delivery.sla_breached && <strong>Đã quá hạn giao</strong>}
+                        {job.delivery.sla_breached && <strong>{overdueLabel({ delivery: job.delivery })}</strong>}
                       </div>}
                       <div className="dispatchDriver"><Bike size={16}/>
                         {job.driver_id ? <strong>{job.driver?.full_name || `Tài xế #${job.driver_id}`}</strong>
                           : <span>Chưa phân công tài xế</span>}
                       </div>
 
-                      <FailedReturnRefund job={job} onChange={loadData} />
+                      {job.operations?.locked_reason && <p className="roleLockNotice">{job.operations.locked_reason} Chỉ tra cứu hồ sơ và bằng chứng.</p>}
+                      {financialAvailable && recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, job, 'can_finance_review') && <FailedReturnRefund job={job} onChange={loadData} />}
                       {['ARRIVED_AT_CUSTOMER', 'DELIVERED'].includes(job.status) && <DeliveryReceipt role="ADMIN" id={job.id} />}
-                      {job.delivery?.provider !== 'GRABEXPRESS' && job.delivery?.status !== 'ROUTING_REVIEW' &&
+                      {recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, job, 'can_dispatch') && job.delivery?.provider !== 'GRABEXPRESS' && job.delivery?.status !== 'ROUTING_REVIEW' &&
                         ['CREATED', 'SEARCHING_DRIVER'].includes(job.status) && (
                         <div className="dispatchActions">
                           {assigningJobId === job.id ? (
@@ -877,6 +845,7 @@ export default function AdminDashboard() {
               </div>
             </div>
             <div className="admin-card-body">
+              <OrderFilter query={orderQuery} onQuery={value => setOrderFilter('orders_q',value)} status={orderStatus} onStatus={value => setOrderFilter('orders_status',value)} count={filteredOrders.length} statuses={['CONFIRMED','PREPARING','READY','DELIVERING','DELIVERED','CANCELLED','FAILED','RETURN_PENDING','RETURNED'].map(key => [key,JOB_STATUS_LABELS[key] || ({CONFIRMED:'Đã xác nhận',PREPARING:'Đang chuẩn bị',READY:'Sẵn sàng',DELIVERING:'Đang giao',RETURNED:'Đã trả hàng'})[key] || key])}/>
               <div className="admin-table-wrap" role="region" tabIndex={0} aria-label="Đơn hàng">
                 <table className="admin-table">
                   <thead>
@@ -891,10 +860,10 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {orders.map(o => (
+                    {filteredOrders.map(o => (
                       <tr key={o.id}>
                         <td style={{ fontWeight: 700 }}>
-                          <div>#{o.id}</div>
+                          <button type="button" className="roleTextAction" aria-expanded={orderTimeline === o.id} onClick={() => setOrderTimeline(current => current === o.id ? null : o.id)}>#{o.id} · Tiến trình</button>
                           <small style={{ color: 'var(--c-muted)' }}>{o.order_code}</small>
                         </td>
                         <td style={{ fontWeight: 600 }}>{o.customer_name}</td>
@@ -910,7 +879,7 @@ export default function AdminDashboard() {
                           <span className={`badge ${o.payment_status === 'PAID' ? 'badge-success' : o.payment_status === 'REFUNDED' ? 'badge-info' : 'badge-warning'}`}>
                             {o.payment_method} · {o.payment_status}
                           </span>
-                          {o.payment_method === 'PAYOS' && o.payment_status !== 'PAID' && o.status !== 'CANCELLED' && (
+                          {financialAvailable && recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, o, 'can_reconcile_payos') && o.payment_method === 'PAYOS' && o.payment_status !== 'PAID' && o.status !== 'CANCELLED' && (
                             <div style={{ marginTop: 6 }}>
                               <button
                                 type="button"
@@ -941,13 +910,16 @@ export default function AdminDashboard() {
                           </span>
                         </td>
                         <td style={{ color: 'var(--c-muted)', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
-                          {new Date(o.created_at).toLocaleDateString('vi-VN')}
+                          {dispatchTime(o.created_at)}
+                          {o.operations?.locked_reason && <small className="roleLockNotice">{o.operations.locked_reason}</small>}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {!filteredOrders.length && <p role="status">Không có đơn hàng phù hợp với bộ lọc.</p>}
+              {orderTimeline != null && (() => { const order = filteredOrders.find(row => row.id === orderTimeline); return order ? <section className="roleCard" aria-label={`Tiến trình đơn ${order.id}`}><h3>Tiến trình {order.order_code || '#' + order.id}</h3><p className="roleMuted">Chỉ hiển thị mốc có trong hồ sơ đã tải; mở kiện giao để xem lịch sử và chứng từ chi tiết.</p><OrderTimeline events={[["Tạo đơn",order.created_at],["Thanh toán",order.paid_at],["Quyết toán",order.settled_at],["Hoàn tất giao",order.delivered_at]]}/></section> : null })()}
             </div>
           </section>
         )}

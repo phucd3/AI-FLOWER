@@ -140,7 +140,7 @@ async function fixturePage(settings = {}) {
   return { page, state }
 }
 
-const chooseTab = page => page.getByRole('button', { name: 'Duyệt hồ sơ', exact: true }).click()
+const chooseTab = page => page.getByRole('tab', { name: 'Duyệt hồ sơ', exact: true }).click()
 const detailName = (page, name) => page.getByRole('region', { name: 'Chi tiết hồ sơ' }).getByRole('heading', { name, exact: true })
 const queueItem = (page, name) => page.locator('.approval-queue').getByRole('button', { name: new RegExp(name) })
 const save = page => page.getByRole('button', { name: 'Lưu quyết định' })
@@ -303,14 +303,14 @@ try {
   await customer.page.close()
   const closed = await fixturePage({ enabled: false })
   await closed.page.goto(origin + '/admin')
-  await closed.page.locator('.admin-tabs').waitFor()
+  await closed.page.getByRole('tablist', { name: 'Điều hướng quản trị' }).waitFor()
   if (commercialBuild) {
     await chooseTab(closed.page)
     await detailName(closed.page, 'Lan TEST').waitFor()
     await pick(closed.page, 'Phê duyệt')
     await commit(closed.page)
     assert.equal(closed.state.writes[0].expected_status, 'PENDING')
-    await closed.page.getByRole('button', { name: 'Danh mục sản phẩm', exact: true }).click()
+    await closed.page.getByRole('tab', { name: 'Danh mục sản phẩm', exact: true }).click()
     await closed.page.getByText('Chưa có danh mục sản phẩm.', { exact: true }).waitFor()
     await closed.page.getByRole('button', { name: 'Thêm danh mục' }).click()
     await closed.page.getByRole('textbox', { name: 'Tên danh mục' }).fill('Danh mục TEST')
@@ -355,7 +355,7 @@ try {
     await driver.close()
   } else {
     assert(closed.state.requests.includes('/auth/social/registration'))
-    assert.equal(await closed.page.getByRole('button', { name: 'Duyệt hồ sơ', exact: true }).count(), 0)
+    assert.equal(await closed.page.getByRole('tab', { name: 'Duyệt hồ sơ', exact: true }).count(), 0)
   }
   await closed.page.close()
   console.log('PASS Admin approval browser flows, six widths, role boundaries, and TEST screenshots')

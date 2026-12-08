@@ -357,9 +357,9 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   await checkWidths(driver, 'Driver jobs')
   await checkFinanceWallet(driver, 'DRIVER')
   const admin = accounts.ADMIN
-  await openScreen(admin, '/admin', '#commercial-mis-title', viewports[0])
+  await openScreen(admin, '/admin?tab=mis', '#commercial-mis-title', viewports[0])
   for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát nhà bán/]) {
-    await admin.locator('.admin-tabs').getByRole('button', { name }).click()
+    await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name }).click()
     await checkWidths(admin, `Admin ${name}`)
   }
   console.log(`PASS commercial screens fit viewports ${viewports.join(', ')}px`)
@@ -462,7 +462,7 @@ try {
     full_name: 'Fixture Driver', phone: 'abcdefgh', email: 'invalid-driver@example.org', password: passwords.DRIVER,
   })).status, 422)
   await driverCreator.goto(origin + '/admin')
-  await driverCreator.locator('.admin-tabs').getByRole('button', { name: /Đội ngũ Tài xế/ }).click()
+  await driverCreator.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Đội ngũ Tài xế/ }).click()
   await driverCreator.getByRole('button', { name: 'Thêm tài xế mới' }).click()
   await driverCreator.getByPlaceholder('0901234567').fill('abcdefgh')
   for (const width of [390, 1440]) {
@@ -537,7 +537,7 @@ try {
   console.log('PASS commercial address result, map pin, edit stored row, reload and permissioned GPS')
   const adminRouting = accounts.ADMIN
   await adminRouting.goto(origin + '/admin')
-  await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
+  await adminRouting.getByRole('tab', { name: /Vận đơn & Tuyến giao/ }).click()
   const routing = adminRouting.getByRole('region', { name: 'Xác minh điểm giao nhận' })
   for (const location of [`shop/${product.shop_id}`, `customer-address/${address.id}`]) {
     const path = `/admin/routing-locations/${location}`
@@ -671,7 +671,7 @@ try {
     assert(dashboardJobs.ok(), `Delivery dashboard HTTP ${dashboardJobs.status()}`)
     const dashboardJob = (await dashboardJobs.json()).find(row => row.id === job.id)
     assert(['SEARCHING_DRIVER', 'CREATED'].includes(dashboardJob?.status), `Waiting dispatch changed to ${dashboardJob?.status}`)
-    await adminRouting.getByRole('button', { name: /Vận đơn & Tuyến giao/ }).click()
+    await adminRouting.getByRole('tab', { name: /Vận đơn & Tuyến giao/ }).click()
     const jobCard = adminRouting.getByRole('group', { name: `Cuốc giao ${job.id}` })
     await jobCard.getByRole('button', { name: 'Phân công tài xế', exact: true }).click()
     await jobCard.getByRole('combobox', { name: `Tài xế cho cuốc ${job.id}` }).selectOption('1')
@@ -768,7 +768,7 @@ try {
   assert.equal(Number(mis.orders_by_source[0].gross_external_collections_vnd), Number(order.total_amount))
   const admin = accounts.ADMIN
   await admin.setViewportSize({ width: 360, height: 900 })
-  await admin.locator('.admin-tabs').getByRole('button', { name: /Tổng quan & AI Copilot/ }).click()
+  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Báo cáo & Phân tích/ }).click()
   await admin.locator('#commercial-mis-title').waitFor()
   const financeMIS = admin.getByRole('region', { name: 'MIS tài chính Admin' })
   const filter = admin.locator('.financeMISFilters')
@@ -788,9 +788,9 @@ try {
   assert.equal(finance.rows[0].shop_name, 'Fixture Flower Shop')
   await financeMIS.getByText(order.order_code, { exact: true }).waitFor()
   await checkWidths(admin, 'Admin MIS report')
-  await admin.locator('.admin-tabs').getByRole('button', { name: /Toàn bộ Đơn hàng/ }).click()
+  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Toàn bộ Đơn hàng/ }).click()
   await financeMIS.waitFor({ state: 'hidden' })
-  await admin.locator('.admin-tabs').getByRole('button', { name: /Tổng quan & AI Copilot/ }).click()
+  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Báo cáo & Phân tích/ }).click()
   await financeMIS.getByText(order.order_code, { exact: true }).waitFor()
   const csv = await accounts.ADMIN.evaluate(async ({ today, tomorrow }) => {
     const query = new URLSearchParams({ start: today, end: tomorrow, format: 'csv' })
@@ -807,7 +807,7 @@ try {
     { kind: 'REPORT', reason: 'Fixture: đề nghị kiểm tra chứng từ' }))
   const items = checked(await request(admin, '/delivery-incidents'))
   assert(items.some(row => row.parcel_id === parcel.id && row.flags.includes('PENDING')))
-  await admin.locator('.admin-tabs').getByRole('button', { name: /Yêu cầu đơn hàng/ }).click()
+  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Yêu cầu đơn hàng/ }).click()
   const incident = admin.getByRole('region', { name: 'Yêu cầu đơn hàng' }).getByRole('article', { name: 'Xử lý sự cố giao hàng' })
   await incident.getByText('Fixture: đề nghị kiểm tra chứng từ', { exact: false }).waitFor()
   const action = incident.locator('details').filter({ has: admin.locator('summary', { hasText: 'Yêu cầu bổ sung chứng từ' }) })

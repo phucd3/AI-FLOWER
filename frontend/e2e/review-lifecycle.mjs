@@ -33,7 +33,7 @@ export async function exerciseReviewLifecycle(customer, admin, origin, orderId) 
   assert.notDeepEqual(next.image_ids, review.image_ids)
   const path = `/api/v1/reviews/${review.id}/images/${next.image_ids[0]}`
   await go(admin, '/admin')
-  await admin.getByRole('button', { name: 'Đánh giá sản phẩm', exact: true }).click()
+  await admin.getByRole('tab', { name: 'Đánh giá sản phẩm', exact: true }).click()
   const queueItem = admin.getByRole('article', { name: `Đánh giá ${review.id}`, exact: true })
   for (const [action, status] of [['HIDE', 404], ['RESTORE', 200], ['DELETE', 404], ['RECOVER', 200]]) {
     await queueItem.getByLabel('Thao tác').selectOption(action)

@@ -1,0 +1,374 @@
+.roleWorkspace{--role-ink:#183e38;
+--role-muted:#586d66;
+--role-line:#dce5df;
+--role-accent:#1b6554;
+--role-tint:#e8f2ed;
+--role-bg:#f5f7f3;
+color:#223a33;
+font-family:inherit;
+max-width:1600px!important;
+padding:24px!important}
+.roleWorkspace.roleAdmin{--role-accent:#3e587e;
+--role-tint:#ebeff7;
+--role-ink:#253d60}
+.roleWorkspace .roleWorkGrid{display:grid!important;
+grid-template-columns:238px minmax(0,1fr);
+gap:24px;
+align-items:start}
+.roleWorkspace .roleMain{min-width:0;
+outline-offset:4px}
+.roleSidebar{position:sticky;
+top:86px;
+background:#fff;
+border:1px solid var(--role-line);
+border-radius:18px;
+padding:16px 12px;
+max-height:calc(100vh - 105px);
+overflow:auto}
+.roleSidebarBrand{display:flex;
+gap:10px;
+align-items:center;
+padding:2px 8px 18px;
+border-bottom:1px solid var(--role-line)}
+.roleSidebarBrand>span{display:grid;
+place-items:center;
+width:34px;
+height:34px;
+border-radius:10px;
+background:var(--role-accent);
+color:#fff;
+font-weight:800;
+font-size:13px}
+.roleSidebarBrand b,.roleSidebarBrand small{display:block}
+.roleSidebarBrand b{font-size:14px;
+color:var(--role-ink)}
+.roleSidebarBrand small{font-size:11px;
+color:var(--role-muted);
+margin-top:3px}
+.roleNavGroup{margin-top:15px}
+.roleNavGroup>p{margin:0 8px 7px;
+font-size:10px;
+font-weight:800;
+letter-spacing:.11em;
+text-transform:uppercase;
+color:#677970}
+.roleNavGroup>button{display:flex;
+align-items:center;
+gap:9px;
+width:100%;
+min-height:40px;
+margin:2px 0;
+border:0;
+border-radius:9px;
+background:transparent;
+padding:9px 10px;
+text-align:left;
+color:#465d55;
+font:inherit;
+font-size:12px;
+font-weight:600}
+.roleNavGroup>button>svg{flex-shrink:0}
+.roleNavGroup>button>span{flex:1}
+.roleNavGroup>button>small{background:#f0f3ef;
+padding:2px 6px;
+border-radius:6px;
+font-size:10px}
+.roleNavGroup>button:hover{background:#f4f6f2}
+.roleNavGroup>button.isActive{color:var(--role-accent);
+background:var(--role-tint);
+font-weight:800;
+box-shadow:inset 3px 0 var(--role-accent)}
+.roleWorkspace button:focus-visible,.roleWorkspace a:focus-visible,.roleWorkspace summary:focus-visible{outline:3px solid #9a5a30!important;
+outline-offset:3px!important}
+.rolePageHeading{margin:0 0 22px;
+border-bottom:1px solid var(--role-line);
+padding:2px 0 20px}
+.rolePageHeading>span,.roleEyebrow{font-size:10px;
+font-weight:800;
+letter-spacing:.12em;
+text-transform:uppercase;
+color:var(--role-muted)}
+.rolePageHeading h2{margin:7px 0 6px;
+font-size:26px;
+line-height:1.25;
+color:var(--role-ink)}
+.rolePageHeading>p{margin:0;
+font-size:13px;
+line-height:1.6;
+color:var(--role-muted)}
+.roleMetrics{display:grid;
+grid-template-columns:repeat(3,minmax(0,1fr));
+gap:14px;
+margin-bottom:20px}
+.roleMetric{padding:18px;
+background:#fff;
+border:1px solid var(--role-line);
+border-radius:14px;
+min-width:0}
+.roleMetricLabel{font-size:12px;
+font-weight:700;
+color:var(--role-muted);
+margin-bottom:12px}
+.roleMetric>strong{display:block;
+font-size:27px;
+line-height:1.25;
+overflow-wrap:anywhere;
+color:var(--role-ink);
+letter-spacing:-.025em}
+.roleMetric>small{display:block;
+margin-top:9px;
+font-size:10px;
+line-height:1.5;
+color:var(--role-muted)}
+.roleMetric details{margin-top:10px;
+font-size:11px;
+line-height:1.6;
+color:var(--role-muted)}
+.roleMetric summary{display:flex;
+gap:5px;
+align-items:center;
+cursor:pointer}
+.roleMetric details p{margin:7px 0}
+.roleTextAction{display:inline-flex;
+align-items:center;
+gap:7px;
+margin-top:12px;
+border:0;
+padding:0;
+background:transparent;
+color:var(--role-accent);
+font-size:11px;
+font-weight:800}
+.roleMetric.isWarning{border-top:3px solid #b47729}
+.roleCard{border:1px solid var(--role-line);
+border-radius:16px;
+padding:21px;
+background:#fff;
+margin-bottom:20px;
+min-width:0}
+.roleCard>header{display:flex;
+gap:12px;
+align-items:center;
+justify-content:space-between;
+margin-bottom:16px}
+.roleCard h3{color:var(--role-ink);
+font-size:17px;
+margin:5px 0}
+.roleCard>header>span,.roleMuted{font-size:11px;
+line-height:1.6;
+color:var(--role-muted)}
+.rolePriorityGrid{display:grid;
+grid-template-columns:repeat(2,minmax(0,1fr));
+gap:10px}
+.rolePriorityGrid>button{display:flex;
+gap:12px;
+align-items:center;
+justify-content:space-between;
+min-width:0;
+text-align:left;
+padding:15px;
+border:1px solid var(--role-line);
+border-radius:10px;
+background:#fbfcfa;
+color:var(--role-ink)}
+.rolePriorityGrid>button>div{flex:1;
+min-width:0}
+.rolePriorityGrid b{font-size:12px;
+display:block}
+.rolePriorityGrid small{font-size:11px;
+line-height:1.5;
+color:var(--role-muted);
+display:block;
+margin-top:5px}
+.rolePriorityGrid strong{font-size:23px}
+.roleTimeline{display:grid;
+grid-template-columns:repeat(4,minmax(0,1fr));
+gap:10px;
+list-style:none;
+padding:0;
+margin:18px 0;
+border-top:1px solid var(--role-line)}
+.roleTimeline li{position:relative;
+padding-top:14px;
+line-height:1.6;
+font-size:10px;
+color:var(--role-muted)}
+.roleTimeline li:before{content:'';
+position:absolute;
+top:-4px;
+left:0;
+width:7px;
+height:7px;
+border-radius:50%;
+background:#cad4cd}
+.roleTimeline li.isRecorded:before{background:var(--role-accent)}
+.roleTimeline b,.roleTimeline span{display:block}
+.roleTimeline b{font-size:11px;
+color:var(--role-ink)}
+.roleOrderFilters{display:flex;
+gap:12px;
+flex-wrap:wrap;
+align-items:end;
+padding:16px 0;
+border-top:1px solid var(--role-line);
+margin-bottom:12px}
+.roleOrderFilters label{display:flex;
+flex-direction:column;
+gap:7px;
+font-size:11px;
+font-weight:700;
+flex:1;
+min-width:180px;
+color:var(--role-muted)}
+.roleOrderFilters input,.roleOrderFilters select{width:100%;
+font:inherit;
+font-size:13px;
+padding:10px 12px!important;
+min-height:42px;
+border:1px solid #bacac0;
+border-radius:9px;
+background:#fff;
+color:var(--role-ink)}
+.roleOrderFilters>p{font-size:11px;
+color:var(--role-muted);
+margin:0 0 12px}
+.roleWorkspace .sellerHero,.roleWorkspace .admin-header{margin:0 0 24px!important;
+padding:22px 26px!important;
+border-radius:17px!important;
+background:var(--role-ink)!important;
+box-shadow:none!important;
+min-height:0!important}
+.roleWorkspace .sellerHero h1,.roleWorkspace .admin-header h1{font-size:25px!important;
+color:#fff!important}
+.roleWorkspace .sellerHero p,.roleWorkspace .admin-header p{color:#dae6df!important;
+font-size:12px!important}
+.roleWorkspace .admin-header-deco{display:none}
+.roleWorkspace .admin-content{padding:0!important}
+.roleWorkspace .sellerTabBar,.roleWorkspace .admin-tabs{display:none!important}
+.roleWorkspace .dataCard,.roleWorkspace .admin-card{box-shadow:none!important;
+border:1px solid var(--role-line)!important;
+border-radius:14px!important}
+.roleWorkspace .admin-kpi-grid{margin:0 0 20px!important}
+.roleWorkspace .admin-table-wrap,.roleWorkspace .sellerTableWrap{max-width:100%;
+overflow:auto}
+.roleWorkspace .admin-table{font-size:12px}
+.roleWorkspace .admin-card-body{padding:18px!important}
+.roleWorkspace .admin-card-header{padding:18px!important}
+.roleWorkspace .workDashboardMain{min-width:0}
+.roleWorkspace .sellerStat{box-shadow:none!important}
+.roleWorkspace .premiumOrderCard{box-shadow:none!important;
+border-radius:12px!important}
+.roleWorkspace .roleCompactList{list-style:none;
+margin:0;
+padding:0}
+.roleCompactList>li{padding:13px 0;
+border-bottom:1px solid var(--role-line);
+display:flex;
+gap:15px;
+align-items:center;
+justify-content:space-between}
+.roleCompactList>li:last-child{border-bottom:0}
+.roleCompactList b,.roleCompactList small{display:block}
+.roleCompactList small{font-size:11px;
+color:var(--role-muted);
+margin-top:5px}
+.roleLockNotice{padding:12px 15px;
+border-radius:10px;
+border:1px solid #e5cfac;
+background:#fff9ed;
+font-size:12px;
+line-height:1.6;
+color:#704b1a;
+margin:15px 0}
+.roleWorkspace .sellerOverviewGrid{grid-template-columns:minmax(0,1fr)!important}
+.roleWorkspace .sellerOrderList{min-width:0}
+.roleWorkspace .sellerOrderManager>.sellerStatsGrid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+@media(max-width:1100px){.roleWorkspace{padding:18px!important}
+.roleWorkspace .roleWorkGrid{grid-template-columns:200px minmax(0,1fr);
+gap:18px}
+.roleMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rolePriorityGrid{grid-template-columns:1fr}
+}
+@media(max-width:800px){.roleWorkspace{padding:14px!important}
+.roleWorkspace .roleWorkGrid{display:block!important}
+.roleSidebar{position:static;
+max-height:none;
+margin-bottom:20px;
+padding:10px;
+overflow:hidden}
+.roleSidebarBrand{padding:3px 5px 10px}
+.roleTabGroups{display:flex;
+overflow-x:auto;
+gap:14px;
+padding:7px 3px 5px;
+scrollbar-width:thin}
+.roleNavGroup{flex-shrink:0;
+margin:0;
+min-width:155px}
+.roleNavGroup>p{font-size:9px;
+margin:3px 7px}
+.roleNavGroup>button{font-size:11px;
+min-height:36px;
+margin:3px 0;
+padding:8px}
+.rolePageHeading{padding-bottom:14px;
+margin-bottom:17px}
+.rolePageHeading h2{font-size:23px}
+.roleWorkspace .sellerHero,.roleWorkspace .admin-header{padding:18px!important;
+gap:14px!important;
+flex-wrap:wrap!important}
+.roleWorkspace .sellerHero h1,.roleWorkspace .admin-header h1{font-size:22px!important}
+.roleMetric{padding:15px}
+.roleMetric>strong{font-size:23px}
+.roleMetrics{gap:10px}
+.roleCard{padding:16px}
+.rolePriorityGrid>button{padding:13px}
+.roleTimeline{grid-template-columns:repeat(2,minmax(0,1fr));
+border-top:0;
+row-gap:12px}
+.roleTimeline li{border-top:1px solid var(--role-line)}
+.roleOrderFilters label{min-width:140px}
+.roleWorkspace .admin-card-body,.roleWorkspace .admin-card-header{padding:14px!important}
+}
+@media(prefers-reduced-motion:reduce){.roleWorkspace *{animation:none!important;
+scroll-behavior:auto!important;
+transition:none!important}
+}
+
+.roleWorkspace .roleSidebar{display:block!important;
+margin:0!important}
+.roleWorkspace .rolePageHeading,.roleWorkspace .roleCard>header{position:static!important;
+height:auto!important;
+min-height:0!important;
+z-index:auto!important;
+background:transparent!important;
+box-shadow:none!important}
+.roleWorkspace .rolePageHeading{display:block!important;
+padding:2px 0 20px!important}
+.roleWorkspace .roleCard>header{padding:0!important}
+.roleWorkspace .rolePageHeading>span{display:block}
+
+.roleWorkspace [hidden]{display:none!important}
+@media(max-width:800px){.roleWorkspace .roleSidebar{margin-bottom:20px!important}
+}
+
+.roleMobileWorkspace{display:none}
+.roleWorkspace .roleMetricLabel{line-height:1.5}
+@media(max-width:800px){.roleMobileWorkspace{display:flex;
+flex-direction:column;
+gap:7px;
+font-size:11px;
+font-weight:700;
+color:var(--role-muted);
+padding:10px 4px}
+.roleMobileWorkspace select{font:inherit;
+font-size:14px;
+min-height:43px;
+border:1px solid #bbcbbf;
+border-radius:8px;
+padding:9px;
+background:#fff;
+color:var(--role-ink)}
+.roleTabGroups{max-height:175px}
+}
+.roleWorkspace .sellerOrderManager .sellerStat b{white-space:nowrap;font-size:clamp(17px,2.1vw,23px)!important}
