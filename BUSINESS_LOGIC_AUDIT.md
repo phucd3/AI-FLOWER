@@ -742,3 +742,19 @@ checkpoint/restore and LIVE activation require actual subsequent evidence. No cl
 LIVE readiness follows from this entry alone. Residual risk: an unpublished upstream
 advisory remains possible; current Trivy pre/post scans and the independent OSV query
 reduce that risk without proving absence of unknown vulnerabilities.
+
+## BL-144 — QA-07 omitted the operational-mode fixture contract (P2, CI)
+
+Hosted run 47994483016 on f934bc1713e3d3c0d4fa07d47054ef9322526276 passed
+secret scanning, Backend unit tests and Browser QA02–06, then QA07 timed out while
+clicking a correctly disabled beneficiary button. Its catch-all API fixture returned
+an array for /storefront-mode. StoreContext requires boolean demo_read_only and the
+financial UI correctly fails closed on malformed capabilities. This is a TEST fixture
+contract defect, not evidence that the production guard should be relaxed.
+Correction supplies the actual unguarded TEST response for that endpoint; production
+guards, protected-mode negative cases, step-up and all existing expected outcomes stay
+unchanged. Independent readonly review: /root/release_review. Actual failure logs,
+screenshots and artifact checksums are retained in
+C:/AI-FLOWER.tmp/official-cod-live-20261208/hosted/failure-evidence.json.
+The failed run is retained as FAIL and cannot qualify any release. A new exact-SHA
+hosted run and actual image certification are required after the fixture correction.

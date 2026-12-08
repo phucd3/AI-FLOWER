@@ -22,6 +22,7 @@ export async function verifyAdminFinance(browser, origin) {
         const url = new URL(req.url())
         const path = url.pathname.slice(7)
         const ok = json => route.fulfill({ json })
+        if (path === '/storefront-mode') return ok({ demo_read_only: false })
         if (path === '/admin/mis/finance') return route.fulfill({ status: 503, json: { detail: 'MIS TEST' } })
         if (path === '/admin/summary') return ok({ total_orders: 0 })
         if (path === '/auth/me') return ok({ id: 7, role: 'ADMIN', full_name: 'Admin TEST' })
