@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, R
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import and_, case, func, not_, or_, select, text, update
+from sqlalchemy import and_, case, func, not_, or_, select, text, true, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.services import product_chat_policy
@@ -44,6 +44,8 @@ from app.services import cod_failed_advance, commercial_loyalty, commercial_mone
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
+from app.services.catalog_sales import verified_quantities, verified_units_query
+from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services import commercial_subsidies, loyalty_checkout
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
@@ -3217,16 +3219,24 @@ def _shop_for_seller(shop_id: int, seller: Seller, db: Session) -> Shop:
         raise HTTPException(404, "Không tìm thấy shop thuộc tài khoản của bạn")
     return shop
 
-def _public_product(product: Product) -> ProductOut:
+def _public_product(product: Product, sales=None) -> ProductOut:
     """Return a product without seller location details."""
     result = ProductOut.model_validate(product)
     stocks = {v.id: sellable_stock(v, _business_today()) for v in product.variants}
+    product_sales, variant_sales = sales if sales is not None else ({}, {})
     return result.model_copy(update={
-        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id]}) for v in result.variants],
+        "sold_quantity": product_sales.get(product.id, 0),
+        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id], "sold_quantity": variant_sales.get(v.id, 0)}) for v in result.variants],
         "shop_name": product.shop.name if product.shop else None,
         "shop_city": None,
         "shop_district": None,
     })
+
+
+def _public_catalog_products(db, rows):
+    rows = list(rows)
+    sales = verified_quantities(db, [row.id for row in rows])
+    return [_public_product(row, sales) for row in rows]
 
 
 def _with_canonical_product_images(product):
@@ -3821,17 +3831,19 @@ def shop_detail(
     if settings.commercial_live:
         featured_ids = (shop.featured_product_ids or [])[:10]
         if featured_ids:
-            featured = [_public_product(row) for row in db.scalars(query.where(Product.id.in_(featured_ids)))]
+            featured = list(db.scalars(query.where(Product.id.in_(featured_ids))))
             scope = scope.where(Product.id.not_in(featured_ids))
         page_ids = scope.with_only_columns(Product.id).order_by(Product.id.desc()).offset((page - 1) * 24).limit(25)
         ids = list(db.scalars(page_ids))
         has_more = len(ids) > 24
-        products = [_public_product(row) for row in db.scalars(
+        products = list(db.scalars(
             query.where(Product.id.in_(ids[:24])).order_by(Product.id.desc())
-        )]
+        ))
     else:
-        products = [_public_product(row) for row in db.scalars(query.order_by(Product.id.desc()))]
+        products = list(db.scalars(query.order_by(Product.id.desc())))
         has_more = False
+    cards = _public_catalog_products(db, [*featured, *products])
+    featured, products = cards[:len(featured)], cards[len(featured):]
     return {"shop": {
         "id": shop.id, "seller_id": shop.seller_id, "name": shop.name,
         "description": shop.description, "rating": shop.rating, "status": shop.status,
@@ -3878,7 +3890,7 @@ def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: in
         rows = [row for row in rows if all(term in _norm_text(" ".join(filter(None, (
             row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
         )))) for term in terms)]
-    return [_public_product(row) for row in rows]
+    return _public_catalog_products(db, rows)
 
 
 
@@ -3889,7 +3901,7 @@ def _catalog_relations():
     )
 
 
-def _catalog_price():
+def _catalog_price(minimum=None, maximum=None):
     # Mirror sellable_stock and the storefront purchase limit without loading
     # variants or lots into Python. Only join this projection for price filters.
     lots = select(
@@ -3906,9 +3918,38 @@ def _catalog_price():
         func.min(ProductVariant.price).label("minimum"),
     ).outerjoin(lots, lots.c.variant_id == ProductVariant.id).where(
         ProductVariant.is_active.is_(True), ProductVariant.price > 0, ProductVariant.price < 10**15,
+        ProductVariant.price >= minimum if minimum is not None else true(),
+        ProductVariant.price <= maximum if maximum is not None else true(),
         or_(ProductVariant.availability_type.in_(("PRE_ORDER", "MADE_TO_ORDER")),
             and_(ProductVariant.availability_type == "IN_STOCK", stock > 0)),
     ).group_by(ProductVariant.product_id).subquery()
+
+
+@router.get("/catalog/suggestions")
+def public_catalog_suggestions(
+    q: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=12)] = 8,
+    db: Session = Depends(get_db),
+):
+    if not q.strip():
+        return {"query": "", "items": []}
+    _, minimum, maximum = parse_catalog_query(q)
+    scope = select(Product.id, Product.name, Product.description, Product.flower_type,
+                   Product.occasion, Product.color, Shop.id, Shop.name).join(Shop).where(
+        Product.status == "ACTIVE", Shop.status == "ACTIVE",
+    )
+    if minimum is not None or maximum is not None:
+        prices = _catalog_price(minimum, maximum)
+        scope = scope.join(prices, prices.c.product_id == Product.id)
+        if minimum is not None:
+            scope = scope.where(prices.c.minimum >= minimum)
+        if maximum is not None:
+            scope = scope.where(prices.c.minimum <= maximum)
+    cursor = db.execute(scope.execution_options(yield_per=500))
+    try:
+        return catalog_suggestions(cursor, q, limit)
+    finally:
+        cursor.close()
 
 
 @router.get("/products", response_model=list[ProductOut])
@@ -3918,25 +3959,33 @@ def public_products(
     page: Annotated[int, Query(ge=1, le=5000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 24,
     category: Annotated[str | None, Query(max_length=100)] = None,
+    min_vnd: Annotated[int | None, Query(ge=0, le=10**15 - 1)] = None,
     max_vnd: Annotated[int | None, Query(ge=0, le=10**15 - 1)] = None,
     min_rating: Annotated[Decimal | None, Query(ge=1, le=5)] = None,
-    sort: Literal["relevance", "priceAsc", "priceDesc", "rating"] = "relevance",
+    sort: Literal["relevance", "priceAsc", "priceDesc", "rating", "best_selling"] = "relevance",
     recommended: Annotated[list[int] | None, Query(max_length=12)] = None,
     db: Session = Depends(get_db),
 ):
     if not settings.commercial_live:
         return products(q, shop_id, city, db)
 
+    terms, query_min, query_max = parse_catalog_query(q)
+    if query_min is not None:
+        min_vnd = max(min_vnd or 0, query_min)
+    if query_max is not None:
+        max_vnd = min(max_vnd, query_max) if max_vnd is not None else query_max
     scope = select(Product).join(Shop).where(Product.status == "ACTIVE", Shop.status == "ACTIVE")
     if shop_id:
         scope = scope.where(Product.shop_id == shop_id)
     if city:
         scope = scope.where(Shop.city.ilike(f"%{city}%"))
-    if sort in {"priceAsc", "priceDesc"} or max_vnd is not None:
-        prices = _catalog_price()
+    if sort in {"priceAsc", "priceDesc"} or min_vnd is not None or max_vnd is not None:
+        prices = _catalog_price(min_vnd, max_vnd)
         scope = scope.outerjoin(prices, prices.c.product_id == Product.id)
         if max_vnd is not None:
             scope = scope.where(prices.c.minimum <= max_vnd)
+        if min_vnd is not None:
+            scope = scope.where(prices.c.minimum >= min_vnd)
     rating = case((and_(Product.review_count > 0, Product.rating.between(1, 5)), Product.rating))
     if min_rating is not None:
         scope = scope.where(rating >= min_rating)
@@ -3947,11 +3996,13 @@ def public_products(
         scope = scope.order_by(price_order.nulls_last())
     if sort == "rating":
         scope = scope.order_by(rating.desc().nulls_last())
+    if sort == "best_selling":
+        sales = verified_units_query(db).subquery()
+        scope = scope.outerjoin(sales, sales.c.product_id == Product.id).order_by(func.coalesce(sales.c.sold_quantity, 0).desc())
     if sort == "relevance" and rank:
         scope = scope.order_by(case(rank, value=Product.id, else_=len(rank)))
     scope = scope.order_by(Product.id.desc())
 
-    terms = _norm_text(q or "").split()
     occasion = _norm_text(category or "")
     skip = (page - 1) * page_size
     if terms or occasion:
@@ -3961,12 +4012,22 @@ def public_products(
         ).execution_options(yield_per=500)
         cursor = db.execute(projection)
         ids = []
+        scored = []
+        use_relevance = sort == "relevance" and terms and not rank
+        wanted = skip + page_size + 1
         try:
             for pid, tag, *fields in cursor:
                 if occasion and occasion not in _norm_text(tag or "Khác"):
                     continue
-                value = _norm_text(" ".join(filter(None, (*fields, tag or "Khác"))))
-                if pid not in rank and not all(term in value for term in terms):
+                if pid not in rank and not catalog_matches(terms, (*fields, tag or "Khác")):
+                    continue
+                if use_relevance:
+                    import heapq
+                    candidate = (catalog_relevance(terms, fields[0], (*fields[1:], tag)), pid)
+                    if len(scored) < wanted:
+                        heapq.heappush(scored, candidate)
+                    elif candidate > scored[0]:
+                        heapq.heapreplace(scored, candidate)
                     continue
                 if skip:
                     skip -= 1
@@ -3976,6 +4037,8 @@ def public_products(
                     break
         finally:
             cursor.close()
+        if use_relevance:
+            ids = [pid for _, pid in sorted(scored, reverse=True)][skip:skip + page_size + 1]
     else:
         ids = list(db.scalars(scope.with_only_columns(Product.id).offset(skip).limit(page_size + 1)))
     response.headers["X-Catalog-Has-More"] = str(len(ids) > page_size).lower()
@@ -3985,7 +4048,7 @@ def public_products(
     rows = db.scalars(select(Product).join(Shop).options(*_catalog_relations()).where(
         Product.id.in_(page_ids), Product.status == "ACTIVE", Shop.status == "ACTIVE",
     ))
-    hydrated = {row.id: _public_product(row) for row in rows}
+    hydrated = {row.id: row for row in _public_catalog_products(db, rows)}
     return [hydrated[pid] for pid in page_ids if pid in hydrated]
 
 
@@ -5711,7 +5774,7 @@ def mark_conversation_read(conversation_id: int, user: User = Depends(current_us
 def product(product_id: int, db: Session = Depends(get_db)):
     obj = db.scalar(select(Product).join(Shop).options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches), selectinload(Product.options), selectinload(Product.shop)).where(Product.id == product_id, Product.status == "ACTIVE", Shop.status == "ACTIVE"))
     if not obj: raise HTTPException(404, "Product not found")
-    return _with_canonical_product_images(_public_product(obj))
+    return _with_canonical_product_images(_public_catalog_products(db, [obj])[0])
 
 def _require_public_review_product(db: Session, product_id: int) -> None:
     visible = db.scalar(select(Product.id).join(Shop).where(

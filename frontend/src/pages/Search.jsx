@@ -1,10 +1,12 @@
-import { Search, SlidersHorizontal, Sparkles, LoaderCircle, X } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { SlidersHorizontal, Sparkles, LoaderCircle } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { normalizeCatalogProduct, useStore } from '../context/StoreContext'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import ProductCard from '../components/ProductCard'
-import { productPrice } from '../utils/storefrontProduct'
+import CatalogSearch from '../components/CatalogSearch'
+import { suggestionDestination } from '../utils/catalogSuggestions'
+import { productPrice, soldQuantity } from '../utils/storefrontProduct'
 import { catalogPageNumber, maxVnd, normVi, parseSearchQuery, searchQuery } from '../utils/storefrontSearch'
 
 const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'Tốt nghiệp', 'Giáng sinh', 'Khai trương']
@@ -12,12 +14,13 @@ const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'T
 export default function SearchPage() {
   const { products, catalogLoading: baseLoading, error: baseError, retryCatalog, user } = useStore()
   const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
   const activeQuery = searchQuery(params.get('q'))
   const page = catalogPageNumber(params.get('page'))
   const category = params.get('category')
   const cat = CATEGORIES.find(value => normVi(value) === normVi(category)) || 'Tất cả'
   const sortParam = params.get('sort')
-  const sort = ['priceAsc', 'priceDesc', 'rating'].includes(sortParam) ? sortParam : 'relevance'
+  const sort = ['priceAsc', 'priceDesc', 'rating', 'best_selling'].includes(sortParam) ? sortParam : 'relevance'
   const rawPriceLimit = params.get('max')
   const priceLimit = maxVnd(rawPriceLimit)
   const invalidUrlPrice = Boolean(rawPriceLimit && priceLimit == null)
@@ -42,7 +45,10 @@ export default function SearchPage() {
     }
     if (values.toString() !== params.toString()) setParams(values)
   }
-  const submitQuery = () => updateParams({q: searchQuery(q)})
+  const submitQuery = (value = q, item) => {
+    if (item?.product_id || item?.shop_id) navigate(suggestionDestination(value, item))
+    else updateParams({q: searchQuery(value)})
+  }
   const invalidPrice = maxPrice.trim() !== '' && maxVnd(maxPrice) == null
   const semanticSearch = async () => {
     if (!activeQuery || searching) return
@@ -62,7 +68,7 @@ export default function SearchPage() {
   const semanticOrder = semanticIds ? new Map(semanticState.ids.map((id, idx) => [id, idx])) : null
 
   const requestParams = new URLSearchParams({ page: String(page), sort })
-  if (tokens.length) requestParams.set('q', tokens.join(' '))
+  if (activeQuery) requestParams.set('q', activeQuery)
   if (cat !== 'Tất cả') requestParams.set('category', cat)
   if (minRating) requestParams.set('min_rating', minRating)
   const cap = Math.min(priceLimit ?? Infinity, queryMax ?? Infinity)
@@ -110,6 +116,7 @@ export default function SearchPage() {
       return sort === 'priceAsc' ? first - second : second - first
     }
     if (sort === 'rating') return (b.rating ?? -1) - (a.rating ?? -1)
+    if (sort === 'best_selling') return (soldQuantity(b.sold_quantity) ?? -1) - (soldQuantity(a.sold_quantity) ?? -1)
     return semanticOrder ? ((semanticOrder.get(a.id) ?? 999) - (semanticOrder.get(b.id) ?? 999)) : 0
   })
 
@@ -127,63 +134,12 @@ export default function SearchPage() {
         <p>Gõ điều bạn mong muốn, AI FLOWER sẽ giúp bạn tìm nhanh hơn.</p>
       </div>
 
-      {/* Search bar */}
-      <div
-        className={`search large premiumSearch ${searching ? 'isSearching' : ''}`}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 10,
-          padding: '10px 14px', marginBottom: 16,
-        }}
-      >
-        <Search size={18} style={{ color: 'var(--c-muted)', flexShrink: 0 }} />
-        <input
-          value={q}
-          aria-label="Từ khóa tìm kiếm"
-          maxLength={200}
-          onChange={e => setQ(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && submitQuery()}
-          placeholder="Tìm hoa, shop, màu sắc..."
-          style={{ border: 'none', outline: 'none', flex: 1, fontSize: 14, background: 'transparent', color: 'var(--c-title)' }}
-        />
-        {q && (
-          <button
-            type="button"
-            onClick={clearSearch}
-            style={{ display: 'grid', placeItems: 'center', color: 'var(--c-muted)' }}
-            aria-label="Xóa từ khóa"
-          >
-            <X size={16} />
-          </button>
-        )}
-        {searching
-          ? <LoaderCircle className="searchSpinner" size={18} style={{ color: 'var(--c-primary)', flexShrink: 0 }} />
-          : null
-        }
-        <button
-          onClick={submitQuery}
-          style={{
-            flexShrink: 0,
-            background: 'var(--c-primary)',
-            color: '#fff',
-            border: 'none',
-            borderRadius: 'var(--r-lg)',
-            padding: '10px 20px',
-            fontWeight: 700,
-            fontSize: 13,
-            cursor: 'pointer',
-          }}
-        >
-          Tìm kiếm
-        </button>
-      </div>
+      <CatalogSearch className="searchPageCatalogSearch" value={q} onChange={setQ}
+        label="Từ khóa tìm kiếm" placeholder="Tìm hoa, shop, màu sắc…"
+        onSubmit={submitQuery} onClear={clearSearch}/>
 
       {/* Quick tips */}
-      <div className="searchTips">
-        ✨ Thử:{' '}
-        <button onClick={() => { setQ('hoa sinh nhật'); updateParams({ q: 'hoa sinh nhật' }) }}>hoa sinh nhật</button>
-        <button onClick={() => { setQ('hoa tặng mẹ'); updateParams({ q: 'hoa tặng mẹ' }) }}>hoa tặng mẹ</button>
-        <button onClick={() => { setQ('dưới 500.000đ'); updateParams({ q: 'dưới 500.000đ' }) }}>dưới 500.000đ</button>
-      </div>
+      <p className="searchTips">Tìm theo tên hoa, cửa hàng, màu sắc, dịp tặng hoặc khoảng ngân sách.</p>
 
       {/* Category + filter toggle row */}
       <div className="filters">
@@ -215,6 +171,7 @@ export default function SearchPage() {
             <select value={sort} onChange={e => updateParams({ sort: e.target.value })}>
               <option value="relevance">Phù hợp nhất</option>
               <option value="rating">Đánh giá cao</option>
+              <option value="best_selling">Bán chạy đã xác minh</option>
               <option value="priceAsc">Giá thấp đến cao</option>
               <option value="priceDesc">Giá cao đến thấp</option>
             </select>

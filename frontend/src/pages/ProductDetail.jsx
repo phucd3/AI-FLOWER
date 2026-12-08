@@ -4,6 +4,7 @@ import { ArrowLeft, Maximize2, MessageCircle, Play, ShieldCheck, ShoppingBag, St
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useStore } from '../context/StoreContext'
 import ProductCard from '../components/ProductCard'
+import SoldQuantity from '../components/SoldQuantity'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { reviewRating } from '../services/reviewRating'
 import { purchaseLimit, formatProductPrice, variantPrice, productPrice } from '../utils/storefrontProduct'
@@ -323,6 +324,7 @@ function ProductDetails({ id }) {
             {rating != null && <strong style={{ color: '#F59E0B', fontWeight: 800 }}>{rating.toFixed(1)}</strong>}
             <Stars value={rating} />
             <span style={{ color: 'var(--c-muted)', fontSize: '0.85rem' }}>{reviews.toLocaleString('vi-VN')} đánh giá</span>
+            <SoldQuantity value={product.sold_quantity} className="productSoldDetail"/>
           </div>
 
           <div style={{ background: 'var(--c-primary-light)', borderRadius: 'var(--r-xl)', padding: '18px 20px', border: '1px solid var(--c-primary-glow)' }}>
@@ -366,6 +368,8 @@ function ProductDetails({ id }) {
               })}
             </div>
           </div>
+
+          <p className="variantSold">Biến thể đang chọn: <SoldQuantity value={variant?.sold_quantity}/></p>
 
           {/* Options */}
           {product.options?.length > 0 && (

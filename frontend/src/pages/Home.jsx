@@ -1,7 +1,9 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { Search, Sparkles, Image, ArrowRight, Camera, WandSparkles, LoaderCircle, Zap, MessageCircle } from 'lucide-react'
+import { Sparkles, Image, ArrowRight, LoaderCircle, Zap, MessageCircle } from 'lucide-react'
 import { useState } from 'react'
 import ProductCard from '../components/ProductCard'
+import CatalogSearch from '../components/CatalogSearch'
+import { suggestionDestination } from '../utils/catalogSuggestions'
 import { useStore } from '../context/StoreContext'
 import { COMMERCIAL_LIVE } from '../services/api'
 
@@ -9,7 +11,6 @@ const FeatureHeading = COMMERCIAL_LIVE ? 'h2' : 'h3'
 
 export default function Home() {
   const [q, setQ] = useState('')
-  const [focus, setFocus] = useState(false)
   const { products, catalogLoading, error, retryCatalog } = useStore()
   const navigate = useNavigate()
 
@@ -19,12 +20,7 @@ export default function Home() {
     navigate(`/search?q=${encodeURIComponent(value)}`)
   }
 
-  const suggestions = [
-    'Hoa tặng mẹ dưới 500.000đ',
-    'Hoa sinh nhật pastel',
-    'Bó hoa hồng đỏ',
-    'Hoa khai trương sang trọng',
-  ]
+
 
   const features = [
     {
@@ -59,51 +55,10 @@ export default function Home() {
             sản phẩm phù hợp trực tiếp vào cuộc trò chuyện.
           </p>
 
-          {/* Search bar */}
-          <div
-            className={`search premiumSearch ${focus ? 'isFocused' : ''}`}
-            onFocus={() => setFocus(true)}
-            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false) }}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginTop: 24 }}
-          >
-            <Search size={20} style={{ color: 'var(--c-muted)', flexShrink: 0 }} />
-            <input
-              value={q}
-              maxLength={200}
-              onChange={e => setQ(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && quickSearch(q)}
-              aria-label="Tìm kiếm sản phẩm"
-              placeholder="Bạn đang tìm bó hoa cho ai?"
-              style={{ border: 'none', outline: 'none', flex: 1, fontSize: 14, background: 'transparent', color: 'var(--c-title)' }}
-            />
-            <button
-              type="button"
-              className="voiceHint"
-              title="Tìm bằng hình ảnh"
-              onClick={() => navigate('/ai')}
-              style={{ display: 'grid', placeItems: 'center', width: 36, height: 36, borderRadius: 'var(--r-md)', color: 'var(--c-primary)', background: 'var(--c-primary-light)', border: '1px solid rgba(157,92,101,.15)' }}
-            >
-              <Camera size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => quickSearch(q)}
-            >
-              Tìm kiếm
-            </button>
-
-            {focus && (
-              <div className="searchSuggest">
-                <div className="suggestLabel"><WandSparkles size={12} /> Gợi ý cho bạn</div>
-                {suggestions.map(item => (
-                  <button key={item} type="button" onClick={() => quickSearch(item)}>
-                    <Search size={13} style={{ marginRight: 6, color: 'var(--c-muted)' }} />
-                    {item}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <CatalogSearch className="homeCatalogSearch" value={q} onChange={setQ}
+            placeholder="Bạn đang tìm bó hoa cho ai?"
+            onSubmit={(value, item) => navigate(suggestionDestination(value, item))}
+            onImageSearch={() => navigate('/ai')}/>
 
           <div className="searchMicrocopy">Tìm theo dịp, màu sắc hoặc ngân sách</div>
 

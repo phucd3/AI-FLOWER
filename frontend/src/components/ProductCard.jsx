@@ -2,6 +2,7 @@ import { Star, ShoppingBag, Zap } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { formatProductPrice, productPrice } from '../utils/storefrontProduct'
+import SoldQuantity from './SoldQuantity'
 
 export default function ProductCard({ p }) {
   const [failedImage, setFailedImage] = useState(null)
@@ -53,13 +54,15 @@ export default function ProductCard({ p }) {
           </> : 'Chưa có đánh giá'}
         </div>
 
+        <SoldQuantity value={p.sold_quantity}/>
+
         {/* Footer */}
         <div className="cardBottom">
           <strong>{price ? (price.min !== price.max ? 'Từ ' : '') + formatProductPrice(price.min) : 'Chưa thể đặt'}</strong>
           <Link
             className="cardHint"
             to={`/product/${p.id}`}
-            aria-label={`Xem mẫu của ${p.name}`}
+            aria-label={`Xem chi tiết và chọn mẫu ${p.name}`}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -72,7 +75,7 @@ export default function ProductCard({ p }) {
             }}
           >
             <ShoppingBag size={12} />
-            <span>Xem mẫu</span>
+            <span>Xem chi tiết</span>
           </Link>
         </div>
       </div>

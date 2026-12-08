@@ -785,3 +785,48 @@ It reproduces the same KeyError before the fix. No binding/provenance check,
 security gate, mandatory job or vulnerability expectation is relaxed.
 Evidence: C:/AI-FLOWER.tmp/cod-go-live-20261208/retry2/bind-env-before.log and
 hosted/run-48001410672/147272454846-redacted.log under the release evidence root.
+
+## BL-147 — Public catalog omitted verified units sold (P1, Owner LIVE feedback)
+
+Baseline LIVE 52da87bf27a6e2bc5cf0afaed1ae9d4f6dcc7ae2 exposes no sold_quantity
+on product/variant cards. The storefront CTA still says “Xem mẫu” after real COD
+activation. The repair adds an explicitly verified count across the shared card,
+Home, Search, shop and product detail, with unknown data distinguished from zero.
+Successful units require delivered order/parcel/job, matched captured payment,
+verified item handoff and Financial Admin settlement evidence. Pending disputes,
+goods refunds/returns and unverified historical origins stay outside the count;
+freight-only refunds do not invent a goods return. Product/variant quantities use
+the same aggregate. No financial, inventory or historical row is rewritten.
+
+Local validation: PASS — 42 focused tests on PostgreSQL 16 and the same 42 on
+SQLite, plus 19 affected existing regressions. Actual FastAPI calls cover public
+GETs, invalid 422 inputs, POST 405, receipts, refunds, provenance and fixed query
+counts when the page grows from 3 to 23 products. The PostgreSQL run exposed and
+fixed grouping of the JSON receipt expression with different bind parameters.
+Evidence: C:/AI-FLOWER.tmp/live-catalog-backend-final-evidence.log. Independent
+critical review: catalog_frontend reviewed the backend and reproduced 31 focused
+tests; parent reviewed the final SQL/diff and final PostgreSQL evidence. No LIVE
+writes or schema migration. Exact-SHA hosted certification/deployment pending.
+
+## BL-148 — Home suggestions ignored typed catalog queries (P1, Owner LIVE feedback)
+
+Baseline Home.jsx uses four fixed phrases regardless of the input. The repair
+introduces one public catalog suggestion API and shared Home/Search/mobile
+combobox, Vietnamese accent normalization, catalog-derived products/shops/flower
+types/occasions/colors and VND budgets. Results are bounded and ranked; the client
+debounces 300 ms, aborts obsolete requests, rejects stale responses and caches only
+public suggestions for 60 seconds with a fixed capacity. Empty/error states and
+keyboard/ARIA behavior are part of the acceptance scope. Search remains a read
+operation; no account, location or financial data enters the suggestion payload.
+
+Local validation: PASS — 118 frontend unit tests, Commercial and Academic builds,
+actual Chrome at 390/768/1440 px with explicit intercepted TEST fixtures; keyboard,
+IME handling, abort/race, errors, empty data, variant counts and budgets covered.
+Axe on the new widget: 0 violations; runtime errors/overflow: 0. Browser evidence:
+C:/AI-FLOWER.tmp/live-catalog-frontend-browser.json and screenshots beside it.
+catalog_backend independently reviewed the frontend, ran its 6 new unit cases and
+inspected screenshots; parent reviewed the final shared API/UI contract. Independent
+review found and fixed the no-unit “dưới 500” shorthand regression with a backend
+regression test. Grouped VND and ranges require a single eligible variant inside
+both bounds. The actual PostgreSQL suite covers this query contract. These TEST
+results do not claim a LIVE readback; hosted certification and deployment pending.
