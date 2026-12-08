@@ -88,7 +88,9 @@ def suggestions(rows, query, limit):
             item['product_id'] = product_id
         if shop_id is not None:
             item['shop_id'] = shop_id
-        key = (kind, product_id or shop_id or normalize(label))
+        # Keep the best real product per ID and one best candidate per facet
+        # kind. Palette variations must not occupy the entire suggestion list.
+        key = (kind, product_id if kind == 'product' else 'facet')
         candidate = (-score, {'product': 0, 'shop': 1}.get(kind, 2), normalize(label), str(key), item)
         if key not in candidates or candidate[:4] < candidates[key][:4]:
             candidates[key] = candidate

@@ -946,3 +946,36 @@ F1.8727, and2correct Vietnamese synthetic tasks. Original failures preserved.
 Runtime generation for private Customer/Admin inputs remains closed pending
 verified privacy/account/age/region conditions; no consent or legal gate bypass.
 Evidence: live-vision-policy-reasoning-independent-evidence.log under C:/AI-FLOWER.tmp.
+
+## BL-154 — LIVE autocomplete facets and hero obscured product choices (P2, fixed in candidate)
+
+Readonly actualLIVE Chrome390/1440 found8palettefacets could crowd products
+and animated hero artwork covered lower dropdown rows. Provider-independent
+catalog streaming now keeps the best single facet per kind and bounded global
+topK products, without changing SQL/budget/visibility or fabricating suggestions.
+Focused backend46PASS, independently46PASS; query count remains1. CSS raises
+only focused hero text/menu above artwork and removes clipping; decor pseudos
+are hidden during focus to avoid horizontal overflow. ActualChrome390/768/1440
+hit-tests every8rows, scrolls and clicks last product successfully, with0errors
+and0writes. Independent CSS review PASS; no auth/financial behavior changed.
+Evidence: catalog-search-layer-fixed/results.json and
+catalog-suggestion-simplified-independent-evidence.log under C:/AI-FLOWER.tmp.
+Actual HF model range-fetch from aiflower.id.vn alsoPASS206/CORS*/pinned64-byte
+prefix, no photos/inference/writes, at live-ux-ai-upgrade/public-model-cors-readback.json.
+These fixes await exact-source hosted release; no false LIVE-completion claim.
+
+## BL-156 — Disable unverified legacy Gemini API calls without changing COD (P2, fixed)
+
+Owner zero-cost instruction requires verified free eligibility. ExistingLIVE
+Gemini embedding/LLM/Seller/Admin generation were enabled; account eligibility
+could not be established. Disabled those4flags plus semantic+hybrid; configured
+keys/models retained as inactive fallback. First configuration attempt omitted
+hybrid and was rejected by Commercial Settings validation; Railway kept the
+previousSUCCESS serving. Corrected the dependency chain, deployed same certified
+image successfully and read back all62trackedcontrols: only4GeminiTrue→False.
+SeparateactualSSHchecks verify semantic/hybridFalse; publicready/CODTRUE and
+DemoFALSE, cohortfloor6/15:30:27.860031/caps/media47 unchanged. No business
+write/API transaction. Independent release_review of actual before/after and
+Rolebaseline update PASS; oldbaseline retained. Verification receipt under
+C:/AI-FLOWER.tmp/zero-cost-ai-hold-20261209/readback.json. Later releases must
+check semantic/hybrid separately because historical62projection omits them.

@@ -16,7 +16,7 @@ from app.database import Base, get_db
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, OrderItem, Payment, Product,
                         ProductVariant, Seller, SellerOrder, SellerSettlement, Shop, User)
 from app.services.catalog_sales import verified_quantities
-from app.services.catalog_search import parse_query
+from app.services.catalog_search import parse_query, suggestions
 
 
 @pytest.fixture
@@ -335,6 +335,18 @@ def test_suggestions_real_catalog_diacritics_rank_budget_and_limits(catalog):
     assert client.get('/catalog/suggestions?limit=0').status_code == 422
     assert client.get('/catalog/suggestions?limit=13').status_code == 422
     assert client.get('/catalog/suggestions', params={'q': 'a' * 201}).status_code == 422
+
+
+@pytest.mark.parametrize('count', [1,5,20])
+def test_palette_variations_cannot_crowd_real_products_out_of_autocomplete(count):
+    rows=[(pid, f'Mẫu nàng thơ {pid}', 'Bó hoa hồng thật', 'Hoa hồng', 'Sinh nhật',
+           f'Hồng pastel, trắng kem, sắc độ {pid}', 1, 'Vườn TEST') for pid in range(1,count+1)]
+    result=suggestions(rows, 'hoa hong', 8)['items']
+    assert len(result)<=8
+    assert sum(item['type']=='color' for item in result)==1
+    assert any(item['type']=='product' and item['product_id'] in range(1,21) for item in result)
+    assert sum(item['type']=='flower' for item in result)==1
+    assert suggestions(rows, 'hoa hong', 1)['items']
 
 
 @pytest.mark.parametrize('query,expected', [
