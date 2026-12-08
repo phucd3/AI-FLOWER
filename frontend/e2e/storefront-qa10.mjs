@@ -85,7 +85,7 @@ export async function verifyQa10Keyboard(browser, origin) {
         ['CUSTOMER', '/', '.routeView main'],
         ['SELLER', '/seller', '.sellerCenter h1'],
         ['DRIVER', '/driver', '.driverDashboard h1'],
-        ['ADMIN', '/admin', '.financeMISAlerts h3'],
+        ['ADMIN', '/admin?tab=mis', '.financeMISAlerts h3'],
       ]) {
         role = principal
         await page.goto(origin + path)

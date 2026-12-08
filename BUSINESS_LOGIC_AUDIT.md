@@ -979,3 +979,34 @@ write/API transaction. Independent release_review of actual before/after and
 Rolebaseline update PASS; oldbaseline retained. Verification receipt under
 C:/AI-FLOWER.tmp/zero-cost-ai-hold-20261209/readback.json. Later releases must
 check semantic/hybrid separately because historical62projection omits them.
+
+## BL-153 — Catalog cutover probe and local restore transport (P2, fixed)
+
+Independent release_review found the recovery callback probe expected no-store
+from ProductionWritePolicy although its actual Recovery503 contract supplies
+Retry-After60 and the maintenance JSON body. Probe now checks that exact branch;
+external ingress hold and active callback no-store checks remain. Actual embedded
+ASGI probe tests pass, including whole-script ASCII transport encoding. The initial
+literal Vietnamese was escaped for the existing ASCII-only SSH sender; no policy,
+scanner, database comparison or business test expectation was weakened.
+Host tool interruption left Recovery held and stopped local Docker. After direct
+Railway reconciliation, the same frozen deployment and captured encrypted checkpoint
+were retained. A reviewed restore-only helper validates all7checksums/AEAD and
+resumes isolated network-none/tmpfs restore without LIVE writes or recapture.
+Actual restore PASS:96tables55sequences47media14P2steps, including historical
+financial projections. Next image switch used fresh exact data/media comparisons;
+no business row exclusions. Evidence under C:/AI-FLOWER.tmp/catalog-live-upgrade-20261208,
+checkpoint cod-e1f199e-20261208T232020Z. Independent helper/probe review PASS.
+
+## BL-155 — QA-10 keyboard harness targeted the former Admin MIS landing (P2, CI)
+
+Exact run48187271879/e655e51 passed backend units, secret scan, Academic gate,
+PG catalog benchmark and QA02–QA09 browser suites. QA10 keyboard timed out
+waiting for financeMISAlerts at /admin because the approved redesign places
+MIS under /admin?tab=mis. The harness now loads that explicit workspace, retaining
+the same visible MIS heading, first-tab skip-link, banner count, four roles,
+320/390/1440 widths and main-content focus assertions. No production route,
+permission, expected business outcome, scanner or mandatory step was removed.
+Actual local Chrome exact keyboard function PASS across12role/viewport cases.
+Failed hosted evidence remains under role-center-live-upgrade-20261209/hosted/run-48187271879.
+A fresh exact-source hosted run is required; the failed candidate is not deployed.
