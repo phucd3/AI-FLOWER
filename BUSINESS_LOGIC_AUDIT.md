@@ -891,3 +891,9 @@ Catalog integration conflict was imports only, preserving both services.
 Combined focused backend: 55 PASS, 1 PostgreSQL-only skip; frontend 124 PASS;
 Academic build PASS. Release gate remains OPEN until exact-source hosted CI,
 image certification, fresh encrypted backup/restore and LIVE readback pass.
+
+Integrated Commercial final review also confirmed an overflow-hidden mobile KPI
+clipped full VND values despite page width passing. Scoped <=480px one-column
+cards and individual amount bounds/scrollWidth assertions fix it. Independent
+catalog_frontend review PASS; current six Chrome role/viewport cases PASS with
+Axe0/runtime0/writes0 at role-center-integrated-browser/results.json.

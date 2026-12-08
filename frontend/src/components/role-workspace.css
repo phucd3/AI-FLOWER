@@ -372,3 +372,6 @@ color:var(--role-ink)}
 .roleTabGroups{max-height:175px}
 }
 .roleWorkspace .sellerOrderManager .sellerStat b{white-space:nowrap;font-size:clamp(17px,2.1vw,23px)!important}
+@media(max-width:480px){
+.roleWorkspace .sellerOrderManager>.sellerStatsGrid{grid-template-columns:minmax(0,1fr)!important}
+}

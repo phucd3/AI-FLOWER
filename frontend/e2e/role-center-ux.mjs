@@ -73,7 +73,7 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
       await tablist.getByRole('tab',{name:role==='SELLER'?'Đơn hàng':'Toàn bộ Đơn hàng',exact:true}).click()
       await page.getByRole('searchbox',{name:'Tìm đơn hàng',exact:true}).fill('dang')
       await page.getByText('Đặng Lịch sử',{exact:true}).waitFor()
-      await page.getByText('Khách mới TEST',{exact:true}).waitFor({state:'hidden'})
+      await page.getByText('Khách mới TEST',{exact:true}).first().waitFor({state:'hidden'})
       assert.equal(await page.getByText('Khách mới TEST',{exact:true}).count(),0)
       await page.getByRole('combobox',{name:'Trạng thái đơn',exact:true}).selectOption('DELIVERED')
       await page.getByText('Đặng Lịch sử',{exact:true}).waitFor({state:'hidden'})
@@ -82,6 +82,10 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
       await page.getByRole('combobox',{name:'Trạng thái đơn',exact:true}).selectOption('ALL')
       await page.waitForURL(url=>!url.searchParams.has('orders_status')&&!url.searchParams.has('orders_q'))
       if(role==='SELLER'){
+        assert(await page.locator('.sellerOrderManager .sellerStat b').evaluateAll(values=>values.every(value=>{
+          const amount=value.getBoundingClientRect(),card=value.closest('.sellerStat').getBoundingClientRect()
+          return amount.left>=card.left&&amount.right<=card.right&&value.scrollWidth<=value.clientWidth+1
+        })),'Full VND amounts must remain visible inside each KPI card')
         const legacy=page.locator('.premiumOrderCard').filter({hasText:'TEST-4'})
         assert.equal(await legacy.getByRole('button',{name:/Đã chuẩn bị xong|Gửi biên nhận/}).count(),0)
         await legacy.getByText(/Hồ sơ lịch sử ngoài phạm vi COD mới/).waitFor()
