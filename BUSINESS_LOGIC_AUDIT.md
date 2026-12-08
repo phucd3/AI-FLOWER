@@ -897,3 +897,21 @@ clipped full VND values despite page width passing. Scoped <=480px one-column
 cards and individual amount bounds/scrollWidth assertions fix it. Independent
 catalog_frontend review PASS; current six Chrome role/viewport cases PASS with
 Axe0/runtime0/writes0 at role-center-integrated-browser/results.json.
+
+## BL-153 — Catalog cutover probe and local restore transport (P2, fixed)
+
+Independent release_review found the recovery callback probe expected no-store
+from ProductionWritePolicy although its actual Recovery503 contract supplies
+Retry-After60 and the maintenance JSON body. Probe now checks that exact branch;
+external ingress hold and active callback no-store checks remain. Actual embedded
+ASGI probe tests pass, including whole-script ASCII transport encoding. The initial
+literal Vietnamese was escaped for the existing ASCII-only SSH sender; no policy,
+scanner, database comparison or business test expectation was weakened.
+Host tool interruption left Recovery held and stopped local Docker. After direct
+Railway reconciliation, the same frozen deployment and captured encrypted checkpoint
+were retained. A reviewed restore-only helper validates all7checksums/AEAD and
+resumes isolated network-none/tmpfs restore without LIVE writes or recapture.
+Actual restore PASS:96tables55sequences47media14P2steps, including historical
+financial projections. Next image switch used fresh exact data/media comparisons;
+no business row exclusions. Evidence under C:/AI-FLOWER.tmp/catalog-live-upgrade-20261208,
+checkpoint cod-e1f199e-20261208T232020Z. Independent helper/probe review PASS.
