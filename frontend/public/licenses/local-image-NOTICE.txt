@@ -1,0 +1,15 @@
+AI FLOWER local image search notices
+
+Model: SigLIP 2 (Google), ONNX conversion by ONNX Community
+Repository: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX
+Pinned revision: dedd1e35000301332db9d8d769b3c0f9d5af72ad
+Weights: vision_model_q4.onnx (Q4 ONNX), Apache License 2.0
+SHA-256: 03e61be280fb24114facd87a1e1e6b2b654aad49845686da2f930c72740914aa
+Model bytes are downloaded directly from the pinned public repository on Hugging Face.
+AI FLOWER does not modify the weights. Image pixels are processed on the user's device.
+
+Runtime: Microsoft ONNX Runtime Web 1.31.1, MIT License
+Source: https://github.com/microsoft/onnxruntime/tree/v1.31.1
+Copyright (c) Microsoft Corporation
+The runtime license is included in onnxruntime-1.31.1-MIT.txt.
+The model license is included in Apache-2.0.txt.

@@ -247,6 +247,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
               ? <label><input type="checkbox" checked={modelConsent} onChange={event => setModelConsent(event.target.checked)} disabled={loading}/>
                 Đồng ý tải mô hình khoảng 63 MB cùng bộ xử lý khoảng 15 MB, miễn phí API, và lưu mô hình trên thiết bị. Ảnh được xử lý tại đây; chỉ vector đặc trưng được gửi đến AI FLOWER, không gửi ảnh đến provider AI.</label>
               : <p role="status">Tìm ảnh hiện chưa sẵn sàng. Bạn có thể mô tả loại hoa, màu và ngân sách.</p>}
+            {localModel && <small>Mô hình tải từ Hugging Face. <a href="/licenses/local-image-NOTICE.txt" target="_blank" rel="noopener noreferrer">Nguồn mô hình và giấy phép</a></small>}
           </div>}
           <button type="button" className="imageSend" onClick={sendImage} disabled={loading || (COMMERCIAL_LIVE && (!modelConsent || !localModel))}><Sparkles size={16}/>{loading ? 'Đang phân tích…' : 'Tìm ảnh tương đồng'}</button>
           {loading && <button type="button" className="secondary smallBtn" onClick={cancelRequest}>Dừng xử lý ảnh</button>}

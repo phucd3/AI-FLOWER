@@ -1028,3 +1028,27 @@ preserve failure semantics and privacy. Evidence: demo-diagnostics-closure under
 C:/AI-FLOWER.tmp. Independent parent review of catalog_frontend diagnostic diff
 PASS. Failed candidate remains undeployed; fresh hosted execution must establish
 whether the defect persists and supply classification if it does.
+
+## BL-158 — Image-index migration rehearsal and final AI acceptance (release gate)
+
+Authenticated network-none/tmpfs restore of checkpointcod-e1f199e-20261208T232020Z
+completed. Apply explicit image migration as existing migration owner twice,
+index8publiccatalogphotos with matching physical restored-fileSHA, four-field
+pinned namespace and Admin1. Before/after comparison proves96originaltables,
+55sequencebytes, all original schema metadata and financial projections unchanged.
+Only product_image_embeddings and its validated technical metadata/8rows added;
+runtimeSELECTonly, cosine selfscore1.0. PASS receipt now written only after
+approvedfinallycleanup successfully returns; reviewer identified and parent fixed
+prior receipt ordering. Actual rerunexit0 and no residual restorecontainer observed.
+Independent release_review of script/inputhashes/isolation/data checks PASS.
+Evidence: live-ux-ai-upgrade/image-index-migration-rehearsal.json +.log,
+new-schemaSHA588b2945555e2b9dc60f3cf17e870e2736101f2ac209623ee47d1fd708d85aa8.
+
+MergedAI+catalog+Role milestone:1494backendPASS/52environment-specificskips,
+54subtests;128frontendPASS; bothAcademic/CommercialbuildPASS; guardedofficial
+PostgreSQLimage1PASS andsharedquota1PASS. ActualproductionChrome390/1440 local
+CPU image/429/cancel/no-photo-upload/Axe0PASS. PinnedHF CORS from officialdomain
+206PASS without photo or inference. Apache2.0 model notice and MicrosoftMIT
+runtime license included with product; model weights unmodified. NoGPU/model
+load onRailway or paidAPI fallback. HostedexactcandidateCI and freshLIVEmigration
+backup/restore are still required; this is not a LIVE AI completion claim.
