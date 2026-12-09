@@ -1174,3 +1174,47 @@ final_release_check source/provenance reviewPASS. Evidence:
 ai-local-release-20261209/go-security-upgrade/full-scan/receipt.json,
 archive-bindings.json and contract-tests-final.log. Fresh full hosted certification
 and GHCR readback remain required; no LIVE mutation occurred during this fix.
+
+## BL-164 — Local image retrieval and role workspaces LIVE; license route 404 (P2)
+
+Certified68dcc027/run48301262562 completed all5mandatory jobs and57named gates;
+pre/post-pull full scans and actual OCI archive/config/layer/provenance qualified.
+Encrypted checkpoint cod-68dcc02-20261209T131940Z has7authenticated artifacts;
+isolated restore matched96originaltables55sequences47media44links14P2steps.
+New pair deployed, then explicit one-transaction image migration added8pinned
+SigLIP2Q4 vectors in a separate768Dnamespace. All original records, sequences,
+financial projections and media bytes/permissions remained exact; provider calls0.
+First transaction result was unknown; read-only reconciliation proved UNAPPLIED,
+no other/prepared transaction and no original drift. No blind retry. Independent
+review approved exact-transaction reattempt with immutable failed-attempt archive,
+fresh proof binding, orphan fail-closed and sanitizedSQLSTATE. That transaction
+exited0; complete schema/metadata/vector/delta comparison independently reviewed.
+Original root cause remains unconfirmed, not classified as a data-loss incident.
+
+At2026-12-09T13:51:06Z official aiflower.id.vn reopened with qualified pair;
+DemoReadOnly/Recoveryfalse, original COD cohort after_order_id6 and limits kept.
+Runtime readiness/soleAdmin1/step-up/financial limits and fresh full data equality
+PASS before official ingress8081. Auxiliary domain stays8080. #4-#6 preserved;
+payOS/PublicWallet/externalgeneration remainfalse. Independent final artifact,
+reconciliation and thaw reviews by agent /root/final_artifact_gate; reviewer made
+no LIVE calls. Runtime activation made no financial transaction.
+
+PublicChrome390px passed actual catalog/sold/autocomplete reachability+keyboard,
+then correctly failed model license GET404; do not label the complete browser gate
+PASS. License texts are in the image but commercial Caddy routing excludes.txt.
+Fix only explicitly allowlists three distributed license files. Existing unknown
+text routes still404; no generic text/file exposure. Add real commercial-proxy
+HTTP regression for all3license200/text/plain/expectedcontent and unknown404,
+retaining all existing assertions. Local actual qualified image reproduces3x404;
+mounted candidate Caddy config returns3x200 with exact committed license bytes,
+unknownpaths404. Separate hosted qualification and LIVE readback still required.
+
+Owner confirmed strictZDR. Official public registry refreshed13:44:16Z still has
+no strict eligible zero-price vision endpoint; Meta free google-vertex/global
+reports safety_retention=true. No customer input or inference sent. External AI
+stays blocked; local retrieval is available, not a reliable species recognizer.
+No new API purchase, GPU, Railway tier or infrastructure limit change.
+Evidence: C:/AI-FLOWER.tmp/ai-local-release-20261209/{release.json,
+image-index-migration.json,index-reconciliation-review.json,
+index-thaw-independent-review.json,ai-local-upgrade-online.json,
+private-endpoint-review/20261209T134416Z-receipt.json,license-hotfix/http-regression.json}.

@@ -54,3 +54,5 @@ frontend/src/services/aiService.js -text whitespace=blank-at-eol,blank-at-eof,sp
 frontend/src/services/api.js -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/caddy/go.mod text eol=lf
 frontend/caddy/go.sum text eol=lf
+
+frontend/Caddyfile -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -111,6 +111,10 @@ Disallow: /
 		}
 		file_server
 	}
+	@model_licenses path /licenses/local-image-NOTICE.txt /licenses/Apache-2.0.txt /licenses/onnxruntime-1.31.1-MIT.txt
+	handle @model_licenses {
+		file_server
+	}
 	@standalone_demo path /mis-demo.html /ecommerce-demo.html
 	handle @standalone_demo {
 		file_server
