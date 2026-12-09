@@ -1227,3 +1227,46 @@ ENOTFOUND, before any HTTP assertion; neither a runtime regression nor a waived
 finding. Use browser page.goto for the exact same3license200/content assertions
 and unknown404 expectations, sharing the existing fixture transport/TLS. Preserve
 failed run/logs and rerun full hosted certification on the corrected candidate.
+
+
+BL-164 closure (09Dec2026, LIVE frontend-only release): corrected55ba9a994379f7ec69d140b1e34aa0e85a8eec78
+run48320373262/attempt1 passed all5jobs and57mandatory steps. Independent final
+artifact review recomputed four authenticated archives, pre/post26report hashes
+each, source/binary Go365/366events with0findings, full OCI config/diffIDs and
+anonymous pulls. Controlled Go DB freshness exception remains16:59:59UTC; no
+extension/waiver or scanner disabling. Exact-image localhost5path regression PASS.
+
+Independent staged-patch review confirmed one non-destructive field only:
+WEB source.image72cda859 ->6368956aee906047d60aca83abb4f1555241b9a96d5a386a8002d0f4969d0a5e.
+Fresh exact reread preceded explicit Owner-authorized accept. New frontend
+905497fd-3a3f-4ab8-8db1-a16978db8c4b SUCCESS15:02:51UTC. Actual post-readback PASS:
+API4ee9a470/b70 unchanged, all70flags unchanged, same volume identity/capacity,
+same commands/healthchecks, official8081/aux8080. No SQL, freeze or financial write.
+
+Actual official Chrome390/1440 PASS catalog, sold labels, eight autocomplete
+options all reachable, keyboard, no overflow, local-only capability and license;
+runtimeerrors0/businesswrites0. Inspected real screenshot. Public three license
+GETs200 with exact canonical Git SHA; two unknown text paths remain404. Public
+homepage/readiness/capabilities200. P2license issue CLOSED for this exact release.
+Model index remains8reviewed images in isolated768Dnamespace; no claim of reliable
+species recognition or full-catalog model coverage. Protected legacy #4-#6 had
+matched the complete checkpoint before reopening; no hotfix business DB write.
+
+Latest official OpenRouter registry15:05:19UTC again returns strict_free_vision=[];
+Meta free endpoint google-vertex/global reports safety_retention=true. Provider
+activation remains BLOCKED for customer data, including generative Copilots.
+No private inference, paid fallback, GPU, infrastructure tier or limit increase.
+Evidence root: C:/AI-FLOWER.tmp/ai-local-release-20261209/license-hotfix/retry1/
+{independent-final-release-review.json,staged-patch-inspection.json,
+accept-source-result.json,frontend-only-after.json,public-browser/results.json,
+public-license-http.json,public-ready-after.json}. Original first-transport cause
+remains unconfirmed; reconciled migration receipt/data guarantees are preserved.
+
+Operational test-fixture note (P3, resolved; no production code change): post-GO
+catalog adapter unit tests depended on the real unreviewed sentinel remaining
+present. Qualified sentinel removal exposed7state-dependent failures. Isolate
+those tests under TemporaryDirectory with synthetic sentinel/baseline/command
+fixtures; preserve every assertion and mutation mock. Targeted17tests+6subtests
+PASS, including7SQLtransport/orphan tests; separate independent10catalog tests
+PASS. Never recreate a blocking sentinel on the qualified/live operational folder
+or weaken production gates to accommodate a unit fixture.
