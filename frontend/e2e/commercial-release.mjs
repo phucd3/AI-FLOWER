@@ -91,18 +91,21 @@ async function browserLogin(page, email, password, role) {
 // while unknown text paths retain the commercial 404 contract.
 const licenseContext = await browser.newContext({ ignoreHTTPSErrors: true })
 try {
+  // Use Chromium itself so the fixture's host-resolver rule and TLS apply.
+  // APIRequestContext uses Node DNS and cannot resolve this synthetic hostname.
+  const licensePage = await licenseContext.newPage()
   for (const [file, marker] of [
     ['local-image-NOTICE.txt', 'onnx-community/siglip2-base-patch16-224-ONNX'],
     ['Apache-2.0.txt', 'Apache License'],
     ['onnxruntime-1.31.1-MIT.txt', 'MIT License'],
   ]) {
-    const response = await licenseContext.request.get(`${origin}/licenses/${file}`)
+    const response = await licensePage.goto(`${origin}/licenses/${file}`)
     assert.equal(response.status(), 200, `Public model license ${file}`)
     assert.match(response.headers()['content-type'], /^text\/plain/)
     assert((await response.text()).includes(marker))
   }
   for (const path of ['/licenses/missing.txt', '/config/private.txt']) {
-    assert.equal((await licenseContext.request.get(origin + path)).status(), 404)
+    assert.equal((await licensePage.goto(origin + path)).status(), 404)
   }
   console.log('PASS exact public model license allowlist and unknown-text 404')
 } finally { await licenseContext.close() }

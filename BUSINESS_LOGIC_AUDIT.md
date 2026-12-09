@@ -1218,3 +1218,12 @@ Evidence: C:/AI-FLOWER.tmp/ai-local-release-20261209/{release.json,
 image-index-migration.json,index-reconciliation-review.json,
 index-thaw-independent-review.json,ai-local-upgrade-online.json,
 private-endpoint-review/20261209T134416Z-receipt.json,license-hotfix/http-regression.json}.
+
+
+BL-164 follow-up: run48318352417 correctly failed before certification/publication.
+The new license test used Playwright APIRequestContext (Node DNS), which does not
+inherit Chromium's synthetic pilot.flower.test host-resolver mapping. Failure was
+ENOTFOUND, before any HTTP assertion; neither a runtime regression nor a waived
+finding. Use browser page.goto for the exact same3license200/content assertions
+and unknown404 expectations, sharing the existing fixture transport/TLS. Preserve
+failed run/logs and rerun full hosted certification on the corrected candidate.
