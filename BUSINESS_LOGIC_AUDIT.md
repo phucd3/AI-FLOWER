@@ -1067,3 +1067,22 @@ Independent catalog_backend review/test46PASS. Evidence: live-ux-ai-upgrade/
 zdr-review-metadata-receipt.json, zdr-free-vision-endpoints.json and
 live-vision-zdr-registry-independent-evidence.log. Private external generation
 remains ineligible; local image search proceeds without customer-photo upload.
+
+## BL-160 — Commercial image retained vulnerable SQLite library (P1, fixed candidate)
+
+Independent read of current hosted48196672246/58c9ab6 dependency artifact16232619176
+confirmed sqlite-libs3.53.4-r0 with threeHIGH CVE-2026-119373/119374/119379,
+sixMEDIUM and oneLOW. Trivy0.76.2 DB downloaded09Dec00:35UTC; image/source
+binding matches this candidate. Earlier48189867046 also had these findings;
+successful scanner execution alone was not a clean vulnerability decision.
+Added sqlite-libs>=3.54.1-r0 to the existing signature-checked Alpine upgrade.
+Same pinned base, Python, requirements, nonroot UID, startup and UTC retained;
+no finding suppression or gate changes. Actual complete image build and
+nonnetworked runtime probe confirm UID10001/SQLite3.54.1. Fresh local Trivy
+OS scan on exact built image found zero vulnerabilities. Independent
+release_review diff review PASS; full hosted candidate gates still required.
+Evidence: role-center-live-upgrade-20261209/sqlite-fix-scan/receipt.json,
+backend-os.json and authenticated current-run dependency artifact receipt.
+Combined Seller/Admin and local-image release will replace the current catalog
+pair only after full certification; no rejected image deployed and no LIVE SQL
+or business controls changed during remediation.
