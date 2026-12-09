@@ -20,9 +20,14 @@ def baseline_search(db, shop_id, term):
     ).where(Product.status == "ACTIVE", Shop.status == "ACTIVE", Product.shop_id == shop_id)
     rows = db.scalars(query.order_by(Product.id.desc())).all()
     terms = routes._norm_text(term).split()
-    return [routes._public_product(row) for row in rows if all(word in routes._norm_text(" ".join(filter(None, (
+    selected = [row for row in rows if all(word in routes._norm_text(" ".join(filter(None, (
         row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
     )))) for word in terms)]
+    # Both access paths must project the Owner-approved authoritative purchase
+    # metric. Calling the serializer without evidence intentionally means unknown,
+    # whereas this fixture has a verified empty order history (NONE, zero units).
+    sales = routes.verified_quantities(db, [row.id for row in selected])
+    return [routes._public_product(row, sales) for row in selected]
 
 
 def seed_catalog(db, shop_id, count):

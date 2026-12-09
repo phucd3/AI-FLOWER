@@ -5,7 +5,7 @@ sale. Historical records are eligible without enrolling them in a write cohort.
 Unattributed goods returns/unknown proof never manufacture quantities; callers
 receive an evidence state alongside the independently verified lower bound.
 """
-from sqlalchemy import BigInteger, Integer, Numeric, String, and_, case, cast, column, false, func, inspect, literal, or_, select, table
+from sqlalchemy import BigInteger, Integer, Numeric, String, and_, case, cast, column, false, func, inspect, literal, or_, select, table, union_all
 from sqlalchemy.orm import aliased
 from app.config import settings
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, OrderItem, Payment,
@@ -161,18 +161,27 @@ def verified_units_query(db, *, product_ids=None, by_variant=False):
     if by_variant:columns.append(lines.c.variant_id)
     return select(*columns,func.sum(lines.c.quantity).label('sold_quantity')).group_by(*columns)
 
+def verified_sales_projection(db,product_ids=None,*,by_variant=True):
+    lines=_verified_lines(db,product_ids).cte('verified_sales_lines')
+    # This state is deliberately independent of reviews and of seller settlement.
+    # Unknown line attribution is omitted, not converted from a refund amount.
+    missing=_base_lines().where(_origin(db,uncertain=True),~OrderItem.id.in_(select(lines.c.id)))
+    if product_ids is not None:missing=missing.where(OrderItem.product_id.in_(product_ids))
+    combined=union_all(
+        select(lines.c.product_id,lines.c.variant_id,lines.c.quantity,literal(0).label('uncertain')),
+        missing.with_only_columns(OrderItem.product_id,OrderItem.variant_id,literal(0),literal(1)),
+    ).subquery()
+    columns=[combined.c.product_id]
+    if by_variant:columns.append(combined.c.variant_id)
+    return select(*columns,func.sum(combined.c.quantity).label('sold_quantity'),
+        func.max(combined.c.uncertain).label('uncertain')).group_by(*columns).subquery()
+
+
 def verified_quantities(db,product_ids):
     ids=list(dict.fromkeys(product_ids));products,variants=SalesMap(),SalesMap()
     if not ids:return products,variants
-    lines=_verified_lines(db,ids)
-    grouped=lines.subquery()
-    for product_id,variant_id,quantity in db.execute(select(grouped.c.product_id,grouped.c.variant_id,
-            func.sum(grouped.c.quantity).label('sold_quantity')).group_by(grouped.c.product_id,grouped.c.variant_id)):
-        units=int(quantity);products[product_id]=products.get(product_id,0)+units;variants[variant_id]=variants.get(variant_id,0)+units
-    # This state is deliberately independent of reviews and of seller settlement.
-    # Unknown line attribution is omitted, not converted from a refund amount.
-    missing=_base_lines().where(OrderItem.product_id.in_(ids),_origin(db,uncertain=True),
-        ~OrderItem.id.in_(lines.with_only_columns(OrderItem.id)))
-    for _,pid,vid,_ in db.execute(missing):
-        products.uncertain.add(pid);variants.uncertain.add(vid)
+    for pid,vid,quantity,uncertain in db.execute(select(verified_sales_projection(db,ids))):
+        units=int(quantity)
+        if units:products[pid]=products.get(pid,0)+units;variants[vid]=variants.get(vid,0)+units
+        if uncertain:products.uncertain.add(pid);variants.uncertain.add(vid)
     return products,variants

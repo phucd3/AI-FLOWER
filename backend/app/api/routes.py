@@ -44,7 +44,7 @@ from app.services import cod_failed_advance, commercial_loyalty, commercial_mone
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
-from app.services.catalog_sales import sales_view, verified_quantities, verified_units_query
+from app.services.catalog_sales import SalesMap, sales_view, verified_quantities, verified_sales_projection, verified_units_query
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services import operations_capabilities
 from app.services import commercial_subsidies, loyalty_checkout
@@ -4556,7 +4556,8 @@ def _primary_catalog_flower(product, requested_type):
     if settings.commercial_live:
         from ..services.catalog_search import flower_components
         leading_type = flower_components(product.flower_type or product.name)[0]
-        return catalog_matches(parse_catalog_query(requested_type)[0], (product.name,"",leading_type,"",product.color), flower=leading_type,color=product.color)
+        color = getattr(product,'color',None)
+        return catalog_matches(parse_catalog_query(requested_type)[0], (product.name,"",leading_type,"",color), flower=leading_type,color=color)
     return _matches_ai_flower_type(product, _norm_text(leading_type), requested_type)
 
 
@@ -5487,11 +5488,22 @@ def _local_visual_snapshot(rows,ctx,db):
 
 def _local_visual_search(vector,ctx,db):
     from app.services.image_vector_store import rank_image_candidates
-    rows=db.scalars(select(Product).options(selectinload(Product.shop),selectinload(Product.options),
+    # Fold sales into the catalog read rather than issuing extra queries per
+    # response/card. Schema discovery plus all existing eligibility reads retain
+    # the established eight-query ceiling, independent of catalog size.
+    sales=verified_sales_projection(db,by_variant=False)
+    records=db.execute(select(Product,sales.c.sold_quantity,sales.c.uncertain).outerjoin(sales,sales.c.product_id==Product.id).options(selectinload(Product.shop),selectinload(Product.options),
         selectinload(Product.variants).selectinload(ProductVariant.inventory_batches)).join(Shop).where(
             Product.status=='ACTIVE',Shop.status=='ACTIVE').order_by(Product.id).limit(5001)).all()
+    rows=[record[0] for record in records]
     if len(rows)>5000:
         raise HTTPException(503,'Danh mục tìm ảnh vượt giới hạn xử lý. Bạn có thể tìm bằng mô tả.')
+    sales_values=SalesMap()
+    for product,quantity,uncertain in records:
+        if quantity:sales_values[product.id]=int(quantity)
+        if uncertain:sales_values.uncertain.add(product.id)
+    db.info['public_ai_sales']=sales_values
+    db.info['public_ai_sales_ids']={product.id for product in rows}
     snapshot=_local_visual_snapshot(rows,ctx,db)
     eligible={}
     day=ctx['requested_date'] or _business_today()

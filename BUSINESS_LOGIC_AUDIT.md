@@ -1401,3 +1401,32 @@ taxonomy-final.log 13passed after these fixes; frontend-unit.log131passed,
 0failed/0skipped, including PARTIAL/UNAVAILABLE/NONE sales labels. PostgreSQL
 63passed and actual browser six screenshots retained. This is pre-release
 validation; hosted exact-SHA CI and deployed official-domain verification pending.
+
+## BL-170 — Full CI exposes AI query overhead and catalog reference mismatch (P2)
+
+Exact candidate45963286a7b34c410505d00f89acf44b28ca3a0f/run48348681062
+FAILED and is never qualified/deployed. Backend had two failures: minimal primary
+flower projection lacked optional color, and added public-sales reads exceeded
+local-image ALL-SQL query ceiling (11 > 8). getattr optional palette and grouped
+sales CTE now preserve the original <=8 assertion. Verified lines are unchanged;
+UNION ALL zero-unit uncertain rows then SUM/MAX retains variant/product lower
+bounds. Local visual product query outerjoins one aggregated row per product,
+retains all loaded IDs/evidence and avoids extra per-response/card sales reads.
+
+QA10 PostgreSQL baseline called the serializer without purchase evidence whereas
+candidate passed authoritative sales, causing null-versus-NONE0 JSON mismatch.
+Both comparison paths now provide the Owner-approved same evidence projection.
+Exact full payload equality, row counts, pagination and candidate query count
+strictly below baseline remain unchanged. No expected financial result or query
+threshold relaxed. Actual local networkNONE PostgreSQL:63tests PASS; focused
+SQLite/API129tests PASS. Standalone original QA10 function on verified isolated
+1k/10k catalogs PASS for all original assertions; selective10k seven SELECTs vs
+baseline83, public paginated24rows sixSELECTs. This is supplemental function
+execution, not the guarded hosted integration acceptance, which must rerun.
+
+Independent /root/final_artifact_gate reviewed the SQL, origin/receipt/payment
+semantics, lower-bound/uncertain states, eager Product join, budget and QA10
+reference change: GO for next commit/fullCI only. No provider, financial writer,
+cohort, schema or LIVE flag changed. Full failure evidence retained under
+C:/AI-FLOWER.tmp/commercial-management-20261209/release-group1/hosted/run-48348681062/;
+local ci-regression-fix.log, postgres-catalog.log and postgres-qa10-standalone.log.
