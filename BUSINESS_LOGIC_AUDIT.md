@@ -1101,3 +1101,22 @@ backend-os.json and authenticated current-run dependency artifact receipt.
 Combined Seller/Admin and local-image release will replace the current catalog
 pair only after full certification; no rejected image deployed and no LIVE SQL
 or business controls changed during remediation.
+
+## BL-161 — Local-image caption changed the Academic contract (P2, fixed)
+
+Hosted48201537798/78db5bf failed Academic image UI at academic-ai.mjs:61 because
+the shared component unconditionally renamed 'Phân tích ảnh' to the new
+Commercial 'Tìm ảnh tương đồng'. Academic raw-file handling remained present;
+the absent original button prevented reaching it. Actual local Chrome reproduced
+the original assertion failure. Restore the Academic caption conditionally while
+retaining Commercial local-consent/capability guards. Original hosted assertion
+and API expectations unchanged; no reload, retry or scanner relaxation.
+Production-build Chrome390/1440 verifies Academic raw-file multipart/context and
+transparent color_fallback, zero capability/model requests; four Commercial
+enabled/disabled cases verify no raw upload/no inference before model consent.
+128frontendunitsPASS; both production buildsPASS. Source reviewer/implementer
+catalog_frontend identified the cause; parent reviewed minimal diff, completed
+production browser checks and visually inspected both modes. Evidence:
+academic-image-regression-before, academic-image-regression-after,
+academic-image-regression-after-production and academic-image-*-build.log.
+Fresh hosted exact-source certification still required; rejected image not deployed.
