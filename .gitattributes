@@ -56,3 +56,9 @@ frontend/caddy/go.mod text eol=lf
 frontend/caddy/go.sum text eol=lf
 
 frontend/Caddyfile -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# Retain existing CRLF source bytes; inspect real whitespace independently.
+frontend/src/components/AIProductCard.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/components/ProductCard.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/ProductDetail.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/utils/storefrontProduct.js -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

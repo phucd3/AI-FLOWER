@@ -89,6 +89,9 @@ test('Sold quantities distinguish verified zero from missing, malformed and unsa
   assert.equal(soldQuantity(0), 0)
   assert.equal(soldQuantity(2000), 2000)
   assert.equal(soldQuantityLabel(2000), 'Đã bán 2.000')
+  assert.equal(soldQuantityLabel(2, 'PARTIAL'), 'Đã xác minh 2 đã bán')
+  assert.equal(soldQuantityLabel(null, 'UNAVAILABLE'), 'Đã bán: chưa đủ dữ liệu xác minh')
+  assert.equal(soldQuantityLabel(0, 'NONE'), 'Đã bán 0')
   for (const value of [null, undefined, '', '0', false, -1, 0.5, NaN, Infinity, 2 ** 53]) {
     assert.equal(soldQuantity(value), null)
     assert.equal(soldQuantityLabel(value), 'Đã bán: chưa xác định')

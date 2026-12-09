@@ -44,7 +44,7 @@ from app.services import cod_failed_advance, commercial_loyalty, commercial_mone
 from app.services import review_service
 from app.services import grab_webhook_log
 from app.services import receipt_service
-from app.services.catalog_sales import verified_quantities, verified_units_query
+from app.services.catalog_sales import sales_view, verified_quantities, verified_units_query
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services import operations_capabilities
 from app.services import commercial_subsidies, loyalty_checkout
@@ -3237,8 +3237,8 @@ def _public_product(product: Product, sales=None) -> ProductOut:
     product_sales, variant_sales = sales if sales is not None else ({}, {})
     known_sales = settings.commercial_live
     return result.model_copy(update={
-        "sold_quantity": product_sales.get(product.id, 0) if known_sales else None,
-        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id], "sold_quantity": variant_sales.get(v.id, 0) if known_sales else None}) for v in result.variants],
+        **sales_view(product_sales if known_sales and sales is not None else None, product.id),
+        "variants": [v.model_copy(update={"stock_quantity": stocks[v.id], **sales_view(variant_sales if known_sales and sales is not None else None, v.id)}) for v in result.variants],
         "shop_name": product.shop.name if product.shop else None,
         "shop_city": None,
         "shop_district": None,
@@ -4033,11 +4033,11 @@ def public_products(
             for pid, tag, *fields in cursor:
                 if occasion and occasion not in _norm_text(tag or "Khác"):
                     continue
-                if pid not in rank and not catalog_matches(terms, (*fields, tag or "Khác")):
+                if pid not in rank and not catalog_matches(terms, (*fields, tag or "Khác"), flower=fields[2], color=fields[3]):
                     continue
                 if use_relevance:
                     import heapq
-                    candidate = (catalog_relevance(terms, fields[0], (*fields[1:], tag)), pid)
+                    candidate = (catalog_relevance(terms, fields[0], (*fields[1:], tag), flower=fields[2], color=fields[3]), pid)
                     if len(scored) < wanted:
                         heapq.heappush(scored, candidate)
                     elif candidate > scored[0]:
@@ -4539,6 +4539,8 @@ def _ai_reference_filter(ctx):
 
 def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
     kind = _norm_text(requested_type)
+    if settings.commercial_live:
+        return catalog_matches(parse_catalog_query(kind)[0],(product.name,product.description,product.flower_type,product.occasion,product.color),flower=product.flower_type,color=product.color)
     if re.search(r"(?<!\w)" + re.escape(kind) + r"(?!\w)", hay):
         return True
     if settings.commercial_live and academic_gemini.commercial_flower_matches(hay, requested_type):
@@ -4551,6 +4553,10 @@ def _primary_catalog_flower(product, requested_type):
     if not requested_type:
         return True
     leading_type = (product.flower_type or product.name).split(",", 1)[0]
+    if settings.commercial_live:
+        from ..services.catalog_search import flower_components
+        leading_type = flower_components(product.flower_type or product.name)[0]
+        return catalog_matches(parse_catalog_query(requested_type)[0], (product.name,"",leading_type,"",product.color), flower=leading_type,color=product.color)
     return _matches_ai_flower_type(product, _norm_text(leading_type), requested_type)
 
 
@@ -4578,7 +4584,19 @@ def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, 
             ok, earliest_v, remaining, reason_v = availability_for_variant(v, requested_date, db, snapshot=availability_snapshot)
             item.update({"available": ok, "remaining_capacity": remaining, "earliest_available_date": earliest_v, "availability_reason": reason_v})
         variant_cards.append(item)
-    return AIProductCard(id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
+    sale_fields={}
+    if settings.commercial_live:
+        if 'public_ai_sales' not in db.info:
+            ids=list(db.scalars(select(Product.id).where(Product.status=='ACTIVE').limit(5000)))
+            db.info['public_ai_sales']=verified_quantities(db,ids)[0]
+            db.info['public_ai_sales_ids']=set(ids)
+        if product.id not in db.info['public_ai_sales_ids']:
+            extra=verified_quantities(db,[product.id])[0]
+            db.info['public_ai_sales'].update(extra)
+            db.info['public_ai_sales'].uncertain.update(extra.uncertain)
+            db.info['public_ai_sales_ids'].add(product.id)
+        sale_fields=sales_view(db.info['public_ai_sales'],product.id)
+    return AIProductCard(**sale_fields,id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
 
 
 def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session, requested_date=None, *, availability_snapshot=None):

@@ -1270,3 +1270,134 @@ fixtures; preserve every assertion and mutation mock. Targeted17tests+6subtests
 PASS, including7SQLtransport/orphan tests; separate independent10catalog tests
 PASS. Never recreate a blocking sentinel on the qualified/live operational folder
 or weaken production gates to accommodate a unit fixture.
+
+
+## BL-165 — Public units sold excluded complete historical payOS purchase (P2)
+
+Owner ROUND3 explicitly changes the read metric: public purchased units are
+independent of Seller settlement and new-write cohort. Independent agent
+/root/final_artifact_gate made two scoped READ ONLY LIVE transactions at
+2026-12-09T15:33:31.355770Z and15:34:22.122931Z, fresh bound to API4ee9a470,
+WEB905497fd, ai_flower_commercial/system7710514030705856546/data_modeLIVE.
+Product7 Christmas Wishes/order1/item1 has quantity1, delivered order+parcel+
+delivery+job, verified line receipt1, exact captured payOS attempt/APPLIED
+bank receipt and matching amount/reference/transaction, no financial cases;
+its PLATFORM settlement also matches ledger/owner/Admin evidence. Order3's2
+units FAILED and remain excluded. Old query rejects the real historical unit
+because money_versionNULL, ID<=6, preactivation date, methodPAYOS, PLATFORM
+custody and positive Seller credit. Never infer quantity from review1/rating5.
+Reviewer evidence is the sanitized tool transcript, not a reviewer-created file.
+
+Candidate READ projection now requires delivered goods, exact verified line
+receipt, paid amount/status and source provenance. It admits legacyNULL without
+rewriting money history; no new financial/write cohort. COD additionally requires
+latest strict-JSON-boolean approved collection, actual Admin actor, correct maker
+(assigned Driver/own Seller), linked job/delivery/parcel and exact goods+freight.
+Prepaid payOS requires stored PAID attempt + exact APPLIED receipt/link/reference/
+bank transaction. Wallet purchases require original matching completed debit.
+Seller settlement is no longer a purchase prerequisite. Uncertain goods returns
+are omitted; monetary refunds never invent returned quantities. Response evidence
+states VERIFIED/PARTIAL/UNAVAILABLE/NONE distinguish a verified lower bound from
+unknown history; a proven freight-only refund does not erase sold goods. Home,
+Search, Shop, ProductDetail and AIProductCard use the same metric/status. No sale
+schema, financial data, read/write guard or protected historical record changed.
+
+63actual PostgreSQL16 TEST fixtures PASS, including legacyNULL payOS without
+settlement, wrong amounts/bank transaction/REVIEW/missinglink, failed orders,
+latest/corrupt boolean/actor/delivery/parcel evidence, quantity/return ambiguity,
+constant-query catalog and unknown/partial display. SQLite fixtures also covered.
+Tests formerly requiring public settlement/cohort intentionally follow Owner's
+new public-read contract; financial-settlement and write-fence tests unchanged.
+
+## BL-166 — Flower search treated rose phrase as pink substring (P2)
+
+Old parse_query removed 'hoa' then matches('hong') searched palette/prose,
+returning pink lilies/chrysanthemums/pine. Shared canonical taxonomy now extracts
+flower phrases/synonyms before filler removal, distinguishes 'hoa hồng'/'hồng'
+(species) from 'màu hồng' (palette), validates product flower metadata/explicit name
+rather than marketing description, and uses word-prefix matching for incomplete
+queries. Suggestions separate keyword/product/shop items and only canonical
+flower labels, never long color prose as species. Public Search/autocomplete and
+AI flower filtering share the parser; canonicalize Ly/Lan/Cúc/Tulip etc before
+matching. Explicit màu hồng never establishes rose even as a separate component;
+primary species uses the same comma/semicolon/slash/plus/ampersand separators.
+Existing debounce/race/pagination/listbox controls retained. Thirteen
+new taxonomy cases plus existing API/budget/privacy/scale regressions PASS.
+
+## BL-167 — Commercial floating AI disabled; compact history unscoped (P2)
+
+Commercial Layout suppressed the widget. Blindly restoring compact mode would
+reuse the unscoped legacy history path. Candidate enables only guest/Customer
+shopping routes, hides for menus and never covers cart/checkout/financial/backoffice.
+Popup and /ai share the authenticated active thread; history keys and every entry
+are account-bound. Unknown-owner legacy compact threads are never reassigned;
+guest drafts stay memory-only, login resume is short-lived text only. Account
+switch aborts in-flight requests, clears preview/objectURLs and resets render;
+no image/blob/vector is persisted. No provider privacy/cost gate changed.
+
+Rebuilt wide assistant with collapsible history, multiline composer, compact
+preview/actions, explicit consent and real streamed byte/MB/% progress for weights
+and cache verification (no synthetic progress). Model starts only after explicit
+consent+send; timeout/cancel releases worker, verified cached weights reused.
+Actual Chrome on isolated networkNONE/resource-limited/read-only source at
+390/820/1440 executes real pinned ONNX CPU model; continuity, guest auth gate,
+account switch isolation, no eager download, vector-only request, multiline,
+no overflow/runtime errors and viewport-visible composer PASS. Parent and
+independent reviewer inspected six screenshots. This verifies UX/inference,
+not flower classifier quality; difficult holdout remains30%baseline and no new
+classifier is enabled. OpenRouter private inference stays disabled.
+
+## BL-168 — Operational policy blocks legitimate CRM draft/version actions (P2)
+
+Owner-approved non-payment CRM writes had been omitted from exact SAFE_WRITES.
+Open only POST /admin/crm/policies/drafts and /admin/crm/policies/{id}/confirm;
+existing handler Admin/RBAC/version locks/approval checks stay authoritative.
+LOYALTY confirm remains separate and blocked until its own qualified activation.
+UI can load an existing policy into a NEW immutable draft, preserving prior
+versions and effective dates. RFM validation rejects bool/fractional/nonpositive/
+out-of-bound VND rather than accepting bool as int. Seller CRM now exposes real
+buyer name+customer ID after the existing shop scope/404 check; email/phone/
+address remain excluded from CRM, cross-shop orders/tickets remain excluded.
+Actual ASGI valid/invalid/Admin/Customer/Seller/Driver draft-preview-confirm,
+replay and loyalty/wallet denial fixtures PASS. No schema or automatic activation.
+
+## BL-169 — Bounded freshness-only exception for the next commerce update
+
+Owner explicitly authorized controlled GoDB freshness exceptions; new feature
+release uses fresh official before/zip/after snapshot16:14:09Z. All three report
+modified2026-12-04T21:12:45Z; archiveCRC PASS, SHA2852263518bdd713669e9933f20b63e6574d361ef7849c77df4038d806bdbe80,
+metadataSHA221afcad677012a3f68ac331ec309dc9d1fe847647c6acf938c5680988e7da84.
+This is observed integrity over verified canonical HTTPS, not an upstream signed
+checksum. Go official documentation says modified is not a wall-clock freshness
+measure (https://go.dev/doc/security/vuln/database). Upstream still unpublished
+newer snapshot; residual risk remains missing/unpublished advisories. Independently
+queried current OSV for171source modules including actual patched Go1.27.5,
+toolchain1.27.5/xnet0.64.0:0findings at16:14:39Z. This supplements fresh hosted
+Trivy plus source/binary scans; neither absence alone proves no vulnerability.
+
+New exception policy OWNER-COMMERCE-20261209-FRESH-UPSTREAM-4H applies only to
+explicit official release branch from2026-12-09T16:15:00Z through20:14:59Z;
+receipt age<=4h, exact run/context, immutable before/archive/after bytes, no-cache
+HTTPS/no redirect, source+binary/Trivy and all-finding rejection retained. No
+fake timestamp, skipped scanner/finding or automatic renewal. Synthetic test
+clock moves into the new window; expiry/tamper/wrong-branch rejection expectations
+unchanged. This does not expire or disable the website; it bounds new artifact
+qualification. Existing release remains online; no operational flags changed.
+
+Group1 evidence root C:/AI-FLOWER.tmp/commercial-management-20261209/: live
+rootcause in reviewer tool transcript, postgres-catalog.log, frontend-unit.log,
+browser-run.log, browser/results.json and six consent/assistant screenshots,
+go-upstream/20261209T161409Z-receipt.json and osv-current.json. Independent review
+is scoped to this diff; full hosted CI/GHCR/exact artifacts and LIVE readback are
+still required. No claim that all Admin/moderation/voucher/payOS/classifier work
+is complete. Preserve remaining Owner requirements across incremental releases.
+
+Final scoped independent review by /root/final_artifact_gate identified two
+additional P2 taxonomy edges: comma-separated explicit pink color inferred rose;
+primary flower split only commas while taxonomy allowed other separators. Both
+root causes fixed using shared component splitting and excluding explicit color
+phrases. Final local evidence: backend-affected-final.log 110passed/17subtests;
+taxonomy-final.log 13passed after these fixes; frontend-unit.log131passed,
+0failed/0skipped, including PARTIAL/UNAVAILABLE/NONE sales labels. PostgreSQL
+63passed and actual browser six screenshots retained. This is pre-release
+validation; hosted exact-SHA CI and deployed official-domain verification pending.

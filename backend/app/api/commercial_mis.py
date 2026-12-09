@@ -1032,7 +1032,7 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
         else:
             parcel, order, payment, customer = record
             key = (customer.id, order.id)
-            tx = transactions.setdefault(key, {"customer_id": customer.id, "customer_name": None,
+            tx = transactions.setdefault(key, {"customer_id": customer.id, "customer_name": customer.full_name,
                 "order_id": order.id, "paid_at": payment.paid_at, "gross": Decimal(0),
                 "customer_refund": Decimal(0), "seller_share": Decimal(0), "refund_known": True,
                 "seller_share_known": True})
@@ -1093,7 +1093,7 @@ def _crm_customer_rows(db: Session, *, seller_id: int | None = None,
                                for tx in recent_365), Decimal(0))
         last = item["last_paid_at"]
         result.append({"customer_id": item["customer_id"],
-            "customer_name": item["customer_name"] if seller_id is None else f"Khách hàng #{item['customer_id']}",
+            "customer_name": item["customer_name"],
             "transaction_count": len(txs), "last_purchase_at": _vn_timestamp(last),
             "recency_days": max(0, (now - last).days) if last else None,
             "gross_purchase_vnd": str(gross),
@@ -1291,7 +1291,7 @@ def seller_crm_customers(response: Response, format: str = "json", start: date |
             "transaction_definition": "Kiện đã giao thuộc shop của nhà bán và có thanh toán ghi nhận.",
             "segmentation_status": "ACTIVE" if policy else "UNCONFIGURED", "segmentation_version": policy.version if policy else None,
             "segmentation_note": "Phân nhóm dùng phiên bản CRM đã Admin xác nhận.",
-            "pii_policy": "Ẩn email, số điện thoại và địa chỉ; mỗi khách hàng chỉ hiện trong phạm vi nhà bán.",
+            "pii_policy": "Tên người mua và mã khách trong phạm vi shop; không cung cấp email, điện thoại hoặc địa chỉ liên hệ ngoài xử lý đơn.",
             "rfm_available": summary["lifetime_qualifying_customers"] > 0, "customers": rows}
 
 
@@ -1384,8 +1384,8 @@ def _crm_profile_snapshot(reader, customer_id: int, *, seller_id: int | None):
         "rfm": {"version": policy.version if policy else None, "evaluated_at": _vn_timestamp(evaluated_at),
                 "segment": _crm_rfm_segment(lifetime[0] if lifetime else None, policy.policy_json,
                                             evaluated_at=evaluated_at) if policy else "UNCONFIGURED"},
-        "customer_name": customer.full_name if seller_id is None else f"Khách hàng #{customer.id}",
-        "seller_pii_policy": "Không cung cấp thông tin liên hệ trong CRM Seller.",
+        "customer_name": customer.full_name,
+        "seller_pii_policy": "Chỉ tên người mua và lịch sử tại shop; thông tin liên hệ xử lý đơn nằm trong hồ sơ đơn theo quyền.",
         "preferences": _crm_profile_json(profile) if seller_id is None else None,
         "order_history": order_rows, "reviews": reviews, "conversations": conversations,
         "tickets": tickets, "tickets_status": "AVAILABLE",
@@ -1771,11 +1771,11 @@ def create_crm_policy_draft(body: CRMPolicyDraftIn, user: User = Depends(current
         if set(body.policy_json) != required:
             raise HTTPException(422, "Thiếu ngưỡng RFM hoặc có trường không hỗ trợ")
         for key in required - {"vip_spend_min_vnd"}:
-            if not isinstance(body.policy_json[key], int) or body.policy_json[key] <= 0:
+            if type(body.policy_json[key]) is not int or not 1 <= body.policy_json[key] <= 1_000_000_000:
                 raise HTTPException(422, f"Ngưỡng {key} phải là số nguyên dương")
         vip_spend = body.policy_json["vip_spend_min_vnd"]
-        if not isinstance(vip_spend, (int, float)) or isinstance(vip_spend, bool) or vip_spend <= 0:
-            raise HTTPException(422, "Ngưỡng chi tiêu VIP phải là số dương")
+        if type(vip_spend) is not int or not 1 <= vip_spend <= 999_999_999_999:
+            raise HTTPException(422, "Ngưỡng chi tiêu VIP phải là VND nguyên dương trong hạn mức")
         if body.policy_json["new_order_count"] != 1 or body.policy_json["returning_order_count_min"] < 2:
             raise HTTPException(422, "Ngưỡng doanh thu hoặc số đơn không hợp lệ")
         if body.policy_json["inactive_days"] <= body.policy_json["at_risk_days"]:

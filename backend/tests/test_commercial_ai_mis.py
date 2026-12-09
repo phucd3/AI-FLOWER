@@ -883,7 +883,7 @@ def test_crm_customer_rfm_is_paid_delivered_refund_aware_and_shop_scoped(demo_db
 
     seller_report = commercial_mis.seller_crm_customers(Response(), user=seller, db=db)
     seller_row = next(row for row in seller_report["customers"] if row["customer_id"] == customer.id)
-    assert seller_row["customer_name"] == f"Khách hàng #{customer.id}"
+    assert seller_row["customer_name"] == customer.full_name
     assert all(row["customer_id"] != other_customer.id for row in seller_report["customers"])
     assert all(row["customer_id"] != refunded_customer.id for row in seller_report["customers"])
     assert "email" not in seller_row and "phone" not in seller_row and "address" not in seller_row

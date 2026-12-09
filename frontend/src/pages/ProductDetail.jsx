@@ -324,7 +324,7 @@ function ProductDetails({ id }) {
             {rating != null && <strong style={{ color: '#F59E0B', fontWeight: 800 }}>{rating.toFixed(1)}</strong>}
             <Stars value={rating} />
             <span style={{ color: 'var(--c-muted)', fontSize: '0.85rem' }}>{reviews.toLocaleString('vi-VN')} đánh giá</span>
-            <SoldQuantity value={product.sold_quantity} className="productSoldDetail"/>
+            <SoldQuantity value={product.sold_quantity} status={product.sold_quantity_status} className="productSoldDetail"/>
           </div>
 
           <div style={{ background: 'var(--c-primary-light)', borderRadius: 'var(--r-xl)', padding: '18px 20px', border: '1px solid var(--c-primary-glow)' }}>
@@ -369,7 +369,7 @@ function ProductDetails({ id }) {
             </div>
           </div>
 
-          <p className="variantSold">Biến thể đang chọn: <SoldQuantity value={variant?.sold_quantity}/></p>
+          <p className="variantSold">Biến thể đang chọn: <SoldQuantity value={variant?.sold_quantity} status={variant?.sold_quantity_status}/></p>
 
           {/* Options */}
           {product.options?.length > 0 && (

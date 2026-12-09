@@ -42,6 +42,9 @@ SAFE_WRITES = (
     ('PUT|DELETE', r'/admin/routing-locations/(?:shop|customer-address)/[1-9][0-9]*'),
     ('PUT', r'/customer/crm/profile'), ('POST', r'/customer/crm/(?:consents|tickets)'),
     ('POST', r'/admin/crm/tickets/[1-9][0-9]*/actions'),
+    # Versioned CRM metadata only; financial loyalty approval stays fenced.
+    ('POST', r'/admin/crm/policies/drafts'),
+    ('POST', r'/admin/crm/policies/[1-9][0-9]*/confirm'),
     ('POST', r'/admin/catalog/categories'), ('PUT', r'/admin/catalog/categories/[1-9][0-9]*'),
     ('PUT', r'/seller/inventory-costing/[1-9][0-9]*/suppliers/[A-Za-z0-9_-]+'),
     ('POST', r'/seller/inventory-costing/[1-9][0-9]*/lots'),

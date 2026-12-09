@@ -26,7 +26,9 @@ export function soldQuantity(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
-export function soldQuantityLabel(value) {
+export function soldQuantityLabel(value, status) {
   const quantity = soldQuantity(value)
+  if (status==='UNAVAILABLE') return 'Đã bán: chưa đủ dữ liệu xác minh'
+  if (status==='PARTIAL') return `Đã xác minh ${quantity?.toLocaleString('vi-VN')||0} đã bán`
   return quantity == null ? 'Đã bán: chưa xác định' : `Đã bán ${quantity.toLocaleString('vi-VN')}`
 }

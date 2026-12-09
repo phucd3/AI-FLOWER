@@ -406,7 +406,7 @@ def run():
         assert Decimal(seller_customer["customer_refunded_vnd"]) == 50
         assert Decimal(seller_customer["seller_refund_share_vnd"]) == 20
         assert Decimal(seller_customer["net_purchase_vnd"]) == 50
-        assert seller_customer["customer_name"] == f"Khách hàng #{buyer.id}"
+        assert seller_customer["customer_name"] == buyer.full_name
         from app.api.commercial_mis import CRMCampaignDraftIn, CRMConsentIn, CRMPolicyDraftIn, CRMTicketCreate
         rfm = CRMPolicyDraftIn(policy_type="RFM", policy_json={
             "new_order_count": 1, "returning_order_count_min": 2, "loyal_order_count_min": 5,

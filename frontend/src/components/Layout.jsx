@@ -6,6 +6,7 @@ import { useNotifications } from '../hooks/useNotifications'
 import { useDropdown } from '../hooks/useDropdown'
 import { maskEmail } from '../utils/privacy'
 import AIChat from './AIChat'
+import { floatingAssistantAllowed } from '../utils/assistantHistory'
 import CatalogSearch from './CatalogSearch'
 import { suggestionDestination } from '../utils/catalogSuggestions'
 import NotificationBell from './NotificationBell'
@@ -251,7 +252,7 @@ export default function Layout({ children }) {
     </aside>
 
     <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{termsNotice}{children}</div>
-    {!COMMERCIAL_LIVE && !isAuthPage && !['/ai', '/cart', '/checkout'].includes(location.pathname) && <AIChat />}
+    {!isAuthPage && floatingAssistantAllowed(location.pathname,user?.role) && <AIChat key={user?.id||'guest'} hidden={menuOpen||profileMenu.open} />}
     {!isAuthPage && showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 
     <footer className="siteFooter">

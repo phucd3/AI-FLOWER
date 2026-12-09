@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, Package, Sparkles, Star, Truck } from 'lucide-react'
 import { formatMoney } from '../services/aiService'
 import { getAIEligibility, unitLabel } from '../utils/aiEligibility'
+import SoldQuantity from './SoldQuantity'
 import { useStore } from '../context/StoreContext'
 
 export default function AIProductCard({ p, compact = false, onAdd }) {
@@ -59,6 +60,7 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
         <div className="chatProductInfo"><b>{p.name}</b><small>{p.shop}</small></div>
       </Link>
     </div>
+    <SoldQuantity value={p.sold_quantity ?? storeProduct?.sold_quantity} status={p.sold_quantity_status || storeProduct?.sold_quantity_status}/>
     <div className="chatMetaGrid">
       <div><strong>{priceLabel}</strong><small>{p.selected_variant_name || p.displayVariant?.name || (p.variants?.length > 1 ? `${p.variants.length} biến thể` : 'Khoảng giá')}</small></div>
       <div>{p.reviews > 0 && p.rating != null ? <><strong><Star size={12} fill="currentColor"/> {p.rating}</strong><small>{p.reviews} đánh giá</small></> : <small>Chưa có đánh giá</small>}</div>

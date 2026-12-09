@@ -79,6 +79,7 @@ class VariantOut(BaseModel):
     id: int; name: str; price: Decimal; sku: str|None; image_urls: list[str] = Field(default_factory=list); stock_quantity: int; is_active: bool = True
     availability_type: str; minimum_preorder_days: int; preparation_time_days: int; daily_capacity: int|None
     sold_quantity: int | None = Field(default=None, ge=0)
+    sold_quantity_status: Literal["VERIFIED", "PARTIAL", "UNAVAILABLE", "NONE"] | None = None
 
 class OptionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -107,6 +108,7 @@ class ProductOut(ProductReviewStats):
     base_price: Decimal; shop_id: int; shop_name: str|None = None; shop_city: str|None = None; shop_district: str|None = None; category_id: int|None; status: str = "ACTIVE"
     variants: list[VariantOut] = Field(default_factory=list); options: list[OptionOut] = Field(default_factory=list)
     sold_quantity: int | None = Field(default=None, ge=0)
+    sold_quantity_status: Literal["VERIFIED", "PARTIAL", "UNAVAILABLE", "NONE"] | None = None
 
 class SellerVariantOut(VariantOut):
     sellable_stock_quantity: int
@@ -706,6 +708,8 @@ class AISearchIn(AIChatMessageIn):
     address_id: int|None = Field(default=None, gt=0)
 
 class AIProductCard(ProductReviewStats):
+    sold_quantity: int | None = Field(default=None,ge=0)
+    sold_quantity_status: Literal["VERIFIED", "PARTIAL", "UNAVAILABLE", "NONE"] | None = None
     id: int
     name: str
     shop_id: int

@@ -19,7 +19,7 @@ from w07_evidence import file_hash
 from w07_fixture import ENV, CONTEXT
 
 
-NOW = datetime(2026, 12, 8, 6, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 9, 16, 20, tzinfo=timezone.utc)
 OLD = {"modified": "2026-12-04T21:00:00Z"}
 
 

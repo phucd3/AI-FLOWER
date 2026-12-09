@@ -54,7 +54,7 @@ export default function ProductCard({ p }) {
           </> : 'Chưa có đánh giá'}
         </div>
 
-        <SoldQuantity value={p.sold_quantity}/>
+        <SoldQuantity value={p.sold_quantity} status={p.sold_quantity_status}/>
 
         {/* Footer */}
         <div className="cardBottom">

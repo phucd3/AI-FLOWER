@@ -10,6 +10,7 @@ async function weights() {
   let cache
   try { cache = await caches.open('ai-flower-public-model-v1') } catch { /* Storage may be unavailable. */ }
   let response = await cache?.match(MODEL_URL)
+  const cached=Boolean(response)
   if (!response) {
     status('Đang tải mô hình miễn phí về thiết bị (khoảng 63 MB)…')
     response = await fetch(MODEL_URL, { credentials: 'omit', referrerPolicy: 'no-referrer' })
@@ -23,7 +24,9 @@ async function weights() {
     size += value.length
     if (size > MODEL_BYTES) { await reader.cancel(); throw new Error('Kích thước mô hình không hợp lệ.') }
     parts.push(value)
+    status({phase:cached?'cache':'download',text:cached?'Đang kiểm tra model đã lưu…':'Đang tải model về thiết bị…',loaded:size,total:MODEL_BYTES})
   }
+  status({phase:'verify',text:'Đang xác minh checksum mô hình…',loaded:size,total:MODEL_BYTES})
   if (size !== MODEL_BYTES) throw new Error('Tải mô hình chưa hoàn tất.')
   const buffer = new Uint8Array(size)
   let position = 0

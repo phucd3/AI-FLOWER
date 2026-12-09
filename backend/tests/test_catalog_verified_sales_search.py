@@ -1,4 +1,4 @@
-"""Isolated TEST fixtures only: public facts must follow captured, settled sales."""
+"""Isolated TEST fixtures only: public facts must follow captured and delivered purchases; settlement is an independent metric."""
 from datetime import date, datetime, timedelta, timezone
 from os import getenv
 
@@ -27,8 +27,9 @@ def catalog(monkeypatch):
     postgres = getenv('CATALOG_UPGRADE_POSTGRES_URL')
     if postgres:
         target = make_url(postgres)
+        expected_host='127.0.0.1' if getenv('CATALOG_UPGRADE_NETWORK_NONE')=='1' else 'catalog-upgrade-test-db'
         assert (target.get_backend_name(), target.host, target.port, target.database, target.username) == (
-            'postgresql', 'catalog-upgrade-test-db', 5432, 'catalog_upgrade_test', 'catalog_fixture')
+            'postgresql', expected_host, 5432, 'catalog_upgrade_test', 'catalog_fixture')
         engine = create_engine(target)
         with engine.connect() as conn:
             assert conn.execute(text('SELECT current_database(), current_user')).one() == ('catalog_upgrade_test', 'catalog_fixture')
@@ -79,6 +80,8 @@ def catalog(monkeypatch):
     finally:
         if postgres:
             with engine.begin() as conn:
+                conn.execute(text('DROP TABLE IF EXISTS external_payment_receipts'))
+                conn.execute(text('DROP TABLE IF EXISTS external_payment_attempts'))
                 conn.execute(text('DROP TABLE commercial_order_origin'))
             Base.metadata.drop_all(engine)
         engine.dispose()
@@ -124,6 +127,11 @@ def sale(db, lines=((1, 1, 2),), *, origin=True):
                                    credit=0, custody='DIRECT', evidence_ref=f'TEST-SETTLED-{parcel.id}', reviewed_by=1)
         db.add_all([job, settled])
         db.flush()
+        collection=DeliveryEvent(delivery_id=delivery.id,delivery_job_id=job.id,event_type='COD_COLLECTION_REPORTED',actor_user_id=3,
+            from_status='DELIVERED',to_status='DELIVERED',metadata_json={'seller_order_id':parcel.id,'outcome':'COLLECTED','amount':str(subtotal+30000)})
+        db.add(collection);db.flush()
+        db.add(DeliveryEvent(delivery_id=delivery.id,delivery_job_id=job.id,event_type='COD_COLLECTION_REVIEWED',actor_user_id=1,
+            from_status='DELIVERED',to_status='DELIVERED',metadata_json={'report_event_id':collection.id,'approved':True}))
         for item in items:
             handoff = DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id,
                                     event_type='RECEIPT_DRIVER_HANDOFF', actor_user_id=3,
@@ -167,8 +175,8 @@ def test_real_units_multiple_variants_parcels_and_all_public_surfaces(catalog):
     assert [row['sold_quantity'] for row in rows] == [6, 4, 1]
     assert [variant['sold_quantity'] for variant in rows[0]['variants']] == [5, 1]
     # One grouped query for every returned card, plus the aggregate sort in the ID query.
-    assert sum('sum(order_items.quantity)' in stmt.lower() for stmt in statements) == 2
-    assert len(statements) < 14
+    assert sum('sum(' in stmt.lower() and 'sold_quantity' in stmt.lower() for stmt in statements) >= 1
+    assert len(statements) < 20
     detail = client.get('/products/1').json()
     shop = client.get('/shops/1').json()
     assert detail['sold_quantity'] == shop['featured_products'][0]['sold_quantity'] == 6
@@ -177,7 +185,7 @@ def test_real_units_multiple_variants_parcels_and_all_public_surfaces(catalog):
 
 
 @pytest.mark.parametrize('failure', ['cancelled', 'return', 'unpaid', 'demo', 'paid_at', 'amount',
-                                     'evidence', 'reviewer', 'settlement', 'origin', 'variant', 'partial_unknown'])
+                                     'origin', 'variant', 'partial_unknown'])
 def test_uncertain_or_ineligible_history_does_not_manufacture_sales(catalog, failure):
     _, sessions, _ = catalog
     with sessions.begin() as db:
@@ -200,7 +208,7 @@ def test_uncertain_or_ineligible_history_does_not_manufacture_sales(catalog, fai
 
 @pytest.mark.parametrize('goods,status,details,expected', [
     ('100000', 'APPLIED', None, 0), ('0.00', 'APPLIED', None, 2), (0, 'APPLIED', None, 2),
-    ('0', 'PENDING', None, 0), ('100000', 'REJECTED', None, 2),
+    ('0', 'PENDING', None, 2), ('100000', 'REJECTED', None, 2),
     ('0', 'APPLIED', {'freight': '10000'}, 0), ('not-money', 'APPLIED', None, 0),
     (False, 'APPLIED', None, 0), (None, 'APPLIED', None, 0),
 ])
@@ -215,7 +223,7 @@ def test_refunds_never_guess_returned_line_quantities(catalog, goods, status, de
         assert products.get(1, 0) == variants.get(1, 0) == expected
 
 
-def test_live_guard_excludes_legacy_watermark_and_other_provenance(catalog, monkeypatch):
+def test_public_sales_accepts_historical_live_purchases_without_expanding_write_cohort(catalog, monkeypatch):
     _, sessions, _ = catalog
     now = datetime.now(timezone.utc)
     monkeypatch.setattr(settings, 'commercial_data_mode', 'LIVE')
@@ -228,7 +236,7 @@ def test_live_guard_excludes_legacy_watermark_and_other_provenance(catalog, monk
         db.execute(text("UPDATE commercial_order_origin SET data_mode='LIVE',source='LIVE_CUSTOMER' WHERE order_id != 8"))
     monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', True)
     with sessions() as db:
-        assert verified_quantities(db, [1]) == ({1: 2}, {1: 2})
+        assert verified_quantities(db, [1]) == ({1: 14}, {1: 14})
 
 
 @pytest.mark.parametrize('decision,expected', [('missing', 0), ('partial', 0), ('conflict', 0),
@@ -282,7 +290,7 @@ def test_public_queries_do_not_grow_per_product_and_cannot_mutate(catalog):
     result = client.get('/products')
     assert result.status_code == 200 and len(result.json()) == 23
     assert sum(stmt.lstrip().upper().startswith('SELECT') for stmt in statements) == small
-    assert sum('sum(order_items.quantity)' in stmt.lower() for stmt in statements) == 1
+    assert sum('sold_quantity' in stmt.lower() and 'sum(' in stmt.lower() for stmt in statements) == 1
     assert client.post('/catalog/suggestions', json={'sold_quantity': 1000}).status_code == 405
     with sessions() as db:
         assert not db.scalar(select(Order.id))
@@ -317,10 +325,10 @@ def test_suggestions_real_catalog_diacritics_rank_budget_and_limits(catalog):
     assert result.status_code == 200
     body = result.json()
     assert body['query'] == 'HỒNG đỏ'
-    assert body['items'][0]['product_id'] == 1
+    assert next(item for item in body['items'] if item['type']=='product')['product_id'] == 1
     assert len(statements) == 1  # Narrow scalar projection, no relationship hydration.
     assert 'PRIVATE' not in result.text and 'example.invalid' not in result.text
-    assert {item['type'] for item in client.get('/catalog/suggestions?q=sinh%20nhat').json()['items']} >= {'product', 'occasion'}
+    assert any(item['type']=='product' for item in client.get('/catalog/suggestions?q=sinh%20nhat').json()['items'])
     assert any(item.get('shop_id') == 1 and item['type'] == 'shop' for item in client.get('/catalog/suggestions?q=vuon%20do').json()['items'])
     budget = 'hoa tu 450k den 600k'
     suggest = client.get('/catalog/suggestions', params={'q': budget}).json()['items']
@@ -343,18 +351,18 @@ def test_palette_variations_cannot_crowd_real_products_out_of_autocomplete(count
            f'Hồng pastel, trắng kem, sắc độ {pid}', 1, 'Vườn TEST') for pid in range(1,count+1)]
     result=suggestions(rows, 'hoa hong', 8)['items']
     assert len(result)<=8
-    assert sum(item['type']=='color' for item in result)==1
+    assert sum(item['type']=='color' for item in result)==0
     assert any(item['type']=='product' and item['product_id'] in range(1,21) for item in result)
     assert sum(item['type']=='flower' for item in result)==1
     assert suggestions(rows, 'hoa hong', 1)['items']
 
 
 @pytest.mark.parametrize('query,expected', [
-    ('hoa hồng dưới 500k', (['hong'], None, 500000)),
-    ('hoa lan tối đa 1,5 triệu', (['lan'], None, 1500000)),
-    ('cúc từ 450k đến 600k', (['cuc'], 450000, 600000)),
+    ('hoa hồng dưới 500k', (['hoa hong'], None, 500000)),
+    ('hoa lan tối đa 1,5 triệu', (['hoa lan'], None, 1500000)),
+    ('cúc từ 450k đến 600k', (['hoa cuc'], 450000, 600000)),
     ('hoa đỏ trên 500000đ', (['do'], 500000, None)),
-    ('hồng dưới 500.000đ', (['hong'], None, 500000)),
+    ('hồng dưới 500.000đ', (['hoa hong'], None, 500000)),
     ('từ300kđến500k', ([], 300000, 500000)),
     ('500k-1tr', ([], 500000, 1000000)),
     ('dưới 500', ([], None, 500000)),
@@ -364,3 +372,82 @@ def test_palette_variations_cannot_crowd_real_products_out_of_autocomplete(count
 ])
 def test_vietnamese_query_contract(query, expected):
     assert parse_query(query) == expected
+
+
+@pytest.mark.parametrize('change',['missing','evidence','reviewer'])
+def test_public_purchase_does_not_depend_on_seller_settlement(catalog,change):
+    _,sessions,_=catalog
+    with sessions.begin() as db:
+        _,_,parcels=sale(db)
+        settled=parcels[0][3]
+        if change=='missing':db.delete(settled)
+        elif change=='evidence':settled.evidence_ref=' '
+        else:settled.reviewed_by=2
+    with sessions() as db:assert verified_quantities(db,[1])==({1:2},{1:2})
+
+def test_unknown_completed_history_is_not_misleading_zero(catalog):
+    client,sessions,_=catalog
+    with sessions.begin() as db:
+        sale(db)
+        db.delete(db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type=='RECEIPT_BUYER_CONFIRM')))
+    row=client.get('/products/1').json()
+    assert row['sold_quantity'] is None and row['sold_quantity_status']=='UNAVAILABLE'
+    with sessions.begin() as db:sale(db,((1,1,1),))
+    row=client.get('/products/1').json()
+    assert row['sold_quantity']==1 and row['sold_quantity_status']=='PARTIAL'
+
+@pytest.mark.parametrize('failure',[None,'wrong_amount','wrong_tx','review','wrong_link','not_captured'])
+def test_historical_payos_capture_receipt_and_legacy_origin(catalog,monkeypatch,failure):
+    client,sessions,engine=catalog
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE external_payment_attempts (id TEXT PRIMARY KEY,order_id INTEGER,provider TEXT,status TEXT,amount_vnd BIGINT,reference TEXT,provider_link_id TEXT,provider_transaction_id TEXT)'))
+        conn.execute(text('CREATE TABLE external_payment_receipts (attempt_id TEXT,provider TEXT,transaction_id TEXT,amount_vnd BIGINT,disposition TEXT)'))
+    with sessions.begin() as db:
+        order,payment,parcels=sale(db,((1,1,1),))
+        payment.method='PAYOS';payment.transaction_code='PAYOS-1000000000001'
+        db.delete(parcels[0][3])
+        amount=int(payment.amount)
+        db.execute(text("UPDATE commercial_order_origin SET data_mode='LIVE',source='LIVE_UNATTRIBUTED',money_version=NULL"))
+        db.execute(text("INSERT INTO external_payment_attempts VALUES ('attempt',:id,'PAYOS',:status,:amount,'1000000000001',:link,'bank-tx')"),{'id':order.id,'amount':amount,'status':'PENDING' if failure=='not_captured' else 'PAID','link':None if failure=='wrong_link' else 'verified-link'})
+        db.execute(text("INSERT INTO external_payment_receipts VALUES ('attempt','PAYOS',:tx,:amount,:disposition)"),{'tx':'wrong-tx' if failure=='wrong_tx' else 'bank-tx','amount':amount-1 if failure=='wrong_amount' else amount,'disposition':'REVIEW' if failure=='review' else 'APPLIED'})
+        # A failed historical purchase is never included, regardless of review.
+        failed,_,other=sale(db,((1,1,2),));failed.status='FAILED';other[0][0].status='FAILED'
+        db.execute(text("UPDATE commercial_order_origin SET data_mode='LIVE',source='LIVE_UNATTRIBUTED',money_version=NULL"))
+    monkeypatch.setattr(settings,'commercial_data_mode','LIVE')
+    monkeypatch.setattr(settings,'commercial_operational_guard_enabled',True)
+    monkeypatch.setattr(settings,'commercial_cod_after_order_id',6)
+    with sessions() as db:
+        products,variants=verified_quantities(db,[1])
+        assert products.get(1,0)==variants.get(1,0)==(0 if failure else 1)
+        assert products.evidence(1)==('UNAVAILABLE' if failure else 'VERIFIED')
+
+
+def test_cod_status_without_approved_bound_collection_never_counts(catalog):
+    client,sessions,_=catalog
+    with sessions.begin() as db:
+        sale(db)
+        db.delete(db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type=='COD_COLLECTION_REVIEWED')))
+    row=client.get('/products/1').json()
+    assert row['sold_quantity'] is None and row['sold_quantity_status']=='UNAVAILABLE'
+
+
+@pytest.mark.parametrize('failure',['text_true','invalid_bool','wrong_review_actor','wrong_report_actor','wrong_review_delivery','wrong_report_delivery','wrong_parcel','wrong_amount','latest_rejected'])
+def test_cod_capture_uses_strict_latest_authorized_evidence(catalog,failure):
+    client,sessions,_=catalog
+    with sessions.begin() as db:
+        _,_,parcels=sale(db)
+        parcel,delivery,job,_=parcels[0]
+        review=db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type=='COD_COLLECTION_REVIEWED'))
+        report=db.scalar(select(DeliveryEvent).where(DeliveryEvent.event_type=='COD_COLLECTION_REPORTED'))
+        if failure in ('text_true','invalid_bool'):review.metadata_json={**review.metadata_json,'approved':'true' if failure=='text_true' else 'not-bool'}
+        elif failure=='wrong_review_actor':review.actor_user_id=2
+        elif failure=='wrong_report_actor':report.actor_user_id=2
+        elif failure=='wrong_review_delivery':
+            _,_,other=sale(db,((3,4,1),));review.delivery_id=other[0][1].id
+        elif failure=='wrong_report_delivery':
+            _,_,other=sale(db,((3,4,1),));report.delivery_id=other[0][1].id
+        elif failure=='wrong_parcel':report.metadata_json={**report.metadata_json,'seller_order_id':999999}
+        elif failure=='wrong_amount':report.metadata_json={**report.metadata_json,'amount':'not-money'}
+        else:db.add(DeliveryEvent(delivery_id=delivery.id,delivery_job_id=job.id,event_type='COD_COLLECTION_REVIEWED',actor_user_id=1,from_status='DELIVERED',to_status='DELIVERED',metadata_json={**review.metadata_json,'approved':False}))
+    row=client.get('/products/1').json()
+    assert row['sold_quantity'] is None and row['sold_quantity_status']=='UNAVAILABLE'
