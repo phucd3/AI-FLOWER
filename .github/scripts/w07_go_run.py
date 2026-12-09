@@ -176,10 +176,10 @@ def metadata(root, work, builder):
         if (
             not tool.splitlines()
             or not re.search(r"(?m)^\s*mod\s+golang.org/x/vuln\s+v1\.10\.0\s+h1:", tool)
-            or "go1.27.4" not in tool.splitlines()[0]
+            or "go1.27.5" not in tool.splitlines()[0]
         ):
             raise EvidenceError("SCANNER_PROVENANCE")
-        value.update(scanner_version="v1.10.0", toolchain="go1.27.4")
+        value.update(scanner_version="v1.10.0", toolchain="go1.27.5")
     if (root / "go-db-metadata.json").exists():
         value["database_modified"] = utc(
             strict_json(bounded_bytes(root / "go-db-metadata.json", 16384))["modified"]

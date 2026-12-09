@@ -57,7 +57,7 @@ def go_scan(path, mode, expected_modules=None, database_modified=None, *, upstre
         raise ValueError("Missing Go module scan inventory")
     inventory = inventories[0]
     require(
-        inventory.get("go_version") == "go1.27.4", "Unexpected scanned Go toolchain"
+        inventory.get("go_version") == "go1.27.5", "Unexpected scanned Go toolchain"
     )
     modules = {}
     for module in inventory["modules"]:
@@ -65,12 +65,12 @@ def go_scan(path, mode, expected_modules=None, database_modified=None, *, upstre
         require(name not in modules, "Duplicate Go module evidence")
         if name == CADDY and version is None:
             version = "(devel)"
-        if name == "stdlib" and version == "v1.27.4":
-            version = "go1.27.4"
+        if name == "stdlib" and version == "v1.27.5":
+            version = "go1.27.5"
         modules[name] = version
     require(modules.get(CADDY) == "(devel)", "Caddy module missing from scan")
     require(
-        modules.get("stdlib") == "go1.27.4", "Go standard library missing from scan"
+        modules.get("stdlib") == "go1.27.5", "Go standard library missing from scan"
     )
     if expected_modules is not None:
         require(
@@ -648,7 +648,7 @@ def verify_pair(
     require(
         go["binary_sha256"] == BINARY_HASH
         and go["source_commit"] == CADDY_COMMIT
-        and go["toolchain"] == "go1.27.4",
+        and go["toolchain"] == "go1.27.5",
         "Caddy binary provenance mismatch",
     )
     require(
@@ -685,7 +685,7 @@ def verify_pair(
     )
     tool_info = (directory / "govulncheck-build-info.txt").read_text()
     require(
-        "go1.27.4" in tool_info.splitlines()[0]
+        "go1.27.5" in tool_info.splitlines()[0]
         and re.search(r"(?m)^\s*mod\s+golang.org/x/vuln\s+v1\.10\.0\s+h1:", tool_info),
         "Go scanner module build provenance mismatch",
     )

@@ -148,10 +148,10 @@ class Certification(unittest.TestCase):
             {"config": config},
             {
                 "SBOM": {
-                    "go_version": "go1.27.4",
+                    "go_version": "go1.27.5",
                     "modules": [
                         {"path": CADDY, "version": "(devel)"},
-                        {"path": "stdlib", "version": "go1.27.4"},
+                        {"path": "stdlib", "version": "go1.27.5"},
                     ],
                 }
             },
@@ -160,6 +160,14 @@ class Certification(unittest.TestCase):
             path = Path(directory) / "go.json"
             path.write_text("\n".join(json.dumps(row, indent=2) for row in events))
             go_scan(path, "source")
+            for toolchain, stdlib in [("go1.27.4", "go1.27.5"), ("go1.27.5", "go1.27.4")]:
+                stale = json.loads(json.dumps(events))
+                stale[1]["SBOM"]["go_version"] = toolchain
+                stale[1]["SBOM"]["modules"][1]["version"] = stdlib
+                path.write_text("\n".join(json.dumps(row) for row in stale))
+                with self.subTest(toolchain=toolchain, stdlib=stdlib), self.assertRaises(ValueError):
+                    go_scan(path, "source")
+            path.write_text("\n".join(json.dumps(row) for row in events))
             with self.assertRaises(ValueError):
                 go_scan(path, "binary")
             path.write_text(

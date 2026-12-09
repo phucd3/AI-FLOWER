@@ -158,7 +158,7 @@ def fixture(root):
     )
     buildinfo = root / "caddy-build-info.txt"
     buildinfo.write_text(
-        "fixture: go1.27.4\n\tpath\t"
+        "fixture: go1.27.5\n\tpath\t"
         + CADDY
         + "/cmd/caddy\n\tdep\t"
         + dep.replace(" ", "\t")
@@ -179,7 +179,7 @@ def fixture(root):
             },
             {
                 "SBOM": {
-                    "go_version": "go1.27.4",
+                    "go_version": "go1.27.5",
                     "modules": [
                         {"path": name, "version": version}
                         for name, version in modules.items()
@@ -192,7 +192,7 @@ def fixture(root):
         )
         (root / f"go-{mode}.exit").write_text("0")
     (root / "govulncheck-build-info.txt").write_text(
-        "fixture: go1.27.4\n\tmod\tgolang.org/x/vuln\tv1.10.0\th1:fixture\n"
+        "fixture: go1.27.5\n\tmod\tgolang.org/x/vuln\tv1.10.0\th1:fixture\n"
     )
     save(root / "go-db-metadata.json", {"modified": now.isoformat()})
     with ZipFile(root / "go-db.zip", "w") as database:
@@ -206,7 +206,7 @@ def fixture(root):
             "subject": subjects["frontend"],
             "binary_sha256": BINARY_HASH,
             "source_commit": CADDY_COMMIT,
-            "toolchain": "go1.27.4",
+            "toolchain": "go1.27.5",
             "build_info_sha256": file_hash(buildinfo),
             "modules": modules,
             "go_mod_sha256": lock_hash("frontend/caddy/go.mod"),

@@ -152,9 +152,9 @@ class UpstreamPolicy(unittest.TestCase):
         rows = [{"config": {"scanner_name": "govulncheck", "scanner_version": "v1.10.0",
                  "scan_mode": "source", "scan_level": "symbol", "protocol_version": "v1.0.0",
                  "db_last_modified": OLD["modified"]}},
-                {"SBOM": {"go_version": "go1.27.4", "modules": [
+                {"SBOM": {"go_version": "go1.27.5", "modules": [
                     {"path": "github.com/caddyserver/caddy/v2"},
-                    {"path": "stdlib", "version": "go1.27.4"}]}}]
+                    {"path": "stdlib", "version": "go1.27.5"}]}}]
         path = self.root / "go.jsonl"
         path.write_text("\n".join(json.dumps(row) for row in rows))
         with patch("w07_certification.datetime", Clock):

@@ -1140,3 +1140,37 @@ function at390/1440 with all assertionsPASS;128frontendunitsPASS. Evidence:
 commercial-local-image-contract/results.json and commercial-image-contract-units.log.
 Real CPU/recognition benchmarks remain separate; this UI fixture claims no
 species accuracy. Full hosted certification is still required before LIVE.
+
+## BL-163 — New Go advisories blocked the final full-image seal (P1, patched candidate)
+
+Run48291457991/35f passed every regression, Academic/Commercial browser, wallet
+restore, operational isolation, Go source/binary execution, P2, runtime and CI04
+stage. Final seal correctly rejected8UNKNOWN findings representing6new CVEs:
+CVE-2026-97044/97047 in x/net and stdlib, plus97048/97049/97050/97053 in stdlib.
+Severity UNKNOWN remains blocking. No image was published/deployed from this run.
+Official Go08Dec security release fixes these in Go1.27.5 and x/net0.64.0:
+https://go.dev/doc/devel/release#go1.27.5 and reviewed Go vulnerability reports.
+The official Go DB API still reports04Dec and its snapshot/OSV query returned0;
+that result did not establish absence of newly published advisories. Fresh Trivy
+and the official release independently exposed the residual gap. Freshness-only
+exception was not used to waive any finding.
+
+Upgrade only pinned Go builder to official1.27.5-alpine3.24 indexb06f2e2c...b968,
+and x/net0.64.0 with checksum-database verification. Caddy source commit,
+runtime Alpine, nonroot UID, UTC, auth, business code and DB migration unchanged.
+Actual offline/readonly build measured CaddySHA015642816cacc8e0494941d9174a2538c1952f2eba1b7a934231df0432c45747;
+all3strict binary pins and exact toolchain provenance checks updated accordingly.
+Positive fixtures track the approved patched build; stale1.27.4 toolchain/stdlib
+are explicitly rejected. No expected-finding, scanner, mode, DB timestamp or
+policy deadline changed. Source-lock LF attributes stabilize Windows/Linux bytes.
+
+Same fresh Trivy0.76.2 DB downloaded09Dec12:21UTC: actual old catalog image37ec
+reproduces all8findings with Go1.27.4/xnet0.63.0; actual patched full image02a7b693
+contains Go1.27.5/xnet0.64.0 and zero vulnerability/misconfiguration findings.
+Both reports bind archive config+diffIDs; patched runtimeUID10001, binary checksum
+and all162linkedmodules match source locks.136contracttests:132PASS/4Windows
+Bash-onlyskips;14certificationtests independentlyPASS. Independent
+final_release_check source/provenance reviewPASS. Evidence:
+ai-local-release-20261209/go-security-upgrade/full-scan/receipt.json,
+archive-bindings.json and contract-tests-final.log. Fresh full hosted certification
+and GHCR readback remain required; no LIVE mutation occurred during this fix.

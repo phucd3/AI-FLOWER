@@ -39,16 +39,16 @@ def events(mode="source", finding=False):
                 "protocol_version": "v1.0.0",
                 "scan_level": "symbol",
                 "scan_mode": mode,
-                "go_version": "go1.27.4",
+                "go_version": "go1.27.5",
                 "db_last_modified": datetime.now(timezone.utc).isoformat(),
             }
         },
         {
             "SBOM": {
-                "go_version": "go1.27.4",
+                "go_version": "go1.27.5",
                 "modules": [
                     {"path": "github.com/caddyserver/caddy/v2"},
-                    {"path": "stdlib", "version": "v1.27.4"},
+                    {"path": "stdlib", "version": "v1.27.5"},
                 ],
             }
         },
@@ -646,7 +646,7 @@ class GoStageTelemetry(unittest.TestCase):
     def test_provenance_is_retained_even_when_extracted_binary_is_wrong(self):
         (self.work / "caddy").write_bytes(b"wrong synthetic binary")
         (self.root / "govulncheck-build-info.txt").write_text(
-            "scanner: go1.27.4\n\tmod golang.org/x/vuln v1.10.0 h1:SYNTHETIC\n"
+            "scanner: go1.27.5\n\tmod golang.org/x/vuln v1.10.0 h1:SYNTHETIC\n"
         )
         (self.root / "go-db.zip").write_bytes(b"synthetic archive")
         save(self.root / "go-db-metadata.json", {"modified": "2026-12-06T00:00:00Z"})

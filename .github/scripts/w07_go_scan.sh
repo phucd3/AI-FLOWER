@@ -48,7 +48,7 @@ docker cp "$container:/usr/share/doc/caddy/build-info.txt" "$evidence/caddy-buil
 docker rm "$container" >/dev/null
 container=""
 python .github/scripts/w07_go_run.py metadata "$evidence" "$work" "$builder"
-printf '%s\n' '8a110cbac478ea547328c1942dc69f99176ef38dca5e97d1fe82aaee14801f49  '"$work/caddy" | sha256sum -c -
+printf '%s\n' '015642816cacc8e0494941d9174a2538c1952f2eba1b7a934231df0432c45747  '"$work/caddy" | sha256sum -c -
 python .github/scripts/w07_go_run.py prepare "$evidence" "$work" "$builder"
 for mode in source binary; do
   python .github/scripts/w07_go_run.py run "$evidence" "$work" "$mode"

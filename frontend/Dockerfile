@@ -21,7 +21,7 @@ ARG VITE_COMMERCIAL_PAYMENTS_RETENTION_MONTHS
 RUN VITE_API_BASE=/api/v1 VITE_ACADEMIC_DEMO=$VITE_ACADEMIC_DEMO VITE_COMMERCIAL_LIVE=$VITE_COMMERCIAL_LIVE npm run build \
     && if [ "$VITE_COMMERCIAL_LIVE" = "true" ]; then rm -rf /app/dist/academic /app/dist/mis-demo.html /app/dist/ecommerce-demo.html; fi
 
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS caddy-build
+FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS caddy-build
 WORKDIR /caddy
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOAMD64=v1 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 ADD --checksum=sha256:49de1f8c7648455636cae3c02830307ff49a37cf5526a10ef7d4ce0f440601fa https://codeload.github.com/caddyserver/caddy/tar.gz/23ef0d17ecbf79da414e48e2918886d4d1356d34 /tmp/caddy.tar.gz
@@ -31,7 +31,7 @@ RUN go mod download && go mod verify
 RUN --network=none set -eu; \
     mkdir /release; \
     go build -buildvcs=false -mod=readonly -trimpath -o /release/caddy ./cmd/caddy; \
-    printf '%s\n' '8a110cbac478ea547328c1942dc69f99176ef38dca5e97d1fe82aaee14801f49  /release/caddy' | sha256sum -c -; \
+    printf '%s\n' '015642816cacc8e0494941d9174a2538c1952f2eba1b7a934231df0432c45747  /release/caddy' | sha256sum -c -; \
     go version -m /release/caddy > /release/build-info.txt; \
     cp LICENSE /release/LICENSE; \
     mkdir -p /release/licenses/golang.org/go; \

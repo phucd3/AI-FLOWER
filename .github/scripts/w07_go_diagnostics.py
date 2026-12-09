@@ -215,12 +215,12 @@ def parse_report(path, mode):
                     raise EvidenceError("SCANNER_PROVENANCE")
                 result["scanner_version"] = "v1.10.0"
                 result["database_modified"] = utc(body.get("db_last_modified"))
-                if body.get("go_version") not in {None, "go1.27.4"}:
+                if body.get("go_version") not in {None, "go1.27.5"}:
                     raise EvidenceError("TOOLCHAIN_MISMATCH")
             elif key == "SBOM":
                 modules = body.get("modules")
                 if (
-                    body.get("go_version") != "go1.27.4"
+                    body.get("go_version") != "go1.27.5"
                     or not isinstance(modules, list)
                     or not 1 <= len(modules) <= MAX_RECORDS
                 ):
@@ -240,7 +240,7 @@ def parse_report(path, mode):
                     or "stdlib" not in names
                 ):
                     raise EvidenceError("INVALID_INVENTORY")
-                result["toolchain"] = "go1.27.4"
+                result["toolchain"] = "go1.27.5"
                 result["module_count"] = len(modules)
             elif key in {"osv", "finding"}:
                 identifier = body.get("id" if key == "osv" else "osv")
@@ -410,7 +410,7 @@ def summarize_go(root, expected):
         value["scanner_version"] = (
             "v1.10.0" if raw.get("scanner_version") == "v1.10.0" else None
         )
-        value["toolchain"] = "go1.27.4" if raw.get("toolchain") == "go1.27.4" else None
+        value["toolchain"] = "go1.27.5" if raw.get("toolchain") == "go1.27.5" else None
         for mode in ("source", "binary"):
             item = raw.get("stages", {}).get(mode)
             if not isinstance(item, dict) or item.get("status") not in {

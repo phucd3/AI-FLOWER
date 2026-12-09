@@ -8,7 +8,7 @@ import sys
 from w07_evidence import export_identity, file_hash, run_context
 
 CADDY = "github.com/caddyserver/caddy/v2"
-BINARY_HASH = "8a110cbac478ea547328c1942dc69f99176ef38dca5e97d1fe82aaee14801f49"
+BINARY_HASH = "015642816cacc8e0494941d9174a2538c1952f2eba1b7a934231df0432c45747"
 CADDY_COMMIT = "23ef0d17ecbf79da414e48e2918886d4d1356d34"
 
 
@@ -20,9 +20,9 @@ def lock_hash(path):
 
 def build_modules(path):
     text = Path(path).read_text()
-    if text.splitlines()[0].split()[-1] != "go1.27.4":
+    if text.splitlines()[0].split()[-1] != "go1.27.5":
         raise ValueError("Unexpected Caddy Go toolchain")
-    modules = {CADDY: "(devel)", "stdlib": "go1.27.4"}
+    modules = {CADDY: "(devel)", "stdlib": "go1.27.5"}
     sums = set(Path("frontend/caddy/go.sum").read_text().splitlines())
     root = None
     for line in text.splitlines()[1:]:
@@ -67,7 +67,7 @@ def record(directory, binary):
         "binary_sha256": file_hash(binary),
         "build_info_sha256": file_hash(directory / "caddy-build-info.txt"),
         "source_commit": CADDY_COMMIT,
-        "toolchain": "go1.27.4",
+        "toolchain": "go1.27.5",
         "modules": build_modules(directory / "caddy-build-info.txt"),
         "go_mod_sha256": lock_hash("frontend/caddy/go.mod"),
         "go_sum_sha256": lock_hash("frontend/caddy/go.sum"),
