@@ -928,3 +928,21 @@ permission, expected business outcome, scanner or mandatory step was removed.
 Actual local Chrome exact keyboard function PASS across12role/viewport cases.
 Failed hosted evidence remains under role-center-live-upgrade-20261209/hosted/run-48187271879.
 A fresh exact-source hosted run is required; the failed candidate is not deployed.
+
+## BL-157 — Demo Customer fallback failure lacked caught-render/asset diagnostics (P2, open)
+
+Hosted48189867046/3d9d246 failed the original Demo banner assertion on Customer
+/profile. Both public mode responses were200/true, API failures/pageErrors empty;
+actual screenshot shows the global ErrorBoundary, so missing banner is a symptom.
+A safe production-build fixture reproduces this same appearance with either a
+failed Profile JS/CSS preload or malformed order.items. Hosted root cause remains
+unclassified; no transport or application cause is invented. Added bounded console
+categories and same-origin hashed public script/stylesheet failure categories,
+plus ErrorBoundaryboolean. No raw console messages, auth bodies, headers, cookies,
+query values or arbitrary URLs enter logs. Existing assertion/timeout/exact error
+rethrow remain unchanged; there is no retry or reload. Five diagnostic unit tests
+and125frontendunitsPASS; four actualChromehealthy/JS/CSS/malformedfixture cases
+preserve failure semantics and privacy. Evidence: demo-diagnostics-closure under
+C:/AI-FLOWER.tmp. Independent parent review of catalog_frontend diagnostic diff
+PASS. Failed candidate remains undeployed; fresh hosted execution must establish
+whether the defect persists and supply classification if it does.
