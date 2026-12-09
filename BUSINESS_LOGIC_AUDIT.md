@@ -1011,7 +1011,7 @@ Actual local Chrome exact keyboard function PASS across12role/viewport cases.
 Failed hosted evidence remains under role-center-live-upgrade-20261209/hosted/run-48187271879.
 A fresh exact-source hosted run is required; the failed candidate is not deployed.
 
-## BL-157 — Demo Customer fallback failure lacked caught-render/asset diagnostics (P2, open)
+## BL-157 — Demo Customer fallback lacked diagnostics (P2 observation, not reproduced)
 
 Hosted48189867046/3d9d246 failed the original Demo banner assertion on Customer
 /profile. Both public mode responses were200/true, API failures/pageErrors empty;
@@ -1028,6 +1028,13 @@ preserve failure semantics and privacy. Evidence: demo-diagnostics-closure under
 C:/AI-FLOWER.tmp. Independent parent review of catalog_frontend diagnostic diff
 PASS. Failed candidate remains undeployed; fresh hosted execution must establish
 whether the defect persists and supply classification if it does.
+
+New exact hosted48196672246/58c9ab6 passed all four Demo roles and QA02–QA10
+including12keyboardcases, plus PostgreSQL/Seller/Driver browser journeys.
+Independent catalog_frontend inspection of completed regression log confirms
+no Demo diagnostic or UI exception; only final SQLite security policy failed.
+This establishes the current UI contract passes; it does not establish the
+earlier failure's cause. Diagnostics and every original assertion remain.
 
 ## BL-158 — Image-index migration rehearsal and final AI acceptance (release gate)
 
@@ -1052,6 +1059,14 @@ CPU image/429/cancel/no-photo-upload/Axe0PASS. PinnedHF CORS from officialdomain
 runtime license included with product; model weights unmodified. NoGPU/model
 load onRailway or paidAPI fallback. HostedexactcandidateCI and freshLIVEmigration
 backup/restore are still required; this is not a LIVE AI completion claim.
+
+Local deployment adapter acceptance:216tests and109subtestsPASS. Independent
+release_review source review covers one-shot SERIALIZABLE image-index migration,
+read-only reconciliation, exact96table/55sequence preservation, eight public
+image physical SHA/fresh fingerprints and strict64-to70local-only controls.
+Actual serving catalog/COD baseline captured read-only00:57UTC and independently
+verified; no intermediate Role deployment is required for the combined release.
+Two sentinels still block mutation pending final hosted image qualification.
 
 ## BL-159 — Account strict ZDR does not establish endpoint eligibility (P1, prevented)
 
