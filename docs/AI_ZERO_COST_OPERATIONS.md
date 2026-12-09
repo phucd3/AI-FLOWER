@@ -62,6 +62,15 @@ khai: [API Trial Terms](https://assets.ngc.nvidia.com/products/api-catalog/legal
 allowlist endpoint và account strict ZDR đã xác minh; consent không thay điều
 khoản provider. JSON object mode chỉ cho input công khai và vẫn kiểm schema.
 
+Owner xác nhận đã bật strict ZDR ngày 09/12/2026. Kiểm registry chính thức
+`/api/v1/endpoints/zdr` lúc 00:46 UTC: endpoint vision miễn phí duy nhất được
+liệt kê là Meta qua `google-vertex/global`, có `safety_retention=true`. Endpoint
+này chưa đáp ứng strict ZDR; chưa gửi ảnh/câu chữ riêng tư và chưa bật generation
+trên LIVE. Trước mỗi private request, adapter yêu cầu registry mới có đúng
+model/tag, mọi giá bằng 0 và `safety_retention` đúng bằng false; thiếu metadata
+hoặc có safety retention đều từ chối trước upload. Thiết lập tài khoản không
+thay thế việc xác minh endpoint. Nguồn: [OpenRouter ZDR](https://openrouter.ai/docs/guides/features/zdr).
+
 Quota bền vững dùng atomic counters PostgreSQL, cooldown 429 và giới hạn một
 generation đang chạy mỗi process; không hoàn quota đã gửi, không retry tự động.
 Text công khai cache có giới hạn theo provider/model; ảnh không cache.

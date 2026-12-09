@@ -98,6 +98,17 @@ class OpenRouterFreeProvider(GeminiIntentProvider):
         endpoint_data = self._json(Request(API + "/models/" + quote(self.model, safe="/:") + "/endpoints"),
                                    4, 1024 * 1024).get("data")
         endpoints = endpoint_data.get("endpoints") if isinstance(endpoint_data, dict) else None
+        private_zdr = set()
+        if not self.public_inputs_only:
+            # Account ZDR is necessary but does not establish endpoint policy.
+            # The official registry also lists Safety Retention endpoints; an
+            # explicit false is required before any private prompt/image upload.
+            registry = self._json(Request(API + '/endpoints/zdr'), 4, 4 * 1024 * 1024).get('data')
+            if not isinstance(registry, list):
+                raise IntentModelError('Unavailable strict ZDR metadata', code='private_endpoint_unavailable')
+            private_zdr = {row.get('tag') for row in registry if isinstance(row, dict)
+                           and row.get('model_id') == self.model and row.get('safety_retention') is False
+                           and isinstance(row.get('tag'), str) and _zero_pricing(row.get('pricing'))}
         eligible = []
         for endpoint in endpoints if isinstance(endpoints, list) else []:
             if not isinstance(endpoint, dict) or not _zero_pricing(endpoint.get("pricing")):
@@ -110,6 +121,8 @@ class OpenRouterFreeProvider(GeminiIntentProvider):
                     or self.structured_mode == "json_schema" and "structured_outputs" not in supported):
                 continue
             if not self.public_inputs_only and slug not in self.private_provider_slugs:
+                continue
+            if not self.public_inputs_only and slug not in private_zdr:
                 continue
             if not self.public_inputs_only and (slug == "nvidia" or slug.startswith("nvidia-")):
                 continue

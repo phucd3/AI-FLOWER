@@ -1052,3 +1052,18 @@ CPU image/429/cancel/no-photo-upload/Axe0PASS. PinnedHF CORS from officialdomain
 runtime license included with product; model weights unmodified. NoGPU/model
 load onRailway or paidAPI fallback. HostedexactcandidateCI and freshLIVEmigration
 backup/restore are still required; this is not a LIVE AI completion claim.
+
+## BL-159 — Account strict ZDR does not establish endpoint eligibility (P1, prevented)
+
+Owner confirmed strict ZDR enabled on09Dec2026. Fresh official unauthenticated
+model/ZDR metadata at00:46UTC lists only one free vision endpoint: Meta through
+google-vertex/global, safety_retention=true. No private inference was attempted.
+Adapter now checks current official ZDR registry before any private POST and
+requires exact model/tag, explicit safety_retention=false and every price zero.
+Missing/unknown/true retention, mismatched model/tag and paid pricing fail closed;
+public evaluation path unchanged. Eight new regressions; provider46PASS including
+proof no private POST on rejection and strict payload on eligible fixture.
+Independent catalog_backend review/test46PASS. Evidence: live-ux-ai-upgrade/
+zdr-review-metadata-receipt.json, zdr-free-vision-endpoints.json and
+live-vision-zdr-registry-independent-evidence.log. Private external generation
+remains ineligible; local image search proceeds without customer-photo upload.

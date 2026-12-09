@@ -22,7 +22,7 @@ def provider(**changes):
     return OpenRouterFreeProvider(MODEL, "fixture-key", allowed_models={MODEL}, public_inputs_only=True, **changes)
 
 
-def mock_transport(monkeypatch, client, *, price="0", endpoint_price="0", response_changes=None, endpoint_changes=None):
+def mock_transport(monkeypatch, client, *, price="0", endpoint_price="0", response_changes=None, endpoint_changes=None, zdr_entries=None):
     calls = []
     def open_(request, timeout):
         calls.append(request)
@@ -30,6 +30,9 @@ def mock_transport(monkeypatch, client, *, price="0", endpoint_price="0", respon
             assert request.get_header("Authorization") is None and request.data is None
             body = {"data": [{"id": MODEL, "architecture": {"input_modalities": ["text", "image"]},
                               "pricing": {"prompt": price, "completion": "0"}}]}
+        elif request.full_url == API + '/endpoints/zdr':
+            assert request.get_header('Authorization') is None and request.data is None
+            body = {'data': zdr_entries}
         elif request.full_url.endswith("/endpoints"):
             assert request.get_header("Authorization") is None and request.data is None
             endpoint = {"tag": "nvidia", "pricing": {"prompt": endpoint_price, "completion": "0"},
@@ -169,6 +172,38 @@ def test_new_json_schema_requires_every_observation_explicitly(monkeypatch):
     client.analyze_evaluation_image(photo(),'image/png')
     schema=json.loads(calls[-1].data)['response_format']['json_schema']['schema']
     assert set(schema['required']) == set(schema['properties'])
+
+
+@pytest.mark.parametrize('changes', [None, {}, {'safety_retention': True}, {'safety_retention': None},
+    {'model_id':'different/model:free'}, {'tag':'another'}, {'pricing':{'prompt':'0.01','completion':'0'}}])
+def test_private_input_requires_current_model_endpoint_strict_zdr_and_zero_price(monkeypatch, changes):
+    model='qwen/reviewed-vl:free'
+    monkeypatch.setattr(sys.modules[__name__], 'MODEL', model)
+    client=OpenRouterFreeProvider(model,'fixture-key',allowed_models={model},private_provider_slugs={'private'})
+    entry={'model_id':model,'tag':'private','safety_retention':False,'pricing':{'prompt':'0','completion':'0'}}
+    if changes is None:
+        entries=[]
+    else:
+        entry.update(changes)
+        if changes=={}:entry.pop('safety_retention')
+        entries=[entry]
+    calls=mock_transport(monkeypatch,client,endpoint_changes={'tag':'private'},zdr_entries=entries)
+    with pytest.raises(IntentModelError):
+        client.analyze_evaluation_image(photo(),'image/png')
+    assert all(call.data is None for call in calls)
+
+
+def test_verified_private_endpoint_sets_zdr_and_no_collection_without_paid_fallback(monkeypatch):
+    model='qwen/reviewed-vl:free'
+    monkeypatch.setattr(sys.modules[__name__], 'MODEL', model)
+    client=OpenRouterFreeProvider(model,'fixture-key',allowed_models={model},private_provider_slugs={'private'})
+    entry={'model_id':model,'tag':'private','safety_retention':False,'pricing':{'prompt':'0','completion':'0'}}
+    calls=mock_transport(monkeypatch,client,endpoint_changes={'tag':'private'},zdr_entries=[entry])
+    assert client.analyze_evaluation_image(photo(),'image/png').primary_species=='rose'
+    assert len(calls)==4
+    payload=json.loads(calls[-1].data)
+    assert payload['provider']['zdr'] is True and payload['provider']['data_collection']=='deny'
+    assert payload['provider']['only']==['private'] and payload['provider']['allow_fallbacks'] is False
 
 
 def test_mandatory_reasoning_free_model_keeps_bounded_room_for_complete_schema(monkeypatch):
