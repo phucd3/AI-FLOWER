@@ -1120,3 +1120,23 @@ production browser checks and visually inspected both modes. Evidence:
 academic-image-regression-before, academic-image-regression-after,
 academic-image-regression-after-production and academic-image-*-build.log.
 Fresh hosted exact-source certification still required; rejected image not deployed.
+
+## BL-162 — Commercial UI fixture retained superseded raw-image contract (P2, CI)
+
+Hosted48287819800/7faa5db passed Academic, vector/quota PostgreSQL tests, image
+security audits and four-role COD/browser journeys, then checkAssistantAndVideo
+waited for the former 'Phân tích ảnh' button. Owner's approved Commercial upgrade
+replaces raw upload with consent plus local embedding; the old mocked image-API
+fixture supplied neither capability nor browser embedding. Update only this
+UI-fault fixture to that approved contract; Academic assertions unchanged.
+Fixture substitutes the pinned local-worker boundary, not production code or a
+quality benchmark. It asserts no worker/request before consent; exact768finite
+unitvector, four-field model pin and retained conversation in multipart; no file,
+filename/dataURI/blob; first503 and second200 only after explicit retry; distinct
+successful image reply and transparent local-similarity label. No real model or
+provider download/inference. Existing conversation, responsive and every video
+gallery assertion remain. Actual production Chrome executes the exact hosted
+function at390/1440 with all assertionsPASS;128frontendunitsPASS. Evidence:
+commercial-local-image-contract/results.json and commercial-image-contract-units.log.
+Real CPU/recognition benchmarks remain separate; this UI fixture claims no
+species accuracy. Full hosted certification is still required before LIVE.

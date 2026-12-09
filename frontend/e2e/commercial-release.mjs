@@ -15,6 +15,7 @@ import { verifyQa10 } from './storefront-qa10.mjs'
 import { verifyDriverDelivery } from './driver-qa06.mjs'
 import { verifyUrgentUi } from './urgent-ui-closure.mjs'
 import { observeDemoMode } from './demo-diagnostics.mjs'
+import { installCommercialImageFixture, verifyCommercialImageRetry } from './commercial-ai-image.mjs'
 
 const [port, apiContainer, executablePath, mode] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -280,10 +281,7 @@ async function checkAssistantAndVideo(page, product) {
   const reply = { reply: 'Kết quả hoa kiểm thử', products: [product] }
   await page.route('**/api/v1/ai/chat', route => route.fulfill({ json: reply }))
   await page.route('**/api/v1/ai/search', route => route.fulfill({ json: reply }))
-  let analysisAttempts = 0
-  await page.route('**/api/v1/ai/image-search', route => ++analysisAttempts === 1
-    ? route.fulfill({ status: 503, json: { detail: 'Fixture temporary error' } })
-    : route.fulfill({ json: reply }))
+  const imageCounters = await installCommercialImageFixture(page, reply)
   await page.goto(origin + '/ai')
   await page.getByRole('heading', { name: 'Trợ lý chọn hoa', exact: true }).waitFor()
   await page.getByRole('textbox', { name: 'Mô tả hoa muốn tìm', exact: true }).fill('Hoa tặng mẹ dưới 500.000 ₫')
@@ -293,8 +291,7 @@ async function checkAssistantAndVideo(page, product) {
   await page.getByRole('button', { name: 'Chọn ảnh hoa mẫu', exact: true }).click()
   await (await chooser).setFiles({ name: 'test.png', mimeType: 'image/png', buffer: cover })
   await checkWidths(page, 'AI page attachment')
-  await page.getByRole('button', { name: 'Phân tích ảnh' }).click()
-  await page.getByRole('button', { name: 'Thử lại' }).click()
+  await verifyCommercialImageRetry(page, imageCounters)
   await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
   await page.getByRole('heading', { name: 'Trợ lý chọn hoa' }).waitFor()
   await page.getByText('Tìm hoa tương tự ảnh này').waitFor()
@@ -323,7 +320,7 @@ async function checkAssistantAndVideo(page, product) {
     assert.equal(await imageButton.getAttribute('aria-pressed'), 'true')
   } finally { releaseVideo() }
   assert.equal(await video.count(), 0)
-  console.log('PASS Commercial AI page retry and text/image conversation, plus muted video-first gallery and automatic cover fallback; AI responses mocked for UI-only fault cases')
+  console.log('PASS Commercial AI consent, vector-only retry and text/image conversation, plus muted video-first gallery and automatic cover fallback; embedding and API responses are TEST UI fixtures, not model quality evidence')
 }
 
 async function checkResponsiveScreens(customer, accounts, productId) {
