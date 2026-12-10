@@ -1,3 +1,5 @@
+import AdminSystemStatus from '../components/AdminSystemStatus'
+import '../admin-workspace.css'
 import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
 import { formatDeliveryAddress } from '../utils/deliveryAddress'
 import ReviewManagement from '../components/ReviewManagement'
@@ -22,7 +24,7 @@ import { deliveryPhotoPhaseLabel } from '../utils/deliveryPhotoPhase'
 import '../premium-admin.css'
 import { useStore } from '../context/StoreContext'
 import { financialActionsAvailable } from '../utils/operationalMode'
-import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderFilter, OrderTimeline } from '../components/RoleWorkspace'
+import { WorkspaceNav, WorkspaceHeading, WorkspaceFinder, WorkspaceMetric, PriorityWork, OrderFilter, OrderTimeline } from '../components/RoleWorkspace'
 import { ADMIN_WORKSPACES, workspaceGroups, workspaceTab, workspaceParams, filterOrderRows, recordActionAvailable, overdueLabel } from '../utils/roleWorkspace'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { maskEmail, maskPhone } from '../utils/privacy'
@@ -80,6 +82,7 @@ function FailedReturnRefund({ job, onChange }) {
 }
 
 export default function AdminDashboard() {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [onboardingEnabled, setOnboardingEnabled] = useState(COMMERCIAL_LIVE)
   const [searchParams, setSearchParams] = useWorkspaceSearchParams()
   const tab = workspaceTab(searchParams, workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding']))
@@ -284,7 +287,10 @@ export default function AdminDashboard() {
   }
 
   return (
-    <main className="page admin-page roleWorkspace roleAdmin">
+    <main className={`page admin-page roleWorkspace roleAdmin${COMMERCIAL_LIVE ? ' adminWorkspace' : ''}`}>
+      {COMMERCIAL_LIVE ? <div className="adminWorkspaceTop"><div><span className="adminWorkspaceEyebrow">AI FLOWER · QUẢN TRỊ</span><h1>Trung tâm quản trị</h1><p>Vận hành, hồ sơ và dữ liệu thương mại.</p></div>
+        <div className="adminWorkspaceTools"><WorkspaceFinder groups={workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding'])} onChange={setTab}/><button type="button" className="admin-btn admin-btn-secondary" onClick={loadData} disabled={loading}><RefreshCw size={15}/>{loading ? 'Đang đồng bộ…' : 'Làm mới'}</button></div>
+      </div> : <>
       {/* Admin Header */}
       <div className="admin-header">
         <div className="admin-header-deco">⚙️</div>
@@ -305,15 +311,15 @@ export default function AdminDashboard() {
           </button>
         </div>
       </div>
+      </>}
 
-
-      <div className="roleWorkGrid">
+      <div className={`roleWorkGrid${sidebarCollapsed ? ' isSidebarCollapsed' : ''}`}>
       <WorkspaceNav groups={workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding'])}
-        tab={tab} onChange={setTab} role="admin" counts={{incidents:incidentQueue.rows?.filter(row => row.pending).length,
+        tab={tab} onChange={setTab} role="admin" collapsed={COMMERCIAL_LIVE && sidebarCollapsed} onToggle={COMMERCIAL_LIVE ? () => setSidebarCollapsed(value => !value) : undefined} counts={{incidents:incidentQueue.rows?.filter(row => row.pending).length,
           deliveries:available.jobs ? jobs.filter(job => ['CREATED','SEARCHING_DRIVER'].includes(job.status)).length : null,
           sellerFinance:workCounts?.finance}}/>
       <div className="workDashboardMain roleMain" id="admin-workspace-panel" role="tabpanel" aria-labelledby={`admin-tab-${tab}`} tabIndex={0}>
-      <WorkspaceHeading groups={ADMIN_GROUPS} tab={tab}/>
+      <WorkspaceHeading groups={ADMIN_GROUPS} tab={tab} onHome={COMMERCIAL_LIVE ? () => setTab('overview') : undefined}/>
       {/* Notices */}
       <div>
         {error && (
@@ -346,6 +352,7 @@ export default function AdminDashboard() {
         {COMMERCIAL_LIVE && (misVisited || tab === 'mis') && <div hidden={tab !== 'mis'}><CommercialMIS onIncident={setIncidentParcel} onCOD={id => { setCodTarget(id); setTab('deliveries') }}/></div>}
         {!COMMERCIAL_LIVE && tab === 'mis' && <section className="roleCard"><h3>Báo cáo theo môi trường</h3><p>Báo cáo MIS thương mại được cung cấp trong môi trường Commercial. Xem các chỉ số hiện có tại AI Copilot vận hành.</p><button type="button" className="secondary" onClick={() => setTab('copilot')}>Xem chỉ số hiện có</button></section>}
 
+        {tab === 'system' && <AdminSystemStatus onNavigate={setTab}/>}
         {tab === 'onboarding' && <AdminOnboarding />}
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
         {tab === 'reviews' && <ReviewManagement admin />}

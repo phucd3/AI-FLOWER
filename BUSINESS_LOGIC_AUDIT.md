@@ -1,5 +1,65 @@
 # Audit nghiệp vụ AI FLOWER
 
+## BL-174 — AI composer và vùng hội thoại thiếu không gian trên mobile (P2, TESTED)
+
+Fixture Chromium baseline khi đính ảnh: vùng tin nhắn chỉ còn 24px tại 360×800
+và 49px tại 390×844. Header/banner/footer và cấu trúc composer ngoài chatMain
+cạnh tranh chiều cao. Đổi sang grid với composer cùng cột hội thoại, ảnh gọn,
+vùng tin nhắn riêng; bỏ hai banner toàn cục theo chỉ đạo Owner, chuyển đúng ngữ
+cảnh. Sau sửa khoảng 327px/389px, không overlap/tràn ngang ở 7 viewport.
+Consent/model, eligibility catalog, history theo tài khoản và Backend guards giữ
+nguyên. Retry, giữ vị trí đọc, xác nhận xóa và keyboard popup có regression.
+Chưa VERIFIED_LIVE. Hợp đồng và giới hạn: docs/COMMERCIAL_UI_UX_RELEASE_CONTRACT.md.
+
+## BL-175 — Tìm hồ sơ bỏ sót chữ Đ viết hoa (P3, TESTED)
+
+Trong helper UI mới, thay đ trước lowercase không nhận Đặng khi tìm "dang".
+Negative fixture phát hiện trước phát hành. Chuyển lowercase trước normalize;
+test tìm tiếng Việt kết hợp loại hồ sơ và phạm vi đọc đạt. Không đổi query/RBAC
+Backend hoặc quyền thao tác.
+
+## BL-176 — Nhóm hàng đợi suy sai hoàn tất và giao lại (P2, TESTED)
+
+Review độc lập tái hiện helper UI mới xếp RETURN_PENDING/pending=false thành
+COMPLETED và EXECUTED thành PENDING. Đây là lỗi iteration LOCAL chưa triển khai.
+Chỉ xếp hoàn tất khi có trạng thái kết thúc tường minh; RETURN_PENDING và EXECUTED
+đang thực hiện. Regression thuần và PostgreSQL projection/RBAC đạt. Không tạo
+state DB mới, không gọi hoàn/chi tiền, không thay hồ sơ lịch sử.
+
+## BL-177 — Mobile AI history mở nhưng CSS vẫn display:none (P2, TESTED)
+
+Browser tái hiện một hội thoại có trong DOM, hidden=false nhưng computed
+display=none do rule cũ. Rule scoped fullChat/not(hidden) hiển thị sidebar đúng;
+computed display=block sau sửa. Xóa phải xác nhận; cancel giữ nguyên, accept xóa
+đúng hội thoại. Model CPU, consent và account-isolation hồi quy đạt trên TEST.
+Chưa VERIFIED_LIVE.
+
+## BL-178 — Focus về launcher phụ thuộc thời điểm render (P3, TESTED)
+
+Regression Browser của iteration LOCAL bắt được Escape đóng floating chat nhưng
+focus chưa về launcher: rAF có thể chạy trước commit DOM. Chuyển focus sang layout
+effect sau commit, áp dụng cả nút đóng và Escape, không giữ listener khi assistant
+bị ẩn. Test chờ lifecycle/focus thực tế, không bỏ assertion. Source helper 7 viewport,
+retry/history/scroll và native zoom 100/125/150 đạt. Chưa VERIFIED_LIVE.
+
+## BL-173 — Upstream availability gap during image-only replacement (P2, OPEN)
+
+10Dec2026 edge logs confirm one GET /health HTTP502 at08:51:12.180907189UTC,
+request duration3007ms; Caddy upstream dialtimeout at08:51:16.918594776UTC.
+Backend subsequently SUCCESS08:51:18.091UTC. Exact Railway DNS/instance sequence
+and total outage duration are not proven. No failed business POST or duplicate
+financial transaction observed. Actual-image isolated TEST reproduces502 for
+health/readiness when only disposable Backend stops; frontend-health remains200.
+This reproduces the class, not exact Railway timing. Required checkout key,
+Customer lock, persisted replay and atomic order/inventory commit reduce retry
+risk; do not assume every POST is idempotent or add generic POST retries.
+
+Propose readiness-aware handoff/in-flight drain rehearsal for a separately
+certified operational change; no LIVE hotfix/configuration change authorized in
+the stabilization task. Remains OPEN, not waived. Fresh TEST COD success/failed
+return, four-role login/RBAC/logout/CSRF, PG and financial readback results:
+[stabilization evidence](docs/POST_RELEASE_STABILIZATION_20261210.md).
+
 Nhánh nghiệm thu là codex/mis-p2-test. Ghi lại ca tái hiện trên TEST trước khi sửa, rồi kiểm tra biên và concurrency PostgreSQL theo phạm vi thay đổi. CI phải khớp SHA được báo cáo. Commercial LIVE vẫn cần backup và restore đã xác minh.
 
 ## Phát hiện và bằng chứng

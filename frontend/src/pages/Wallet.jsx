@@ -1,3 +1,4 @@
+import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import FinanceW04 from '../components/FinanceW04'
 import { acknowledgeFinanceIntent, financeIntentSlot, submitFinanceIntent } from '../services/financeIntent'
 import React, { useState, useEffect, useRef } from 'react';
@@ -182,6 +183,7 @@ export default function Wallet() {
   if (!user) {
     return (
       <main className="page walletPage" style={{ background: 'var(--c-canvas)' }}>
+      <PaymentAvailabilityNotice />
         <div style={{ maxWidth: 480, margin: '80px auto', padding: '0 24px', textAlign: 'center' }}>
           <WalletIcon size={56} style={{ color: 'var(--c-primary)', marginBottom: 16 }} />
           <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)', marginBottom: 8 }}>Bạn cần đăng nhập</h2>
@@ -194,6 +196,7 @@ export default function Wallet() {
 
   return (
     <main className="page walletPage" style={{ background: 'var(--c-canvas)' }}>
+      <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 1100, margin: '0 auto', padding: '40px 24px' }}>
 
         {/* Header */}

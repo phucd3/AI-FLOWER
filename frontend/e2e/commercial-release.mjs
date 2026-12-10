@@ -16,6 +16,7 @@ import { verifyDriverDelivery } from './driver-qa06.mjs'
 import { verifyUrgentUi } from './urgent-ui-closure.mjs'
 import { observeDemoMode } from './demo-diagnostics.mjs'
 import { installCommercialImageFixture, verifyCommercialImageRetry } from './commercial-ai-image.mjs'
+import { navigateAdminWorkspace } from './workspace-navigation.mjs'
 
 const [port, apiContainer, executablePath, mode] = process.argv.slice(2)
 const passwords = JSON.parse(await new Promise(resolve => {
@@ -379,7 +380,7 @@ async function checkResponsiveScreens(customer, accounts, productId) {
   const admin = accounts.ADMIN
   await openScreen(admin, '/admin?tab=mis', '#commercial-mis-title', viewports[0])
   for (const name of [/Đội ngũ Tài xế/, /Ví & Dòng tiền/, /Đối soát nhà bán/]) {
-    await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name }).click()
+    await navigateAdminWorkspace(admin, name)
     await checkWidths(admin, `Admin ${name}`)
   }
   console.log(`PASS commercial screens fit viewports ${viewports.join(', ')}px`)
@@ -472,17 +473,19 @@ try {
     accounts[role] = account
   }
   for (const account of [page, ...Object.values(accounts)]) {
-    const notice = account.locator('.commercialTermsNotice')
+    assert.equal(await account.locator('.commercialTermsNotice').count(),0)
+    await account.getByRole('button',{name:/^Thông báo/}).click()
+    const notice=account.getByRole('link',{name:/Điều khoản và quyền riêng tư/})
     await notice.waitFor()
-    assert.equal(await notice.getByRole('link').getAttribute('href'), '/terms')
-    assert.equal(await notice.getByRole('button').count(), 0)
+    assert.equal(await notice.getAttribute('href'),'/terms')
+    await account.keyboard.press('Escape')
   }
   const driverCreator = accounts.ADMIN
   assert.equal((await request(driverCreator, '/admin/drivers', 'POST', {
     full_name: 'Fixture Driver', phone: 'abcdefgh', email: 'invalid-driver@example.org', password: passwords.DRIVER,
   })).status, 422)
   await driverCreator.goto(origin + '/admin')
-  await driverCreator.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Đội ngũ Tài xế/ }).click()
+  await navigateAdminWorkspace(driverCreator, /Đội ngũ Tài xế/)
   await driverCreator.getByRole('button', { name: 'Thêm tài xế mới' }).click()
   await driverCreator.getByPlaceholder('0901234567').fill('abcdefgh')
   for (const width of [390, 1440]) {
@@ -788,7 +791,7 @@ try {
   assert.equal(Number(mis.orders_by_source[0].gross_external_collections_vnd), Number(order.total_amount))
   const admin = accounts.ADMIN
   await admin.setViewportSize({ width: 360, height: 900 })
-  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Báo cáo & Phân tích/ }).click()
+  await navigateAdminWorkspace(admin, /Báo cáo & Phân tích/)
   await admin.locator('#commercial-mis-title').waitFor()
   const financeMIS = admin.getByRole('region', { name: 'MIS tài chính Admin' })
   const filter = admin.locator('.financeMISFilters')
@@ -808,9 +811,9 @@ try {
   assert.equal(finance.rows[0].shop_name, 'Fixture Flower Shop')
   await financeMIS.getByText(order.order_code, { exact: true }).waitFor()
   await checkWidths(admin, 'Admin MIS report')
-  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Toàn bộ Đơn hàng/ }).click()
+  await navigateAdminWorkspace(admin, /Toàn bộ Đơn hàng/)
   await financeMIS.waitFor({ state: 'hidden' })
-  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Báo cáo & Phân tích/ }).click()
+  await navigateAdminWorkspace(admin, /Báo cáo & Phân tích/)
   await financeMIS.getByText(order.order_code, { exact: true }).waitFor()
   const csv = await accounts.ADMIN.evaluate(async ({ today, tomorrow }) => {
     const query = new URLSearchParams({ start: today, end: tomorrow, format: 'csv' })
@@ -827,7 +830,7 @@ try {
     { kind: 'REPORT', reason: 'Fixture: đề nghị kiểm tra chứng từ' }))
   const items = checked(await request(admin, '/delivery-incidents'))
   assert(items.some(row => row.parcel_id === parcel.id && row.flags.includes('PENDING')))
-  await admin.getByRole('tablist', { name: 'Điều hướng quản trị' }).getByRole('tab', { name: /Yêu cầu đơn hàng/ }).click()
+  await navigateAdminWorkspace(admin, /Yêu cầu đơn hàng/)
   const incident = admin.getByRole('region', { name: 'Yêu cầu đơn hàng' }).getByRole('article', { name: 'Xử lý sự cố giao hàng' })
   await incident.getByText('Fixture: đề nghị kiểm tra chứng từ', { exact: false }).waitFor()
   const action = incident.locator('details').filter({ has: admin.locator('summary', { hasText: 'Yêu cầu bổ sung chứng từ' }) })

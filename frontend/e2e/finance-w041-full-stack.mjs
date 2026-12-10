@@ -124,7 +124,7 @@ async function snapshot(page,name,region) {
 }
 
 async function verifyAiNavigation(page) {
-  const signedIn = page.locator('.commercialTermsNotice').filter({ hasText: 'Điều khoản đã cập nhật' })
+  const signedIn = page.getByRole('button',{name:/^Thông báo/})
   await page.goto('/wallet')
   const wallet = page.getByRole('region', { name: 'Chi tiết ví' })
   for (const [width, height, label] of [

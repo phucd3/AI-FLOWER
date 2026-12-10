@@ -428,7 +428,7 @@ export const api = {
     return result.blob()
   },
   sellerCosting: (shop, path, options) => request(`/seller/inventory-costing/${shop}/${path}`, options),
-  deliveryIncidentQueue: () => request('/delivery-incidents'),
+  deliveryIncidentQueue: signal => request('/delivery-incidents', { signal }),
   inspectIncidentReturn: (id, body) => request(`/delivery-incidents/${id}/return-inspection`, {method:'POST',body:JSON.stringify(body)}),
   submitFailedIncidentRefund: (id, body) => request(`/delivery-incidents/${id}/failed-refund`, {method:'POST',body:JSON.stringify(body)}),
   deliveryIncident: id => request(`/delivery-incidents/${id}`),

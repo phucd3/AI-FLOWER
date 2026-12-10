@@ -13,7 +13,6 @@ import NotificationBell from './NotificationBell'
 import ToastHost from './ToastHost'
 import FinanceConfirmation from './FinanceConfirmation'
 import { COMMERCIAL_LIVE } from '../services/api'
-import { operationalNotice } from '../utils/operationalMode'
 
 const commercialClass = COMMERCIAL_LIVE ? ' commercial-ui' : ''
 
@@ -35,7 +34,7 @@ const NAV_LINKS = [
 export default function Layout({ children }) {
   const nav = useNavigate()
   const location = useLocation()
-  const { cart, user, logout, storefrontMode, storefrontModeStatus } = useStore()
+  const { cart, user, logout, storefrontMode } = useStore()
   const notifications = useNotifications(user)
   const profileMenu = useDropdown()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -55,14 +54,9 @@ export default function Layout({ children }) {
   // non-auth route as back office for them so redirects stay seamless.
   const isAuthPage = ['/login', '/register', '/forgot-password'].includes(location.pathname)
   const isBackOffice = Boolean(user && user.role !== 'CUSTOMER' && !isAuthPage)
-  const termsNotice = COMMERCIAL_LIVE && user && !isAuthPage && location.pathname !== '/terms'
-    ? <p className="commercialTermsNotice">Điều khoản đã cập nhật nội dung về bản đồ. <Link to="/terms">Xem nội dung cập nhật</Link></p>
-    : null
   const demoNotice = demoReadOnly
     ? <p className="commercialTermsNotice" role="status">Chế độ trình diễn · Chỉ xem dữ liệu, giao dịch không được thực hiện.</p>
-    : COMMERCIAL_LIVE && operationalNotice(storefrontMode, storefrontModeStatus)
-      ? <p className="commercialTermsNotice" role="status">{operationalNotice(storefrontMode, storefrontModeStatus)}</p>
-      : null
+    : null
 
   useEffect(() => {
     setMenuOpen(false)
@@ -141,13 +135,13 @@ export default function Layout({ children }) {
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label={COMMERCIAL_LIVE ? 'Điều hướng tài khoản tài xế' : 'Điều hướng tài xế'}><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
-      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{demoNotice}{termsNotice}{children}</div>
+      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{demoNotice}{children}</div>
       <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
   }
 
-  return <div className={`app${commercialClass}`}>
+  return <div className={`app${commercialClass}${COMMERCIAL_LIVE && location.pathname === '/ai' ? ' assistantApp' : ''}`}>
     {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
     <header className={scrolled ? 'isScrolled' : ''}>
       <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
@@ -251,11 +245,11 @@ export default function Layout({ children }) {
       </button>}
     </aside>
 
-    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{termsNotice}{children}</div>
+    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{children}</div>
     {!isAuthPage && floatingAssistantAllowed(location.pathname,user?.role) && <AIChat key={user?.id||'guest'} hidden={menuOpen||profileMenu.open} />}
     {!isAuthPage && showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 
-    <footer className="siteFooter">
+    {(!COMMERCIAL_LIVE || location.pathname !== '/ai') && <footer className="siteFooter">
       <div className="siteFooterInner">
         <div className="siteFooterBrand">
           <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
@@ -291,7 +285,7 @@ export default function Layout({ children }) {
         <small>© 2026 AI FLOWER · AI-powered flower commerce</small>
         <small>Làm cho những người yêu hoa Việt Nam 🌸</small>
       </div>
-    </footer>
+    </footer>}
     <ToastHost />
   </div>
 }

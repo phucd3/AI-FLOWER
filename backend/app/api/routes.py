@@ -2011,8 +2011,10 @@ def delivery_incident_queue(user: User = Depends(current_user), db: Session = De
              .order_by(DeliveryJob.updated_at.desc()))
     if user.role == "SELLER":
         query = query.where(SellerOrder.seller_id == _seller_for_user(user, db).id)
+    records = db.execute(query).all()
+    eligible = operations_capabilities.eligible_orders(db, [order for _, order, _, _ in records])
     results = []
-    for parcel, order, delivery, job in db.execute(query):
+    for parcel, order, delivery, job in records:
         events = [event for event in job.events if event.event_type == "INCIDENT_REQUEST"]
         sla = parcel_sla(delivery, parcel.status, _legacy_utc_now())
         is_failed = job.status in {"FAILED", "RETURN_PENDING"}
@@ -2043,7 +2045,12 @@ def delivery_incident_queue(user: User = Depends(current_user), db: Session = De
                         "shop": delivery.shop_name, "job_status": job.status, "parcel_status": parcel.status,
                         "amount_vnd": str(parcel.subtotal + delivery.delivery_fee), "flags": sorted(flags),
                         "pending": bool(active or flags.intersection({"OVERDUE", "WAIT_REFUND", "WAIT_REVIEW", "COD_ADVANCE"})),
-                        "request_count": len(active)})
+                        "request_count": len(active),
+                        "created_at": min((event.created_at for event in events if event.created_at), default=None),
+                        "due_at": sla.get("sla_end_at"),
+                        "request_types": sorted({item["kind"] for item in requests}),
+                        "next_step": active[0]["next_step"] if active else None,
+                        "operations": operations_capabilities.for_parcel(parcel, user, eligible)})
     return results
 
 

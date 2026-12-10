@@ -1,0 +1,76 @@
+/* Commercial Admin shell. Seller/Driver workspaces keep their own contracts. */
+.commercial-ui .adminWorkspace { --role-ink:#24372f; --role-muted:#63716b; --role-accent:#285e4d; --role-tint:#edf4ef; --role-line:#dde5df; max-width:1800px!important; padding:24px!important; background:#f6f8f6; }
+.adminWorkspace .adminWorkspaceTop { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:20px; margin:0 0 24px; padding:0; background:none; }
+.adminWorkspaceTop h1 { font-size:25px; line-height:1.3; margin:4px 0; letter-spacing:-.03em; color:#24372f; }
+.adminWorkspaceTop p { margin:0; color:#63716b; font-size:13px; }
+.adminWorkspaceEyebrow { font-size:10px; font-weight:750; color:#52685d; letter-spacing:.09em; }
+.adminWorkspaceTools { display:flex; align-items:center; gap:10px; min-width:0; }
+.adminWorkspaceTools>.admin-btn { display:flex; align-items:center; justify-content:center; gap:7px; min-height:42px; white-space:nowrap; box-shadow:none; background:#fff; color:#33483e; border:1px solid #d8e1da; }
+.adminWorkspace .roleWorkGrid { grid-template-columns:248px minmax(0,1fr); gap:24px; }
+.adminWorkspace .roleWorkGrid.isSidebarCollapsed { grid-template-columns:78px minmax(0,1fr); }
+.adminWorkspace .roleSidebar { border-radius:13px; padding:12px 10px; box-shadow:0 2px 6px #24372f04; }
+.adminWorkspace .roleSidebarBrand { padding:4px 5px 14px; gap:8px; }
+.adminWorkspace .roleSidebarBrand>div { flex:1; }
+.adminWorkspace .roleSidebarToggle { display:grid; place-items:center; flex-shrink:0; width:30px; height:34px; border:1px solid var(--role-line); border-radius:7px; color:var(--role-muted); }
+.adminWorkspace .roleNavGroup { margin-top:16px; }
+.adminWorkspace .roleNavGroup>p { letter-spacing:.04em; font-size:10px; line-height:1.5; color:#60746a; }
+.adminWorkspace .roleNavGroup>button { min-height:40px; border-radius:7px; font-size:12px; }
+.adminWorkspace .roleSidebar.isCollapsed .roleSidebarBrand { flex-direction:column; }
+.adminWorkspace .roleSidebar.isCollapsed .roleSidebarBrand>div,.adminWorkspace .roleSidebar.isCollapsed .roleNavGroup>p,.adminWorkspace .roleSidebar.isCollapsed .roleNavGroup>button>span,.adminWorkspace .roleSidebar.isCollapsed .roleNavGroup>button>small { display:none; }
+.adminWorkspace .roleSidebar.isCollapsed .roleNavGroup { margin-top:10px; }
+.adminWorkspace .roleSidebar.isCollapsed .roleNavGroup>button { justify-content:center; padding:10px; }
+.adminWorkspace .rolePageHeading { margin-bottom:20px; padding:0 0 18px!important; }
+.adminWorkspace .rolePageHeading h2 { font-size:23px; letter-spacing:-.02em; margin:8px 0 5px; }
+.adminWorkspace .workspaceBreadcrumb { display:flex; align-items:center; flex-wrap:wrap; gap:8px; position:static; height:auto; margin:0; padding:0; color:#63716b; font-size:11px; }
+.workspaceBreadcrumb button { font:inherit; padding:0; color:var(--role-accent); text-decoration:underline; text-underline-offset:3px; }
+.adminWorkspace .roleMetric { border-radius:12px; padding:18px; box-shadow:none; }
+.adminWorkspace .roleMetric>strong { font-size:clamp(22px,2.2vw,29px); }
+.adminWorkspace .admin-card { border:1px solid var(--role-line); border-radius:12px; box-shadow:none; }
+.adminWorkspace .admin-table-wrap { max-width:100%; border-radius:9px; overflow:auto; }
+.adminWorkspace :is(.admin-table,.financeTable) { font-size:12px; }
+.adminWorkspace :is(.admin-table,.financeTable) th { background:#f4f7f4; color:#52665a; letter-spacing:0; }
+.adminWorkspace .admin-btn { border-radius:8px; }
+.adminWorkspace .admin-btn-primary { background:#285e4d; box-shadow:none; }
+.adminWorkspace .admin-content { min-width:0; }
+.adminWorkspace .roleMain { min-width:0; }
+.adminWorkspace .roleMain :is(input,textarea,select) { max-width:100%; }
+.workspaceFinder { position:relative; width:min(320px,32vw); }
+.workspaceFinder form { margin:0; }
+.workspaceFinder label { display:flex; align-items:center; gap:9px; height:42px; padding:0 11px; border:1px solid #d8e1da; border-radius:9px; background:#fff; color:#63716b; }
+.workspaceFinder input { border:0; min-width:0; width:100%; background:transparent; font-size:12px; padding:8px 0; }
+.workspaceFinderResults { position:absolute; top:calc(100% + 6px); right:0; z-index:12; width:min(390px,calc(100vw - 28px)); border:1px solid #d8e1da; border-radius:10px; padding:8px; box-shadow:0 8px 24px #20372d18; background:#fff; }
+.workspaceFinderResults>p { margin:2px 5px 8px; font-size:11px; color:#63716b; }
+.workspaceFinderResults ul { list-style:none; padding:0; margin:0; }
+.workspaceFinderResults button { display:flex; justify-content:space-between; align-items:center; width:100%; padding:10px 8px; border-radius:6px; font-size:12px; text-align:left; }
+.workspaceFinderResults button:hover { background:#edf4ef; }
+.adminSystemPanel dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; }
+.adminSystemPanel dl>div { display:flex; align-items:baseline; justify-content:space-between; gap:10px; border-bottom:1px solid var(--role-line); padding:13px 0; font-size:13px; }
+.adminSystemPanel dt { color:var(--role-muted); }
+.adminSystemPanel dd { margin:0; text-align:right; font-weight:650; }
+.adminAuditLinks { display:flex; flex-wrap:wrap; gap:10px; }
+.adminAuditLinks button { padding:10px 13px; }
+@media(max-width:1100px) {
+ .commercial-ui .adminWorkspace { padding:18px!important; }
+ .adminWorkspace .roleWorkGrid { grid-template-columns:220px minmax(0,1fr); gap:18px; }
+ .adminWorkspaceTop { align-items:flex-start; }
+ .workspaceFinder { width:min(300px,35vw); }
+}
+@media(max-width:900px) {
+ .adminWorkspace .roleWorkGrid,.adminWorkspace .roleWorkGrid.isSidebarCollapsed { display:block!important; }
+ .adminWorkspace .roleSidebar { position:static; max-height:none; margin:0 0 18px!important; padding:8px 12px; }
+ .adminWorkspace .roleSidebarBrand { display:none; }
+ .adminWorkspace .roleTabGroups { display:none; }
+ .adminWorkspace .roleMobileWorkspace { display:flex; flex-direction:column; gap:6px; padding:2px 0; font-size:11px; }
+ .adminWorkspace .roleMobileWorkspace select { width:100%; min-height:42px; font-size:14px; }
+ .adminSystemPanel dl { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-width:600px) {
+ .commercial-ui .adminWorkspace { padding:12px!important; }
+ .adminWorkspace .adminWorkspaceTop { gap:12px; margin-bottom:16px; }
+ .adminWorkspaceTop h1 { font-size:22px; }
+ .adminWorkspaceTools { width:100%; }
+ .workspaceFinder { flex:1; width:auto; }
+ .adminWorkspace .roleMetrics { grid-template-columns:minmax(0,1fr); }
+ .adminWorkspace .rolePageHeading h2 { font-size:21px; }
+ .adminWorkspace .roleCard { padding:15px; }
+}

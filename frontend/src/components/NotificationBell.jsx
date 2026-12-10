@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Bell, CheckCheck, Clock3, Loader2, MessageCircle, Package, RefreshCw, Store, Truck } from 'lucide-react'
 import { STATUS_TONE, timeAgo } from '../hooks/useNotifications'
+import { COMMERCIAL_LIVE } from '../services/api'
+import { markTermsNoticeSeen, termsNoticeSeen } from '../utils/termsNotice'
 
 const KIND_ICON = {
   message: <MessageCircle size={15} />,
@@ -21,18 +23,18 @@ const itemIcon = item => {
 const ALL_ORDERS_LINK = { CUSTOMER: '/profile?tab=orders', SELLER: '/seller', ADMIN: '/admin' }
 
 /* Panel is a separate component so it can be rendered and checked on its own. */
-export function NotificationPanel({ user, data, justSeen = [], listRef, onClose, onClearNew }) {
+export function NotificationPanel({ user, data, justSeen = [], listRef, onClose, onClearNew, termsUnseen = false, onTermsSeen }) {
   const { items, unseenCount, unreadMessages, loading, error, markSeen, refresh, updatedAt } = data
   return <div className="notificationDropdown" id="notification-panel" aria-label="Danh sách thông báo">
     <div className="notificationHead">
       <div className="notificationHeadTitle">
         <b>Thông báo</b>
-        <small>{unseenCount > 0 ? `${unseenCount} mục mới chưa xem` : loading || error ? 'Đang kiểm tra thông báo' : 'Bạn đã xem hết thông báo'}</small>
+        <small>{unseenCount + (termsUnseen ? 1 : 0) > 0 ? `${unseenCount + (termsUnseen ? 1 : 0)} mục mới chưa xem` : loading || error ? 'Đang kiểm tra thông báo' : 'Bạn đã xem hết thông báo'}</small>
       </div>
       <div className="notificationHeadActions">
         {loading && <Loader2 size={14} className="authSpin" />}
         <button type="button" className="notificationGhost" onClick={refresh} title="Làm mới thông báo" aria-label="Làm mới thông báo"><RefreshCw size={14} /></button>
-        {unseenCount > 0 && <button type="button" className="notificationGhost" onClick={() => { onClearNew(); markSeen(items.map(item => item.id)) }}>Đánh dấu tất cả đã xem</button>}
+        {(unseenCount > 0 || termsUnseen) && <button type="button" className="notificationGhost" onClick={() => { onClearNew(); onTermsSeen?.(); markSeen(items.map(item => item.id)) }}>Đánh dấu tất cả đã xem</button>}
       </div>
     </div>
     {unreadMessages > 0 && <Link className="notificationSummary" to="/messages" onClick={() => onClose()}>
@@ -41,11 +43,15 @@ export function NotificationPanel({ user, data, justSeen = [], listRef, onClose,
       <span aria-hidden="true">→</span>
     </Link>}
     <div className="notificationList" ref={listRef}>
+      {COMMERCIAL_LIVE && <Link className={`notificationItem${termsUnseen ? ' isNew' : ''}`} to="/terms" onClick={() => { onTermsSeen?.(); onClose() }}>
+        <span className="notificationIcon" aria-hidden="true"><Store size={15}/></span>
+        <span className="notificationText"><b>Điều khoản và quyền riêng tư</b><small>Nội dung về bản đồ đã cập nhật. Xem nguồn bản đồ và cách dữ liệu được xử lý.</small><em>{termsUnseen ? 'Chưa xem trên thiết bị này' : 'Đã xem thông báo trên thiết bị này'}</em></span>
+      </Link>}
       {error && <div className="notificationError">
         <span>{error}</span>
         <button type="button" onClick={refresh}>Thử lại</button>
       </div>}
-      {!error && !loading && items.length === 0 && <div className="notificationEmpty">
+      {!error && !loading && items.length === 0 && !termsUnseen && <div className="notificationEmpty">
         <span className="notificationEmptyIcon" aria-hidden="true"><Bell size={20} /></span>
         <b>Chưa có thông báo mới</b>
         <small>{user.role === 'SELLER' ? 'Đơn hàng và tin nhắn từ khách sẽ xuất hiện tại đây.' : 'Đơn hoa và tin nhắn của bạn sẽ xuất hiện tại đây.'}</small>
@@ -84,6 +90,10 @@ export default function NotificationBell({ user, data }) {
   const [open, setOpen] = useState(false)
   const [justSeen, setJustSeen] = useState([])
   const [bumped, setBumped] = useState(false)
+  const [noticeOwner, setNoticeOwner] = useState({ id: user?.id, seen: termsNoticeSeen(user?.id) })
+  const termsUnseen = COMMERCIAL_LIVE && Boolean(user) && !(noticeOwner.id === user.id ? noticeOwner.seen : termsNoticeSeen(user.id))
+  const totalUnseen = unseenCount + (termsUnseen ? 1 : 0)
+  const acknowledgeTerms = () => { if (!user) return; markTermsNoticeSeen(user.id); setNoticeOwner({ id: user.id, seen: true }) }
 
   /* Bump the badge only when the number of unseen items grows. */
   useEffect(() => {
@@ -134,12 +144,12 @@ export default function NotificationBell({ user, data }) {
         else openPanel(true)
       }}
       title="Thông báo"
-      aria-label={unseenCount > 0 ? `Thông báo, ${unseenCount} mục mới` : 'Thông báo'}
+      aria-label={totalUnseen > 0 ? `Thông báo, ${totalUnseen} mục mới` : 'Thông báo'}
       aria-controls={open ? "notification-panel" : undefined}
       aria-expanded={open}
     >
       <Bell size={20} />
-      {unseenCount > 0 && <i className={bumped ? 'isBumped' : ''}>{unseenCount > 99 ? '99+' : unseenCount}</i>}
+      {totalUnseen > 0 && <i className={bumped ? 'isBumped' : ''}>{totalUnseen > 99 ? '99+' : totalUnseen}</i>}
     </button>
     {user && open && <NotificationPanel
       user={user}
@@ -147,7 +157,9 @@ export default function NotificationBell({ user, data }) {
       justSeen={justSeen}
       listRef={listRef}
       onClose={close}
-      onClearNew={() => setJustSeen([])}
+      onClearNew={() => { setJustSeen([]); acknowledgeTerms() }}
+      termsUnseen={termsUnseen}
+      onTermsSeen={acknowledgeTerms}
     />}
   </div>
 }

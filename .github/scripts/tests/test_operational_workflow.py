@@ -48,10 +48,10 @@ class OperationalWorkflow(unittest.TestCase):
 
     def test_workflow_has_the_same_release_gates_and_safe_defaults(self):
         text=(ROOT/'.github/workflows/checkout-address-release-regression.yml').read_text(encoding='utf-8')
-        self.assertIn('branches: [codex/w08-urgent-final-test]',text)
+        self.assertIn('branches: [codex/w08-urgent-final-test, codex/commercial-ui-ux-test]',text)
         self.assertIn('default: false',text)
         self.assertIn('cancel-in-progress: false',text)
-        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w08-urgent-final-test\",\"codex/official-cod-release-candidate\"]'), github.ref_name) }}",text)
+        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w08-urgent-final-test\",\"codex/official-cod-release-candidate\",\"codex/commercial-ui-ux-test\"]'), github.ref_name) }}",text)
         self.assertIn('node --test test/*.test.js',text)
         self.assertIn('--reuse-staging --operational-only',text)
         pre=text.split('  w07-hotfix-certification:\n',1)[1].split('  w07-hotfix-registry:\n',1)[0]

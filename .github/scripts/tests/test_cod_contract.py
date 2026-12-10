@@ -52,6 +52,12 @@ class CODContract(unittest.TestCase):
         (self.root/'cod-contract.json').unlink()
         with self.assertRaises(FileNotFoundError):self.gate()
 
+    def test_ui_release_requires_the_same_exact_pair_cod_proof(self):
+        with patch.dict('os.environ',{**ENV,'GITHUB_REF_NAME':'codex/commercial-ui-ux-test'}), observation(self.root,self.subjects):
+            self.assertEqual(verify_pair(self.root,REVISION)['status'],'PASS')
+            (self.root/'cod-contract.json').unlink()
+            with self.assertRaises(FileNotFoundError):verify_pair(self.root,REVISION)
+
     def test_each_gate_is_exact_boolean_true(self):
         for key in CHECKS:
             for bad in (False,1,None):

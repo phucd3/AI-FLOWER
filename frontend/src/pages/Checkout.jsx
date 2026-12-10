@@ -1,3 +1,4 @@
+import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
@@ -617,6 +618,7 @@ export default function Checkout() {
 
   if (!user) return (
     <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 480, margin: '80px auto', padding: '0 24px', textAlign: 'center' }}>
         <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)' }}>Bạn cần đăng nhập</h2>
         <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>Hãy đăng nhập để lưu giỏ hàng và tạo đơn.</p>
@@ -635,6 +637,7 @@ export default function Checkout() {
 
   if (!selectionReady || !checkoutCart.length) return (
     <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 1100, margin: '40px auto', padding: '0 24px' }}>
         <span style={{ fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700 }}>THANH TOÁN</span>
         <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2.4rem', color: 'var(--c-botanical)', margin: '4px 0 24px' }}>Đặt hàng & thanh toán</h1>
@@ -656,6 +659,7 @@ export default function Checkout() {
 
   return (
     <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+      <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 1100, margin: '0 auto', padding: '40px 24px' }}>
 
         {/* Top Header */}

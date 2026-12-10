@@ -25,7 +25,7 @@ class W08Workflow(unittest.TestCase):
     def test_only_w08_push_and_manual_publication_never_deploy(self):
         text = (ROOT / '.github/workflows/checkout-address-release-regression.yml').read_text()
         triggers = text.split('permissions:', 1)[0]
-        self.assertIn('branches: [codex/w08-urgent-final-test]', triggers)
+        self.assertIn('branches: [codex/w08-urgent-final-test, codex/commercial-ui-ux-test]', triggers)
         self.assertNotIn('pull_request:', triggers)
         self.assertIn('default: false', triggers)
         self.assertNotRegex(text.lower(), r'railway (up|deploy|redeploy|variables)|deploy-hook|curl.*railway')

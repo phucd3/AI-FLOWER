@@ -498,7 +498,7 @@ def verify_pair(
     bindings = load(directory / "w07-image-bindings.json")
     require(bindings["context"] == context, "Bindings came from another workflow run")
     producer = bindings["subjects"]
-    if os.environ.get("GITHUB_REF_NAME") == "codex/official-cod-release-candidate":
+    if os.environ.get("GITHUB_REF_NAME") in {"codex/official-cod-release-candidate", "codex/commercial-ui-ux-test"}:
         from w07_cod_contract import validate as validate_cod
         validate_cod(directory, producer, context)
     require(set(producer) == {"backend", "frontend"}, "Incomplete image pair")

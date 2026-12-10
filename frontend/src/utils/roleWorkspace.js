@@ -7,7 +7,7 @@ export const SELLER_WORKSPACES = [
   { label: 'Phát triển', items: [{ key: 'finance', label: 'Ví doanh thu', description: 'Phân biệt khoản dự kiến, đã quyết toán và nghĩa vụ cần đối soát.' }, { key: 'crm', label: 'Khách hàng', commercial: true, description: 'Hồ sơ khách hàng và hoạt động chăm sóc.' }, { key: 'copilot', label: 'AI Copilot', description: 'Cảnh báo và đề xuất dựa trên dữ liệu của cửa hàng.' }] },
   { label: 'Hệ thống', items: [{ key: 'settings', label: 'Bảo mật', description: 'Tài khoản, mật khẩu và kết nối đăng nhập.' }] },
 ]
-export const ADMIN_WORKSPACES = [
+const ACADEMIC_ADMIN_WORKSPACES = [
   { label: 'Tổng quan', items: [{ key: 'overview', label: 'Tổng quan', description: 'Công việc ưu tiên và trạng thái vận hành toàn sàn.' }] },
   { label: 'Vận hành', items: [{ key: 'incidents', label: 'Yêu cầu đơn hàng', commercial: true, description: 'Hồ sơ sự cố, chứng từ và người xử lý tiếp theo.' }, { key: 'deliveries', label: 'Vận đơn & Tuyến giao', description: 'Điều phối, bàn giao, đối soát COD và bằng chứng giao hàng.' }, { key: 'drivers', label: 'Đội ngũ Tài xế', description: 'Năng lực, trạng thái và hồ sơ tài xế.' }] },
   { label: 'Thương mại', items: [{ key: 'orders', label: 'Toàn bộ Đơn hàng', description: 'Tìm kiếm và đối chiếu trạng thái đơn, thanh toán và lịch giao.' }, { key: 'catalogCategories', label: 'Danh mục sản phẩm', commercial: true, description: 'Quản lý phân loại sản phẩm toàn sàn.' }, { key: 'reviews', label: 'Đánh giá sản phẩm', description: 'Quản lý đánh giá và kiểm chứng quyền phản hồi.' }, { key: 'onboarding', label: 'Duyệt hồ sơ', description: 'Tiếp nhận hồ sơ tham gia sàn theo quyền hiện có.' }] },
@@ -16,8 +16,20 @@ export const ADMIN_WORKSPACES = [
   { label: 'MIS', items: [{ key: 'mis', label: 'Báo cáo & Phân tích', description: 'Báo cáo theo kỳ, bộ lọc, nguồn dữ liệu và drill-down.' }, { key: 'copilot', label: 'AI Copilot vận hành', description: 'Chỉ số và gợi ý hỗ trợ quyết định; không tự thực hiện giao dịch.' }] },
   { label: 'Hệ thống', items: [{ key: 'users', label: 'Người dùng & Cửa hàng', description: 'Tài khoản, vai trò và trạng thái các cửa hàng.' }] },
 ]
+
+export const ADMIN_WORKSPACES = [
+  { label: 'Dashboard và MIS', items: [{ key: 'overview', label: 'Tổng quan', description: 'Công việc ưu tiên và trạng thái vận hành toàn sàn.' }, { key: 'mis', label: 'Báo cáo & Phân tích', description: 'Báo cáo theo kỳ, bộ lọc, nguồn dữ liệu và drill-down.' }, { key: 'copilot', label: 'AI Copilot vận hành', description: 'Gợi ý hỗ trợ quyết định từ dữ liệu; không tự thực hiện giao dịch.' }] },
+  { label: 'Trung tâm hồ sơ', items: [{ key: 'incidents', label: 'Yêu cầu đơn hàng', commercial: true, description: 'Hàng đợi sự cố, chứng từ, hạn xử lý và bước tiếp theo.' }, { key: 'onboarding', label: 'Duyệt hồ sơ', description: 'Duyệt đăng ký nhà bán và tài xế theo quyền hiện có.' }] },
+  { label: 'Đơn hàng và vận hành', items: [{ key: 'orders', label: 'Toàn bộ Đơn hàng', description: 'Tìm đơn, đối chiếu thanh toán và tiến trình xử lý.' }] },
+  { label: 'Vận đơn và tài xế', items: [{ key: 'deliveries', label: 'Vận đơn & Tuyến giao', description: 'Điều phối, bàn giao, COD và bằng chứng giao hàng.' }, { key: 'drivers', label: 'Đội ngũ Tài xế', description: 'Năng lực, trạng thái và hồ sơ tài xế.' }] },
+  { label: 'Nhà bán và sản phẩm', items: [{ key: 'catalogCategories', label: 'Danh mục sản phẩm', commercial: true, description: 'Quản lý phân loại sản phẩm toàn sàn.' }, { key: 'reviews', label: 'Đánh giá sản phẩm', description: 'Quản lý đánh giá và quyền phản hồi.' }] },
+  { label: 'Tài khoản và CRM', items: [{ key: 'users', label: 'Người dùng & Cửa hàng', description: 'Tài khoản, vai trò và trạng thái nhà bán.' }, { key: 'crm', label: 'Khách hàng & CRM', commercial: true, description: 'Hồ sơ khách hàng và hoạt động chăm sóc.' }] },
+  { label: 'Tài chính và đối soát', items: [{ key: 'sellerFinance', label: 'Đối soát nhà bán', description: 'Thanh toán, nghĩa vụ, hồ sơ hoàn và lịch sử tài chính.' }, { key: 'wallets', label: 'Ví & Dòng tiền', description: 'Tra cứu số dư và sổ giao dịch theo quyền.' }] },
+  { label: 'Hệ thống', items: [{ key: 'system', label: 'Cấu hình & Nhật ký', commercial: true, description: 'Trạng thái vận hành chỉ đọc và truy cập lịch sử hồ sơ.' }] },
+]
 export function workspaceGroups(groups, commercial, unavailable = []) {
-  return groups.map(group => ({ ...group, items: group.items.filter(item => (!item.commercial || commercial) && !unavailable.includes(item.key)) })).filter(group => group.items.length)
+  const source = groups === ADMIN_WORKSPACES && !commercial ? ACADEMIC_ADMIN_WORKSPACES : groups
+  return source.map(group => ({ ...group, items: group.items.filter(item => (!item.commercial || commercial) && !unavailable.includes(item.key)) })).filter(group => group.items.length)
 }
 export function workspaceTab(params, groups) {
   const wanted = params.get('tab')

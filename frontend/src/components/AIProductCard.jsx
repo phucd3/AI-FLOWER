@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronRight, Package, Sparkles, Star, Truck } from 'lucide-react'
+import { ChevronRight, GitCompare, Package, Sparkles, Star, Truck } from 'lucide-react'
 import { formatMoney } from '../services/aiService'
 import { getAIEligibility, unitLabel } from '../utils/aiEligibility'
 import SoldQuantity from './SoldQuantity'
 import { useStore } from '../context/StoreContext'
 
-export default function AIProductCard({ p, compact = false, onAdd }) {
+export default function AIProductCard({ p, compact = false, onAdd, onCompare }) {
   const { products } = useStore() || {}
   const storeProduct = products?.find(item => item.id === p.id)
   const imageUrl = p.image_url || (p.image_urls && p.image_urls[0]) || storeProduct?.image_url || (storeProduct?.image_urls && storeProduct.image_urls[0]) || null
@@ -79,14 +79,15 @@ export default function AIProductCard({ p, compact = false, onAdd }) {
         <small>{eligibility.label === 'Chưa xác minh' || eligibility.label === 'Chưa xác minh khả năng đặt hàng' ? 'Chọn mẫu & ngày giao tại trang chi tiết' : eligibility.label}</small>
       </div>
     ) : (
-      <div className="aiEligibility" role="status" aria-live="polite">
-        <b>{eligibility.label}</b>
+      <details className="aiEligibility">
+        <summary>{eligibility.label}</summary>
         <small>{eligibility.message}</small>
-        {p.selected_variant_name && <small>{`${p.selected_variant_name} · ${orderQuantity ?? '—'} variant cần đặt · ${unitLabel(p.requested_unit)}`}</small>}
-      </div>
+        {p.selected_variant_name && <small>{`${p.selected_variant_name} · Số lượng đặt ${orderQuantity ?? '—'} · ${unitLabel(p.requested_unit)}`}</small>}
+      </details>
     )}
     <div className="chatProductActions">
       <Link className="chatDetail" to={detailPath}>Xem chi tiết <ChevronRight size={13}/></Link>
+      {onCompare && <button type="button" className="chatCompare" onClick={() => onCompare(p)} aria-label={`So sánh ${p.name}`}><GitCompare size={13}/> So sánh</button>}
       {canAdd && onAdd && <button className="primary" type="button" onClick={addSelectedVariant} disabled={adding}>
         {adding ? 'Đang thêm vào giỏ…' : 'Thêm vào giỏ'}
       </button>}

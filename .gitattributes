@@ -62,3 +62,21 @@ frontend/src/components/AIProductCard.jsx -text whitespace=blank-at-eol,blank-at
 frontend/src/components/ProductCard.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/src/pages/ProductDetail.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/src/utils/storefrontProduct.js -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# Retain existing CRLF bytes for the Commercial UI delta; flag real whitespace.
+frontend/src/components/NotificationBell.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/AdminDashboard.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+frontend/src/pages/Checkout.jsx -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# New UI sources use canonical LF in clean Windows/Linux checkouts.
+docs/COMMERCIAL_UI_UX_RELEASE_CONTRACT.md text eol=lf
+frontend/e2e/commercial-ui-ux.mjs text eol=lf
+frontend/e2e/workspace-navigation.mjs text eol=lf
+frontend/src/admin-workspace.css text eol=lf
+frontend/src/components/AdminSystemStatus.jsx text eol=lf
+frontend/src/components/PaymentAvailabilityNotice.jsx text eol=lf
+frontend/src/components/incident-queue.css text eol=lf
+frontend/src/components/payment-availability.css text eol=lf
+frontend/src/utils/incidentQueueView.js text eol=lf
+frontend/src/utils/termsNotice.js text eol=lf
+frontend/test/commercialWorkspace.test.js text eol=lf

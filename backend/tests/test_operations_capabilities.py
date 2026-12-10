@@ -154,6 +154,41 @@ def test_rbac_and_idor_remain_server_enforced(operations):
     assert client.get('/delivery-incidents/10', headers={'x-test-actor': '2'}).status_code == 404
 
 
+def test_incident_queue_projects_provenance_and_scope_without_business_writes(operations, monkeypatch):
+    client, sessions, engine = operations
+    first = datetime(2026, 12, 1, 3)
+    # Seed synthetic historical rows before enabling the operational mutation fence.
+    with monkeypatch.context() as seed:
+        seed.setattr(settings, 'commercial_operational_guard_enabled', False)
+        with sessions.begin() as db:
+            for oid in (4, 6, 7, 10):
+                db.get(DeliveryJob, oid).status = 'RETURN_PENDING'
+                db.add(DeliveryEvent(delivery_id=oid, delivery_job_id=oid, event_type='INCIDENT_REQUEST',
+                                     to_status='RETURN_PENDING', actor_user_id=2, created_at=first,
+                                     metadata_json={'kind': 'REPORT', 'reason': 'SYNTHETIC TEST inspect evidence'}))
+    with sessions() as db:
+        before = [(row.id, row.status, row.total_amount) for row in db.scalars(select(Order).order_by(Order.id))]
+        events = list(db.scalars(select(DeliveryEvent.id).order_by(DeliveryEvent.id)))
+    for actor in (2, 4):
+        response = client.get('/delivery-incidents', headers={'x-test-actor': str(actor)})
+        assert response.status_code == 200, response.text
+        rows = {row['parcel_id']: row for row in response.json()}
+        assert (10 in rows) == (actor == 4)
+        for oid in (4, 6, 7):
+            row = rows[oid]
+            assert row['created_at'].startswith('2026-12-01T03:00:00')
+            assert row['request_types'] == ['REPORT']
+            assert row['request_count'] == 1 and row['pending']
+            assert row['next_step'] == 'Admin xem xét hồ sơ.'
+            assert row['amount_vnd'] == '100000.00'
+            assert row['operations']['business_write_allowed'] == (oid == 7 and engine.dialect.name == 'postgresql')
+    for actor in (1, 3):
+        assert client.get('/delivery-incidents', headers={'x-test-actor': str(actor)}).status_code == 403
+    with sessions() as db:
+        assert before == [(row.id, row.status, row.total_amount) for row in db.scalars(select(Order).order_by(Order.id))]
+        assert events == list(db.scalars(select(DeliveryEvent.id).order_by(DeliveryEvent.id)))
+
+
 def test_incident_read_hints_cannot_offer_legacy_actions(operations):
     client, _, _ = operations
     response = client.get('/delivery-incidents/4', headers={'x-test-actor': '4'})

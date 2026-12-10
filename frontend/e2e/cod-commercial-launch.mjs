@@ -219,7 +219,8 @@ try {
   const page=accounts[role]
   for(const width of [1440,360]){
    await page.setViewportSize({width,height:900});await page.goto(route);await page.locator('main').first().waitFor()
-   await page.getByText('Đang mở đặt hàng COD và giao hàng.',{exact:false}).first().waitFor()
+   assert.equal(await page.locator('.commercialTermsNotice').count(),0,'global terms banner removed; consent remains in registration')
+   assert.equal(await page.getByText('Đang mở đặt hàng COD và giao hàng.',{exact:false}).count(),0,'payment notice is contextual to checkout and wallet')
    await page.waitForFunction(()=>document.querySelectorAll('.appLoading').length===0)
    await page.waitForLoadState('networkidle')
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false)
