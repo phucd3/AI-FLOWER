@@ -110,7 +110,9 @@ def matches(terms, fields, *, flower=None, color=None):
     name = str(fields[0] or '') if fields else ''
     if flower is None: flower = fields[2] if len(fields) > 2 else ''
     if color is None: color = fields[4] if len(fields) > 4 else ''
-    species = product_species(name, flower)
+    # Ordinary text and explicit palette searches need no species inference.
+    # Avoid scanning every taxonomy alias for every row in a large catalog.
+    species = product_species(name, flower) if any(term in FLOWERS or term == 'hoa mix' for term in terms) else set()
     text = normalize(' '.join(str(field) for field in fields if field))
     words = re.findall(r'\w+', text)
     for term in terms:

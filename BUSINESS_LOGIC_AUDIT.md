@@ -1430,3 +1430,43 @@ reference change: GO for next commit/fullCI only. No provider, financial writer,
 cohort, schema or LIVE flag changed. Full failure evidence retained under
 C:/AI-FLOWER.tmp/commercial-management-20261209/release-group1/hosted/run-48348681062/;
 local ci-regression-fix.log, postgres-catalog.log and postgres-qa10-standalone.log.
+
+## BL-171 — Generic public catalog search repeatedly inferred flower taxonomy (P2)
+
+Exact4bbbf46184c1e26566fccb90393a7b6bdcd655b9/run48351064836 failed
+actual HTTPS catalog benchmark at unchanged360-second deadline. 10k selective
+query p95~4084ms, parallel3~12381ms. Backend units, secret scanning, PostgreSQL
+catalog equality/SQL benchmark, encrypted restore, four-role finance/concurrency,
+media-replacement and payout fixture tests preceding this failure passed; no
+artifact qualification, GHCR promotion or LIVE deployment followed the failedrun.
+
+Root cause: matches() always scanned flower aliases for each catalog row, even
+when every term was ordinary text, explicit palette or empty. Only canonical
+species and mixture branches need that work. Lazy classification preserves the
+same predicates and exact result IDs; no timeout/query threshold/expectation was
+relaxed. New regression spy proves generic/palette/empty queries never invoke
+product_species. Focused140tests+17subtests PASS in networkNONE/read-only/emptyenv
+bounded sandbox, including existing AI8-query and Go policy checks. Isolated
+10k matcher medians before/after: doquyen3807/142ms, trangtri3765/154ms,
+mauhong3768/136ms; same result IDs in all samples. These are CPU matcher numbers,
+not actual HTTP acceptance; full hosted HTTPS benchmark remains mandatory.
+
+On10Dec fresh01:48:46UTC canonical HTTPS/no-redirect/no-cache before/archive/after
+again returns modified2026-12-04T21:12:45Z. ArchiveSHA2852263518bdd713669e9933f20b63e6574d361ef7849c77df4038d806bdbe80,
+metadataSHA221afcad677012a3f68ac331ec309dc9d1fe847647c6acf938c5680988e7da84;
+ZIPCRC4892entries PASS. FreshOSV171exact pinned modules including Go1.27.5stdlib/
+toolchain+xnet0.64:zero findings. These downloads justify a separately manually
+reviewed bounded policy OWNER-COMMERCE-20261210-REVIEWED-UPSTREAM-4H, only
+02:00–05:59:59UTC10Dec. Previous exception expired; failed oldrun cannot be
+qualified. Owner's ongoing explicit controlled-freshness authority applies.
+Independent /root/final_artifact_gate verified source delta, download hashes/CRC,
+OSV and24policy/taxonomy tests: GO for new commit/fullCI only. No automatic
+renewal/fake timestamp/scanner or finding waiver. Fresh exact-run downloads and
+source/binary/Trivy gates must pass within the new window. Residual unpublished/
+delayed upstream advisory risk persists; OSV shares possible feed gaps.
+
+Evidence: C:/AI-FLOWER.tmp/commerce-release-20261210/{affected-tests.log,
+matcher-benchmark.log,20261210T014845Z-receipt.json,osv-current.json}; prior
+failure logs remain under commercial-management-20261209/release-group1/retry1/.
+LIVE API4ee9a470 and WEB905497fd remain SUCCESS with original images/controls.
+Separate payOS WIP in commercial-management worktree is excluded from this diff.

@@ -21,10 +21,10 @@ from w07_evidence import atomic_json, file_hash, require, run_context
 BASE = "https://vuln.go.dev/"
 URLS = {"archive": BASE + "vulndb.zip", "before": BASE + "index/db.json",
         "after": BASE + "index/db.json"}
-POLICY = "OWNER-COMMERCE-20261209-FRESH-UPSTREAM-4H"
+POLICY = "OWNER-COMMERCE-20261210-REVIEWED-UPSTREAM-4H"
 RELEASE_BRANCH = "codex/official-cod-release-candidate"
-START = datetime(2026, 12, 9, 16, 15, tzinfo=timezone.utc)
-DEADLINE = datetime(2026, 12, 9, 20, 14, 59, tzinfo=timezone.utc)
+START = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc)
+DEADLINE = datetime(2026, 12, 10, 5, 59, 59, tzinfo=timezone.utc)
 MAX_RECEIPT_AGE = 4 * 60 * 60
 
 

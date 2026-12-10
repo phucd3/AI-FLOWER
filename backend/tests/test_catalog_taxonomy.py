@@ -60,3 +60,12 @@ def test_component_taxonomy_and_explicit_budget():
  assert flower_species('Lily hồng, hoa hồng kem')=={'hoa ly','hoa hong'}
  assert parse_query('hoa hồng ngân sách 500k')==(['hoa hong'],None,500000)
  assert parse_query('hoa tulip khoảng 1 triệu')==(['hoa tulip'],None,1000000)
+
+
+def test_text_and_palette_search_do_not_classify_every_catalog_row(monkeypatch):
+ from app.services import catalog_search
+ def unexpected(*args,**kwargs):raise AssertionError('No taxonomy pass for ordinary text or palette')
+ monkeypatch.setattr(catalog_search,'product_species',unexpected)
+ for terms in (['do','quyen'], ['mau hong'], []):
+  assert matches(terms,('Mẫu Đỗ Quyên TEST','','Hoa ly','','Hồng','Shop'),flower='Hoa ly',color='Hồng')
+ assert not matches(['trang','tri'],('Mẫu Đỗ Quyên TEST','','Hoa ly','','Hồng','Shop'),flower='Hoa ly',color='Hồng')
