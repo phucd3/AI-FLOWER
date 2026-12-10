@@ -127,10 +127,15 @@ try{
    await page.getByLabel('Mô tả hoa muốn tìm').fill(Array.from({length:12},(_,i)=>'Nội dung TEST dòng '+i).join('\n'))
    const observed=await page.evaluate(()=>{const c=document.querySelector('.chatInput').getBoundingClientRect(),m=document.querySelector('.chatBody').getBoundingClientRect();return {innerWidth,innerHeight,dpr:devicePixelRatio,visualScale:visualViewport.scale,overflow:document.documentElement.scrollWidth>innerWidth+1,composerBottom:c.bottom,messageHeight:m.height}})
    await writeFile(out+'/zoom-current.json',JSON.stringify({factor,applied,...observed}))
-   await page.screenshot({path:out+'/desktop-native-zoom-'+factor+'.png'})
+   const cdp=await context.newCDPSession(page)
+   const screenshot=Buffer.from((await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false,fromSurface:true})).data,'base64')
+   await cdp.detach()
+   assert(Math.abs(screenshot.readUInt32BE(16)-observed.innerWidth*observed.dpr)<=2,'Zoom screenshot must contain the whole physical viewport')
+   assert(Math.abs(screenshot.readUInt32BE(20)-observed.innerHeight*observed.dpr)<=2,'Zoom screenshot height must match actual DPR')
+   await writeFile(out+'/desktop-native-zoom-'+factor+'.png',screenshot)
    assert(Math.abs(observed.dpr-factor)<.02,'Requested desktop zoom must actually apply, not CSS/pinch emulation')
    assert.equal(observed.overflow,false);assert(observed.composerBottom<=observed.innerHeight+1);assert(observed.messageHeight>=60)
-   await page.screenshot({path:out+'/desktop-native-zoom-'+factor+'.png'})
+
    results.push({factor,applied,...observed})
   }finally{await context.close()}
  }
