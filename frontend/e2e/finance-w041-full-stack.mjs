@@ -140,7 +140,25 @@ async function verifyAiNavigation(page) {
   }
 
   await page.setViewportSize({ width: 360, height: 800 })
-  for (const path of ['/', '/search', '/sellers', '/cart', '/checkout', '/messages', '/profile', '/settings']) {
+  // Owner restored the minimized assistant on shopping routes. It must remain
+  // closed until explicitly opened and disappear behind navigation dialogs.
+  for (const path of ['/', '/search', '/sellers']) {
+    await page.goto(path)
+    await signedIn.waitFor()
+    const launcher=page.getByRole('button',{name:'Mở trợ lý AI',exact:true})
+    await launcher.waitFor()
+    assert.equal(await page.locator('.aiFab').count(),1,`Shopping AI launcher on ${path}`)
+    assert.equal(await page.locator('.chatOverlay').count(),0,`Shopping assistant starts minimized on ${path}`)
+    await launcher.press('Enter')
+    await page.getByRole('dialog',{name:'Trợ lý AI nhanh',exact:true}).waitFor()
+    await page.getByRole('button',{name:'Đóng trợ lý AI',exact:true}).click()
+    assert.equal(await page.locator('.chatOverlay').count(),0)
+    await page.getByRole('button',{name:'Mở menu',exact:true}).click()
+    await page.getByRole('dialog',{name:'Menu điều hướng'}).waitFor()
+    assert.equal(await page.locator('.aiFab,.chatOverlay').count(),0,`Navigation is not covered on ${path}`)
+    await page.getByRole('dialog',{name:'Menu điều hướng'}).getByRole('button',{name:'Đóng menu',exact:true}).click()
+  }
+  for (const path of ['/cart', '/checkout', '/messages', '/profile', '/settings']) {
     await page.goto(path)
     await signedIn.waitFor()
     assert.equal(await page.locator('.aiFab, .chatOverlay').count(), 0, `Unexpected AI overlay on ${path}`)
@@ -163,7 +181,7 @@ async function verifyAiNavigation(page) {
   await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Trợ lý AI', exact: true }).click()
   await title.waitFor()
   await snapshot(page, 'bl111-ai-desktop', title)
-  console.log('PASS BL-111 route navigation, mobile keyboard focus, wallet reflow and no floating commercial AI controls')
+  console.log('PASS BL-111 route navigation, mobile keyboard focus, wallet reflow, minimized shopping AI and no financial/navigation overlay')
 }
 
 

@@ -1470,3 +1470,37 @@ matcher-benchmark.log,20261210T014845Z-receipt.json,osv-current.json}; prior
 failure logs remain under commercial-management-20261209/release-group1/retry1/.
 LIVE API4ee9a470 and WEB905497fd remain SUCCESS with original images/controls.
 Separate payOS WIP in commercial-management worktree is excluded from this diff.
+
+## BL-172 — Financial browser regression retained superseded shopping AI contract (P3)
+
+Run48451830358/exact67b3b7a933d4b9b916e71626fe215af276cd6b02 FAILED
+W041 browser assertion 'Unexpected AI overlay on /'. Owner ROUND3 explicitly
+restores floating AI on shopping routes. The old blanket route assertion still
+expected zero controls on home/search/sellers. Actual HTTP catalog benchmark now
+passes:10k selective p95=256.4ms single/872.6ms parallel3; broad24rows508.2/
+1587.8ms; blank52.3/269.2ms. This proves the prior performance fix at actualHTTP,
+not that the overall failed run or artifacts are qualified. No deployment.
+
+Update only the obsolete shopping-route test contract: require exactoneFAB,
+popup initially closed, keyboard Enter open/close, and no AI controls while the
+navigation dialog is open. Preserve verbatim all11wallet viewport/reflow absence
+checks, cart/checkout/messages/profile/settings absence, full-AI navigation/focus,
+and every monetary/funding/refund/ledger/approval assertion. Menu-close is scoped
+to actual dialog to distinguish the header's same-named toggle. No test disabled,
+financial expectation relaxed, scanner altered or production code changed.
+
+Independent /root/final_artifact_gate verified Owner authorization, actual diff,
+node syntax, original failedrun and isolated real Chromium390/820/1440 retained
+results:GO for test-only commit/fullCI. Additional mobile menu keyboard navigation
+focus to fullAI heading PASS in same networkNONE/read-only/emptyenv bounded
+browser, with real localONNX inference/consent/account isolation unchanged. New
+route-browser evidence under C:/AI-FLOWER.tmp/commerce-release-20261210/route-browser/.
+Prior failure reports under release/hosted/run-48451830358/. Existing Go exception
+02:00–05:59:59UTC10Dec unchanged; new run must satisfy every exact-artifact gate.
+
+Public metadata refresh02:22:05UTC10Dec still finds strict_free_vision=[]; only
+freeVision entry inZDRregistry is Meta Muse Ember1.1 ongoogle-vertex/global with
+safety_retention=true. No customer/private inference, paidfallback, GPU, tier or
+infrastructure limit change. Current indexed local similarity remains8public
+images and does not claim flower classifier quality. Metadata public GET only,
+zero inference calls; private-endpoint-review/20261210T022205Z-receipt.json.
