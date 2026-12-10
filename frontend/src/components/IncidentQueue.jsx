@@ -63,7 +63,7 @@ export default function IncidentQueue({ queue, admin = false, onDispatch }) {
           <small>{row.flags?.includes('NO_DRIVER_AVAILABLE') ? 'Dừng giao do thiếu tài xế' : status(row.job_status)} · Giá trị kiện {money(row.amount_vnd)}</small>
           <small>Yêu cầu đầu tiên: {row.created_at ? vietnamDateTime(row.created_at) : 'Chưa ghi nhận'}</small>
           <small>Hạn giao: {row.due_at ? vietnamDateTime(row.due_at) : 'Chưa xác định'}</small>
-          <small>{row.operations?.locked_reason || row.next_step || 'Mở hồ sơ để xác định người xử lý và bước tiếp theo.'}</small>
+          <small>{row.operations?.locked_reason || row.operations?.incident_locked_reason || row.next_step || 'Mở hồ sơ để xác định người xử lý và bước tiếp theo.'}</small>
         </button>)}
       </div>
       <DeliveryIncident key={current.parcel_id} parcelId={current.parcel_id} admin={admin} embedded

@@ -71,6 +71,8 @@ function ProposalForm({ data, item, busy, run }) {
   </ActionForm>
 }
 
+const caseMoney = value => value == null ? 'Chưa xác minh' : money(value)
+
 function PrepaidCases({ cases, busy, run }) {
   const submit = (item, state, values, form) => run(() => api.adminDecideReconciliation(item.id, {
     status: state, reason: state === 'APPLIED' ? 'EVIDENCE_VERIFIED' : 'EVIDENCE_REJECTED',
@@ -79,7 +81,8 @@ function PrepaidCases({ cases, busy, run }) {
       ...(item.channel === 'PAYOS' ? { movement_ref: values.get('movement').trim() } : {}) } : {}),
   }), form)
   return cases.map(item => <div className="incidentCase" key={item.id}>
-    <p>{status(item.channel)} · {money(item.amount)} ({money(item.goods)} hàng + {money(item.freight)} phí giao) · {states[item.status]} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
+    <p>{item.channel ? status(item.channel) : 'Chưa xác minh phương thức'} · {caseMoney(item.amount)} ({caseMoney(item.goods)} hàng + {caseMoney(item.freight)} phí giao) · {states[item.status] || 'Chưa xác minh trạng thái'} · Lập bởi #{item.maker_id}{item.reviewer_id && ' · Duyệt bởi #' + item.reviewer_id}</p>
+    {item.read_only_reason && <p role="status">{item.read_only_reason}</p>}
     {item.evidence_ref && <small>Chứng từ lập hồ sơ: {item.evidence_ref}</small>}
     {item.can_decide && item.staged_payos && <Link to={`/admin?tab=sellerFinance&case=${item.id}`}>Mở hồ sơ duyệt và xác nhận chuyển tiền</Link>}
     {item.can_decide && !item.staged_payos && <>
@@ -159,6 +162,7 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
     {!data && !error && <p role="status">Đang tải chuyến giao…</p>}
     {data && <>
       {data.operations?.locked_reason && <p className="roleLockNotice">{data.operations.locked_reason} Chỉ tra cứu hồ sơ và bằng chứng.</p>}
+      {data.operations?.incident_locked_reason && <p className="roleLockNotice">{data.operations.incident_locked_reason}</p>}
       <dl>
         <div><dt>Chuyến</dt><dd>{data.job_id ? '#' + data.job_id + ' · Lần ' + data.attempt_count + ' · ' + status(data.job_status) : 'Chưa có'}</dd></div>
         <div><dt>Cửa hàng / Khách</dt><dd>{data.shop || '—'} · {data.customer || '—'}</dd></div>
@@ -185,7 +189,7 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
       </ActionForm>}
       {data.schedule_proposal && <p role="status">Chờ khách xác nhận {data.schedule_proposal.day} · {data.schedule_proposal.slot}.</p>}
       {admin && data.can_assign && onDispatch && <button type="button" className="secondary smallBtn" onClick={() => onDispatch(data.job_id, true)}>Mở phân công tài xế</button>}
-      {writeAllowed && data.job_id && !['DELIVERED', 'CANCELLED'].includes(data.parcel_status) && <ActionForm title="Tạo yêu cầu" action="Gửi yêu cầu" busy={busy || needsReview}
+      {writeAllowed && data.can_request_incident === true && data.job_id && !['DELIVERED', 'CANCELLED'].includes(data.parcel_status) && <ActionForm title="Tạo yêu cầu" action="Gửi yêu cầu" busy={busy || needsReview}
         submit={(values,form) => run(() => api.requestDeliveryIncident(parcelId,values.get('kind'),values.get('reason').trim()),form)}>
         <label>Loại yêu cầu<select name="kind">{Object.entries(kinds).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       </ActionForm>}
@@ -203,7 +207,7 @@ export default function DeliveryIncident({ parcelId, onClose, onDispatch, admin 
         <span>Người gửi #{item.actor_user_id} · {vietnamDateTime(item.created_at)} · {item.reason}</span>
         {item.reviewer_id && <span>Người xét #{item.reviewer_id} · {vietnamDateTime(item.reviewed_at)} · {item.review_reason}</span>}
         <small>{item.next_step}</small>
-        {writeAllowed && !admin && item.status === 'NEEDS_EVIDENCE' && <ActionForm title="Gửi thông tin bổ sung" busy={busy || needsReview}
+        {writeAllowed && data.can_request_incident === true && !admin && item.status === 'NEEDS_EVIDENCE' && <ActionForm title="Gửi thông tin bổ sung" busy={busy || needsReview}
           submit={(values,form) => run(() => api.requestDeliveryIncident(parcelId,item.kind,values.get('reason').trim(),item.id),form)}/>}
 
         {admin && ['PENDING','IN_PROGRESS','WAIT_CUSTOMER'].includes(item.status) && <>

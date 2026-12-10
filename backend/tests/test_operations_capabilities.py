@@ -15,7 +15,7 @@ from app.api import routes
 from app.auth import current_user
 from app.config import settings
 from app.database import Base, get_db
-from app.models import Delivery, DeliveryEvent, DeliveryJob, Order, Payment, Seller, SellerOrder, Shop, User
+from app.models import Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, Payment, Seller, SellerOrder, Shop, User
 from app.services import operations_capabilities as capabilities
 
 
@@ -242,3 +242,146 @@ def test_unguarded_financial_review_preserves_existing_payment_workflows(operati
         value = capabilities.for_parcel(parcel, admin, {7})
         assert value['business_write_allowed'] and value['can_finance_review']
         assert value['can_reconcile_payos'] == (method == 'PAYOS')
+
+
+@pytest.mark.parametrize('guarded', [True, False])
+def test_guarded_incident_actions_follow_closed_ingress_without_disabling_cod(operations, monkeypatch, guarded):
+    _, sessions, _ = operations
+    monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', guarded)
+    with sessions() as db:
+        parcel, admin = db.get(SellerOrder, 7), db.get(User, 4)
+        operations_value = capabilities.for_parcel(parcel, admin, {7})
+    # These COD capabilities must remain independent of closed incident writers.
+    assert operations_value['business_write_allowed']
+    assert operations_value['can_dispatch'] and operations_value['can_finance_review']
+    for flag in ('can_request_incident', 'can_review_incident', 'can_schedule_incident', 'can_decide_prepaid_case'):
+        assert operations_value[flag] is (not guarded)
+    payload = {key: True for key in ('can_assign', 'can_release', 'can_inspect_return', 'can_cancel_unpaid',
+                'can_schedule', 'can_prepare_redelivery', 'can_finance_review', 'can_prepare_prepaid_cancel',
+                'can_prepare_failed_refund')}
+    payload.update(requests=[{'id': 1, 'status': 'PENDING', 'can_review': True, 'can_reject': True}],
+                   prepaid_cases=[{'id': 'synthetic', 'status': 'PENDING', 'can_decide': True}],
+                   refund={'eligible': True, 'amount': '100.25'})
+    result = capabilities.mask_locked_incident(payload, operations_value)
+    for key in ('can_assign', 'can_release', 'can_inspect_return', 'can_cancel_unpaid'):
+        assert result[key] is True
+    for key in ('can_request_incident', 'can_schedule', 'can_prepare_redelivery', 'can_finance_review',
+                'can_prepare_prepaid_cancel', 'can_prepare_failed_refund'):
+        assert result[key] is (not guarded)
+    assert result['requests'][0]['can_review'] is (not guarded)
+    assert result['requests'][0]['can_reject'] is (not guarded)
+    assert result['prepaid_cases'][0]['can_decide'] is (not guarded)
+    assert result['refund']['eligible'] is (not guarded)
+    assert result['refund']['amount'] == '100.25'
+    assert bool(operations_value['incident_locked_reason']) is guarded
+
+
+def _seed_incident_projection_case(operations, monkeypatch, details, key='incident:123', event=False):
+    _, sessions, _ = operations
+    with monkeypatch.context() as fixture:
+        fixture.setattr(settings, 'commercial_operational_guard_enabled', False)
+        with sessions.begin() as db:
+            db.add(FinancialCase(id='f' * 32, parcel_id=6, kind='REFUND', status='PENDING',
+                                request_key=key, submitted_by=2, reason_code='OTHER_VERIFIED',
+                                evidence_ref='SYNTHETIC-TEST-NOT-BANK', details=details))
+            if event:
+                db.add(DeliveryEvent(delivery_id=6, delivery_job_id=6, event_type='INCIDENT_REQUEST',
+                                    actor_user_id=2, from_status='CREATED', to_status='CREATED',
+                                    metadata_json={'kind': 'CANCEL_REFUND', 'reason': 'SYNTHETIC TEST historical liability'}))
+
+
+def test_incomplete_historical_liability_detail_and_queue_are_read_only_not_500(operations, monkeypatch):
+    client, sessions, _ = operations
+    details = {'cancel_unfulfilled': True, 'fixture_only': True}
+    _seed_incident_projection_case(operations, monkeypatch, details, key='OPS-SYNTHETIC-REFUND', event=True)
+    with sessions() as db:
+        before = [(row.id, row.status, row.request_key, row.details.copy()) for row in db.scalars(select(FinancialCase))]
+    response = client.get('/delivery-incidents/6', headers={'x-test-actor': '4'})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    locked(payload['operations'])
+    case, = payload['prepaid_cases']
+    assert case['id'] == 'f' * 32 and case['status'] == 'PENDING'
+    assert all(case[key] is None for key in ('request_id', 'channel', 'amount', 'goods', 'freight'))
+    assert not case['can_decide'] and not case['staged_payos']
+    assert case['verification_status'] == 'REVIEW_REQUIRED' and case['read_only_reason']
+    queue = client.get('/delivery-incidents', headers={'x-test-actor': '4'})
+    assert queue.status_code == 200, queue.text
+    assert any(row['parcel_id'] == 6 for row in queue.json())
+    with sessions() as db:
+        assert before == [(row.id, row.status, row.request_key, row.details.copy()) for row in db.scalars(select(FinancialCase))]
+
+
+@pytest.mark.parametrize('channel', ['WALLET', 'PAYOS'])
+def test_complete_incident_liability_keeps_decimal_amount_and_existing_decision(channel, operations, monkeypatch):
+    _, sessions, _ = operations
+    details = {'cancel_unfulfilled': True, 'channel': channel, 'goods': '123.45', 'freight': '6.55',
+               'seller_share': '0', 'funded_by': 'PLATFORM'}
+    _seed_incident_projection_case(operations, monkeypatch, details)
+    monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', False)
+    # Model the actual writer: the prepaid case channel comes from its Payment.
+    with sessions.begin() as db:
+        db.get(Order, 6).payment.method = channel
+    with sessions() as db:
+        case, = routes._incident_case_views(db, db.get(SellerOrder, 6), db.get(User, 4))
+    assert case['request_id'] == 123 and case['status'] == 'PENDING'
+    assert case['channel'] == channel and case['amount'] == '130.00'
+    assert case['goods'] == '123.45' and case['freight'] == '6.55'
+    assert case['can_decide'] and case['verification_status'] == 'COMPLETE'
+    assert case['read_only_reason'] is None
+
+
+@pytest.mark.parametrize('field,value', [
+    ('goods', None), ('goods', 'NaN'), ('goods', 'Infinity'), ('goods', '-1'), ('goods', True),
+    ('goods', {'unexpected': 1}), ('freight', 'not-money'), ('channel', ['PAYOS']),
+    ('seller_share', None), ('funded_by', None), ('channel', 'COD'),
+])
+def test_malformed_liability_is_not_executable_or_repaired_to_zero(operations, monkeypatch, field, value):
+    _, sessions, _ = operations
+    details = {'cancel_unfulfilled': True, 'channel': 'PAYOS', 'goods': '123.45', 'freight': '6.55',
+               'seller_share': '0', 'funded_by': 'PLATFORM', field: value}
+    _seed_incident_projection_case(operations, monkeypatch, details)
+    monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', False)
+    with sessions() as db:
+        case, = routes._incident_case_views(db, db.get(SellerOrder, 6), db.get(User, 4))
+        assert db.get(FinancialCase, 'f' * 32).details == details
+    assert not case['can_decide'] and not case['staged_payos']
+    assert case['verification_status'] == 'REVIEW_REQUIRED' and case['read_only_reason']
+    if field in {'goods', 'freight'}:
+        assert case[field] is None and case['amount'] is None
+    if field == 'channel':
+        assert case['channel'] is None
+
+
+def test_unguarded_incident_queue_preserves_state_machine_next_step_and_seller_refund_preview(operations, monkeypatch):
+    client, sessions, _ = operations
+    monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', False)
+    with sessions.begin() as db:
+        db.add(DeliveryEvent(delivery_id=7, delivery_job_id=7, event_type='INCIDENT_REQUEST', actor_user_id=2,
+                            from_status='CREATED', to_status='CREATED',
+                            metadata_json={'kind': 'REPORT', 'reason': 'SYNTHETIC TEST unguarded state machine'}))
+    response = client.get('/delivery-incidents', headers={'x-test-actor': '4'})
+    assert response.status_code == 200, response.text
+    row = next(row for row in response.json() if row['parcel_id'] == 7)
+    assert row['next_step'] == 'Admin xem xét hồ sơ.'
+    assert row['operations']['incident_locked_reason'] is None
+    with sessions() as db:
+        seller_operations = capabilities.for_parcel(db.get(SellerOrder, 7), db.get(User, 2), {7})
+    result = capabilities.mask_locked_incident({'refund': {'eligible': True, 'amount': '100.25'}}, seller_operations)
+    assert result['refund'] == {'eligible': True, 'amount': '100.25'}
+    assert not result['can_finance_review']
+
+
+def test_prepaid_liability_channel_mismatch_stays_visible_but_cannot_decide(operations, monkeypatch):
+    _, sessions, _ = operations
+    details = {'cancel_unfulfilled': True, 'channel': 'WALLET', 'goods': '123.45', 'freight': '6.55',
+               'seller_share': '0', 'funded_by': 'PLATFORM'}
+    _seed_incident_projection_case(operations, monkeypatch, details)
+    monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', False)
+    with sessions() as db:
+        assert db.get(Order, 6).payment.method == 'PAYOS'
+        case, = routes._incident_case_views(db, db.get(SellerOrder, 6), db.get(User, 4))
+        assert db.get(FinancialCase, 'f' * 32).details == details
+    assert case['channel'] == 'WALLET' and case['amount'] == '130.00'
+    assert not case['can_decide'] and not case['staged_payos']
+    assert case['verification_status'] == 'REVIEW_REQUIRED' and case['read_only_reason']

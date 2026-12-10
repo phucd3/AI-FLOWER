@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from math import ceil
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, DecimalException, ROUND_HALF_UP
 from uuid import uuid4
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body, Query
@@ -1936,23 +1936,62 @@ def _incident_case_views(db, parcel, actor):
     staged = set(db.scalars(select(SellerFinanceEvent.subject_id).where(
         SellerFinanceEvent.subject_type == "RECONCILE", SellerFinanceEvent.action == "APPROVED",
         SellerFinanceEvent.subject_id.in_([row.id for row in rows]))))
-    return [{"id": row.id, "request_id": int(row.request_key.split(":")[-1]),
-             "status": "APPROVED" if row.status == "PENDING" and row.id in staged else row.status,
-             "staged_payos": row.details["channel"] == "PAYOS" and (finance_approval.single_admin() or row.id in staged),
-             "channel": row.details["channel"], "amount": str(Decimal(row.details["goods"]) + Decimal(row.details["freight"])),
-             "goods": row.details["goods"], "freight": row.details["freight"], "failed_return": row.details.get("failed_return", False),
+    def known_money(value):
+        # This is a read projection, not a repair or a new refund calculation.
+        # Missing/malformed values must never become zero or executable hints.
+        if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+            return None
+        try:
+            amount = Decimal(str(value))
+            return amount if amount.is_finite() and amount >= 0 else None
+        except (DecimalException, ValueError, TypeError):
+            return None
+
+    result = []
+    for row in rows:
+        details = row.details if isinstance(row.details, dict) else {}
+        key = re.fullmatch(r"incident:([1-9][0-9]*)", row.request_key or "")
+        request_id = int(key.group(1)) if key else None
+        channel = details.get("channel")
+        if not isinstance(channel, str) or channel not in {"PAYOS", "WALLET"}:
+            channel = None
+        goods, freight = (known_money(details.get(name)) for name in ("goods", "freight"))
+        amount = None
+        if goods is not None and freight is not None:
+            try:
+                amount = str(goods + freight)
+            except DecimalException:
+                pass
+        payment = parcel.order.payment if parcel.order else None
+        # Both prepaid writers require PAYOS/WALLET and the stored payment channel.
+        complete = (request_id is not None and channel is not None and amount is not None
+                    and payment is not None and channel == payment.method
+                    and known_money(details.get("seller_share")) is not None
+                    and details.get("funded_by") == "PLATFORM")
+        if details.get("failed_return") is True:
+            check_id = details.get("return_check_id")
+            complete = complete and type(check_id) is int and check_id > 0
+        result.append({"id": row.id, "request_id": request_id,
+             "status": "APPROVED" if complete and row.status == "PENDING" and row.id in staged else row.status,
+             "staged_payos": bool(complete and channel == "PAYOS" and (finance_approval.single_admin() or row.id in staged)),
+             "channel": channel, "amount": amount,
+             "goods": str(goods) if goods is not None else None,
+             "freight": str(freight) if freight is not None else None,
+             "failed_return": details.get("failed_return") is True,
+             "verification_status": "COMPLETE" if complete else "REVIEW_REQUIRED",
+             "read_only_reason": None if complete else "Thông tin đối soát chưa đầy đủ hoặc chưa xác minh; chỉ tra cứu hồ sơ và chứng từ gốc.",
              "maker_id": row.submitted_by, "reviewer_id": row.reviewed_by,
              "evidence_ref": row.evidence_ref if finance_reconciliation.can_review(actor) else None,
-             "can_decide": row.status == "PENDING" and not finance_approval.requires_distinct(actor.id, row.submitted_by)
-                           and finance_reconciliation.can_review(actor)}
-            for row in rows]
+             "can_decide": bool(complete and row.status == "PENDING" and not finance_approval.requires_distinct(actor.id, row.submitted_by)
+                                and finance_reconciliation.can_review(actor))})
+    return result
 
 
 def _incident_requests(job, audit, refund, proposal, cases, user):
     decisions = {event.metadata_json["request_id"]: event for event in reversed(audit)
                  if event.event_type == "INCIDENT_REQUEST_REVIEWED"}
     accepted = {event.metadata_json.get("request_id") for event in job.events if event.event_type == attempts.SCHEDULE_ACCEPTED}
-    case_by_request = {row["request_id"]: row for row in reversed(cases)}
+    case_by_request = {row["request_id"]: row for row in reversed(cases) if row["request_id"] is not None}
     supplements = {event.metadata_json.get("supplement_of"): event.id for event in reversed(audit)
                    if event.event_type == "INCIDENT_REQUEST" and event.metadata_json.get("supplement_of")}
     result = []

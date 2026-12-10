@@ -1587,3 +1587,40 @@ safety_retention=true. No customer/private inference, paidfallback, GPU, tier or
 infrastructure limit change. Current indexed local similarity remains8public
 images and does not claim flower classifier quality. Metadata public GET only,
 zero inference calls; private-endpoint-review/20261210T022205Z-receipt.json.
+
+
+## BL-182 — Hosted Browser test nhầm link điều khoản (P3, FIX IMPLEMENTED; HOSTED RECHECK PENDING)
+
+- Candidate gốc: `f78bb9918553cc55e385316a8a5f94cdef5592ce`. [Hosted run](https://github.com/phucd3/AI-FLOWER/actions/runs/48594607674), regression job `149323605206`, thất bại tại `frontend/e2e/commercial-release.mjs:479`: locator link điều khoản khớp cả notification mới và footer.
+- Sửa nguyên nhân trong worktree `codex/uiux-release-readiness`: giới hạn locator vào `#notification-panel` đang mở. Giữ nguyên kiểm tra cả bốn vai trò, nội dung/href `/terms`, hai banner đã bỏ, cùng mọi assertion tiền/quyền. Không đổi expected result hoặc bỏ test.
+- Raw log đã redaction: `C:/AI-FLOWER/output/uiux-release-readiness/hosted-failed-job-149323605206.log`. Chưa gọi hosted gate PASS cho revision sửa lỗi khi chưa có run mới.
+
+## BL-183 — Chi tiết nghĩa vụ hoàn tiền chưa đủ trường gây HTTP 500 (P2, CONFIRMED; REGRESSION PENDING)
+
+- Browser→HTTPS→Caddy→FastAPI→PostgreSQL trên cặp image f78, dữ liệu TEST dùng một lần: GET `/delivery-incidents/4` và `/5` trả 200; `/6` trả 500. Đây là ID fixture tổng hợp, không phải gọi nghiệp vụ ghi trên hồ sơ LIVE.
+- Source `_incident_case_views` giả định mọi `request_key` có hậu tố số và `details` luôn chứa channel/goods/freight. Fixture liability đang chờ có `cancel_unfulfilled=true` và chỉ metadata nhận diện TEST; phép parse không có đường đọc an toàn cho hồ sơ thiếu dữ liệu.
+- Hợp đồng sửa: giữ nguyên bản ghi, trạng thái, tiền và ledger; biểu diễn trường thiếu là chưa xác minh và khóa quyết định, không suy diễn số tiền 0 hoặc xóa nghĩa vụ. Thêm regression đọc hồ sơ thiếu dữ liệu và xác nhận không có write.
+- Bằng chứng: `output/uiux-release-readiness/cod-delivered-readiness2/admin-approval/admin-approval-results.json`; sáu nhóm onboarding khác và DB committed readback PASS. Lỗi này giữ Admin-detail gate FAIL tới khi chạy lại đạt trên image revision mới.
+
+## BL-184 — Capability sự cố chưa phản ánh policy writer đang khóa (P2, SOURCE/API CONFIRMED; BROWSER RECHECK PENDING)
+
+- Trên COD TEST mới đủ cohort, POST request và POST review sự cố (có step-up token gắn đúng path/fingerprint) đều trả 403 theo `ProductionWritePolicy`; GET detail vẫn cấp các cờ review từ state/role mà chưa mask theo policy đó. Backend vẫn chặn writer, chưa chứng minh vượt quyền hay ghi tiền.
+- Sửa theo từng capability của sự cố và giải thích lý do khóa ở UI. Không mở thêm `SAFE_WRITES`/`COD_WRITES`; không tắt `business_write_allowed` tổng vì COD direct settlement/dispatch hợp lệ có hợp đồng riêng.
+- Lượt Browser f78 ghi trace API thật nhưng test UI dừng do selector `incidentHistory` trùng UL/OL; không báo PASS hoặc coi đây là bằng chứng đã click nút xử lý thành công. Harness sẽ chọn đúng UL và kiểm cả summary khi details thu gọn; không nới hợp đồng closed-policy.
+- Bằng chứng: cùng `admin-approval-results.json`, HTTP trace cho parcel TEST mới; source diff/receipt được giữ riêng. Cổng vẫn mở tới regression API+Browser trên revision sửa lỗi.
+
+## BL-185 — Thu bằng chứng PostgreSQL TEST gặp lỗi wrapper (P3, LOCAL HARNESS FIXED AND RETESTED)
+
+- Các lượt đầu bị Docker local log-driver yêu cầu `compress=false`, khác cú pháp GNU/BusyBox timeout, thiếu HBA peer trên network fixture và Docker `cp` không đọc được artifact tmpfs. Đây là lỗi môi trường/harness, không phải test ứng dụng được bỏ qua.
+- Giữ nguyên mọi lượt thất bại, bổ sung timeout hữu hạn tương thích, HBA chỉ đúng DB/user trên network internal mới, keepalive hữu hạn và đọc artifact qua fd no-follow/regular/nlink/size checks. Không đổi source f78 hoặc assertion.
+- Receipt mới `skip-analysis/pg-run-20261210T165440Z-57aca799d32d/run.json`: dispatch 68, payOS protocol mock 38, image-vector 36, operations 14 PASS; 0 FAIL/ERROR/SKIP. Map đủ 52 SKIP gốc thành 52 ca thực thi PASS trên PostgreSQL16, installed `/app` hash-match exact f78, cleanup PASS. 156 ca targeted có trùng các ca đã PASS trong full suite; không cộng thành số test duy nhất.
+- Full Backend mới f78: 1.535 PASS, 52 SKIP, 54 subtests PASS, 0 FAIL. Danh mục gốc, JUnit runtime và các hash đều ở `C:/AI-FLOWER/output/uiux-release-readiness/`; SKIP gốc không bị sửa thành PASS trong log.
+
+### Các cổng release còn mở tại lượt readiness này
+
+- Go vulnerability DB chính thức tải lại `2026-12-10T16:33:41Z`, modified `2026-12-04T21:12:45Z`, age 139,35h, vượt policy48h; hạn cũ `2026-12-06T21:12:45Z`. Không có hạn hiệu lực mới. Đây là scanner DB, tách với PostgreSQL backup/restore.
+- Read-only LIVE xác nhận baseline b8 và đúng immutable pair, 70 cấu hình không secret, 47 media files, schema và 32 protected-history projections khớp baseline. Migrator vẫn NOLOGIN. Các kiểm tra này không phải backup/restore mới và không chứng minh quyền đăng nhập migrator; không mở quyền migrator trên LIVE.
+- Harness checkpoint đã chứng nhận hiện yêu cầu maintenance/freeze LIVE; không chạy khi cần giữ COD ON và chưa có cửa sổ vận hành mới. Chưa có adapter hot-backup DB/media đã được chứng nhận. Cổng PostgreSQL backup/restore mới BLOCKED, không làm mới timestamp bằng chứng cũ.
+- BL-173 P2 handoff/502 vẫn OPEN. Registry chưa publish, digest candidate GHCR chưa phát hành; UI branch bị loại khỏi publication scope theo policy. payOS merchant/provider/reconciliation/late-money/refund readiness BLOCKED độc lập; Public Wallet giữ khóa. Không migration/deploy LIVE hoặc giao dịch tiền thật trong lượt này.
+
+Pre-commit regression trên bản sửa đóng băng: patch-run-20261210T170607Z-b5ca25 đạt 58 PASS, 2 SKIP PostgreSQL, 42 subtests PASS. Hai SKIP không được tính PASS và sẽ chạy trên fixture PostgreSQL của revision mới. Có 18 regression cases mới cho incomplete/non-finite/mismatched liability và policy capability; không đổi assertion/expected gốc. Security/financial source review bởi agent khác ghi tại C:/AI-FLOWER/output/uiux-release-readiness/independent-final-revision-review.md; mọi image/Browser/hosted gate của revision mới vẫn phải chạy lại.

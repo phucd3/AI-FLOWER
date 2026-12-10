@@ -475,7 +475,7 @@ try {
   for (const account of [page, ...Object.values(accounts)]) {
     assert.equal(await account.locator('.commercialTermsNotice').count(),0)
     await account.getByRole('button',{name:/^Thông báo/}).click()
-    const notice=account.getByRole('link',{name:/Điều khoản và quyền riêng tư/})
+    const notice=account.locator('#notification-panel').getByRole('link',{name:/Điều khoản và quyền riêng tư/})
     await notice.waitFor()
     assert.equal(await notice.getAttribute('href'),'/terms')
     await account.keyboard.press('Escape')
