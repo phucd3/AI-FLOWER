@@ -27,7 +27,7 @@
 .assistant-ui .recentOpen small { display:block; color:var(--assistant-muted); font-size:10px; }
 .assistant-ui .recentDelete { align-self:center; min-width:30px; min-height:34px; padding:6px; }
 .assistant-ui .recentEmpty { display:grid; justify-items:start; gap:10px; padding:14px 6px; color:var(--assistant-muted); font-size:12px; }
-.assistant-ui .chatMain { display:grid; grid-template-rows:minmax(0,1fr) auto; min-width:0; min-height:0; overflow:hidden; }
+.assistant-ui .chatMain { display:grid; grid-template-rows:minmax(64px,1fr) minmax(0,auto); min-width:0; min-height:0; overflow:hidden; }
 .assistant-ui .chatBody, .assistant-ui .chatMain .chatBody { height:auto; min-height:0; min-width:0; padding:18px; overflow-y:auto; overscroll-behavior:contain; background:#fcfafb; scrollbar-width:thin; scrollbar-color:#cdbbc2 transparent; }
 .assistant-ui .msg { margin:0 0 14px; }
 .assistant-ui .msg>div { max-width:100%; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
@@ -35,7 +35,7 @@
 .assistant-ui .msg.user>div { padding:10px 12px; border-radius:14px 3px 14px 14px; background:#f0e5e9; color:#482a35; }
 .assistant-ui .chatImage { max-width:min(190px,100%); max-height:180px; object-fit:contain; border-radius:10px; }
 .assistant-ui .retrievalMode { display:block; margin-top:8px; font-size:10px; color:var(--assistant-muted); }
-.assistant-ui .assistantComposer { position:relative; min-width:0; flex-shrink:0; border-top:1px solid var(--assistant-line); background:#fff; padding:8px 10px calc(6px + env(safe-area-inset-bottom,0px)); }
+.assistant-ui .assistantComposer { position:relative; min-width:0; min-height:0; overflow-y:auto; overscroll-behavior:contain; border-top:1px solid var(--assistant-line); background:#fff; padding:8px 10px calc(6px + env(safe-area-inset-bottom,0px)); }
 .assistant-ui .assistantFeedback { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0 0 7px; padding:7px 9px; border-radius:8px; color:#6c4521; background:#fff7e9; font-size:12px; }
 .assistant-ui .assistantLogin button { padding:6px 8px; border:1px solid #c5a56c; border-radius:7px; background:#fff; }
 .assistant-ui .imagePreview { display:grid; grid-template-columns:42px minmax(0,1fr) 32px; gap:6px 8px; align-items:center; max-height:none; overflow:visible; position:static; margin:0 0 8px; padding:8px; background:#faf6f8; border:1px solid var(--assistant-line); border-radius:10px; }
@@ -120,6 +120,7 @@
  .assistant-ui .chatPanel { position:relative; }
 }
 @media(max-height:600px) {
+ .assistant-ui .chatInput textarea { max-height:72px; }
  .commercial-ui main.aiPage>.assistantPageIntro p { display:none; }
  .assistant-ui .hint { font-size:9px; }
  .assistant-ui .assistantQuickQuestions { display:none; }

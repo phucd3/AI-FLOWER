@@ -42,6 +42,15 @@ effect sau commit, áp dụng cả nút đóng và Escape, không giữ listener
 bị ẩn. Test chờ lifecycle/focus thực tế, không bỏ assertion. Source helper 7 viewport,
 retry/history/scroll và native zoom 100/125/150 đạt. Chưa VERIFIED_LIVE.
 
+## BL-179 — Ảnh và văn bản dài làm hẹp hội thoại ở zoom 150% (P2, TESTED)
+
+Ca kết hợp Chromium tabs zoom 150%, ảnh và 12 dòng chữ trên cửa sổ 1366×900
+(inner 911×542) tái hiện vùng hội thoại 36px. Candidate 77fb019 là bằng chứng trước
+sửa, không phải final release. Grid giữ tối thiểu 64px cho tin nhắn; composer chỉ
+cuộn khi nội dung vượt không gian thực tế, textarea giới hạn 72px trên cửa sổ thấp.
+Ca tái hiện sau sửa đạt 64px, composer trong viewport, không tràn ngang; 100/125%
+và cả 7 viewport tiếp tục đạt. Không bỏ assertion hay nâng threshold warning.
+
 ## BL-173 — Upstream availability gap during image-only replacement (P2, OPEN)
 
 10Dec2026 edge logs confirm one GET /health HTTP502 at08:51:12.180907189UTC,

@@ -25,7 +25,7 @@ Không có migration, thay đổi công thức tiền, permission tài chính, c
 - Workflow: 139 unittest Linux đạt, không skip; actionlint và ShellCheck đạt. Negative tests yêu cầu COD proof cho nhánh UI và từ chối publish nhánh UI.
 - Chromium: AI đủ 7 viewport yêu cầu; 14 lượt Admin/Seller (7 viewport mỗi vai trò), mọi workspace còn truy cập được; zero pageerror và zero axe violation trong vùng mới được quét. Đây là UI fixture, không được gọi là E2E tài chính full-stack.
 - AI thực thi model ONNX đã pin trên CPU ở 390/820/1440: consent trước tải, popup/full-page continuity, multiline, account isolation và guest gate đạt. API trả catalog của nhóm này được fixture, không chứng minh chất lượng tư vấn hoặc giao dịch thật.
-- Desktop zoom thực dùng Chromium tabs API; đối chiếu getZoom, DPR và layout, không dùng CSS zoom/pinch để nhận PASS. Thiết bị Android/iOS thật chưa nghiệm thu.
+- Desktop zoom kết hợp ảnh và văn bản nhiều dòng thực dùng Chromium tabs API; đối chiếu getZoom, DPR và layout, không dùng CSS zoom/pinch để nhận PASS. Thiết bị Android/iOS thật chưa nghiệm thu.
 - Full-stack COD/bốn vai trò và failed-return trên cặp baseline đã chứng nhận được lưu riêng. Candidate mới vẫn phải qua full-stack trên đúng image mới; không tái sử dụng identity baseline để chứng nhận candidate.
 
 ## Hosted CI và image gate
