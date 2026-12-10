@@ -125,6 +125,17 @@ try{
    await page.getByLabel('Mô tả hoa muốn tìm').waitFor()
    await page.locator('input[type=file]').setInputFiles({name:'TEST.png',mimeType:'image/png',buffer:png})
    await page.getByLabel('Mô tả hoa muốn tìm').fill(Array.from({length:12},(_,i)=>'Nội dung TEST dòng '+i).join('\n'))
+   await page.addScriptTag({content:await readFile(new URL('../node_modules/axe-core/axe.min.js',import.meta.url),'utf8')})
+   const historyAxe=await page.evaluate(async()=>(await axe.run('.recentChats')).violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>n.target)})))
+   await writeFile(out+'/history-axe-'+factor+'.json',JSON.stringify(historyAxe))
+   assert.deepEqual(historyAxe,[],'Visible history controls must pass accessibility at actual zoom')
+   const historyButton=await page.locator('.recentHeader button').evaluate(e=>({label:e.textContent,color:getComputedStyle(e).color,background:getComputedStyle(e).backgroundColor}))
+   const luminance=color=>{const channels=color.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722}
+   const light=luminance(historyButton.color),background=luminance(historyButton.background)
+   const contrast=(Math.max(light,background)+.05)/(Math.min(light,background)+.05)
+   await writeFile(out+'/history-button-'+factor+'.json',JSON.stringify({...historyButton,contrast}))
+   assert(contrast>=4.5,'New-conversation button text must remain visible at WCAG AA contrast')
+
    const observed=await page.evaluate(()=>{const c=document.querySelector('.chatInput').getBoundingClientRect(),m=document.querySelector('.chatBody').getBoundingClientRect();return {innerWidth,innerHeight,dpr:devicePixelRatio,visualScale:visualViewport.scale,overflow:document.documentElement.scrollWidth>innerWidth+1,composerBottom:c.bottom,messageHeight:m.height}})
    await writeFile(out+'/zoom-current.json',JSON.stringify({factor,applied,...observed}))
    const cdp=await context.newCDPSession(page)

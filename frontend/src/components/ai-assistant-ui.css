@@ -17,7 +17,7 @@
 .assistant-ui .recentHeader { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 4px 14px; }
 .assistant-ui .recentHeader b { display:block; font-size:13px; }
 .assistant-ui .recentHeader small { display:block; color:var(--assistant-muted); font-size:11px; }
-.assistant-ui .recentHeader button { display:flex; align-items:center; gap:4px; border:1px solid var(--assistant-line); border-radius:8px; padding:7px; background:white; font-size:12px; }
+.assistant-ui .recentHeader button { display:flex; align-items:center; gap:4px; border:1px solid var(--assistant-line); border-radius:8px; padding:7px; background:white; color:var(--assistant-accent); font-size:12px; }
 .assistant-ui .recentItem { display:flex; gap:2px; border-radius:10px; margin:4px 0; }
 .assistant-ui .recentItem.active { background:#f0e5e9; }
 .assistant-ui .recentOpen { display:flex; align-items:center; gap:6px; flex:1; min-width:0; padding:10px 6px; text-align:left; }
@@ -25,7 +25,7 @@
 .assistant-ui .recentOpen>span { min-width:0; }
 .assistant-ui .recentOpen b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
 .assistant-ui .recentOpen small { display:block; color:var(--assistant-muted); font-size:10px; }
-.assistant-ui .recentDelete { align-self:center; min-width:30px; min-height:34px; padding:6px; }
+.assistant-ui .recentDelete { align-self:center; min-width:30px; min-height:34px; padding:6px; color:var(--assistant-accent); }
 .assistant-ui .recentEmpty { display:grid; justify-items:start; gap:10px; padding:14px 6px; color:var(--assistant-muted); font-size:12px; }
 .assistant-ui .chatMain { display:grid; grid-template-rows:minmax(64px,1fr) minmax(0,auto); min-width:0; min-height:0; overflow:hidden; }
 .assistant-ui .chatBody, .assistant-ui .chatMain .chatBody { height:auto; min-height:0; min-width:0; padding:18px; overflow-y:auto; overscroll-behavior:contain; background:#fcfafb; scrollbar-width:thin; scrollbar-color:#cdbbc2 transparent; }

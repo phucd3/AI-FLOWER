@@ -51,6 +51,20 @@ cuộn khi nội dung vượt không gian thực tế, textarea giới hạn 72p
 Ca tái hiện sau sửa đạt 64px, composer trong viewport, không tràn ngang; 100/125%
 và cả 7 viewport tiếp tục đạt. Không bỏ assertion hay nâng threshold warning.
 
+## BL-180 — Nút hội thoại mới mất tương phản (P3, TESTED)
+
+Manual screenshot review phát hiện nhãn Mới trắng trên nền trắng; Browser xác nhận
+computed contrast=1.0 dù axe chưa báo violation. Override theme rõ ràng cho nút mới
+và biểu tượng xóa. Regression tính luminance từ computed color và background,
+yêu cầu WCAG AA >=4.5; sau sửa contrast=7.60 và native zoom 100/125/150 đạt.
+
+## BL-181 — Nhãn khóa tài chính dễ gây hiểu nhầm phạm vi COD (P3, TESTED)
+
+Trang trạng thái mới ghi nhãn tổng quát cho financial_decisions=false trong chế độ
+COD, trong khi Backend có capability đối soát riêng theo kiện. Đổi nhãn thành
+quyết định ngoài COD và giải thích xem quyền COD tại hồ sơ. Chỉ đổi cách trình bày;
+không thay capability, role, feature flag hoặc quyền thực thi tài chính.
+
 ## BL-173 — Upstream availability gap during image-only replacement (P2, OPEN)
 
 10Dec2026 edge logs confirm one GET /health HTTP502 at08:51:12.180907189UTC,
