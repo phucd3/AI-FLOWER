@@ -65,6 +65,12 @@ try {
      await ledger.locator('input[name="seller_id"]').fill('1')
      await ledger.getByRole('button',{name:'Kiểm tra',exact:true}).click()
      await page.getByText('Kiểm tra ledger:',{exact:false}).waitFor()
+     // The TEST legacy refund deliberately has no amounts. Keep unknown distinct from zero.
+     const incomplete=page.locator('#finance-case-'+'f'.repeat(32))
+     await incomplete.getByText('Chưa đủ dữ liệu để xác định số tiền.',{exact:false}).waitFor()
+     assert.equal(await incomplete.locator('dd').filter({hasText:'Chưa xác định'}).count(),3)
+     assert.equal(await incomplete.locator('option[value=APPLIED],option[value=APPROVED]').evaluate(option=>option.disabled),true)
+     assert.equal(/NaN|Infinity/.test(await financePanel.innerText()),false)
     }
     // Isolate the network-fault scenario from the preceding financial-read
     // budget; production rate limits remain unchanged.

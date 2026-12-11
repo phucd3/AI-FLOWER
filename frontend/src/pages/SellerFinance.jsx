@@ -9,6 +9,7 @@ import AdminPayOSLookup from '../components/AdminPayOSLookup'
 import FinancialActionBoundary from '../components/FinancialActionBoundary'
 import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import { financialActionsAvailable } from '../utils/operationalMode'
+import { reconciliationAmounts, reconciliationMoney } from '../services/reconciliationAmounts'
 import { WalletFundingStatus } from './Wallet'
 import { vietnamDateTime as when } from '../utils/vietnamTime'
 import { useStore } from '../context/StoreContext'
@@ -560,7 +561,10 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const [preview, setPreview] = useState(null)
   const data = row.details || {}
   const refund = row.kind === 'REFUND'
-  const amount = refund ? Math.round((Number(data.goods) + Number(data.freight)) * 100) / 100 : Number(data.amount ?? data.actual)
+  const amounts = reconciliationAmounts(row)
+  const amount = amounts.amount
+  const amountReady = amounts.complete
+  const money = reconciliationMoney
   const fundingOnly = refund && amount === 0 && Boolean(data.refund_lines?.length)
   const budget = row.funding_return
   const stagedPayos = refund && !fundingOnly && data.channel === 'PAYOS' && (policy.single_admin || row.approved_at)
@@ -577,6 +581,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       : fundingOnly && row.status === 'APPLIED' ? 'Đã đối soát ngân sách ưu đãi'
       : refund && row.status === 'APPLIED' ? 'Đã hoàn tiền' : labels[row.status]}</strong>
       {' · '}{caseReasons[row.reason_code] || 'Xử lý ngoại lệ'} · Chứng từ {row.evidence_ref}</p>
+    {!amountReady && <p role="status">Chưa đủ dữ liệu để xác định số tiền. {row.status === 'PENDING' ? 'Cần đối chiếu chứng từ; phê duyệt hoặc xác nhận tiền đang khóa.' : 'Lịch sử xử lý được giữ nguyên.'}</p>}
     <dl className="financeMetrics">
       {refund && <><div><dt>Tiền hàng</dt><dd>{money(data.goods)}</dd></div><div><dt>Phí giao</dt><dd>{money(data.freight)}</dd></div></>}
       <div><dt>{refund ? 'Tổng hoàn' : 'Số tiền đối soát'}</dt><dd>{money(amount)}</dd></div>
@@ -598,6 +603,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       {row.transfer_evidence_url && <AuthorizedDeliveryPhoto url={row.transfer_evidence_url} alt="Ảnh chứng từ chuyển tiền" className="codEvidenceFull"/>}
     </details>
     {row.status === 'PENDING' && <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, async fields => {
+      if (positive && !amountReady) throw new Error('Hồ sơ chưa đủ dữ liệu số tiền để phê duyệt hoặc xác nhận tiền')
       if (!closeEnough) throw new Error('Số tiền trên chứng từ khác số tiền phải xử lý')
       await api.adminDecideReconciliation(row.id, {
         status: decision, reason: positive ? 'EVIDENCE_VERIFIED' : decision === 'NEEDS_EVIDENCE' ? 'EVIDENCE_INCOMPLETE' : 'EVIDENCE_REJECTED',
@@ -606,7 +612,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
         transfer_image: execution && stagedPayos ? await encodedEvidence(fields.transfer_image) : undefined,
       }, { title: (fundingOnly ? 'Hoàn ngân sách ưu đãi' : caseNames[row.kind]) + ' · Đơn #' + row.order_id,
         recipient: refund && !fundingOnly ? row.customer_name : row.shop_name,
-        amount: budget ? Number(budget.seller_vnd) + Number(budget.platform_vnd) : amount })
+        amount: budget ? amounts.fundingTotal : amount })
       setDecision('')
       setReported('')
       setPreview(null)
@@ -615,7 +621,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
     })}>
       <label>Thao tác<select value={decision} onChange={event => { setDecision(event.target.value); setReported(''); setPreview(null) }} required>
         <option value="">Chọn thao tác</option>
-        <option value={approval ? 'APPROVED' : 'APPLIED'}>{approval ? 'Duyệt để chuyển thủ công' : external ? 'Xác nhận đã chi / thu' : 'Duyệt'}</option>
+        <option value={approval ? 'APPROVED' : 'APPLIED'} disabled={!amountReady}>{approval ? 'Duyệt để chuyển thủ công' : external ? 'Xác nhận đã chi / thu' : 'Duyệt'}</option>
         <option value="NEEDS_EVIDENCE">Yêu cầu bổ sung</option><option value="REJECTED">Từ chối</option>
       </select></label>
       {decision && <>
@@ -628,7 +634,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
             onChange={event => setPreview(event.target.files[0] ? URL.createObjectURL(event.target.files[0]) : null)}/></label>}
           {preview && <img className="codEvidenceFull" src={preview} alt="Xem trước ảnh chứng từ" />}
         </>}
-        <button className="secondary" disabled={state.busy || !closeEnough}>Lưu thao tác</button>
+        <button className="secondary" disabled={state.busy || !closeEnough || (positive && !amountReady)}>Lưu thao tác</button>
       </>}
     </form></FinancialActionBoundary>}
   </article>
