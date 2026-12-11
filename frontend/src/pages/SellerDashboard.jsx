@@ -1606,7 +1606,7 @@ export default function SellerDashboard() {
   const [searchParams, setSearchParams] = useWorkspaceSearchParams()
   const requestedTab = searchParams.get('tab')
   const tab = TABS.find(item => item.key === requestedTab)?.key ?? 'overview'
-  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && !!user)
+  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && !!user && tab === 'incidents')
   const incidentParcel = Number(searchParams.get('incident')) || null
   const openIncident = id => setSearchParams(current => {
     const next = new URLSearchParams(current)

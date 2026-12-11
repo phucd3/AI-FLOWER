@@ -26,7 +26,7 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
       const page = await context.newPage(), errors=[], writes=[]
       page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations.push(new URL(frame.url()).search)})
       page.setDefaultTimeout(12000)
-      let misCalls=0, summaryFailure=false
+      let misCalls=0, summaryFailure=false, queueRevision=0
       page.on('pageerror',error=>errors.push(error.message))
       await page.route('**/api/v1/**',async route=>{
         const request=route.request(),url=new URL(request.url()),path=url.pathname.slice(7)
@@ -48,7 +48,7 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
         if(path==='/admin/drivers')return ok([{id:1,full_name:'Tài xế TEST',status:'AVAILABLE',phone:'0900000000'}])
         if(['/admin/wallets','/admin/wallet-transactions','/admin/users','/admin/shops'].includes(path))return ok([])
         if(path==='/admin/mis/finance'){misCalls++;return ok(report)}
-        if(path==='/delivery-incidents')return ok([{parcel_id:4,order_code:'TEST-4',shop:'Vườn TEST',pending:true,flags:['PENDING','OVERDUE'],job_status:'SEARCHING_DRIVER',amount_vnd:200000,operations:locked,created_at:oldTime,due_at:oldTime,request_types:['REPORT'],next_step:'Nhà bán bổ sung chứng từ.'}])
+        if(path==='/delivery-incidents')return ok([{parcel_id:4,order_code:'TEST-4',shop:queueRevision?'Cửa hàng cập nhật TEST':'Vườn TEST',pending:true,flags:['PENDING','OVERDUE'],job_status:'SEARCHING_DRIVER',amount_vnd:200000,operations:locked,created_at:oldTime,due_at:oldTime,request_types:['REPORT'],next_step:'Nhà bán bổ sung chứng từ.'}])
         if(path==='/delivery-incidents/4')return ok({operations:locked,parcel_id:4,order_code:'TEST-4',job_id:4,job_status:'SEARCHING_DRIVER',parcel_status:'PREPARING',attempt_count:1,shop:'Vườn TEST',customer:'Khách TEST',sla_end_at:oldTime,sla_status:'OVERDUE',sla_minutes:3001,reason_code:'NO_DRIVER_AVAILABLE',failed_attempts:0,assignment_timeouts:1,goods_vnd:200000,fee_vnd:30000,payment_method:'COD',payment_status:'UNPAID',requests:[{id:1,kind:'REPORT',status:'NEEDS_EVIDENCE',created_at:oldTime,actor_user_id:3,next_step:'Nhà bán bổ sung chứng từ.'}],prepaid_cases:[],history:[]})
         if(path.includes('/notifications')||path.includes('/conversations'))return ok([])
         return fail() // Exercise explicit unavailable states for unchanged deep feature panels.
@@ -146,6 +146,11 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
       await incident.getByText('Nhà bán bổ sung chứng từ',{exact:true}).waitFor()
       assert.equal(await incident.getByRole('button',{name:/Gửi yêu cầu|Gửi thông tin bổ sung|Mở phân công/}).count(),0)
       await snap('incident-locked')
+      await nav('Tổng quan')
+      await page.getByRole('tabpanel').getByRole('heading',{name:'Tổng quan',exact:true}).waitFor()
+      queueRevision++
+      await nav(role==='SELLER'?'Sự cố đơn hàng':'Yêu cầu đơn hàng')
+      await page.locator('.incidentQueueList').getByText('Kiện #4 · Cửa hàng cập nhật TEST',{exact:true}).waitFor()
       // Every original workspace remains reachable, including safe error states of deep unchanged panels.
       const all=mobileAdmin?await page.getByRole('combobox',{name:'Chọn mục quản trị'}).getByRole('option').evaluateAll(options=>options.map(option=>option.value)):await tablist.getByRole('tab').evaluateAll(tabs=>tabs.map(tab=>tab.id))
       for(const id of all){if(mobileAdmin)await page.getByRole('combobox',{name:'Chọn mục quản trị'}).selectOption(id);else await page.locator('[id="'+id+'"]').click();await page.getByRole('tabpanel').waitFor()}
@@ -158,7 +163,7 @@ export async function verifyRoleCenters(browser, origin, directory, widths=[390,
       }
       assert.deepEqual(errors,[],'no rendered workspace errors')
       assert.deepEqual(writes,[],'read-only browser fixtures must never write')
-      results.push({role,width,allWorkspaceTabs:all.length,keyboard:true,history:true,lockedRows:true,axe,runtimeErrors:errors,writes})
+      results.push({role,width,allWorkspaceTabs:all.length,keyboard:true,history:true,lockedRows:true,queueRefresh:true,axe,runtimeErrors:errors,writes})
     }catch(error){
       const page=context.pages()[0]
       if(page){await page.screenshot({path:join(directory,`${role}-failure-${width}.png`),fullPage:true});await writeFile(join(directory,`${role}-failure-${width}.txt`),(await page.locator('body').innerText())+'\n'+error.message+'\n'+JSON.stringify(navigations))}

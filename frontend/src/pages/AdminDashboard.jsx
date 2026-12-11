@@ -90,7 +90,7 @@ export default function AdminDashboard() {
   const search = searchParams.toString()
   const { storefrontMode, storefrontModeStatus } = useStore()
   const financialAvailable = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
-  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE)
+  const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && tab === 'incidents')
   const [incidentParcel, setIncidentParcel] = useState(null)
   useEffect(() => {
     const params = new URLSearchParams(search)

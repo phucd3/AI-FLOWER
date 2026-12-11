@@ -848,6 +848,10 @@ try {
   const supplemented = checked(await request(accounts.SELLER, incidentPath + '/request', 'POST',
     { kind: 'REPORT', reason: 'Fixture: mã biên nhận đã bổ sung', supplement_of: raised.id }))
   assert.notEqual(supplemented.id, raised.id)
+  await navigateAdminWorkspace(admin, /Toàn bộ Đơn hàng/)
+  await incident.waitFor({ state: 'hidden' })
+  await navigateAdminWorkspace(admin, /Yêu cầu đơn hàng/)
+  await incident.getByText('Fixture: mã biên nhận đã bổ sung', { exact: false }).waitFor()
   console.log('PASS incident queue: four roles, Single Admin re-auth UI, evidence request and Seller supplement')
 
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
