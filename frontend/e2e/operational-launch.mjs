@@ -44,7 +44,15 @@ try {
     target+=`${target.includes('?')?'&':'?'}funding=${encodeURIComponent(row.id)}`
    }
    step.phase='provider-return';await page.goto(target)
-   await page.getByText('Đã mở quản lý tài khoản, danh mục, tồn kho và hỗ trợ.',{exact:false}).waitFor()
+   // Availability belongs in the wallet/finance workspace after global banners were removed.
+   if(role==='DRIVER') await page.getByRole('button',{name:'Thu nhập',exact:true}).click()
+   const financePanel=role==='CUSTOMER'?page.locator('.walletPage')
+    :role==='SELLER'?page.locator('#seller-revenue-wallet')
+    :page.locator('.financePanel').filter({has:page.getByRole('heading',{name:role==='DRIVER'?'Ví thu nhập tài xế':'Đối soát doanh thu và rút tiền',exact:true})})
+   step.phase='contextual-operational-notice'
+   await financePanel.getByText('Đã mở quản lý tài khoản, danh mục, tồn kho và hỗ trợ.',{exact:false}).waitFor()
+   assert.equal(await page.locator('.paymentAvailabilityNotice').count(),1)
+   assert.equal(await page.locator('.commercialOperationalNotice,.commercialTermsNotice').count(),0)
    if(role==='CUSTOMER'||role==='SELLER') {
     await page.getByRole('region',{name:'Giao dịch nạp ví qua payOS'}).waitFor()
     assert.equal(await page.locator('a[href*="pay.payos.vn"]').count(),0)
@@ -64,13 +72,13 @@ try {
     step.phase='mode-network-failure'
     await page.route('**/api/v1/storefront-mode',route=>route.abort('failed'))
     await page.reload()
-    await page.getByText('Chưa kiểm tra được trạng thái vận hành.',{exact:false}).waitFor()
+    await financePanel.getByText('Chưa kiểm tra được trạng thái vận hành.',{exact:false}).waitFor()
     await page.locator('fieldset[disabled]').first().waitFor()
    }
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false)
    assert.equal(errors.length,0);assert.equal(forbidden.length,0);assert.equal(failedResponses.length,0)
    await page.screenshot({path:join(out,`${role}-${width}.png`),fullPage:true})
-   checks.push({role,width,pass:true,providerReturn:role==='CUSTOMER'||role==='SELLER',modeFailure:role==='ADMIN'||role==='SELLER'})
+   checks.push({role,width,pass:true,contextualNotice:true,globalBanners:false,providerReturn:role==='CUSTOMER'||role==='SELLER',modeFailure:role==='ADMIN'||role==='SELLER'})
   } finally {await ctx.close()}
  }
  await writeFile(join(out,'results.json'),JSON.stringify({scope:'REAL_HTTPS_BROWSER_FASTAPI_POSTGRES_SYNTHETIC_TEST',checks},null,2))

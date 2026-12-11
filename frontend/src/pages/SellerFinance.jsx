@@ -7,6 +7,7 @@ import SellerFinanceMIS from '../components/SellerFinanceMIS'
 import FinanceW04 from '../components/FinanceW04'
 import AdminPayOSLookup from '../components/AdminPayOSLookup'
 import FinancialActionBoundary from '../components/FinancialActionBoundary'
+import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import { financialActionsAvailable } from '../utils/operationalMode'
 import { WalletFundingStatus } from './Wallet'
 import { vietnamDateTime as when } from '../utils/vietnamTime'
@@ -263,6 +264,7 @@ export function DriverWallet() {
   const summary = state.data?.summary
   return <section className="financePanel sellerFinancePanel">
     <h3>Ví thu nhập tài xế</h3>
+    <PaymentAvailabilityNotice />
     <FinanceW04 role="DRIVER" />
     <Feedback state={state} />
     {summary && <>
@@ -349,6 +351,7 @@ export function SellerFinance() {
   return <section id="seller-revenue-wallet" className="financePanel sellerFinancePanel">
     <SellerFinanceMIS />
     <h2>Ví doanh thu</h2>
+    <PaymentAvailabilityNotice />
     <FinanceW04 role="SELLER" />
     <Feedback state={state} />
     {data && <>
@@ -690,6 +693,7 @@ export function AdminSellerFinance() {
   const data = state.data
   return <section className="financePanel">
     <h2>Đối soát doanh thu và rút tiền</h2>
+    <PaymentAvailabilityNotice />
     <FinanceW04 role="ADMIN" />
     <p>Nhà bán nhận tiền rút qua chuyển khoản thủ công. Xác nhận chi sau khi kiểm tra chứng từ và tài khoản thụ hưởng.</p>
     <Feedback state={state} />
