@@ -123,10 +123,32 @@ try {
     const held = await balances()
     assert.equal(Number(held.available), 500000)
     assert.equal(Number(held.reserved), 500000)
+    const queuePath = '/api/v1' + base + (driver ? '' : '/withdrawals')
+    const queueRead = () => admin.waitForResponse(response =>
+      new URL(response.url()).pathname === queuePath && response.request().method() === 'GET')
+    const initialRead = queueRead()
     await admin.goto(origin + '/admin?tab=sellerFinance')
     const queue = admin.locator('section.financeBox').filter({ has: admin.getByRole('heading', {
       name: driver ? 'Tài khoản nhận tiền và yêu cầu rút của tài xế' : 'Yêu cầu rút tiền', exact: true,
     }) })
+    let listing = await initialRead
+    if (listing.status() === 429) {
+      // Fixture setup deliberately includes response loss and repeated wallet
+      // reads. A fixed minute can exhaust the ordinary finance read budget.
+      // Verify the real error, respect its window, then reload the read view.
+      // Never replay a financial POST or alter the server's rate limit.
+      const seconds = Number(await listing.headerValue('retry-after'))
+      assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 60)
+      await queue.getByText(driver ? 'Chưa tải được dữ liệu ví tài xế.' : 'Chưa tải được yêu cầu rút tiền.',
+        { exact: false }).waitFor()
+      await delay(seconds * 1000 + 250)
+      const refreshed = queueRead()
+      await admin.reload()
+      listing = await refreshed
+      assert.equal(listing.status(), 200, role + ' withdrawal queue reload')
+      console.log('PASS QA-07 ' + role + ' finance 429 notice, Retry-After and one explicit GET reload')
+    }
+    assert.equal(listing.status(), 200, role + ' withdrawal queue read')
     const row = queue.locator('article.financeBox').filter({ has: admin.locator('p').filter({ hasText: /VCB .*9107/ }) })
     const select = row.locator('[name=status]')
     for (const target of ['APPROVED', 'PROCESSING', 'PAID']) {
