@@ -646,6 +646,7 @@ jobs:
         if: github.ref_name == 'codex/business-qa'
         env:
           BUSINESS_ADMIN_EVIDENCE: ${{ runner.temp }}/business-admin-browser
+          COD_BROWSER_EVIDENCE: ${{ runner.temp }}/business-admin-browser/cod
         run: python -B .github/scripts/business_admin_browser.py
 
       - name: Business QA voucher creation and mixed-cart checkout on exact candidate images
