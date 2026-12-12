@@ -51,7 +51,7 @@ class OperationalWorkflow(unittest.TestCase):
         self.assertIn('branches: [codex/w08-urgent-final-test, codex/commercial-ui-ux-test]',text)
         self.assertIn('default: false',text)
         self.assertIn('cancel-in-progress: false',text)
-        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w08-urgent-final-test\",\"codex/official-cod-release-candidate\",\"codex/commercial-ui-ux-test\"]'), github.ref_name) }}",text)
+        self.assertIn("continue-on-error: ${{ !contains(fromJSON('[\"codex/w08-urgent-final-test\",\"codex/official-cod-release-candidate\",\"codex/commercial-ui-ux-test\",\"codex/business-qa\"]'), github.ref_name) }}",text)
         self.assertIn('node --test test/*.test.js',text)
         self.assertIn('--reuse-staging --operational-only',text)
         pre=text.split('  w07-hotfix-certification:\n',1)[1].split('  w07-hotfix-registry:\n',1)[0]

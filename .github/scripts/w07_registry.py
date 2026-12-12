@@ -46,7 +46,7 @@ def verify_anonymous_blobs(repository, manifest):
 
 
 def require_publication_scope():
-    if os.environ.get("GITHUB_REF_NAME") not in {"codex/w07-security-hotfix", "codex/w07-official-commerce-test", "codex/w08-urgent-final-test", "codex/official-cod-release-candidate"}:
+    if os.environ.get("GITHUB_REF_NAME") not in {"codex/w07-security-hotfix", "codex/w07-official-commerce-test", "codex/w08-urgent-final-test", "codex/official-cod-release-candidate", "codex/business-qa"}:
         raise ValueError("Hotfix registry branch required")
     if (
         os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
@@ -73,7 +73,7 @@ def run():
         component: "phucd3/ai-flower-demo-" + component
         for component in ("backend", "frontend")
     }
-    tag = ("cod-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/official-cod-release-candidate" else "w08-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/w08-urgent-final-test" else "w07-sha-") + revision
+    tag = ("functional-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/business-qa" else "cod-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/official-cod-release-candidate" else "w08-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/w08-urgent-final-test" else "w07-sha-") + revision
     loaded_ids = {}
     # Validate both archives before the first externally visible mutation.
     for component in repositories:
