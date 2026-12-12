@@ -130,7 +130,7 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
 
 def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False, voucher_evidence=None):
     operational_only = operational_only or cod_only
-    pg_image = OPERATIONAL_PG_IMAGE if operational_only else PG_IMAGE
+    pg_image = OPERATIONAL_PG_IMAGE if operational_only or voucher_evidence else PG_IMAGE
     if os.name == 'nt':
         # Fixture proof labels contain Vietnamese and arrows. Redirection on a
         # clean Windows console must not fail after a successful database check.
