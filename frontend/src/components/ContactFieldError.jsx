@@ -1,12 +1,9 @@
-import { ACADEMIC_DEMO } from '../services/api'
-
 const nameError = 'Họ tên phải có từ 2 đến 120 ký tự, gồm chữ cái và dấu phân cách hợp lệ.'
 const phoneError = 'Số điện thoại cần là số Việt Nam hợp lệ hoặc có mã quốc gia bắt đầu bằng +.'
 const format = value => value.normalize('NFC').replace(/\p{Zs}/gu, ' ')
 const namePattern = /^\p{L}[\p{L}\p{M}]*(?:[ ‐‑'’-]\p{L}[\p{L}\p{M}]*)*$/u
 
 export function contactError(kind, value) {
-  if (ACADEMIC_DEMO) return ''
   const message = kind === 'phone' ? phoneError : nameError
   if (typeof value !== 'string' || /\p{C}/u.test(value)) return message
   const raw = format(value).replace(/^ +| +$/g, '')

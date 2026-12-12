@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
 import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from '../services/api'
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
+import { deliveryInputError } from '../utils/businessInput'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
@@ -416,13 +417,16 @@ export default function Checkout() {
       const next = mergeProviderLocation(deliveryAddressDraft(savedLocation), resolved)
       const canonical = formatDeliveryAddress(next.address, next.district, next.city, next.ward)
       if (!window.confirm(`Xác nhận ghim hiện tại đúng với địa chỉ nhận hàng:\n${canonical}`)) return
-      const updated = await api.updateAddress(savedLocation.id, {
+      const body = {
         recipient_name: savedLocation.recipient_name, recipient_phone: savedLocation.recipient_phone,
         address: deliveryAddressForStorage(next), city: next.city, district: next.district,
         latitude: resolved.latitude, longitude: resolved.longitude, note: savedLocation.note,
         is_default: savedLocation.is_default, location_verification_token: resolved.location_verification_token,
         location_verification_confirmed: true,
-      })
+      }
+      const issue = deliveryInputError(body) || contactError('name', body.recipient_name) || contactError('phone', body.recipient_phone)
+      if (issue) { setAddressSaveError(issue); return }
+      const updated = await api.updateAddress(savedLocation.id, body)
       setAddresses(current => current.map(item => item.id === updated.id ? updated : item))
       const draft = deliveryAddressDraft(updated)
       setAddress(draft.address); setWard(draft.ward); setCity(updated.city || ''); setDistrict(updated.district || '')
@@ -461,6 +465,8 @@ export default function Checkout() {
         ...(locationVerificationToken ? { location_verification_token: locationVerificationToken } : {}),
         location_verification_confirmed: locationVerificationConfirmed,
       }
+      const issue = deliveryInputError(body)
+      if (issue) { setAddressSaveError(issue); return }
       const saved = addressId ? await api.updateAddress(addressId, body) : await api.createAddress(body)
       setAddresses(current => current.some(item => item.id === saved.id)
         ? current.map(item => item.id === saved.id ? saved : item) : [saved, ...current])
@@ -516,6 +522,8 @@ export default function Checkout() {
       setMessage(addressId ? 'Hãy sửa thông tin người nhận trong sổ địa chỉ.' : 'Hãy kiểm tra thông tin người nhận.')
       return
     }
+    const issue = deliveryInputError({ address: savedLocation?.address ?? address, city, district, note })
+    if (issue) { setMessage(issue); return }
     if (deliveryDate < minDate) {
       setMessage(`Ngày giao sớm nhất là ${minDate}.`)
       return

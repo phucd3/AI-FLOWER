@@ -28,6 +28,7 @@ import { productPrice } from '../utils/storefrontProduct'
 import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderTimeline, OrderFilter } from '../components/RoleWorkspace'
 import { SELLER_WORKSPACES, workspaceGroups, workspaceParams, filterOrderRows, sellerFinanceSnapshot, overdueLabel, recordActionAvailable } from '../utils/roleWorkspace'
 import { CART_INTEGER_MAX } from '../utils/cartCheckout'
+import { validCatalogPrice, validInventory } from '../utils/businessInput'
 import { businessDate } from '../utils/checkoutSchedule'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { isSellerOrderActive, isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
@@ -687,9 +688,23 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
     setSaving(true); setError('')
     try {
       const basePrice = Number(form.base_price)
-      const validPrice = (value, previous, minimum) => Number.isFinite(Number(value))
-        && String(value).trim() !== '' && Number(value) >= minimum && Number(value) <= 9999999999.99
-        && (!COMMERCIAL_LIVE || Number(value) === Number(previous) || Number.isInteger(Number(value)))
+      const validPrice = (value, previous, minimum) => validCatalogPrice(value, previous, minimum, COMMERCIAL_LIVE)
+      const labels = [form.name, ...form.variants.flatMap(v => [v.name, v.sku]), ...form.options.map(o => o.name)]
+      if (labels.some(text => /\p{C}/u.test(text ?? '')) || /\0/.test(form.description ?? '')) {
+        setError('Hãy xóa ký tự ẩn khỏi tên, SKU hoặc mô tả sản phẩm.')
+        return
+      }
+      if (form.name.trim().length < 2 || form.variants.some(v => !v.name.trim())) {
+        setError('Tên sản phẩm cần ít nhất 2 ký tự và mỗi biến thể cần có tên.')
+        return
+      }
+      if (form.variants.some(v =>
+        ((!COMMERCIAL_LIVE || !v.id) && !validInventory(v.stock_quantity === '' && v.availability_type !== 'IN_STOCK' ? 0 : v.stock_quantity))
+        || !validInventory(v.minimum_preorder_days || 0) || !validInventory(v.preparation_time_days || 0)
+        || (v.daily_capacity != null && v.daily_capacity !== '' && !validInventory(v.daily_capacity, 1)))) {
+        setError('Tồn kho và số ngày phải là số nguyên từ 0 đến 2.147.483.647. Công suất nếu nhập phải từ 1 đến 2.147.483.647.')
+        return
+      }
       if (!validPrice(form.base_price, product?.base_price, 0.01)) {
         setError('Kiểm tra giá cơ bản. Giá mới của Commercial phải là số nguyên VND.')
         return

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { KeyRound, LogOut, MapPin, Save, ShieldCheck, UserRound, Plus, Pencil, Trash2, X } from 'lucide-react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
+import { deliveryInputError } from '../utils/businessInput'
 import { useStore } from '../context/StoreContext'
 import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '../utils/passwordPolicy'
 import { cities } from '../data/locations'
@@ -114,6 +115,8 @@ export default function Settings() {
         latitude: hasLatitude ? address.latitude : null, longitude: hasLongitude ? address.longitude : null,
         location_verification_confirmed: Boolean(address.location_verification_confirmed) }
       if (address.location_verification_token) payload.location_verification_token = address.location_verification_token
+      const issue = deliveryInputError(payload)
+      if (issue) { setAddressError(issue); return }
       const saved = address.id ? await api.updateAddress(address.id, payload) : await api.createAddress(payload)
       setAddress(null)
       setAddressMessage(saved.routing_verified

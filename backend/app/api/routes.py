@@ -27,7 +27,7 @@ from app.auth import (
     session_marker, session_user, set_academic_session, verify_password,
 )
 from app.academic_limits import limit_identity, limit_otp_delivery, proxy_authenticated, storefront_origin_matches
-from app.contact_validation import contact_phone, person_name
+from app.contact_validation import address_text, contact_phone, person_name
 from app.database import get_db, SessionLocal
 from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
@@ -7347,17 +7347,23 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             payload.delivery_note = saved_address.note
     if payload.delivery_note is not None and (len(payload.delivery_note) > 2000 or "\x00" in payload.delivery_note):
         raise HTTPException(422, "Ghi chú giao hàng tối đa 2.000 ký tự và không chứa ký tự NUL.")
-    if not settings.academic_demo:
-        try:
-            payload.recipient_name = person_name(payload.recipient_name)
-        except ValueError as error:
-            message = "Hãy sửa tên người nhận trong sổ địa chỉ." if saved_address else str(error)
-            raise HTTPException(422, message) from None
-        try:
-            payload.recipient_phone = contact_phone(payload.recipient_phone)
-        except ValueError as error:
-            message = "Hãy sửa số điện thoại người nhận trong sổ địa chỉ." if saved_address else str(error)
-            raise HTTPException(422, message) from None
+    # Validate after resolving saved data and after replay checks. Never edit history.
+    try:
+        address_text(payload.shipping_address, required=True)
+        address_text(payload.shipping_city)
+        address_text(payload.shipping_district)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    try:
+        payload.recipient_name = person_name(payload.recipient_name)
+    except ValueError as error:
+        message = "Hãy sửa tên người nhận trong sổ địa chỉ." if saved_address else str(error)
+        raise HTTPException(422, message) from None
+    try:
+        payload.recipient_phone = contact_phone(payload.recipient_phone)
+    except ValueError as error:
+        message = "Hãy sửa số điện thoại người nhận trong sổ địa chỉ." if saved_address else str(error)
+        raise HTTPException(422, message) from None
     cart=db.scalar(select(Cart).options(selectinload(Cart.items).selectinload(CartItem.product).selectinload(Product.shop),selectinload(Cart.items).selectinload(CartItem.variant)).where(Cart.user_id==user.id))
     if not cart or not cart.items: raise HTTPException(400,"Cart is empty")
     # Resolve the purchased subset. Unselected cart lines are intentionally

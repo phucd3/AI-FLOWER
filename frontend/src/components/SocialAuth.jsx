@@ -55,7 +55,11 @@ export function SocialLogin({ disabled, registering = false, options, acceptedTe
   useEffect(() => {
     if (!COOKIE_SESSION) return
     let mounted = true
-    api.socialProviders().then(result => { if (mounted) setProviders(result.providers) }).catch(() => {})
+    api.socialProviders().then(result => {
+      if (mounted && Array.isArray(result?.providers)) {
+        setProviders(result.providers.filter(provider => typeof provider === 'string'))
+      }
+    }).catch(() => {})
     const resetAfterBack = event => { if (event.persisted) setActive('') }
     window.addEventListener('pageshow', resetAfterBack)
     return () => {

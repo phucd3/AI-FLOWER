@@ -4,6 +4,17 @@ import re
 import unicodedata
 
 
+def address_text(value, *, required=False):
+    """Validate the effective address without changing signed location data."""
+    if value is None and not required:
+        return value
+    if not isinstance(value, str) or any(unicodedata.category(c).startswith("C") for c in value):
+        raise ValueError("Địa chỉ không được chứa ký tự điều khiển hoặc ký tự ẩn.")
+    if required and (len(value.strip()) < 5 or len(value) > 255):
+        raise ValueError("Địa chỉ cần từ 5 đến 255 ký tự, không tính khoảng trắng ở hai đầu khi kiểm tra độ dài tối thiểu.")
+    return value
+
+
 def _spaces(value):
     if not isinstance(value, str):
         raise ValueError("Vui lòng nhập văn bản.")

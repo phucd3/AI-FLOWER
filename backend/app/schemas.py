@@ -5,15 +5,16 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
 from app.config import settings
-from app.contact_validation import contact_phone, person_name
+from app.contact_validation import address_text, contact_phone, person_name
 from app.services.delivery_service import DeliveryValidationError, delivery_window
 
-PersonalName = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else person_name(v))]
-ContactPhone = Annotated[str, BeforeValidator(lambda v: v if settings.academic_demo else contact_phone(v))]
+PersonalName = Annotated[str, BeforeValidator(person_name)]
+ContactPhone = Annotated[str, BeforeValidator(contact_phone)]
+RecordId = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 
 
 def _calendar_value(value, *, date_only=False):
-    if settings.academic_demo or value is None or isinstance(value, (date, datetime)):
+    if value is None or isinstance(value, (date, datetime)):
         return value
     pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
     if not date_only:
@@ -294,7 +295,7 @@ class DriverMiniOut(BaseModel):
     current_lng: Decimal|None = None
 
 class AdminAssignDriverIn(BaseModel):
-    driver_id: int
+    driver_id: RecordId
     reason: str | None = Field(default=None, min_length=5, max_length=300)
 
 class AdminJobStatusIn(BaseModel):
@@ -373,22 +374,39 @@ CATALOG_PRICE_MAX = Decimal("9999999999.99")
 
 
 def catalog_integer(value):
-    if settings.commercial_live and value is not None and (type(value) is not int or not 0 <= value <= CART_INTEGER_MAX):
+    if value is not None and (type(value) is not int or not 0 <= value <= CART_INTEGER_MAX):
         raise ValueError("Cần số nguyên không âm trong giới hạn lưu trữ.")
     return value
 
 
 def catalog_price(value):
-    if settings.commercial_live and (value > CATALOG_PRICE_MAX or value != value.quantize(Decimal("0.01"))):
+    if value > CATALOG_PRICE_MAX or value != value.quantize(Decimal("0.01")):
         raise ValueError("Giá vượt giới hạn lưu trữ hoặc có quá hai chữ số phần lẻ.")
     return value
 
 
 class CatalogNamedInput(BaseModel):
+    @field_validator("*", mode="before")
+    @classmethod
+    def reject_catalog_nul(cls, value):
+        parts = value if isinstance(value, list) else [value]
+        if any(isinstance(part, str) and "\x00" in part for part in parts):
+            raise ValueError("Dữ liệu sản phẩm không được chứa ký tự NUL.")
+        return value
+
+    @field_validator("price", "base_price", mode="before", check_fields=False)
+    @classmethod
+    def plain_price(cls, value):
+        if isinstance(value, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", value):
+            raise ValueError("Giá cần là số thập phân thông thường, tối đa hai chữ số phần lẻ.")
+        return value
+
     @field_validator("name", mode="before", check_fields=False)
     @classmethod
     def trim_catalog_name(cls, value):
-        return value.strip() if settings.commercial_live and isinstance(value, str) else value
+        if isinstance(value, str) and not value.isprintable():
+            raise ValueError("Tên sản phẩm, biến thể hoặc phụ kiện không được chứa ký tự ẩn.")
+        return value.strip() if isinstance(value, str) else value
 
 
 class ProductOptionIn(CatalogNamedInput):
@@ -408,6 +426,8 @@ class ProductVariantIn(CatalogNamedInput):
     @field_validator("sku", mode="before")
     @classmethod
     def clean_sku(cls, value):
+        if isinstance(value, str) and not value.isprintable():
+            raise ValueError("SKU không được chứa ký tự ẩn.")
         return (value.strip() or None) if settings.commercial_live and isinstance(value, str) else value
 
     @field_validator("availability_type")
@@ -494,7 +514,7 @@ class CartItemQuantityIn(BaseModel):
 
 class CheckoutIn(BaseModel):
     loyalty_points: int = Field(default=0, strict=True, ge=0, le=9_999_999_999)
-    address_id: int|None = None
+    address_id: RecordId | None = None
     recipient_name: str = Field(min_length=2)
     recipient_phone: str = Field(min_length=8, max_length=30)
     shipping_address: str = Field(min_length=5)
@@ -549,16 +569,24 @@ class VoucherCreateIn(BaseModel):
     min_subtotal: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
     starts_at: InputDateTime|None = None
     ends_at: InputDateTime|None = None
-    usage_limit: int|None = Field(default=None, gt=0, le=2_147_483_647)
-    per_customer_limit: int = Field(default=1, ge=1, le=2_147_483_647)
+    usage_limit: int|None = Field(default=None, strict=True, gt=0, le=2_147_483_647)
+    per_customer_limit: int = Field(default=1, strict=True, ge=1, le=2_147_483_647)
     scope: str = "PLATFORM"
-    shop_id: int|None = Field(default=None, gt=0)
-    is_active: bool = True
+    shop_id: int|None = Field(default=None, strict=True, gt=0, le=2_147_483_647)
+    is_active: bool = Field(default=True, strict=True)
     budget_vnd: int | None = Field(default=None, strict=True, gt=0, le=999_999_999_999)
     funded_by: Literal["SELLER", "PLATFORM", "CO_FUNDED"] | None = None
-    product_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
-    variant_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=list, max_length=100)
+    product_ids: list[Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]] = Field(default_factory=list, max_length=100)
+    variant_ids: list[Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]] = Field(default_factory=list, max_length=100)
     target_segment: Literal["NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL"] | None = None
+
+    @field_validator("discount_value", "max_discount", "min_subtotal", mode="before")
+    @classmethod
+    def voucher_decimal(cls, value):
+        # Keep two-place voucher configuration. Checkout applies the VND quantum.
+        if isinstance(value, str) and not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value.strip()):
+            raise ValueError("Giá trị voucher phải là số thập phân thông thường với tối đa hai chữ số phần lẻ.")
+        return value
 
     @field_validator("discount_type")
     @classmethod
@@ -578,6 +606,13 @@ class VoucherCreateIn(BaseModel):
     @classmethod
     def normalize_code(cls, value):
         return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("code", "name", mode="before")
+    @classmethod
+    def voucher_text(cls, value):
+        if isinstance(value, str) and not value.isprintable():
+            raise ValueError("Mã và tên voucher không được chứa ký tự điều khiển hoặc ký tự ẩn.")
+        return value
 
     @field_validator("starts_at", "ends_at")
     @classmethod
@@ -637,6 +672,18 @@ class CustomerAddressFields(BaseModel):
 class CustomerAddressIn(CustomerAddressFields):
     recipient_name: PersonalName = Field(min_length=2, max_length=120)
     recipient_phone: ContactPhone = Field(min_length=8, max_length=30)
+
+    @field_validator("address", "city", "district")
+    @classmethod
+    def validate_address_part(cls, value, info):
+        return address_text(value, required=info.field_name == "address")
+
+    @field_validator("note")
+    @classmethod
+    def validate_note(cls, value):
+        if value and "\x00" in value:
+            raise ValueError("Ghi chú không được chứa ký tự NUL.")
+        return value
 
 class CustomerAddressOut(CustomerAddressFields):
     model_config = ConfigDict(from_attributes=True)
@@ -705,7 +752,7 @@ class AIChatMessageIn(BaseModel):
     max_products: int = Field(default=6, ge=1, le=12)
 
 class AISearchIn(AIChatMessageIn):
-    address_id: int|None = Field(default=None, gt=0)
+    address_id: RecordId | None = None
 
 class AIProductCard(ProductReviewStats):
     sold_quantity: int | None = Field(default=None,ge=0)
