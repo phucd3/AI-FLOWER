@@ -128,7 +128,7 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False):
+def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False, voucher_evidence=None):
     operational_only = operational_only or cod_only
     pg_image = OPERATIONAL_PG_IMAGE if operational_only else PG_IMAGE
     if os.name == 'nt':
@@ -213,6 +213,12 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                FINANCIAL_ADMIN_USER_IDS="[4]",
                DELIVERY_CALENDAR_ENABLED="true", ROAD_DISTANCE_PROVIDER="vietmap", VIETMAP_API_KEY="fixture-only",
                VIETMAP_ADDRESS_API_KEY="fixture-only")
+    if voucher_evidence:
+        # Two successful synthetic orders total 580000 VND. Keep the exposure
+        # check active while sizing this fixture's cap for its two orders.
+        env.update(COMMERCIAL_PILOT_CUSTOMER_IDS="[1]", COMMERCIAL_PILOT_CUSTOMER_DAILY_VND="700000", PAYOS_ENABLED="false",
+                   PAYOS_RECONCILIATION_ENABLED="false", COMMERCIAL_PAYOS_WALLET_FUNDING_ENABLED="false",
+                   COMMERCIAL_PAYOS_SELLER_FUNDING_ENABLED="false")
     fixture_dir = ROOT / "backend/tests/integration"
     fixture = ("--mount", f"type=bind,source={fixture_dir},target=/fixtures,readonly")
     fixture += ("--mount", f"type=bind,source={ROOT / 'frontend/e2e/fixture-commercial-product.webm'},target=/fixture-product.webm,readonly")
@@ -413,7 +419,7 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             logs = docker("logs", api, check=False)
             raise RuntimeError((logs.stderr + logs.stdout).decode(errors="replace")[-3000:])
 
-        verify_demo = not operational_only and os.getenv("FINAL_RC_DEMO_READ_ONLY") == "1"
+        verify_demo = not operational_only and not voucher_evidence and os.getenv("FINAL_RC_DEMO_READ_ONLY") == "1"
         start_api(demo=verify_demo)
         print("PASS production-shape commercial startup with private role, provenance and media mount", flush=True)
 
@@ -477,6 +483,48 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 print("PASS operational guarded actual image: four-role HTTPS Browser and PostgreSQL", flush=True)
                 return
             browser = os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+            if voucher_evidence:
+                subprocess.run(["node", str(ROOT / "frontend/e2e/voucher-commercial.mjs"), port, browser,
+                                str(voucher_evidence)], input=json.dumps(passwords), text=True, check=True, timeout=240)
+                allocations = docker(*psql, "-d", DB, data=b"""
+                    SELECT jsonb_build_object(
+                        'data_mode', (SELECT data_mode FROM commercial_provenance),
+                        'rows', jsonb_agg(to_jsonb(receipt) ORDER BY receipt.code, receipt.sku)
+                    ) FROM (
+                        SELECT o.id AS order_id, v.code, pv.sku, i.line_total,
+                               COALESCE(f.gross_vnd, i.line_total) AS gross_vnd, COALESCE(f.discount_vnd, 0) AS discount_vnd,
+                               COALESCE(f.seller_vnd, 0) AS seller_vnd, COALESCE(f.platform_vnd, 0) AS platform_vnd,
+                               p.amount AS payment_amount, p.method AS payment_method, p.status AS payment_status,
+                               o.total_amount, o.delivery_fee, o.discount_amount, o.subtotal,
+                               (SELECT count(*) FROM voucher_redemptions r WHERE r.order_id=o.id AND r.voucher_id=v.id) AS redemptions,
+                               (SELECT count(*) FROM vouchers WHERE code='TEST-FOREIGN') AS forged
+                        FROM orders o JOIN vouchers v ON v.code=o.voucher_code
+                        JOIN order_items i ON i.order_id=o.id JOIN product_variants pv ON pv.id=i.variant_id
+                        JOIN payments p ON p.order_id=o.id
+                        LEFT JOIN commercial_voucher_item_funding f ON f.order_item_id=i.id AND f.voucher_id=v.id
+                        WHERE v.code IN ('TEST-SELLER-SKU', 'TEST-ADMIN-PRODUCT')
+                    ) receipt;
+                """)
+                fixture = json.loads(allocations.stdout)
+                assert fixture['data_mode'] == 'TEST' and len(fixture['rows']) == 4
+                assert {(row['code'], row['sku']) for row in fixture['rows']} == {
+                    (code, sku) for code in ('TEST-SELLER-SKU', 'TEST-ADMIN-PRODUCT') for sku in ('TEST-ROSE', 'TEST-MIXED')
+                }
+                orders = {item['voucher']: item for item in json.loads((voucher_evidence / "browser.json").read_text(encoding="utf-8"))['orders']}
+                for row in fixture['rows']:
+                    cap = 20000 if row['code'] == 'TEST-SELLER-SKU' else 18000
+                    discount = cap if row['sku'] == 'TEST-ROSE' else 0
+                    assert row['sku'] in {'TEST-ROSE', 'TEST-MIXED'}
+                    assert row['discount_vnd'] == row['seller_vnd'] == discount and row['platform_vnd'] == 0
+                    assert row['gross_vnd'] == (180000 if row['sku'] == 'TEST-ROSE' else 120000)
+                    assert row['line_total'] == row['gross_vnd'] - discount
+                    assert row['discount_amount'] == cap and row['payment_status'] == 'PENDING' and row['payment_method'] == 'COD'
+                    assert row['total_amount'] == row['payment_amount'] == 300000 + row['delivery_fee'] - cap
+                    assert row['order_id'] == orders[row['code']]['id'] and row['total_amount'] == orders[row['code']]['total']
+                    assert row['redemptions'] == 1 and row['forged'] == 0
+                (voucher_evidence / "postgres.json").write_text(json.dumps(fixture, indent=2), encoding="utf-8")
+                print("PASS PostgreSQL mixed-cart item allocations, payment totals, and redemption readback", flush=True)
+                return
             if verify_demo:
                 subprocess.run(["node", str(ROOT / "frontend/e2e/commercial-release.mjs"), port, api, browser, "--demo-read-only"],
                                input=json.dumps(passwords), text=True, check=True, timeout=160)
@@ -612,10 +660,14 @@ if __name__ == "__main__":
     parser.add_argument("--wallet-rehearsal", action="store_true", help="extend the disposable P2 rehearsal through W05")
     parser.add_argument("--operational-only", action="store_true", help="qualify nonfinancial guard on disposable P2 image/DB")
     parser.add_argument("--cod-only", action="store_true", help="qualify new COD cohort on isolated P2, never LIVE")
+    parser.add_argument("--voucher-evidence", type=Path, help="run the browser and PostgreSQL voucher checks on disposable TEST")
     arguments = parser.parse_args()
     if arguments.wallet_rehearsal and not arguments.rehearsal:
         parser.error("--wallet-rehearsal requires --rehearsal")
     if (arguments.operational_only or arguments.cod_only) and (arguments.rehearsal or arguments.costing_only or arguments.wallet_rehearsal):
         parser.error("--operational-only requires its own disposable fixture")
+    if arguments.voucher_evidence and (arguments.rehearsal or arguments.costing_only or arguments.operational_only or arguments.cod_only or arguments.wallet_rehearsal):
+        parser.error("--voucher-evidence requires its own disposable fixture")
     main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal,
-         wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only, cod_only=arguments.cod_only)
+         wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only, cod_only=arguments.cod_only,
+         voucher_evidence=arguments.voucher_evidence.resolve() if arguments.voucher_evidence else None)
