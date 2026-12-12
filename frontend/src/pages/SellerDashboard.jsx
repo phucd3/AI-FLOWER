@@ -28,7 +28,7 @@ import { productPrice } from '../utils/storefrontProduct'
 import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderTimeline, OrderFilter } from '../components/RoleWorkspace'
 import { SELLER_WORKSPACES, workspaceGroups, workspaceParams, filterOrderRows, sellerFinanceSnapshot, overdueLabel, recordActionAvailable } from '../utils/roleWorkspace'
 import { CART_INTEGER_MAX } from '../utils/cartCheckout'
-import { validCatalogPrice, validInventory } from '../utils/businessInput'
+import { hasHiddenCatalogText, validCatalogPrice, validInventory } from '../utils/businessInput'
 import { businessDate } from '../utils/checkoutSchedule'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { isSellerOrderActive, isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
@@ -690,7 +690,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
       const basePrice = Number(form.base_price)
       const validPrice = (value, previous, minimum) => validCatalogPrice(value, previous, minimum, COMMERCIAL_LIVE)
       const labels = [form.name, ...form.variants.flatMap(v => [v.name, v.sku]), ...form.options.map(o => o.name)]
-      if (labels.some(text => /\p{C}/u.test(text ?? '')) || /\0/.test(form.description ?? '')) {
+      if (labels.some(hasHiddenCatalogText) || /\0/.test(form.description ?? '')) {
         setError('Hãy xóa ký tự ẩn khỏi tên, SKU hoặc mô tả sản phẩm.')
         return
       }

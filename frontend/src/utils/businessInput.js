@@ -1,5 +1,10 @@
 import { CART_INTEGER_MAX } from './cartCheckout.js'
 
+// Python str.isprintable accepts ASCII space but excludes other Unicode separators.
+export function hasHiddenCatalogText(text) {
+  return /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/u.test(text ?? '')
+}
+
 export function deliveryInputError({ address, city, district, note }) {
   if (typeof address !== 'string' || [...address.trim()].length < 5 || [...address].length > 255)
     return 'Địa chỉ cần từ 5 đến 255 ký tự. Hãy ghi rõ số nhà và tên đường.'

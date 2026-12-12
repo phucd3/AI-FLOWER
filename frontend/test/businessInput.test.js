@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deliveryInputError, validCatalogPrice, validInventory } from '../src/utils/businessInput.js'
+import { deliveryInputError, hasHiddenCatalogText, validCatalogPrice, validInventory } from '../src/utils/businessInput.js'
+
+test('catalog text matches printable separators on pasted SKU and name', () => {
+  for (const text of ['Hoa\u00a02', 'SKU\u200b1', 'Hoa\n2', 'A\0']) assert.ok(hasHiddenCatalogText(text))
+  for (const text of ['Hoa 2', 'SKU-1', 'Bó 🌹', null]) assert.equal(hasHiddenCatalogText(text), false)
+})
 
 test('address text guards preserve numbers and multiline notes', () => {
   for (const address of ['     ', '1234 ', '12345\u200b', '12345\0', 'x'.repeat(256)])
