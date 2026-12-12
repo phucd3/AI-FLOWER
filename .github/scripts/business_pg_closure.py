@@ -77,14 +77,14 @@ def main():
                     "-e", "POSTGRES_USER=" + role, "-e", "POSTGRES_DB=" + database, POSTGRES])
             created = True
             for attempt in range(100):
-                probe = subprocess.run(["docker", "exec", name, "pg_isready", "-U", role, "-d", database],
+                probe = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", role, "-d", database],
                                        capture_output=True, timeout=10)
                 if probe.returncode == 0:
                     break
                 time.sleep(.2)
             else:
                 raise RuntimeError("Disposable PostgreSQL readiness timed out")
-            query = ["exec", "-i", name, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", database]
+            query = ["exec", "-i", name, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", role, "-d", database]
             identity = docker([*query, "-c", "SELECT current_database(),current_user,version()"], text=True).stdout.strip()
             if not identity.startswith(database + "|" + role + "|PostgreSQL 16."):
                 raise ValueError("PostgreSQL fixture identity mismatch")
