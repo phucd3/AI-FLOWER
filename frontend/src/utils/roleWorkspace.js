@@ -27,9 +27,16 @@ export const ADMIN_WORKSPACES = [
   { label: 'Tài chính và đối soát', items: [{ key: 'sellerFinance', label: 'Đối soát nhà bán', description: 'Thanh toán, nghĩa vụ, hồ sơ hoàn và lịch sử tài chính.' }, { key: 'wallets', label: 'Ví & Dòng tiền', description: 'Tra cứu số dư và sổ giao dịch theo quyền.' }] },
   { label: 'Hệ thống', items: [{ key: 'system', label: 'Cấu hình & Nhật ký', commercial: true, description: 'Trạng thái vận hành chỉ đọc và truy cập lịch sử hồ sơ.' }] },
 ]
+const VOUCHERS = { key: 'vouchers', label: 'Voucher', commercial: true, description: 'Tra cứu mã ưu đãi và tạo voucher theo quyền hiện có.' }
+
 export function workspaceGroups(groups, commercial, unavailable = []) {
   const source = groups === ADMIN_WORKSPACES && !commercial ? ACADEMIC_ADMIN_WORKSPACES : groups
-  return source.map(group => ({ ...group, items: group.items.filter(item => (!item.commercial || commercial) && !unavailable.includes(item.key)) })).filter(group => group.items.length)
+  return source.map(group => {
+    const includeVouchers = (groups === ADMIN_WORKSPACES && group.label === 'Nhà bán và sản phẩm')
+      || (groups === SELLER_WORKSPACES && group.label === 'Thương mại')
+    const items = includeVouchers ? [...group.items, VOUCHERS] : group.items
+    return { ...group, items: items.filter(item => (!item.commercial || commercial) && !unavailable.includes(item.key)) }
+  }).filter(group => group.items.length)
 }
 export function workspaceTab(params, groups) {
   const wanted = params.get('tab')

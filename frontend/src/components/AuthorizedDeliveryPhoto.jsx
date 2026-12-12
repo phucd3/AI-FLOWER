@@ -2,30 +2,34 @@ import { useEffect, useState } from 'react'
 import { fetchAuthorizedDeliveryPhoto } from '../services/api'
 
 export default function AuthorizedDeliveryPhoto({ url, alt, ...props }) {
-  const [src, setSrc] = useState('')
-  const [loadError, setLoadError] = useState(false)
+  const [photo, setPhoto] = useState(null)
+  const [loadError, setLoadError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
+    const { signal } = controller
     let objectUrl = ''
-    setSrc('')
-    setLoadError(false)
-    fetchAuthorizedDeliveryPhoto(url)
+    setPhoto(null)
+    setLoadError('')
+    fetchAuthorizedDeliveryPhoto(url, signal)
       .then(blob => {
-        if (!active) return
+        if (signal.aborted) return
         objectUrl = URL.createObjectURL(blob)
-        setSrc(objectUrl)
+        setPhoto({ url, src: objectUrl })
       })
-      .catch(() => { if (active) { setSrc(''); setLoadError(true) } })
+      .catch(error => {
+        if (!signal.aborted && error.name !== 'AbortError') setLoadError(error.status === 429 ? error.message : 'Ảnh không khả dụng.')
+      })
     return () => {
-      active = false
+      controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [url, retryCount])
-  if (src) return <img src={src} alt={alt || 'Ảnh bằng chứng giao hàng'} {...props} onError={event => { setSrc(''); setLoadError(true); props.onError?.(event) }} />
+  if (photo?.url === url) return <img src={photo.src} alt={alt || 'Ảnh bằng chứng giao hàng'} {...props}
+    onError={event => { setPhoto(null); setLoadError('Ảnh không khả dụng.'); props.onError?.(event) }} />
   if (loadError) return (
     <span role="alert" className={`deliveryPhotoUnavailable ${props.className || ""}`} style={props.style}>
-      <span>Ảnh không khả dụng.</span>
+      <span>{loadError}</span>
       <button type="button" onClick={() => setRetryCount(count => count + 1)}>Thử tải lại ảnh</button>
     </span>
   )

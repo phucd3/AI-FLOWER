@@ -5,12 +5,13 @@ import { SELLER_WORKSPACES, ADMIN_WORKSPACES, workspaceGroups, workspaceTab, wor
 
 test('Role workspaces retain every original function, separate MIS and filter environment-only panels', () => {
   const seller = workspaceGroups(SELLER_WORKSPACES, true).flatMap(group => group.items.map(item => item.key))
-  assert.deepEqual(new Set(seller), new Set(['overview','shop','products','inventory','orders','incidents','finance','crm','settings','copilot']))
+  assert.deepEqual(new Set(seller), new Set(['overview','shop','products','inventory','orders','incidents','finance','crm','settings','copilot','vouchers']))
   const admin = workspaceGroups(ADMIN_WORKSPACES, true).flatMap(group => group.items.map(item => item.key))
-  assert.deepEqual(new Set(admin), new Set(['overview','incidents','deliveries','drivers','wallets','sellerFinance','crm','orders','reviews','onboarding','catalogCategories','users','mis','copilot','system']))
+  assert.deepEqual(new Set(admin), new Set(['overview','incidents','deliveries','drivers','wallets','sellerFinance','crm','orders','reviews','onboarding','catalogCategories','users','mis','copilot','system','vouchers']))
   assert(!workspaceGroups(ADMIN_WORKSPACES, false).flatMap(group => group.items).some(item => item.key === 'system'))
   assert.deepEqual(workspaceGroups(ADMIN_WORKSPACES,false).flatMap(group=>group.items.map(item=>item.key)),['overview','deliveries','drivers','orders','reviews','onboarding','sellerFinance','wallets','mis','copilot','users'])
   assert(!workspaceGroups(SELLER_WORKSPACES, false).flatMap(group => group.items).some(item => item.key === 'crm'))
+  assert(!workspaceGroups(SELLER_WORKSPACES, false).flatMap(group => group.items).some(item => item.key === 'vouchers'))
   assert(!workspaceGroups(ADMIN_WORKSPACES, true, ['onboarding']).flatMap(group => group.items).some(item => item.key === 'onboarding'))
 })
 test('URL navigation validates workspace, preserves independent filters and clears obsolete actions', () => {

@@ -7,6 +7,7 @@ export const COOKIE_SESSION = ACADEMIC_DEMO || (COMMERCIAL_LIVE && !FINANCE_W04_
 let academicSession = null
 let sessionMarker = ''
 const SESSION_HEADER = 'X-AI-Flower-Session'
+const adminReadCooldowns = new Map()
 export const SESSION_STORAGE_KEY = 'flowerai_browser_session'
 export const SESSION_REPLACED_MESSAGE = 'Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Vui lòng đăng nhập lại.'
 
@@ -47,18 +48,85 @@ export function authHeaders(headers = {}) {
   return token ? { ...headers, Authorization: `Bearer ${token}` } : headers
 }
 
-export async function fetchAuthorizedDeliveryPhoto(url) {
-  const response = await fetch(evidenceURL(url), {
-    headers: authHeaders(),
-    redirect: 'error',
-  })
-  if (!response.ok) throw new Error('Không thể tải ảnh bằng chứng được bảo vệ.')
-  return response.blob()
+function readRetryAfter(response) {
+  const value = response.headers.get('Retry-After')
+  if (!value) return null
+  const seconds = /^\d+$/.test(value) ? Number(value) : (Date.parse(value) - Date.now()) / 1000
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : null
+}
+
+function adminReadScope(path) {
+  if (!path.startsWith('/admin/')) return null
+  return COMMERCIAL_LIVE && /^\/admin\/(finance\/|wallet\/fundings)/.test(path) ? 'finance' : 'restricted'
+}
+
+function adminRateLimitError(seconds) {
+  const message = seconds
+    ? `Yêu cầu quản trị đang được giới hạn. Vui lòng chờ ${seconds} giây rồi làm mới.`
+    : 'Yêu cầu quản trị đang được giới hạn. Vui lòng thử lại sau.'
+  return Object.assign(new Error(message), { status: 429, retryAfterSeconds: seconds })
+}
+
+function checkAdminCooldown(scope, token, marker) {
+  const record = adminReadCooldowns.get(scope)
+  if (!record) return
+  if (record.token !== token || record.marker !== marker || record.until <= Date.now()) {
+    adminReadCooldowns.delete(scope)
+    return
+  }
+  throw adminRateLimitError(Math.ceil((record.until - Date.now()) / 1000))
+}
+
+function rememberAdminCooldown(scope, token, marker, seconds) {
+  if (!token || !seconds || getToken() !== token || browserSessionMarker() !== marker) return
+  const until = Date.now() + seconds * 1000
+  const previous = adminReadCooldowns.get(scope)
+  if (previous?.token === token && previous.marker === marker && previous.until > until) return
+  adminReadCooldowns.set(scope, { token, marker, until })
+}
+
+async function downloadAuthorizedFile(url, path, errorMessage, signal) {
+  const token = getToken()
+  const marker = browserSessionMarker()
+  const scope = adminReadScope(path)
+  signal?.throwIfAborted()
+  if (scope) checkAdminCooldown(scope, token, marker)
+  const response = await fetch(url, { headers: authHeaders(), redirect: 'error', cache: 'no-store', signal })
+  signal?.throwIfAborted()
+  if (scope && response.status === 429) {
+    const wait = readRetryAfter(response)
+    rememberAdminCooldown(scope, token, marker, wait)
+    throw adminRateLimitError(wait)
+  }
+  if (response.status === 401 && token && getToken() === token && browserSessionMarker() === marker) {
+    const body = await response.json().catch(() => null)
+    signal?.throwIfAborted()
+    if (getToken() === token && browserSessionMarker() === marker && !handleCommercialAuthError(401, body?.detail, marker, token)) {
+      clearToken()
+      window.dispatchEvent(new Event('flowerai-session-expired'))
+    }
+  }
+  if (!response.ok) throw new Error(errorMessage)
+  const blob = await response.blob()
+  signal?.throwIfAborted()
+  if (getToken() !== token || browserSessionMarker() !== marker) throw new DOMException('Phiên đăng nhập đã thay đổi.', 'AbortError')
+  return blob
+}
+
+export async function fetchAuthorizedDeliveryPhoto(url, signal) {
+  const href = evidenceURL(url)
+  const path = new URL(href).pathname.replace(/^\/api\/v1(?=\/)/, '')
+  return downloadAuthorizedFile(href, path, 'Không thể tải ảnh bằng chứng được bảo vệ.', signal)
 }
 
 async function request(path, { catalogMetadata = false, ...options } = {}, retryRead = true) {
   const token = getToken()
   const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
+  const read = !options.method || options.method === 'GET'
+  const scope = read ? adminReadScope(path) : null
+  const cooldownMarker = scope ? browserSessionMarker() : null
+  options.signal?.throwIfAborted()
+  if (scope) checkAdminCooldown(scope, token, cooldownMarker)
   const probe = COMMERCIAL_LIVE && COOKIE_SESSION && path === '/auth/me' && !options.method
   const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
   if (probe || path === '/auth/login') delete headers[SESSION_HEADER]
@@ -85,16 +153,20 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
           : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
     const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
+    if (path === '/vouchers' && options.method === 'POST' && Array.isArray(data.detail)) {
+      error.validationIssues = data.detail.map(item => ({ type: item.type, loc: item.loc }))
+    }
     if (path === '/ai/image-search' && typeof data.vision_reason === 'string') error.visionReason = data.vision_reason
     if (typeof data.detail?.code === 'string') error.code = data.detail.code
-    const retryAfter = res.headers.get('Retry-After')
-    if (retryAfter) {
-      const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000
-      if (Number.isFinite(seconds) && seconds > 0) error.retryAfterSeconds = Math.ceil(seconds)
+    const retryAfter = readRetryAfter(res)
+    if (retryAfter) error.retryAfterSeconds = retryAfter
+    if (scope && res.status === 429) {
+      rememberAdminCooldown(scope, token, cooldownMarker, retryAfter)
+      throw adminRateLimitError(retryAfter)
     }
-    if (COMMERCIAL_LIVE && retryRead && (!options.method || options.method === 'GET') &&
+    if (COMMERCIAL_LIVE && retryRead && read &&
         res.status === 429 && error.retryAfterSeconds > 0 && error.retryAfterSeconds <= 60 &&
-        /^\/(?:admin|seller\/finance|drivers\/wallet)/.test(path)) {
+        /^\/(?:seller\/finance|drivers\/wallet)/.test(path)) {
       await new Promise(resolve => setTimeout(resolve, error.retryAfterSeconds * 1000 + 100))
       if (browserSessionMarker() === marker && getToken() === token && !options.signal?.aborted) {
         return request(path, options, false)
@@ -194,6 +266,8 @@ export const api = {
   adminCRMCampaigns: () => request('/admin/crm/campaigns'),
   adminCRMCampaignDraft: body => request('/admin/crm/campaigns/drafts', { method:'POST', body:JSON.stringify(body) }),
   adminCRMCampaignAction: (id, action, method = 'GET') => request('/admin/crm/campaigns/' + id + '/' + action, { method }),
+  listVouchers: signal => request('/vouchers', { signal }),
+  createVoucher: body => request('/vouchers', { method: 'POST', body: JSON.stringify(body) }),
   adminCRMCampaignVouchers: () => request('/vouchers'),
   voucherFundingVersions: id => request(`/admin/vouchers/${id}/funding-drafts`),
   draftVoucherFunding: (id, body) => request(`/admin/vouchers/${id}/funding-drafts`, {method:'POST', body:JSON.stringify(body)}),
@@ -203,12 +277,13 @@ export const api = {
   confirmAdminCRMPolicy: id => request(`/admin/crm/policies/${id}/confirm`, { method:'POST' }),
   confirmLoyaltyPolicy: id => financeRequest(`/admin/crm/policies/${id}/confirm-loyalty`, { method:'POST' }, { title: 'Phê duyệt chính sách điểm trên TEST', recipient: `Chính sách #${id}` }),
   adminCRMCustomer: id => request(`/admin/crm/customers/${id}`),
-  adminCRMCustomersCSV: async params => { const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format:'csv' }); const response = await fetch(`${API_BASE}/admin/crm/customers?${query}`, { headers:authHeaders(), cache:'no-store' }); if (!response.ok) throw new Error('Không tải được CSV CRM.'); return response.blob() },
+  adminCRMCustomersCSV: params => {
+    const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
+    return downloadAuthorizedFile(`${API_BASE}/admin/crm/customers?${query}`, '/admin/crm/customers', 'Không tải được CSV CRM.')
+  },
   adminFinanceMISCSV: async params => {
     const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== '' && value != null)), format: 'csv' })
-    const response = await fetch(`${API_BASE}/admin/mis/finance?${query}`, { headers: authHeaders(), cache: 'no-store' })
-    if (!response.ok) throw new Error('Không thể tải CSV MIS tài chính.')
-    return response.blob()
+    return downloadAuthorizedFile(`${API_BASE}/admin/mis/finance?${query}`, '/admin/mis/finance', 'Không thể tải CSV MIS tài chính.')
   },
   socialProviders: () => request('/auth/social/providers'),
   registrationOptions: () => request('/auth/social/registration'),
@@ -417,8 +492,8 @@ export const api = {
   sellerOrders: () => request('/seller/orders'),
   sellerAiInsights: () => request('/seller/ai/insights'),
   sellerStatus: (id,status) => request(`/seller/orders/${id}/status?status=${encodeURIComponent(status)}`,{method:'PATCH'}),
-  adminSummary: () => request('/admin/summary'),
-  adminDrivers: () => request('/admin/drivers'),
+  adminSummary: signal => request('/admin/summary', { signal }),
+  adminDrivers: signal => request('/admin/drivers', { signal }),
   adminCreateDriver: body => request('/admin/drivers', {method:'POST', body:JSON.stringify(body)}),
   submitPrepaidCancellation: (id, request_id, reason, evidence) => request(`/delivery-incidents/${id}/prepaid-cancellation`, {method:'POST',body:JSON.stringify({request_id,reason,evidence})}),
   cancelUnpaidIncident: (id, reason) => request(`/delivery-incidents/${id}/cancel-unpaid`, {method:"POST",body:JSON.stringify({reason})}),
@@ -438,7 +513,7 @@ export const api = {
   requestDeliveryIncident: (id, kind, reason, supplement_of) => request(`/delivery-incidents/${id}/request`, {method:'POST',body:JSON.stringify({kind,reason,supplement_of})}),
   reviewDeliveryIncident: (id, requestId, decision, reason) => financeRequest(`/delivery-incidents/${id}/requests/${requestId}/review`, {method:'POST',body:JSON.stringify({decision,reason})}),
   adminReleaseDriver: (id, reason) => request(`/admin/delivery-jobs/${id}/release-driver`, {method:'POST',body:JSON.stringify({reason})}),
-  adminDeliveryJobs: () => request('/admin/delivery-jobs'),
+  adminDeliveryJobs: signal => request('/admin/delivery-jobs', { signal }),
   adminAssignDriver: (jobId, driverId, reason) => request(`/admin/delivery-jobs/${jobId}/assign`,{method:'POST',body:JSON.stringify({driver_id:driverId,reason})}),
   adminUpdateJobStatus: (jobId, status, reason) => request(`/admin/delivery-jobs/${jobId}/status`,{method:'POST',body:JSON.stringify({status, reason})}),
   sellerReportCODCollection: (sellerOrderId, file, fields) => uploadFile(`/seller/orders/${sellerOrderId}/cod-collection/report`, file, fields, 'evidence_file'),
@@ -446,12 +521,12 @@ export const api = {
   adminFailedAdvances: () => request("/admin/cod-failed-advance"),
   sellerFailedAdvances: () => request("/seller/cod-failed-advance"),
   deliveryIncidentNotifications: () => request("/notifications/delivery-incidents"),
-  adminFinanceWorkQueue: () => request("/admin/finance/work-queue"),
+  adminFinanceWorkQueue: signal => request("/admin/finance/work-queue", { signal }),
   adminFinancePolicy: () => request("/admin/finance/approval-policy"),
   adminRecordFailedAdvance: (job, body, key, context) => financeRequest(`/admin/cod-failed-advance/${job}`, {
     method: "POST", body: JSON.stringify(body), headers: {"Idempotency-Key": key},
   }, context),
-  adminCODCollectionReports: () => request('/admin/cod-collection/reports'),
+  adminCODCollectionReports: signal => request('/admin/cod-collection/reports', { signal }),
   adminReviewCODCollection: (reportId, body, context) => financeRequest(`/admin/cod-collection/reports/${reportId}/review`, {method:'POST',body:JSON.stringify(body)}, context),
   adminRefundFailedReturn: (id, reason) => financeRequest(`/admin/delivery-jobs/${id}/failed-return/refund`, { method:'POST', body:JSON.stringify({reason}) }),
   driverReceipt: id => request(`/drivers/jobs/${id}/receipt`),
@@ -464,12 +539,12 @@ export const api = {
   resolveReceipt: (leg, body) => request(`/admin/receipt/handoffs/${leg}/resolve`, {method:'POST', body:JSON.stringify(body)}),
   proposeReceiptTime: (leg, body) => request(`/admin/receipt/handoffs/${leg}/corrections`, {method:'POST', body:JSON.stringify(body)}),
   decideReceiptTime: (proposal, body) => financeRequest(`/admin/receipt/corrections/${proposal}/decision`, {method:'POST', body:JSON.stringify(body)}),
-  adminGetUsers: () => request('/admin/users'),
-  adminGetShops: () => request('/admin/shops'),
-  adminGetOrders: () => request('/admin/orders'),
+  adminGetUsers: signal => request('/admin/users', { signal }),
+  adminGetShops: signal => request('/admin/shops', { signal }),
+  adminGetOrders: signal => request('/admin/orders', { signal }),
   cancelOrder: id => request(`/orders/${id}/cancel`, {method: 'POST'}),
-  adminGetWallets: () => request('/admin/wallets'),
-  adminGetWalletTransactions: () => request('/admin/wallet-transactions'),
+  adminGetWallets: signal => request('/admin/wallets', { signal }),
+  adminGetWalletTransactions: signal => request('/admin/wallet-transactions', { signal }),
   getMyWallet: () => request('/wallet/me'),
   topupWallet: body => request('/wallet/topup',{method:'POST',body:JSON.stringify(body)}),
   walletFundings: () => request('/wallet/fundings'),
@@ -501,6 +576,7 @@ export function setToken(token) {
   return getToken()
 }
 export function clearToken() {
+  adminReadCooldowns.clear()
   sessionMarker = ''
   academicSession = null
   if (FINANCE_W04_TEST) sessionStorage.removeItem(FINANCE_W04_SESSION_KEY)

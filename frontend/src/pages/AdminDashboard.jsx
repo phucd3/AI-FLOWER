@@ -10,11 +10,12 @@ import AdminFailedAdvances from '../components/AdminFailedAdvances'
 import AdminRoutingLocations from '../components/AdminRoutingLocations'
 import { AdminSellerFinance } from './SellerFinance'
 import { Users, Store, ShoppingCart, Wallet, Truck, Bike, CheckCircle2, Clock3, AlertCircle, Plus, RefreshCw, X, ShieldAlert, Award, FileText, FolderOpen, MapPin } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import ContactFieldError, { contactError } from '../components/ContactFieldError'
 import CommercialMIS from '../components/CommercialMIS'
 import CRMWorkspace from '../components/CRMWorkspace'
+import VoucherWorkspace from '../components/VoucherWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DeliveryIncident from '../components/DeliveryIncident'
 import { vietnamDateTime as dispatchTime } from '../utils/vietnamTime'
@@ -30,6 +31,17 @@ import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { maskEmail, maskPhone } from '../utils/privacy'
 
 const ADMIN_GROUPS = workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE)
+const READS_BY_TAB = {
+  overview: ['summary', 'jobs', 'workCounts'],
+  copilot: ['summary', 'drivers'],
+  incidents: ['workCounts'],
+  deliveries: ['jobs', 'drivers'],
+  drivers: ['drivers'],
+  wallets: ['wallets', 'ledger'],
+  orders: ['orders'],
+  users: ['users', 'shops'],
+}
+const readsForTab = tab => (READS_BY_TAB[tab] || []).filter(key => key !== 'workCounts' || COMMERCIAL_LIVE)
 const money = n => n == null ? 'Chưa có số liệu' : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 2 }).format(Number(n))
 const percent = (part, total) => part == null || total == null || Number(total) <= 0 ? 'Chưa có mẫu' : `${((part / total) * 100).toFixed(1)}%`
 const rate = (metrics, key, fallback) => metrics ? (metrics[key] == null ? 'Chưa có mẫu' : metrics[key].toLocaleString('vi-VN') + '%') : fallback
@@ -101,20 +113,7 @@ export default function AdminDashboard() {
   const [codTarget, setCodTarget] = useState(null)
   const [misVisited, setMisVisited] = useState(false)
   useEffect(() => { if (tab === 'mis') setMisVisited(true) }, [tab])
-  const [workCounts, setWorkCounts] = useState(null)
-  useEffect(() => {
-    if (!COMMERCIAL_LIVE) return
-    let active = true
-    const loadCounts = async () => {
-      try {
-        const { cases, withdrawals, cod } = await api.adminFinanceWorkQueue()
-        if (active) setWorkCounts({ finance: cases, withdrawals, cod })
-      } catch { if (active) setWorkCounts(null) }
-    }
-    loadCounts()
-    const timer = window.setInterval(() => { if (!document.hidden) loadCounts() }, 60000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+  const [countSnapshot, setWorkCounts] = useState(null)
   const [dispatchTarget, setDispatchTarget] = useState(null)
   useEffect(() => {
     if (tab === 'deliveries' && dispatchTarget != null) {
@@ -140,9 +139,13 @@ export default function AdminDashboard() {
   const [orderTimeline, setOrderTimeline] = useState(null)
   const [usersList, setUsersList] = useState([])
   const [shopsList, setShopsList] = useState([])
-  const [available, setAvailable] = useState({})
-  const [loading, setLoading] = useState(true)
+  const [tabAvailability, setAvailability] = useState({ tab: null, loaded: {} })
+  const available = tabAvailability.tab === tab ? tabAvailability.loaded : {}
+  const workCounts = available.workCounts ? countSnapshot : null
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const viewRequest = useRef({ tab: null, controller: null })
   const [actionNotice, setActionNotice] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
 
@@ -183,36 +186,63 @@ export default function AdminDashboard() {
   }
 
   const loadData = async () => {
+    const active = viewRequest.current
+    if (active.tab !== tab) return
+    active.controller?.abort()
+    const controller = new AbortController()
+    active.controller = controller
+    const { signal } = controller
+    const keys = readsForTab(tab)
+    const sources = {
+      summary: [api.adminSummary, setSummary],
+      jobs: [api.adminDeliveryJobs, setJobs],
+      drivers: [api.adminDrivers, setDrivers],
+      wallets: [api.adminGetWallets, setWallets],
+      ledger: [api.adminGetWalletTransactions, setWalletTxs],
+      orders: [api.adminGetOrders, setOrders],
+      users: [api.adminGetUsers, setUsersList],
+      shops: [api.adminGetShops, setShopsList],
+      workCounts: [api.adminFinanceWorkQueue, ({ cases, withdrawals, cod }) => setWorkCounts({ finance: cases, withdrawals, cod })],
+    }
+    setAvailability({ tab, loaded: {} })
+    setLoadError('')
+    if (keys.includes('workCounts')) setWorkCounts(null)
+    if (!keys.length) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
-    setError('')
     try {
-      const requests = [
-        ['summary', api.adminSummary(), setSummary],
-        ['jobs', api.adminDeliveryJobs(), setJobs],
-        ['drivers', api.adminDrivers(), setDrivers],
-        ['wallets', api.adminGetWallets(), setWallets],
-        ['ledger', api.adminGetWalletTransactions(), setWalletTxs],
-        ['orders', api.adminGetOrders(), setOrders],
-        ['users', api.adminGetUsers(), setUsersList],
-        ['shops', api.adminGetShops(), setShopsList],
-      ]
-      const results = await Promise.allSettled(requests.map(([, request]) => request))
+      const results = await Promise.allSettled(keys.map(key => sources[key][0](signal)))
+      if (signal.aborted) return
       const loaded = {}
       results.forEach((result, index) => {
-        const [key, , save] = requests[index]
-        loaded[key] = result.status === 'fulfilled' && (key === 'summary' ? Boolean(result.value) : Array.isArray(result.value))
+        const key = keys[index]
+        const save = sources[key][1]
+        loaded[key] = result.status === 'fulfilled' && (['summary', 'workCounts'].includes(key)
+          ? Boolean(result.value) : Array.isArray(result.value))
         if (loaded[key]) save(result.value)
       })
-      setAvailable(loaded)
-      if (Object.values(loaded).includes(false)) setError('Một số dữ liệu quản trị chưa tải được. Nhấn Làm mới để thử lại.')
+      setAvailability({ tab, loaded })
+      const rateLimit = results.find(result => result.status === 'rejected' && result.reason?.status === 429)
+      if (rateLimit) setLoadError(rateLimit.reason.message)
+      else if (Object.values(loaded).includes(false)) setLoadError('Một số dữ liệu quản trị chưa tải được. Nhấn Làm mới để thử lại.')
     } catch (e) {
-      setError(e.message || 'Lỗi tải dữ liệu quản trị')
+      if (!signal.aborted) setLoadError(e.message || 'Lỗi tải dữ liệu quản trị')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }
 
-  useEffect(() => { loadData() }, [])
+  useEffect(() => {
+    const active = { tab, controller: null }
+    viewRequest.current = active
+    loadData()
+    return () => {
+      active.controller?.abort()
+      viewRequest.current = { tab: null, controller: null }
+    }
+  }, [tab])
 
   const handleCreateDriver = async (e) => {
     e.preventDefault()
@@ -289,7 +319,7 @@ export default function AdminDashboard() {
   return (
     <main className={`page admin-page roleWorkspace roleAdmin${COMMERCIAL_LIVE ? ' adminWorkspace' : ''}`}>
       {COMMERCIAL_LIVE ? <div className="adminWorkspaceTop"><div><span className="adminWorkspaceEyebrow">AI FLOWER · QUẢN TRỊ</span><h1>Trung tâm quản trị</h1><p>Vận hành, hồ sơ và dữ liệu thương mại.</p></div>
-        <div className="adminWorkspaceTools"><WorkspaceFinder groups={workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding'])} onChange={setTab}/><button type="button" className="admin-btn admin-btn-secondary" onClick={loadData} disabled={loading}><RefreshCw size={15}/>{loading ? 'Đang đồng bộ…' : 'Làm mới'}</button></div>
+        <div className="adminWorkspaceTools"><WorkspaceFinder groups={workspaceGroups(ADMIN_WORKSPACES, COMMERCIAL_LIVE, onboardingEnabled ? [] : ['onboarding'])} onChange={setTab}/>{readsForTab(tab).length > 0 && <button type="button" className="admin-btn admin-btn-secondary" onClick={loadData} disabled={loading}><RefreshCw size={15}/>{loading ? 'Đang đồng bộ…' : 'Làm mới'}</button>}</div>
       </div> : <>
       {/* Admin Header */}
       <div className="admin-header">
@@ -299,7 +329,7 @@ export default function AdminDashboard() {
           <p>Theo dõi vận chuyển, đơn hàng và dòng tiền toàn sàn.</p>
         </div>
         <div className="admin-header-actions">
-          <button
+          {readsForTab(tab).length > 0 && <button
             type="button"
             className="admin-btn admin-btn-secondary"
             onClick={loadData}
@@ -308,7 +338,7 @@ export default function AdminDashboard() {
           >
             <RefreshCw size={14} style={{ marginRight: 6, animation: loading ? 'spinFast 1s linear infinite' : 'none' }} />
             {loading ? 'Đang đồng bộ...' : 'Làm mới'}
-          </button>
+          </button>}
         </div>
       </div>
       </>}
@@ -322,6 +352,8 @@ export default function AdminDashboard() {
       <WorkspaceHeading groups={ADMIN_GROUPS} tab={tab} onHome={COMMERCIAL_LIVE ? () => setTab('overview') : undefined}/>
       {/* Notices */}
       <div>
+        {loadError && <div className="notice" role="alert">{loadError}</div>}
+        {loading && <p role="status">Đang tải dữ liệu quản trị…</p>}
         {error && (
           <div className="notice" role="alert" style={{ background: '#fff5f5', color: '#c53030', borderColor: '#feb2b2', marginBottom: 16 }}>
             {error}
@@ -357,6 +389,7 @@ export default function AdminDashboard() {
         {tab === 'catalogCategories' && <AdminCatalogCategories />}
         {tab === 'reviews' && <ReviewManagement admin />}
         {tab === 'crm' && COMMERCIAL_LIVE && <CRMWorkspace role="ADMIN" />}
+        {tab === 'vouchers' && COMMERCIAL_LIVE && <VoucherWorkspace role="ADMIN" />}
         {tab === 'sellerFinance' && <AdminSellerFinance />}
         {tab === 'overview' && <>
           {loading && <p role="status">Đang đồng bộ các nguồn dữ liệu vận hành…</p>}

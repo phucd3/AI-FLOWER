@@ -60,20 +60,42 @@ export default function AdminCODReviewPanel({ focusReport }) {
   const [filter, setFilter] = useState('ALL')
   const [drafts, setDrafts] = useState({})
   const [loading, setLoading] = useState(true)
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const loadFailed = Boolean(loadError)
   const [busyId, setBusyId] = useState(null)
   const [invalidId, setInvalidId] = useState(null)
   const [decisionError, setDecisionError] = useState(null)
   const [notice, setNotice] = useState('')
   const [evidence, setEvidence] = useState(null)
+  const reportRequest = useRef(null)
 
   const load = async () => {
+    if (!reportRequest.current) return
+    reportRequest.current.abort()
+    const controller = new AbortController()
+    reportRequest.current = controller
+    const { signal } = controller
     setLoading(true)
-    try { setReports(await api.adminCODCollectionReports()); setLoadFailed(false) }
-    catch { setLoadFailed(true) }
-    finally { setLoading(false) }
+    try {
+      const data = await api.adminCODCollectionReports(signal)
+      if (!signal.aborted) {
+        setReports(data)
+        setLoadError('')
+      }
+    } catch (error) {
+      if (!signal.aborted) setLoadError(error.status === 429 ? error.message : 'Chưa tải được báo cáo COD. Chọn Làm mới để thử lại.')
+    } finally {
+      if (!signal.aborted) setLoading(false)
+    }
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    reportRequest.current = new AbortController()
+    load()
+    return () => {
+      reportRequest.current?.abort()
+      reportRequest.current = null
+    }
+  }, [])
   useEffect(() => {
     if (focusReport != null) document.getElementById('cod-report-' + focusReport)?.scrollIntoView({ block: 'center' })
   }, [focusReport, reports])
@@ -138,7 +160,7 @@ export default function AdminCODReviewPanel({ focusReport }) {
       </button>
     </div>
     <div className="admin-card-body codReviewBody">
-      {loadFailed && <p className="formError" role="alert">Chưa tải được báo cáo COD. Chọn Làm mới để thử lại.</p>}
+      {loadFailed && <p className="formError" role="alert">{loadError}{reports.length > 0 && ' Danh sách bên dưới thuộc lần tải trước.'}</p>}
       {notice && <p className="formSuccess" role="status">{notice}</p>}
       {reports.length > 0 && <div className="codFilters" role="group" aria-label="Lọc báo cáo COD">
         {[['ALL', 'Tất cả', reports.length], ['PENDING', 'Chờ duyệt', pending.length],
@@ -169,7 +191,6 @@ export default function AdminCODReviewPanel({ focusReport }) {
               </p>}
             </div>
             {report.evidence_url && <div className="codEvidence">
-              <AuthorizedDeliveryPhoto url={report.evidence_url} alt={'Bằng chứng COD #' + report.report_id} className="codEvidenceThumb"/>
               <button type="button" className="secondary workflowButton" onClick={() => setEvidence(report)}>
                 <Image size={15} aria-hidden="true"/> Xem chứng từ
               </button>

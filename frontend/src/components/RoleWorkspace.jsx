@@ -5,7 +5,7 @@ import './role-workspace.css'
 
 const icons = { overview: LayoutDashboard, orders: ClipboardList, products: Store, inventory: Boxes,
   deliveries: Truck, drivers: Truck, incidents: ShieldCheck, finance: Wallet, sellerFinance: Wallet,
-  wallets: Wallet, crm: Users, users: Users, mis: BarChart3, copilot: Sparkles, settings: Settings, system: Settings }
+  wallets: Wallet, vouchers: ClipboardList, crm: Users, users: Users, mis: BarChart3, copilot: Sparkles, settings: Settings, system: Settings }
 
 export function WorkspaceNav({ groups, tab, onChange, role, counts = {}, collapsed = false, onToggle }) {
   const items = groups.flatMap(group => group.items)

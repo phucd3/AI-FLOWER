@@ -48,11 +48,7 @@
 .codAmounts dd { margin: 3px 0 0; font-weight: 750; color: var(--c-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .codAmounts [data-difference] dd { color: #925415; }
 .codOutcome { padding-top: 8px; }
-.codEvidence { display: grid; gap: 6px; align-content: start; min-width: 0; }
-.codEvidenceThumb {
-  width: 100%; height: 104px; object-fit: contain; background: var(--c-canvas);
-  border-radius: 9px; border: 1px solid var(--c-border);
-}
+.codEvidence { display: grid; align-content: start; min-width: 0; }
 .codEvidence .workflowButton { width: 100%; font-size: .8rem; white-space: normal; }
 .codDecision, .codHistory {
   display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--c-border);
@@ -102,8 +98,6 @@
 
 @media (max-width: 600px) {
   .codReportMain { grid-template-columns: minmax(0, 1fr); }
-  .codEvidence { grid-template-columns: 88px minmax(0, 1fr); align-items: center; }
-  .codEvidenceThumb { height: 65px; }
   .codEvidence .workflowButton { width: fit-content; }
   .codAmounts { gap: 7px; padding: 8px; font-size: .84rem; }
   .catalog-admin .catalogList { padding: 0 8px; }

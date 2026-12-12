@@ -30,6 +30,7 @@ from app.api.address_search import router as address_search_router
 from app.api.commercial_mis import router as commercial_mis_router
 from app.api.inventory_costing import router as inventory_costing_router
 from app.api.routes import _publish_delivery_update, router
+from app.schemas import VoucherCreateIn
 from app.api.review_images import router as review_images_router
 from app.api.seller_finance import router as seller_finance_router
 from app.api.social_auth import router as social_auth_router
@@ -209,6 +210,16 @@ async def validation_error(request, error: RequestValidationError):
         return JSONResponse(status_code=422, content={'detail': 'Yêu cầu đăng nhập không hợp lệ'})
     if request.url.path.startswith(("/api/v1/seller/finance", "/api/v1/admin/finance")):
         return JSONResponse(status_code=422, content={"detail": "Thông tin tài chính không hợp lệ"})
+    if request.method == "POST" and request.url.path.rstrip("/") == "/api/v1/vouchers":
+        # Field locations and stable error types are enough to guide the form.
+        details = []
+        for item in error.errors():
+            loc = item["loc"]
+            if len(loc) >= 2 and loc[1] in VoucherCreateIn.model_fields:
+                details.append({"loc": loc[:2], "type": item["type"]})
+            else:
+                details.append({"loc": ["body"], "type": item["type"]})
+        return JSONResponse(status_code=422, content={"detail": details})
     if request.url.path.rstrip('/') in {"/api/v1/auth/register", "/api/v1/auth/verify-email",
                                         "/api/v1/auth/resend-verification", "/api/v1/auth/login",
                                         "/api/v1/auth/reset-password", "/api/v1/auth/forgot-password"} or (

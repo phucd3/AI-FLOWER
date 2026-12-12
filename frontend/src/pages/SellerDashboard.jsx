@@ -1,4 +1,5 @@
 import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
+import VoucherWorkspace from '../components/VoucherWorkspace'
 import {
   AlertTriangle, ArrowRight, BarChart3, Boxes, CalendarClock, CheckCircle2, ChevronRight,
   Clock3, Eye, EyeOff, ImagePlus, Info, Loader2, LockKeyhole, MapPin, MessageCircle, Package, Pencil, Pin, Plus,
@@ -1777,6 +1778,7 @@ export default function SellerDashboard() {
     {tab === 'products' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải sản phẩm...</div>
       : loaded && !feedErrors.products && <ProductManager products={products} onReload={load} startCreating={searchParams.get('action') === 'add'} onCloseAdd={searchParams.has('action') ? () => setSearchParams({ tab: 'products' }, { replace: true }) : undefined} />)}
+    {tab === 'vouchers' && COMMERCIAL_LIVE && <VoucherWorkspace role="SELLER" sellerShop={shop} sellerProducts={products} sellerCatalogReady={loaded && !feedErrors.products} />}
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
       : loaded && !feedErrors.products && <><InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />

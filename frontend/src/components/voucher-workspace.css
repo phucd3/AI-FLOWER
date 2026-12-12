@@ -1,0 +1,49 @@
+.voucherWorkspace { display: grid; gap: 1rem; min-width: 0; }
+.voucherWorkspace h3, .voucherWorkspace h4 { margin: 0; overflow-wrap: anywhere; }
+.voucherToolbar, .voucherPages {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+.voucherToolbar h3 { margin-inline-end: auto; align-self: center; }
+.voucherPages { align-items: center; justify-content: center; }
+.voucherFields, .voucherList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: .8rem;
+}
+.voucherList, .voucherOptions, .voucherSelected { padding: 0; margin: 0; list-style: none; }
+.voucherEntry, .voucherForm fieldset, .voucherPicker {
+  border: 1px solid var(--c-border, #ddd2d0);
+  border-radius: .7rem;
+  padding: .9rem;
+  min-width: 0;
+  margin: 0;
+}
+.voucherEntry dl { display: grid; gap: .45rem; margin-block: .8rem 0; }
+.voucherEntry dt { font-size: .85em; font-weight: 700; }
+.voucherEntry dd { margin: 0; overflow-wrap: anywhere; }
+.voucherForm > fieldset { display: grid; gap: .85rem; }
+.voucherPicker legend, .voucherForm > fieldset > legend { font-weight: 700; }
+.voucherFields label, .voucherToolbar label { display: grid; gap: .3rem; min-width: 0; }
+.voucherFields input, .voucherFields select, .voucherToolbar input {
+  min-height: 2.4rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: .4rem .5rem;
+  border: 1px solid var(--c-border, #b6a6a4);
+  border-radius: .38rem;
+  background: var(--c-surface, #fff);
+  color: inherit;
+  font: inherit;
+}
+.voucherError { color: var(--c-danger, #992e26); }
+.voucherFields [aria-invalid=true] { border-color: var(--c-danger, #992e26); }
+.voucherOptions, .voucherSelected { display: grid; gap: .6rem; margin-block: .8rem; }
+.voucherOptions li, .voucherSelected li { overflow-wrap: anywhere; }
+.voucherOptions label, .voucherCheckbox { display: flex; align-items: baseline; gap: .45rem; }
+.voucherOptions label + label { margin-top: .25rem; }
+.voucherVariant { margin-inline-start: 1.4rem; }
+.voucherSelected li { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
