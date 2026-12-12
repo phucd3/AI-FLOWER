@@ -4780,7 +4780,35 @@ def _eligible_ai_variants(variants, ctx, quantity_decision, db, *, availability_
 
 @router.post("/ai/chat", response_model=AIChatOut)
 def ai_chat(payload: AIChatMessageIn, db: Session = Depends(get_db)):
+    if _standalone_container_request(payload.message):
+        return _standalone_container_reply()
     return _deterministic_chat(payload, db, strict_recommendations=True)
+
+
+def _standalone_container_request(message: str) -> bool:
+    """Distinguish a container on its own from flowers arranged in a container."""
+    import unicodedata
+
+    # Accent folding otherwise treats "rộng" (wide) as "rỗng" (empty).
+    text = unicodedata.normalize("NFC", message).casefold()
+    text = _norm_text(re.sub(r"\brộng\b", "wide", text))
+    requests = re.finditer(
+        r"\b(?:binh|lo|chau)(?: hoa| cay)?(?: thuy tinh| pha le| su| gom| nhua| dat nung)?"
+        r"\s+(?:rong|rieng|khong (?:kem|co|can) hoa)\b",
+        text,
+    )
+    return any(
+        not re.search(r"\b(?:trong|vao|cam|bay)\s+$", text[:match.start()])
+        for match in requests
+    )
+
+
+def _standalone_container_reply() -> AIChatOut:
+    return AIChatOut(
+        intent="NO_MATCH",
+        reply="Trợ lý đang tìm mẫu hoa trong danh mục và chưa xác nhận được bình, lọ hoặc chậu bán riêng. "
+              "Bạn có thể hỏi trực tiếp cửa hàng về phụ kiện.",
+    )
 
 
 def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recommendations=False, context=None):
@@ -5207,6 +5235,8 @@ def _search_catalog(payload, user, db, ctx):
             CustomerAddress.id == payload.address_id, CustomerAddress.customer_id == user.id))
         if not address:
             raise HTTPException(404, "Customer address not found")
+    if _standalone_container_request(payload.message):
+        return _standalone_container_reply()
     fallback = _deterministic_chat(chat_payload, db, strict_recommendations=True, context=ctx)
     if (fallback.intent in {"QUANTITY_CLARIFICATION", "FLOWER_CLARIFICATION"}
             or (settings.commercial_live and ctx["requested_time_slot"] and ctx["delivery_type"] not in {"FAST", "EXPRESS"})):

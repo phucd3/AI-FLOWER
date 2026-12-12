@@ -6,15 +6,19 @@ import socket
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 from websockets.sync.client import connect as websocket_connect
 from uuid import uuid4
 
+import httpx2
 import pytest
+from PIL import Image
 from sqlalchemy import delete, select
 
+from app.api import routes
 from app.auth import create_token
 from app.database import SessionLocal
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverLocation, DriverProfile, Order, Seller,
@@ -55,6 +59,61 @@ def _websocket_handshake(path, token):
         return int(response.split(b" ", 2)[1])
     finally:
         sock.close()
+
+
+def _exercise_delivery_photo_upload(job_id, owner_token, other_token, customer_token):
+    """Check multipart and the filesystem/DB side effects in the same TEST fixture."""
+    path = f"/api/v1/drivers/jobs/{job_id}/photos"
+    image = BytesIO()
+    Image.new("RGB", (16, 16), "green").save(image, format="PNG")
+    image_bytes = image.getvalue()
+
+    def snapshot():
+        with SessionLocal() as db:
+            photos = db.scalars(select(DeliveryPhoto.id).where(DeliveryPhoto.delivery_job_id == job_id)).all()
+            events = db.scalars(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job_id)).all()
+            return (set(photos), set(events), db.get(DeliveryJob, job_id).status,
+                    {f.name for f in routes._MEDIA_DIR.iterdir() if f.name.startswith(f"job{job_id}_")})
+
+    def headers(token, key):
+        return {"Authorization": f"Bearer {token}", "Idempotency-Key": key}
+
+    base = os.environ["TEST_API_URL"]
+    target = urlsplit(base)
+    assert target.scheme == "http" and target.hostname == "127.0.0.1"
+    default_fields = {"phase": "DELIVERY", "latitude": "10.0", "longitude": "106.03"}
+    with httpx2.Client(base_url=base, timeout=20, trust_env=False) as client:
+        before = snapshot()
+        for token, fields, filename, raw, content_type, expected in (
+            (customer_token, default_fields, "proof.png", image_bytes, "image/png", 403),
+            (other_token, default_fields, "proof.png", image_bytes, "image/png", 404),
+            (owner_token, default_fields, "proof.png", b"invalid image", "image/png", 422),
+            (owner_token, default_fields, "proof.png", image_bytes, "image/jpeg", 422),
+            (owner_token, default_fields, "proof.png", b"\0" * (routes._MAX_PHOTO_SIZE_BYTES + 1), "image/png", 422),
+            (owner_token, dict(default_fields, phase="PICKUP"), "proof.png", image_bytes, "image/png", 409),
+            (owner_token, dict(default_fields, latitude="91.0"), "proof.png", image_bytes, "image/png", 409),
+        ):
+            reply = client.post(path, files={"file": (filename, raw, content_type)}, data=fields,
+                                headers=headers(token, "photo-invalid-input"))
+            assert reply.status_code == expected, reply.text
+            assert snapshot() == before
+        attempt = headers(owner_token, "photo-valid-input")
+        upload = client.post(path, files={"file": ("proof.png", image_bytes, "image/png")},
+                             data=default_fields, headers=attempt)
+        assert upload.status_code == 201, upload.text
+        photo = upload.json()
+        after = snapshot()
+        assert after[0] - before[0] == {photo["id"]} and before[0] <= after[0]
+        assert len(after[1] - before[1]) == 1 and before[1] <= after[1]
+        assert after[2] == before[2] and len(after[3] - before[3]) == 1
+        repeated = client.post(path, files={"file": ("proof.png", image_bytes, "image/png")},
+                               data=default_fields, headers=attempt)
+        assert repeated.status_code == 201 and repeated.json()["id"] == photo["id"]
+        assert snapshot() == after
+        content = client.get(photo["url"], headers=attempt)
+        assert content.status_code == 200 and content.content == image_bytes
+        assert client.get(photo["url"], headers=headers(other_token, "photo-not-mine")).status_code == 404
+        assert snapshot() == after
 
 
 def test_driver_auth_ownership_race_workflow_and_otp_earnings():
@@ -247,6 +306,7 @@ def test_driver_auth_ownership_race_workflow_and_otp_earnings():
         assert _api("POST", path, driver_tokens[0], {"otp": code})[0] == 409
         completion = {"latitude": 10.0, "longitude": 106.03}
         assert _api("POST", path, driver_tokens[0], completion)[0] == 422
+        _exercise_delivery_photo_upload(good_job_id, driver_tokens[0], driver_tokens[1], customer_token)
         job = db.get(DeliveryJob, good_job_id)
         for phase in ("PICKUP", "DELIVERY"):
             for index in range(MIN_DELIVERY_PHOTOS):

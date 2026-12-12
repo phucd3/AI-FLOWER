@@ -163,6 +163,47 @@ def test_prompt_p07_has_a_deterministic_fallback():
     assert (context["color"], context["occasion"]) == ("Trắng", "Tặng mẹ")
 
 
+@pytest.mark.parametrize("message", [
+    "Cửa hàng có bán bình thủy tinh rỗng không?",
+    "Shop có lọ sứ không kèm hoa không?",
+    "Mua riêng chậu gốm rỗng được không?",
+    "Ban co binh rong khong?",
+])
+def test_standalone_accessories_do_not_inherit_flower_recommendations(message, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api import routes
+    from app.schemas import AIChatMessageIn, AISearchIn
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A standalone purchase cannot be answered with an unrelated bouquet")
+
+    monkeypatch.setattr(routes, "configured_embedding_provider", unexpected)
+    history = [
+        {"role": "user", "content": "Tulip trắng dưới 450k"},
+        {"role": "assistant", "content": "Các bó tulip", "product_ids": [42]},
+    ]
+    db = SimpleNamespace(scalars=unexpected)
+    chat = routes.ai_chat(AIChatMessageIn(message=message, conversation=history), db)
+    search = routes.ai_search(AISearchIn(message=message, conversation=history),
+                              SimpleNamespace(role="CUSTOMER"), db)
+    assert chat == search
+    assert search.intent == "NO_MATCH"
+    assert search.products == []
+    assert not search.semantic_enabled
+
+
+@pytest.mark.parametrize("message", [
+    "Có mẫu tulip trắng cắm trong bình thủy tinh rộng không?",
+    "Tôi muốn hoa ly trắng cắm trong bình riêng",
+    "Tôi cần hoa ly trắng, không cần bình.",
+])
+def test_container_qualifiers_do_not_intercept_flower_searches(message):
+    from app.api.routes import _standalone_container_request
+
+    assert not _standalone_container_request(message)
+
+
 def test_followup_amount_retains_hard_budget_until_explicitly_cleared():
     history = [{"role": "user", "content": "Tulip dưới 450k."}]
     updated = _parse_ai_context("Nâng lên 520k.", history)

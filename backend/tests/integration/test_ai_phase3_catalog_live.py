@@ -43,6 +43,16 @@ HOLDOUT = (
     ("Cửa hàng có bán bình thủy tinh rỗng không?", None, None),
 )
 
+# Independent prompts for regressions in catalog intent, with near-neighbor positives.
+ACCESSORY_HOLDOUT = (
+    ("Shop có lọ sứ không kèm hoa không?", None, None),
+    ("Mua riêng chậu gốm rỗng được không?", None, None),
+    ("Có mẫu tulip trắng cắm trong bình thủy tinh không?", "Tulip", "Trắng"),
+    ("Có mẫu tulip trắng cắm trong bình thủy tinh rộng không?", "Tulip", "Trắng"),
+    ("Tôi muốn hoa ly trắng cắm trong bình riêng", "Ly", "Trắng"),
+    ("Tôi cần hoa ly trắng, không cần bình.", "Ly", "Trắng"),
+)
+
 
 class EvaluationProvider:
     model_name = "gemini-embedding-2"
@@ -220,7 +230,8 @@ def test_phase3_catalog(monkeypatch):
                 monkeypatch.setattr(routes, "configured_embedding_provider",
                                     lambda: None if mode == "deterministic" else provider)
                 route = "/api/v1/ai/search"
-                for prompt, flower, color in HOLDOUT:
+                prompts = HOLDOUT if live or replay else (*HOLDOUT, *ACCESSORY_HOLDOUT)
+                for prompt, flower, color in prompts:
                     positives = lookup_ids(catalog, flower, color)
                     started = perf_counter()
                     if mode == "keyword":
@@ -241,7 +252,7 @@ def test_phase3_catalog(monkeypatch):
                         or (card.get("eligible_to_order") is True and card["stock_quantity"] == 0)
                         for card in cards
                     )
-                    rows.append({"positive": bool(positives), "hit": int(bool(hits)), "has_results": bool(ids),
+                    rows.append({"prompt": prompt, "positive": bool(positives), "hit": int(bool(hits)), "has_results": bool(ids),
                                  "precision": len(hits) / 5, "recall": len(hits) / len(positives) if positives else 0,
                                  "rr": 1 / hits[0] if hits else 0, "latency_ms": round(elapsed, 3),
                                  "constraint_violation": violation,
@@ -249,6 +260,13 @@ def test_phase3_catalog(monkeypatch):
                 benchmarks[mode] = {**score(rows), "rows": rows}
             evidence["benchmarks"] = benchmarks
             assert any(row["retrieval_mode"] == "semantic" for row in benchmarks["semantic"]["rows"])
+            if not live and not replay:
+                for mode in ("deterministic", "semantic", "hybrid"):
+                    rows = benchmarks[mode]["rows"]
+                    unexpected = [row["prompt"] for row in rows if not row["positive"] and row["has_results"]]
+                    assert not unexpected, (mode, unexpected)
+                    assert all(row["hit"] for row in rows if row["positive"]), mode
+                    assert not any(row["constraint_violation"] for row in rows), mode
             if replay:
                 assert all(not row["has_results"] for row in benchmarks["deterministic"]["rows"] if not row["positive"])
                 assert all(not row["constraint_violation"] for row in benchmarks["deterministic"]["rows"])
