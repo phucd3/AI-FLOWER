@@ -210,7 +210,7 @@ async def validation_error(request, error: RequestValidationError):
         return JSONResponse(status_code=422, content={'detail': 'Yêu cầu đăng nhập không hợp lệ'})
     if request.url.path.startswith(("/api/v1/seller/finance", "/api/v1/admin/finance")):
         return JSONResponse(status_code=422, content={"detail": "Thông tin tài chính không hợp lệ"})
-    if request.method == "POST" and request.url.path.rstrip("/") == "/api/v1/vouchers":
+    if request.url.path.rstrip("/") == "/api/v1/vouchers" and request.method == "POST":
         # Field locations and stable error types are enough to guide the form.
         details = []
         for item in error.errors():
