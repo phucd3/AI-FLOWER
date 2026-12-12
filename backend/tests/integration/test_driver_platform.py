@@ -148,6 +148,14 @@ def test_driver_auth_ownership_race_workflow_and_otp_earnings():
         locked_job_id = make_job(3, drivers[1], "ARRIVED_AT_CUSTOMER", attempts=5)
         good_code = customer_otp(db.get(DeliveryJob, good_job_id))
         customer_order_id = order_ids[2]
+        # Completion requires a geolocated destination. Exercise historical
+        # deliveries without a pin on a separate synthetic order instead.
+        missing_job_id = make_job(5, drivers[2], "CREATED")
+        missing_delivery = db.get(DeliveryJob, missing_job_id).delivery
+        missing_delivery.recipient_latitude = None
+        missing_delivery.recipient_longitude = None
+        missing_order_id = order_ids[-1]
+        assert missing_order_id != customer_order_id
         db.commit()
 
         # Role checks and ownership visibility boundaries.
@@ -202,7 +210,10 @@ def test_driver_auth_ownership_race_workflow_and_otp_earnings():
             assert notification["type"] == "delivery.location.updated"
             assert notification["order_id"] == customer_order_id
         assert tracked_order[1]["seller_orders"][0]["delivery"]["location_status"] == "AVAILABLE"
-        without_destination = _api("GET", f"/api/v1/orders/{customer_order_id}", customer_token)
+        with_destination = _api("GET", f"/api/v1/orders/{customer_order_id}", customer_token)
+        assert with_destination[0] == 200
+        assert with_destination[1]["seller_orders"][0]["delivery"]["location_status"] == "AVAILABLE"
+        without_destination = _api("GET", f"/api/v1/orders/{missing_order_id}", customer_token)
         assert without_destination[0] == 200
         assert without_destination[1]["seller_orders"][0]["delivery"]["location_status"] == "LOCATION_UNAVAILABLE"
         tracked_driver = tracked_order[1]["seller_orders"][0]["delivery"]["job"]["driver"]
