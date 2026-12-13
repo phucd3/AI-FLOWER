@@ -15,6 +15,17 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def load_fixture():
+    path = ROOT / "backend/tests/integration/run_commercial_release.py"
+    spec = importlib.util.spec_from_file_location("business_admin_fixture", path)
+    fixture = importlib.util.module_from_spec(spec)
+    # Direct script execution supplies this directory automatically. File-based
+    # loading needs the same trusted sibling imports, only during module load.
+    with patch.object(sys, "path", [str(path.parent), *sys.path]):
+        spec.loader.exec_module(fixture)
+    return fixture
+
+
 def adapt_browser(source, output):
     replacements = {
         "const origin = 'https://defense.flower.test'": "const origin = 'https://pilot.flower.test'",
@@ -57,9 +68,7 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     original = ROOT / "frontend/e2e/admin-read-budget.mjs"
     adapted = adapt_browser(original.read_text(encoding="utf-8"), evidence)
-    spec = importlib.util.spec_from_file_location("business_admin_fixture", ROOT / "backend/tests/integration/run_commercial_release.py")
-    fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture)
+    fixture = load_fixture()
     run = subprocess.run
     intercepted = False
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".mjs", prefix=".business-admin-",
