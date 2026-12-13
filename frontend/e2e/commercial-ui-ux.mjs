@@ -97,6 +97,148 @@ await writeFile(out+'/results.json',JSON.stringify({status:phase==='before'?'OBS
 
 }
 
+// Product data intentionally includes one long native-select option.
+const sellerProductOccasions = [
+  'Sinh nhật', 'Kỷ niệm', 'Tân gia', 'Chúc mừng', 'Tình yêu',
+  'Hoa mừng khai trương và kỷ niệm thành lập với bạn bè thân yêu',
+]
+const longSellerOccasion = sellerProductOccasions.at(-1)
+const sellerProducts = Array.from({ length: 7 }, (_, index) => ({
+  id: 101 + index,
+  shop_id: 51,
+  name: 'Bó hồng TEST ' + (index + 1),
+  occasion: sellerProductOccasions[index % sellerProductOccasions.length],
+  status: 'ACTIVE',
+  base_price: 200000,
+  image_urls: [],
+  video_urls: [],
+  options: [],
+  variants: [{
+    id: 201 + index, name: 'Mẫu TEST', sku: 'TEST-' + (201 + index),
+    price: 200000, stock_quantity: 5, sellable_stock_quantity: 5,
+    is_active: true, availability_type: 'IN_STOCK', image_urls: [],
+  }],
+}))
+const sellerProductReads = {
+  '/api/v1/auth/me': { id: 3, role: 'SELLER', full_name: 'SELLER TEST', email: 'seller@example.invalid' },
+  '/api/v1/storefront-mode': {
+    demo_read_only: false,
+    operations: { operational_guard: true, cod_checkout: true, financial_decisions: false, wallet_spending: false },
+  },
+  '/api/v1/seller/shop': {
+    id: 51, name: 'Vườn TEST', city: 'Hồ Chí Minh', district: 'Quận 1',
+    status: 'ACTIVE', featured_product_ids: [], promo_banners: [], image_urls: [],
+  },
+  '/api/v1/seller/products': sellerProducts,
+  '/api/v1/seller/orders': [],
+  '/api/v1/seller/categories': [{ id: 1, name: 'Hoa TEST' }],
+}
+
+async function sellerProductViewport(page) {
+  return page.evaluate(async () => {
+    await document.fonts.ready
+    for (let frame = 0; frame < 3; frame += 1) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+    return { viewportWidth: innerWidth, viewportHeight: innerHeight, documentWidth: document.documentElement.scrollWidth }
+  })
+}
+
+export async function verifySellerProductWorkspace(browser, origin, out) {
+  const target = new URL(origin)
+  assert(['localhost', '127.0.0.1', '[::1]'].includes(target.hostname), 'Seller fixture requires a local frontend')
+  assert.equal(longSellerOccasion.length, 61)
+  await mkdir(out, { recursive: true })
+  const results = []
+
+  for (const [width, height] of [[954, 686], [390, 844], [1280, 800]]) {
+    const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' })
+    const page = await context.newPage()
+    const result = { width, height, status: 'FAIL', writes: [], pageErrors: [] }
+    page.setDefaultTimeout(12000)
+    page.on('pageerror', error => result.pageErrors.push(error.message))
+    await context.route('**/*', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (request.method() !== 'GET') {
+        result.writes.push({ method: request.method(), path: url.pathname })
+        return route.abort()
+      }
+      if (url.origin !== target.origin) return route.abort()
+      const path = url.pathname
+      if (!path.startsWith('/api/v1/')) return route.continue()
+      if (Object.hasOwn(sellerProductReads, path)) return route.fulfill({ json: sellerProductReads[path] })
+      if (/^\/api\/v1\/(?:notifications|conversations)(?:\/|$)/.test(path)) return route.fulfill({ json: [] })
+      return route.fulfill({ status: 503, json: { detail: 'Nguồn TEST tạm thời chưa sẵn sàng' } })
+    })
+
+    try {
+      await page.goto(new URL('/seller?tab=products', target).href)
+      const panel = page.locator('.productManagerShell')
+      await panel.getByRole('heading', { name: 'Sản phẩm của shop', exact: true }).waitFor()
+      const mobile = width === 390
+      const rows = panel.locator(mobile ? '.sellerProductMobileGrid .sellerProductCard' : '.sellerProductTable tbody tr')
+      await rows.first().waitFor()
+      assert.equal(await rows.count(), 7)
+      result.initial = await sellerProductViewport(page)
+      assert.equal(result.initial.viewportWidth, width)
+      assert.equal(result.initial.viewportHeight, height)
+      assert(result.initial.documentWidth <= width, 'Seller Products exceeds the document viewport')
+
+      const category = panel.getByRole('combobox', { name: 'Danh mục/dịp', exact: true })
+      const options = await category.getByRole('option').allTextContents()
+      const index = options.indexOf(longSellerOccasion)
+      assert.equal(options.length, 7)
+      assert(index > 0, 'The long occasion must be retained as an option')
+
+      if (!mobile) {
+        const region = panel.getByRole('region', { name: 'Danh sách sản phẩm', exact: true })
+        assert.equal(await region.getByRole('columnheader', { name: 'Thao tác', exact: true }).count(), 1)
+        await region.focus()
+        result.table = await region.evaluate(element => ({
+          focused: document.activeElement === element,
+          width: element.clientWidth,
+          contentWidth: element.scrollWidth,
+          scrollLeft: element.scrollLeft,
+        }))
+        assert(result.table.focused, 'The product table region must be focusable by keyboard')
+        if (width === 954) assert(result.table.contentWidth > result.table.width, 'The 954px fixture must exercise table scrolling')
+        if (result.table.contentWidth > result.table.width) {
+          await page.keyboard.press('ArrowRight')
+          await page.waitForFunction(start => document.querySelector('.sellerProductTableWrap').scrollLeft > start,
+            result.table.scrollLeft)
+          result.table.scrollLeftAfterArrowRight = await region.evaluate(element => element.scrollLeft)
+        }
+      } else {
+        assert.equal(await panel.getByRole('region', { name: 'Danh sách sản phẩm', exact: true }).count(), 0)
+      }
+
+      await category.focus()
+      await page.keyboard.press('Home')
+      for (let option = 0; option < index; option += 1) await page.keyboard.press('ArrowDown')
+      assert.equal(await category.inputValue(), longSellerOccasion)
+      assert.equal(await rows.count(), 1, 'The keyboard-selected occasion must filter the product results')
+      result.filtered = await sellerProductViewport(page)
+      assert(result.filtered.documentWidth <= width, 'The long selected option exceeds the document viewport')
+      await panel.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: join(out, 'seller-products-' + width + '.png'), animations: 'disabled' })
+      assert.deepEqual(result.writes, [], 'Reading and filtering products must not send a mutation')
+      assert.deepEqual(result.pageErrors, [])
+      result.status = 'PASS'
+    } catch (error) {
+      result.error = error.message
+      await page.screenshot({ path: join(out, 'seller-products-failed-' + width + '.png'), animations: 'disabled' }).catch(() => {})
+    } finally {
+      await context.close()
+      results.push(result)
+    }
+  }
+
+  await writeFile(join(out, 'results.json'), JSON.stringify({ scope: 'SYNTHETIC_SELLER_PRODUCTS_READ_ONLY', results }, null, 2))
+  const failures = results.filter(result => result.status !== 'PASS')
+  assert.deepEqual(failures.map(({ width, error }) => ({ width, error })), [], 'Seller Products responsive regressions failed')
+}
+
 export async function verifyNativeAssistantZoom(origin,out){
 const temporary=await mkdtemp(join(tmpdir(),'flower-ui-zoom-'));const extension=join(temporary,'extension');await mkdir(out,{recursive:true});await mkdir(extension,{recursive:true});await writeFile(extension+'/manifest.json',JSON.stringify({manifest_version:3,name:'LOCAL TEST zoom controller',version:'1.0',permissions:['tabs'],background:{service_worker:'worker.js'}}));await writeFile(extension+'/worker.js','chrome.runtime.onInstalled.addListener(()=>{});')
 const results=[]
@@ -178,5 +320,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   await verifyAssistantExperience(browser,origin,join(out,'assistant'))
   await verifyNativeAssistantZoom(origin,join(out,'zoom'))
   await verifyRoleCenters(browser,origin,join(out,'role-centers'),[360,390,768,1024,1280,1366,1920])
+  await verifySellerProductWorkspace(browser,origin,join(out,'seller-products'))
  }finally{await browser.close()}
 }

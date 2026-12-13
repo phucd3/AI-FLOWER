@@ -271,3 +271,12 @@
 .commercial-ui .sellerCardActions a { color: var(--c-primary-dark); }
 .commercial-ui [data-terms-version] a { text-decoration: underline; }
 .crmTableWrap:focus-visible { outline: 2px solid var(--c-primary-dark); outline-offset: 2px; }
+
+/* Keep the visually hidden header inside the keyboard-scrollable table. */
+.commercial-ui .sellerProductTableWrap { position: relative; }
+
+/* Long native-select options must fit the filter's available inline space. */
+.commercial-ui .productManagerShell .sellerFilterSelects > label {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
