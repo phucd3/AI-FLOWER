@@ -126,8 +126,23 @@ try{
    await page.locator('input[type=file]').setInputFiles({name:'TEST.png',mimeType:'image/png',buffer:png})
    await page.getByLabel('Mô tả hoa muốn tìm').fill(Array.from({length:12},(_,i)=>'Nội dung TEST dòng '+i).join('\n'))
    await page.addScriptTag({content:await readFile(new URL('../node_modules/axe-core/axe.min.js',import.meta.url),'utf8')})
+   // Sample a real route entrance frame deterministically. Waiting for the fade
+   // to finish would hide the low-contrast controls seen during navigation.
+   const entranceFrame=await page.evaluate(()=>document.getAnimations().filter(a=>a.effect?.target?.matches?.('main.aiPage')).map(a=>{
+    a.pause();a.currentTime=140;return {animation:a.animationName,time:a.currentTime,opacity:getComputedStyle(a.effect.target).opacity}
+   }))
+   await writeFile(out+'/history-entrance-'+factor+'.json',JSON.stringify(entranceFrame))
    const historyAxe=await page.evaluate(async()=>(await axe.run('.recentChats')).violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>n.target)})))
    await writeFile(out+'/history-axe-'+factor+'.json',JSON.stringify(historyAxe))
+   const historyStyles=await page.locator('.recentHeader small,.recentEmpty>span').evaluateAll(elements=>elements.map(e=>({
+    selector:e.matches('small')?'.recentHeader small':'.recentEmpty>span',
+    color:getComputedStyle(e).color,background:getComputedStyle(e).backgroundColor,
+    ancestors:[e,...function*(n){while(n.parentElement){n=n.parentElement;yield n}}(e)].map(n=>{
+     const s=getComputedStyle(n);return {tag:n.tagName,className:typeof n.className==='string'?n.className:'',opacity:s.opacity,color:s.color,background:s.backgroundColor,animation:s.animationName}
+    }),
+   })))
+   await writeFile(out+'/history-styles-'+factor+'.json',JSON.stringify(historyStyles,null,2))
+   await page.screenshot({path:out+'/history-'+factor+'.png'})
    assert.deepEqual(historyAxe,[],'Visible history controls must pass accessibility at actual zoom')
    const historyButton=await page.locator('.recentHeader button').evaluate(e=>({label:e.textContent,color:getComputedStyle(e).color,background:getComputedStyle(e).backgroundColor}))
    const luminance=color=>{const channels=color.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722}

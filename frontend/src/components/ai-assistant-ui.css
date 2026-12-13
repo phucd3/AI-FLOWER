@@ -93,7 +93,8 @@
 .app.assistantApp { display:flex; flex-direction:column; height:100dvh; min-height:0; }
 .app.assistantApp>header { flex-shrink:0; }
 .app.assistantApp>.routeView { display:flex; flex-direction:column; flex:1; min-height:0; }
-.commercial-ui main.aiPage { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; width:100%; max-width:1600px; margin:0 auto; padding:16px 24px; background:var(--c-canvas,#faf7f5); }
+/* Interactive history must retain its contrast from the first paint. */
+.commercial-ui main.aiPage { animation:none; display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; width:100%; max-width:1600px; margin:0 auto; padding:16px 24px; background:var(--c-canvas,#faf7f5); }
 .commercial-ui main.aiPage>.assistantPageIntro { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 18px; margin:0 0 12px; }
 .commercial-ui main.aiPage>.assistantPageIntro h1 { margin:0; font-size:clamp(18px,2.5vw,25px); line-height:1.3; }
 .commercial-ui main.aiPage>.assistantPageIntro p { margin:0; font-size:12px; color:var(--assistant-muted,#6b5c64); }
