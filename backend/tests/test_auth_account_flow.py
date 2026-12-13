@@ -16,9 +16,22 @@ class FakeSession:
         self.added = []
         self.commits = 0
         self.rollbacks = 0
+        self.address_locks = []
 
     def scalar(self, _statement):
         return self.existing
+
+    def execute(self, statement):
+        # Model only the new owner-row lock. Do not silently accept other SQL
+        # or pretend this fake proves PostgreSQL concurrency.
+        from types import SimpleNamespace
+        assert statement.is_select
+        assert len(statement.selected_columns) == 1
+        assert statement.selected_columns[0].compare(User.__table__.c.id)
+        assert statement._for_update_arg is not None
+        assert statement.compile().params == {"id_1": 7}
+        self.address_locks.append(statement)
+        return SimpleNamespace(scalar_one=lambda: 7)
 
     def add(self, value):
         self.added.append(value)
@@ -206,6 +219,7 @@ def test_customer_cannot_update_address_that_does_not_belong_to_them():
 
     assert error.value.status_code == 404
     assert db.commits == 0
+    assert len(db.address_locks) == 1
 
 
 def test_customer_address_create_replays_identical_saved_address_without_duplicate_insert():
@@ -229,6 +243,7 @@ def test_customer_address_create_replays_identical_saved_address_without_duplica
 
     assert result.id == saved.id
     assert db.added == [] and db.commits == 0 and db.rollbacks == 0
+    assert len(db.address_locks) == 1
 
 
 def test_customer_order_lookup_is_scoped_to_authenticated_customer():
