@@ -23,7 +23,43 @@ async function scenario(name,run,{width=1440,height=900,storageState}={}){
 }
 async function form(page){await page.locator('input[type=email]').waitFor({timeout:8000});assert(await page.locator('input[type=password]').isVisible());assert(await page.locator('form button.authSubmit').isEnabled())}
 async function login(page,role){await page.goto(origin+'/login');await form(page);await page.locator('input[type=email]').fill(role.toLowerCase()+'@example.org');await page.locator('input[type=password]').fill(passwords[role]);const[r]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/v1/auth/login')),page.locator('form button.authSubmit').click()]);assert.equal(r.status(),204);await page.waitForURL(u=>u.pathname===({CUSTOMER:'/',SELLER:'/seller',DRIVER:'/driver',ADMIN:'/admin'}[role]));const me=await page.evaluate(async()=>{const r=await fetch('/api/v1/auth/me');return {status:r.status,body:await r.json()}});assert.equal(me.status,200);assert.equal(me.body.role,role)}
+async function brokenBootstrap(page,context,row,mode){
+ let documents=0,posts=0,blocked=0
+ context.on('request',request=>{
+  if(request.isNavigationRequest()&&request.method()==='GET')documents++
+  if(request.method()==='POST')posts++
+ })
+ const pattern=mode==='dependency'?'**/assets/StoreContext-*.js':'**/assets/storefront-*.js'
+ const fail=route=>{
+  blocked++
+  if(mode==='dependency')return route.abort('connectionaborted')
+  return route.fulfill({status:mode==='mime'?200:404,contentType:mode==='mime'?'text/html':'text/javascript',body:mode==='mime'?'<html>TEST wrong MIME</html>':''})
+ }
+ await context.route(pattern,fail)
+ await page.goto(origin+'/login')
+ await page.locator('#aiflower-bootstrap[role=alert]').waitFor({timeout:8000})
+ assert.match(await page.locator('#aiflower-bootstrap-title').innerText(),/Chưa tải được giao diện/)
+ assert(blocked>0,'Fault must affect a real built entry or eager dependency')
+ assert.equal(await page.locator('input[type=email]').count(),0)
+ await page.waitForTimeout(250)
+ assert.equal(documents,1,'No automatic document reload')
+ assert.equal(posts,0,'No automatic login or transaction replay')
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Fallback must fit the viewport')
+ row.bootstrap={mode,blocked,documentsBeforeManualRetry:documents,posts}
+ await page.screenshot({path:join(out,'bootstrap-'+mode+'-blocked.png'),fullPage:true})
+ await context.unroute(pattern,fail)
+ const nextDocument=page.waitForEvent('request',request=>request.isNavigationRequest()&&request.method()==='GET')
+ await page.locator('#aiflower-bootstrap a').click()
+ await nextDocument
+ await form(page)
+ assert.equal(await page.locator('#aiflower-bootstrap').count(),0)
+ assert.equal(documents,2,'Only the explicit link may reload the document')
+ assert.equal(posts,0)
+}
 try{
+ await scenario('bootstrap-entry-404',async(p,c,row)=>brokenBootstrap(p,c,row,'entry'))
+ await scenario('bootstrap-eager-dependency-abort',async(p,c,row)=>brokenBootstrap(p,c,row,'dependency'))
+ await scenario('bootstrap-entry-wrong-mime',async(p,c,row)=>brokenBootstrap(p,c,row,'mime'),{width:390,height:844})
  await scenario('cold-desktop',async p=>{await p.goto(origin+'/login');await form(p)})
  await scenario('cold-mobile',async p=>{await p.goto(origin+'/login');await form(p);assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))},{width:390,height:844})
  await scenario('reload-old-storage',async(p,c)=>{await c.addInitScript(()=>{localStorage.setItem('flowerai_token','TEST-EXPIRED');localStorage.setItem('flowerai_browser_session','TEST-OLD')});await p.goto(origin+'/login');await form(p);await p.reload();await form(p)})

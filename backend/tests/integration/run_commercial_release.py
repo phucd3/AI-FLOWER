@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from uuid import uuid4
+from browser_transport_readiness import wait_browser_transport
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -443,11 +444,12 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
             def wait_browser_edge(expected_demo):
                 for _ in range(20):
                     probe = subprocess.run([
-                        "curl", "--noproxy", "*", "--insecure", "--silent", "--fail", "--max-time", "2",
+                        "curl", "--disable", "--proto", "=https", "--noproxy", "*", "--insecure", "--silent", "--fail", "--max-time", "2",
                         "--connect-to", f"pilot.flower.test:443:127.0.0.1:{port}",
                         f"{ORIGIN}/api/v1/storefront-mode",
                     ], capture_output=True, timeout=4)
                     if not probe.returncode and json.loads(probe.stdout).get("demo_read_only") is expected_demo:
+                        wait_browser_transport(ORIGIN, port)
                         return
                     time.sleep(.25)
                 raise RuntimeError("Disposable HTTPS edge did not return the expected storefront mode")

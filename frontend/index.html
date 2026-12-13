@@ -10,12 +10,42 @@
   <meta property="og:description" content="Tìm hoa tươi theo dịp, sở thích và ngân sách trên AI FLOWER."/>
   <meta property="og:site_name" content="AI FLOWER"/>
   <meta property="og:title" content="AI FLOWER – Nền tảng Hoa tươi &amp; Trợ lý Thông minh"/>
+  <script>
+    (() => {
+      let failed = false
+      const showFailure = () => {
+        const notice = document.getElementById('aiflower-bootstrap')
+        if (!failed || !notice) return
+        notice.setAttribute('role', 'alert')
+        document.getElementById('aiflower-bootstrap-title').textContent = 'Chưa tải được giao diện AI FLOWER'
+        document.getElementById('aiflower-bootstrap-help').textContent = 'Vui lòng kiểm tra kết nối rồi chọn tải lại trang.'
+      }
+      window.addEventListener('error', event => {
+        const element = event.target
+        if (element?.tagName !== 'SCRIPT' && !(element?.tagName === 'LINK' && element.rel === 'modulepreload')) return
+        try {
+          const url = new URL(element.src || element.href, location.href)
+          if (url.origin !== location.origin || !/^\/(assets|src)\//.test(url.pathname)) return
+          failed = true
+          showFailure()
+        } catch { /* The static notice and manual link remain available. */ }
+      }, true)
+      document.addEventListener('DOMContentLoaded', showFailure, { once: true })
+    })()
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400..800;1,400..800&family=Plus+Jakarta+Sans:ital,wght@0,300..800;1,300..800&display=swap" rel="stylesheet">
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <section id="aiflower-bootstrap" role="status" style="max-width:32rem;margin:10vh auto;padding:24px;font-family:Segoe UI,Arial,sans-serif;line-height:1.6;color:#332d31;background:#fff;border:1px solid #e7dedf;border-radius:12px">
+      <h1 id="aiflower-bootstrap-title" style="font-size:22px;margin:0 0 12px">Đang mở AI FLOWER…</h1>
+      <p id="aiflower-bootstrap-help">Nếu trang chưa hiển thị, hãy kiểm tra kết nối rồi chọn tải lại trang.</p>
+      <a href="" style="color:#853c51;text-decoration:underline">Tải lại trang</a>
+      <noscript><p>Cần bật JavaScript trong trình duyệt để sử dụng AI FLOWER.</p></noscript>
+    </section>
+  </div>
   <script type="module" src="/src/main.jsx"></script>
 </body>
 </html>

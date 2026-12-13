@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 from run_disposable import IMAGE, local_docker, wait_for_db
+from browser_transport_readiness import wait_browser_transport
 
 
 SOURCE = Path(__file__).resolve().parents[3]
@@ -217,6 +218,7 @@ def main():
                 extra=("-p", "127.0.0.1::443", "--mount", f"type=bind,source={test_caddy},target=/etc/caddy/Caddyfile,readonly"))
             run("network", "connect", network, web, capture=True)
             port = run("port", web, "443/tcp", capture=True).stdout.decode().strip().rsplit(":", 1)[1]
+            wait_browser_transport(ORIGIN, port)
             try:
                 if onboarding:
                     subprocess.run(['node', str(SOURCE / 'frontend/e2e/onboarding.mjs'), port, browser],
