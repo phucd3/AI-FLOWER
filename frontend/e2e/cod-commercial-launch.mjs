@@ -4,6 +4,7 @@ import {mkdir,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {chromium} from 'playwright'
+import {observeBrowserStartup} from './browser-diagnostics.mjs'
 const [port,executablePath]=process.argv.slice(2)
 if(!/^[0-9]+$/.test(port))throw new Error('Disposable loopback port required')
 const passwords=JSON.parse(await new Promise(resolve=>{let s='';process.stdin.setEncoding('utf8').on('data',x=>s+=x).on('end',()=>resolve(s))}))
@@ -12,6 +13,7 @@ const out=process.env.COD_BROWSER_EVIDENCE||join(process.cwd(),'test-results','c
 await mkdir(out,{recursive:true})
 const browser=await chromium.launch({executablePath,args:['--no-proxy-server',`--host-resolver-rules=MAP pilot.flower.test 127.0.0.1:${port}`]})
 const contexts=[],accounts={},checks=[]
+const startupDiagnostics=[]
 const failedReturn=process.env.COD_BROWSER_FAILED_RETURN==='1'
 let step='start'
 async function request(page, path, method = 'GET', data, headers = {}) {
@@ -92,6 +94,7 @@ try {
   step='login-'+role
   const context=await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true,viewport:{width:1440,height:900}})
   contexts.push(context);const page=await context.newPage();accounts[role]=page
+  startupDiagnostics.push({role,observer:observeBrowserStartup(page,Object.values(passwords))})
   await browserLogin(page,role.toLowerCase()+'@example.org',passwords[role],role)
  }
  const customer=accounts.CUSTOMER,seller=accounts.SELLER,driver=accounts.DRIVER,admin=accounts.ADMIN
@@ -231,6 +234,7 @@ try {
  console.log(JSON.stringify({cod_browser:'PASS',checks:checks.length,roles:4,viewports:2}))
  }
 }catch(error){
+ await Promise.all(startupDiagnostics.map(({role,observer})=>observer.save(out,'startup-'+role+'.json').catch(()=>{})))
  let ui
  if(accounts.ADMIN){
   await accounts.ADMIN.screenshot({path:join(out,'admin-failure.png'),fullPage:true}).catch(()=>{})

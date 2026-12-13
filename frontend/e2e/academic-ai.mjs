@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { observeBrowserStartup } from './browser-diagnostics.mjs'
 
 const [, , port, executablePath, screenshotsDir] = process.argv
 const fixture = JSON.parse(await new Promise(resolve => {
@@ -12,6 +13,7 @@ const browser = await chromium.launch({
   executablePath,
   args: ['--no-proxy-server', `--host-resolver-rules=MAP www.academic.test 127.0.0.1:${port}`],
 })
+let startup
 
 try {
   for (const width of [1440, 390]) {
@@ -19,6 +21,7 @@ try {
       ignoreHTTPSErrors: true, viewport: { width, height: width === 390 ? 844 : 980 },
     })
     const page = await context.newPage()
+    startup = observeBrowserStartup(page, Object.values(fixture))
     await page.goto(origin + '/login')
     await page.locator('input[type=email]').fill('academic-customer@example.com')
     await page.locator('input[type=password]').fill(fixture.customer)
@@ -71,6 +74,9 @@ try {
     await context.close()
     console.log(`PASS AI Assistant at ${width}px with real local catalog, transparent fallback and delivery clarification`)
   }
+} catch (error) {
+  await startup?.save(screenshotsDir, 'academic-ai-startup-failure.json').catch(() => {})
+  throw error
 } finally {
   await browser.close()
 }
