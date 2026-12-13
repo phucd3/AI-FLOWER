@@ -138,26 +138,30 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
   }
   options.signal?.throwIfAborted()
   if (!res.ok) {
+    const errorData = data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+    const responseDetail = errorData.detail
     // Social linking uses 401 for an incorrect confirmation password. An absent
     // or expired storefront session on these endpoints is returned as 403.
     const passwordConfirmation = /^\/auth\/social\/(google|facebook)\/(start|unlink)$/.test(path)
-    const handled = handleCommercialAuthError(res.status, data.detail, marker, token)
-    if (!handled && (!COMMERCIAL_LIVE || browserSessionMarker() === marker) && res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && token && getToken() === token) {
+    const handled = handleCommercialAuthError(res.status, responseDetail, marker, token)
+    if (!handled && (!COMMERCIAL_LIVE || browserSessionMarker() === marker) && res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && path !== '/auth/logout' && token && getToken() === token) {
       clearToken()
       window.dispatchEvent(new Event('flowerai-session-expired'))
     }
-    const detail = Array.isArray(data.detail)
-      ? data.detail.map(x => x.msg || JSON.stringify(x)).join(', ')
-      : (typeof data.detail === 'string' ? data.detail
-        : typeof data.detail?.message === 'string' ? data.detail.message
-          : data.detail ? JSON.stringify(data.detail) : 'Có lỗi xảy ra')
+    const detail = (Array.isArray(responseDetail)
+      ? responseDetail.map(issue => typeof issue?.msg === 'string' ? issue.msg : '').filter(Boolean).join(', ')
+      : typeof responseDetail === 'string' ? responseDetail
+        : typeof responseDetail?.message === 'string' ? responseDetail.message : '')
+      || 'Có lỗi xảy ra. Vui lòng thử lại.'
     const error = new Error(detail === 'SESSION_REPLACED' ? SESSION_REPLACED_MESSAGE : detail)
     error.status = res.status
-    if (path === '/vouchers' && options.method === 'POST' && Array.isArray(data.detail)) {
-      error.validationIssues = data.detail.map(item => ({ type: item.type, loc: item.loc }))
+    error.sessionTransitionHandled = handled
+    if (path === '/vouchers' && options.method === 'POST' && Array.isArray(responseDetail)) {
+      error.validationIssues = responseDetail.filter(item => item && typeof item.type === 'string' && Array.isArray(item.loc))
+        .map(item => ({ type: item.type, loc: item.loc }))
     }
-    if (path === '/ai/image-search' && typeof data.vision_reason === 'string') error.visionReason = data.vision_reason
-    if (typeof data.detail?.code === 'string') error.code = data.detail.code
+    if (path === '/ai/image-search' && typeof errorData.vision_reason === 'string') error.visionReason = errorData.vision_reason
+    if (typeof responseDetail?.code === 'string') error.code = responseDetail.code
     const retryAfter = readRetryAfter(res)
     if (retryAfter) error.retryAfterSeconds = retryAfter
     if (scope && res.status === 429) {

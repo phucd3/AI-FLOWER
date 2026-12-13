@@ -111,11 +111,10 @@ export default function Layout({ children }) {
     nav(suggestionDestination(value, item))
   }
 
-  const signOut = () => {
+  const signOut = async () => {
     profileMenu.close()
     setMenuOpen(false)
-    logout()
-    nav('/login', { replace: true })
+    if (await logout()) nav('/login', { replace: true })
   }
 
   if (isBackOffice) {

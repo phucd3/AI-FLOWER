@@ -421,6 +421,9 @@ jobs:
           fi
           python -B backend/tests/integration/run_commercial_release.py "${args[@]}"
 
+      - name: PostgreSQL saved-address validation and concurrent default integrity
+        run: python -B backend/tests/integration/run_disposable.py --target test_customer_address_integrity.py
+
       - name: PostgreSQL 16 and browser commercial integration
         env:
           COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/commercial-ui-ux-test","codex/business-qa"]'), github.ref_name) && 'ai-flower-commercial-api:catalog-baseline' || '' }}
@@ -653,6 +656,10 @@ jobs:
         if: github.ref_name == 'codex/business-qa'
         run: python -B backend/tests/integration/run_commercial_release.py --reuse-staging --voucher-evidence "$RUNNER_TEMP/business-voucher-browser"
 
+      - name: Business QA authentication resilience on exact candidate images
+        if: github.ref_name == 'codex/business-qa'
+        run: python -B backend/tests/integration/run_commercial_release.py --reuse-staging --auth-evidence "$RUNNER_TEMP/business-auth-browser"
+
       - name: Upload Business QA qualification evidence
         if: always() && github.ref_name == 'codex/business-qa'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -662,6 +669,7 @@ jobs:
           path: |
             ${{ runner.temp }}/business-admin-browser
             ${{ runner.temp }}/business-voucher-browser
+            ${{ runner.temp }}/business-auth-browser
           if-no-files-found: error
 
       - name: Caddy source and binary vulnerability scans

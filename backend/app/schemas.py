@@ -673,6 +673,12 @@ class CustomerAddressIn(CustomerAddressFields):
     recipient_name: PersonalName = Field(min_length=2, max_length=120)
     recipient_phone: ContactPhone = Field(min_length=8, max_length=30)
 
+    @model_validator(mode="after")
+    def validate_coordinate_pair(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Vui lòng cung cấp đủ vĩ độ và kinh độ hoặc để trống cả hai.")
+        return self
+
     @field_validator("address", "city", "district")
     @classmethod
     def validate_address_part(cls, value, info):

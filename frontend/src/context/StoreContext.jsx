@@ -127,25 +127,30 @@ export function StoreProvider({children}){
      const marker = browserSessionMarker()
      const token = getToken()
      const finishCurrent = () => {
-       if (getToken() !== token || browserSessionMarker() !== marker) return
+       if (getToken() !== token || browserSessionMarker() !== marker) return false
        finish()
        forgetBrowserSession()
+       return true
      }
      return api.logout().then(finishCurrent).catch(error => {
-       if (error.status === 401) finishCurrent()
-       else toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')
+       if (error.sessionTransitionHandled) return false
+       if (error.status === 401) return finishCurrent()
+       toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')
+       return false
      })
    }
    if (COOKIE_SESSION) {
-     return api.logout().then(finish).catch(error => {
-       if (error.status === 401) finish()
-       else toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')
+     return api.logout().then(() => { finish(); return true }).catch(error => {
+       if (error.status === 401) { finish(); return true }
+       toast.info('Chưa kết thúc được phiên đăng nhập. Vui lòng thử lại.')
+       return false
      })
    }
    if (getToken()) api.logout().catch(error => {
      if (error.status !== 401) toast.info('Đã đăng xuất trên thiết bị này. Chưa xác nhận kết thúc phiên trên máy chủ.')
    })
    finish()
+   return true
  }
  useEffect(() => {
    const expire = event => {

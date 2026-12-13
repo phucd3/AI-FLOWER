@@ -140,10 +140,9 @@ export default function Settings() {
     finally { setDeletingId(null) }
   }
 
-  const signOut = () => {
+  const signOut = async () => {
     if (dirty && !window.confirm('Bạn có thay đổi chưa lưu. Đăng xuất và bỏ các thay đổi này?')) return
-    logout()
-    navigate('/login', { replace: true })
+    if (await logout()) navigate('/login', { replace: true })
   }
 
   return <main className="page settingsPage">

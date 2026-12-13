@@ -128,7 +128,8 @@ def run_provider_location_migration_probe(docker, psql, migration_path, rollback
         docker(*psql, "-d", "postgres", data=f"DROP DATABASE IF EXISTS {database} WITH (FORCE);".encode(), check=False)
 
 
-def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False, voucher_evidence=None):
+def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehearsal=False, operational_only=False, cod_only=False, voucher_evidence=None, auth_evidence=None):
+    cod_only = cod_only or bool(auth_evidence)
     operational_only = operational_only or cod_only
     pg_image = OPERATIONAL_PG_IMAGE if operational_only or voucher_evidence else PG_IMAGE
     if os.name == 'nt':
@@ -452,6 +453,12 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
                 raise RuntimeError("Disposable HTTPS edge did not return the expected storefront mode")
 
             wait_browser_edge(verify_demo)
+            if auth_evidence:
+                subprocess.run(["node", str(ROOT / "frontend/e2e/auth-readiness.mjs"), port,
+                                os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                                str(auth_evidence)], input=json.dumps(passwords), text=True, check=True, timeout=360)
+                print("PASS guarded TEST auth readiness: malformed providers/responses, four-role login/logout, settings and startup", flush=True)
+                return
             if cod_only:
                 subprocess.run(["node", str(ROOT / "frontend/e2e/cod-commercial-launch.mjs"), port,
                                 os.getenv("BROWSER_EXECUTABLE", r"C:\Program Files\Google\Chrome\Application\chrome.exe")],
@@ -661,6 +668,7 @@ if __name__ == "__main__":
     parser.add_argument("--operational-only", action="store_true", help="qualify nonfinancial guard on disposable P2 image/DB")
     parser.add_argument("--cod-only", action="store_true", help="qualify new COD cohort on isolated P2, never LIVE")
     parser.add_argument("--voucher-evidence", type=Path, help="run the browser and PostgreSQL voucher checks on disposable TEST")
+    parser.add_argument("--auth-evidence", type=Path, help="run authentication resilience on disposable COD TEST, never cloud")
     arguments = parser.parse_args()
     if arguments.wallet_rehearsal and not arguments.rehearsal:
         parser.error("--wallet-rehearsal requires --rehearsal")
@@ -668,6 +676,9 @@ if __name__ == "__main__":
         parser.error("--operational-only requires its own disposable fixture")
     if arguments.voucher_evidence and (arguments.rehearsal or arguments.costing_only or arguments.operational_only or arguments.cod_only or arguments.wallet_rehearsal):
         parser.error("--voucher-evidence requires its own disposable fixture")
+    if arguments.auth_evidence and (not arguments.reuse_staging or arguments.rehearsal or arguments.costing_only or arguments.operational_only or arguments.cod_only or arguments.wallet_rehearsal or arguments.voucher_evidence):
+        parser.error("--auth-evidence requires its own --reuse-staging disposable fixture")
     main(reuse_staging=arguments.reuse_staging, costing_only=arguments.costing_only, rehearsal=arguments.rehearsal,
          wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only, cod_only=arguments.cod_only,
-         voucher_evidence=arguments.voucher_evidence.resolve() if arguments.voucher_evidence else None)
+         voucher_evidence=arguments.voucher_evidence.resolve() if arguments.voucher_evidence else None,
+         auth_evidence=arguments.auth_evidence.resolve() if arguments.auth_evidence else None)

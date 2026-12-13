@@ -2855,16 +2855,23 @@ def _existing_customer_address(db, user, payload, data):
         db.commit()
     return _address_view(db, address)
 
+
+def _lock_customer_address_book(db, customer_id):
+    # A row shared by all writes also serializes first-address creation, where
+    # there are no address rows to lock yet. Match checkout's User -> address order.
+    db.execute(select(User.id).where(User.id == customer_id).with_for_update()).scalar_one()
+
 @router.post("/customer/addresses", response_model=CustomerAddressOut, status_code=201)
 def create_customer_address(payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
-    if payload.is_default:
-        db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
+    _lock_customer_address_book(db, user.id)
     data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"})
     existing = _existing_customer_address(db, user, payload, data)
     if existing:
         return existing
+    if payload.is_default:
+        db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update({CustomerAddress.is_default: False})
     proof = payload.location_verification_token
     address = CustomerAddress(customer_id=user.id, **data)
     try:
@@ -2877,6 +2884,7 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
         return _address_view(db, address)
     except IntegrityError:
         db.rollback()
+        _lock_customer_address_book(db, user.id)
         existing = _existing_customer_address(db, user, payload, data)
         if existing:
             return existing
@@ -2886,6 +2894,7 @@ def create_customer_address(payload: CustomerAddressIn, user: User = Depends(cur
 def update_customer_address(address_id: int, payload: CustomerAddressIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    _lock_customer_address_book(db, user.id)
     address = db.scalar(select(CustomerAddress).where(CustomerAddress.id == address_id, CustomerAddress.customer_id == user.id))
     if not address:
         raise HTTPException(404, "Không tìm thấy địa chỉ")
@@ -2914,6 +2923,7 @@ def update_customer_address(address_id: int, payload: CustomerAddressIn, user: U
 def delete_customer_address(address_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể quản lý địa chỉ")
+    _lock_customer_address_book(db, user.id)
     address = db.scalar(select(CustomerAddress).where(
         CustomerAddress.id == address_id, CustomerAddress.customer_id == user.id
     ).with_for_update())

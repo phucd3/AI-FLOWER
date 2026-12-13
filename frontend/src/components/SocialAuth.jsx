@@ -117,7 +117,14 @@ export function SocialConnections() {
   useEffect(() => {
     if (!COOKIE_SESSION) return
     let mounted = true
-    api.socialLinks().then(result => { if (mounted) setData(result) }).catch(() => {})
+    api.socialLinks().then(result => {
+      if (mounted && Array.isArray(result?.providers) && Array.isArray(result?.linked)) {
+        setData({
+          providers: result.providers.filter(item => typeof item === 'string'),
+          linked: result.linked.filter(item => typeof item === 'string'),
+        })
+      }
+    }).catch(() => {})
     return () => { mounted = false }
   }, [])
   const closeConfirmation = () => {
