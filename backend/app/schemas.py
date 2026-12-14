@@ -106,6 +106,7 @@ class CategoryOut(BaseModel):
 class ProductOut(ProductReviewStats):
     model_config = ConfigDict(from_attributes=True)
     id: int; name: str; description: str|None; image_url: str|None = None; image_urls: list[str] = Field(default_factory=list); video_urls: list[str] = Field(default_factory=list); flower_type: str|None; color: str|None; occasion: str|None
+    material_type: Literal["FRESH","WAX","DRIED","ARTIFICIAL","GIFT"] | None = None
     base_price: Decimal; shop_id: int; shop_name: str|None = None; shop_city: str|None = None; shop_district: str|None = None; category_id: int|None; status: str = "ACTIVE"
     variants: list[VariantOut] = Field(default_factory=list); options: list[OptionOut] = Field(default_factory=list)
     sold_quantity: int | None = Field(default=None, ge=0)
@@ -435,7 +436,7 @@ class ProductVariantIn(CatalogNamedInput):
     @field_validator("availability_type")
     @classmethod
     def check_availability(cls, value):
-        if settings.commercial_live and value not in {"IN_STOCK", "PRE_ORDER", "MADE_TO_ORDER"}:
+        if settings.commercial_live and value not in {"IN_STOCK", "PRE_ORDER", "MADE_TO_ORDER", "SAME_DAY"}:
             raise ValueError("Loại hàng không hợp lệ.")
         return value
 
@@ -460,12 +461,14 @@ class InventoryBatchIn(BaseModel):
 
     batch_code: str = Field(min_length=1, max_length=80)
     expires_at: InputDate
+    sale_date: InputDate|None = None
     quantity: int = Field(gt=0)
     received_at: InputDateTime|None = None
 
 class InventoryBatchOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int; variant_id: int; batch_code: str; received_at: datetime
+    sale_date: date|None = None
     expires_at: date; quantity: int; available_quantity: int; wasted_quantity: int; status: str
 
 class ProductCreateIn(CatalogNamedInput):
@@ -481,6 +484,7 @@ class ProductCreateIn(CatalogNamedInput):
     color: str|None = Field(default=None, max_length=100)
     occasion: str|None = Field(default=None, max_length=100)
     base_price: Decimal = Field(gt=0)
+    material_type: Literal["FRESH","WAX","DRIED","ARTIFICIAL","GIFT"] | None = None
     category_id: int|None = None
     variants: list[ProductVariantIn] = Field(default_factory=list)
     options: list[ProductOptionIn] = Field(default_factory=list)
@@ -765,6 +769,7 @@ class AISearchIn(AIChatMessageIn):
     address_id: RecordId | None = None
 
 class AIProductCard(ProductReviewStats):
+    material_type: Literal["FRESH","WAX","DRIED","ARTIFICIAL","GIFT"] | None = None
     sold_quantity: int | None = Field(default=None,ge=0)
     sold_quantity_status: Literal["VERIFIED", "PARTIAL", "UNAVAILABLE", "NONE"] | None = None
     id: int

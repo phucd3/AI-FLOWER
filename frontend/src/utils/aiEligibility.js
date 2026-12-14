@@ -50,7 +50,7 @@ export function getAIEligibility(product, selection = {}) {
     && positiveInteger(product?.requested_quantity)
     && Object.hasOwn(unitLabels, product?.requested_unit)
     && positiveInteger(product?.selected_variant_order_quantity)
-  const statusAllowsConfirmation = !apiStatus || ['IN_STOCK', 'PRE_ORDER'].includes(apiStatus)
+  const statusAllowsConfirmation = !apiStatus || ['IN_STOCK', 'PRE_ORDER','MADE_TO_ORDER','SAME_DAY'].includes(apiStatus)
   const apiConfirmed = product?.eligible_to_order === true && completeOrderCheck && statusAllowsConfirmation
 
   if (apiConfirmed) {

@@ -243,6 +243,7 @@ class Product(Base):
     category_id: Mapped[int|None] = mapped_column(ForeignKey("categories.id"))
     name: Mapped[str] = mapped_column(String(180), index=True)
     description: Mapped[str|None] = mapped_column(Text())
+    material_type: Mapped[str|None] = mapped_column(String(20), nullable=True)
     flower_type: Mapped[str|None] = mapped_column(String(100))
     color: Mapped[str|None] = mapped_column(String(100))
     occasion: Mapped[str|None] = mapped_column(String(100))
@@ -295,11 +296,13 @@ class InventoryBatch(Base):
     __tablename__ = "inventory_batches"
     __table_args__ = (
         UniqueConstraint("variant_id", "batch_code", name="uq_inventory_batch_variant_code"),
+        CheckConstraint("sale_date IS NULL OR sale_date <= expires_at", name="ck_inventory_batch_sale_date"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
     batch_code: Mapped[str] = mapped_column(String(80))
     received_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    sale_date: Mapped[date|None] = mapped_column(Date, nullable=True)
     expires_at: Mapped[date] = mapped_column(Date, index=True)
     quantity: Mapped[int] = mapped_column(Integer)
     available_quantity: Mapped[int] = mapped_column(Integer)
@@ -317,9 +320,14 @@ class ProductOption(Base):
 
 class AvailabilityCalendar(Base):
     __tablename__ = "availability_calendar"
+    __table_args__ = (
+        UniqueConstraint('variant_id','available_date',name='uq_availability_variant_day'),
+        CheckConstraint('capacity >= 0 AND reserved_quantity >= 0 AND reserved_quantity <= capacity',name='ck_availability_capacity'),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     variant_id: Mapped[int] = mapped_column(ForeignKey("product_variants.id"), index=True)
     available_date: Mapped[date] = mapped_column(Date, index=True)
+    sale_mode: Mapped[str|None] = mapped_column(String(20), nullable=True)
     capacity: Mapped[int] = mapped_column(Integer, default=0)
     reserved_quantity: Mapped[int] = mapped_column(Integer, default=0)
     is_closed: Mapped[bool] = mapped_column(Boolean, default=False)

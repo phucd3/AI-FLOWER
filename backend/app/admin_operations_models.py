@@ -11,7 +11,7 @@ class AdminOperationAudit(Base):
     __tablename__ = 'admin_operation_audits'
     __table_args__ = (
         UniqueConstraint('actor_id', 'idempotency_key', name='uq_admin_operation_actor_key'),
-        CheckConstraint("action IN ('LOCK','UNLOCK','DISABLE','UPDATE_PROFILE','NOTIFY','LOCATION_CONFIRM','LOCATION_REVIEW','LOCATION_REVOKE')", name='ck_admin_operation_action'),
+        CheckConstraint("action IN ('LOCK','UNLOCK','DISABLE','UPDATE_PROFILE','NOTIFY','LOCATION_CONFIRM','LOCATION_REVIEW','LOCATION_REVOKE','CAPACITY_UPDATE')", name='ck_admin_operation_action'),
         CheckConstraint('length(reason) BETWEEN 5 AND 1000', name='ck_admin_operation_reason'),
     )
     id: Mapped[int] = mapped_column(primary_key=True)

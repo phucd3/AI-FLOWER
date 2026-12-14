@@ -1,6 +1,6 @@
 # Marketplace upgrade — development qualification
 
-Updated 14 December 2026 ICT. Branch `codex/marketplace-business-upgrade`, created from certified `7aa6c000bf5a6616af007e7fb95456369251c0ab`. This is a new development change, not a certified deployment. LIVE remains `b8c0d7c34b5886e4606d39a1da079cf1d09874bd`. No cloud resources, LIVE/Academic writes, deployment, migration, guard or domain changes were performed. New resource cost: USD 0.
+Updated 15 December 2026 ICT. Branch `codex/marketplace-business-upgrade`, created from certified `7aa6c000bf5a6616af007e7fb95456369251c0ab`. This is a new development change, not a certified deployment. LIVE remains `b8c0d7c34b5886e4606d39a1da079cf1d09874bd`. No cloud resources, LIVE/Academic writes, deployment, migration, guard or domain changes were performed. New resource cost: USD 0.
 
 ## Certification boundaries
 
@@ -18,7 +18,7 @@ CI `49161115430` belongs to 7aa6 only. Its preserved GHCR backend is `sha256:d4d
 | AI image accuracy | Local pinned SigLIP model, calibrated absolute threshold plus competing-family gap, four result statuses, no filler, same-image shops permitted, eligibility before ranking. | White-rose-specific fixture, substantial background changes, broader independent images, current browser WASM/native equivalence and complete integrated image flow. Small fixture performance is not species recognition. |
 | AI layout | Separate body/attachment/quick/composer/footer; bounded autogrow/IME; Chrome/Edge responsive geometry, faults/cancel and actual Chromium zoom. | Physical mobile keyboard/device verification and full real-Backend browser journey; mocks are identified below. |
 | UI Shop/price | Shop hero contrast on white background, responsive widths; empty price preview says “Chưa nhập giá hợp lệ”; existing Seller table accessibility/filtering retained. | Final deployed-website verification. |
-| M2 R09–R13 | Not implemented in this change. Existing availability/batch/parcel services retained. | Separate material/sale/shipping dimensions, same-day lots, external fulfillment, mixed-method checkout, finance/MIS integration and independent review. |
+| M2 R09–R13 | Material and sale mode separated; SAME_DAY dated lots, PRE_ORDER/MADE_TO_ORDER owner calendar, safe stock release and current-day valuation tested. See dated milestone below. | External fulfillment/tariffs, mixed-method checkout, prepaid shipping finance/MIS and their end-to-end qualification remain unimplemented. |
 | M3 R08/R14–R16 | Existing VoucherWorkspace remains; no duplicate creation form or LIVE writer opened. | Follow, claim wallet, follower eligibility/lifecycle/budget/concurrency changes. |
 | M4 R03 | payOS and Public Wallet remain LOCKED. Existing payment capture only gains enrolled-SLA activation. | Pilot scope, provider conditions, mock/sandbox qualification, end-to-end ledger/MIS and fresh immutable certification. |
 
@@ -56,4 +56,27 @@ Reviewer agent `/root/market_admin_arch` performed separate read-only architectu
 
 At 14 December 2026 23:52 ICT, upstream Go DB still returned modified `2026-12-11T21:51:05Z` (`go-upstream-db.json`). Existing freshness deadline 14 December 04:51:05 ICT remains expired; no timestamp extension or stale scan relabeled current.
 
-**Commercial: NO-GO. New revision online readiness: BLOCKED. LIVE b8 defense: prior PARTIAL_READ_ONLY observations only.** Original blank-page incident stays OPEN pending a trace establishing its cause. Production checkpoint/isolated restore, Railway BL-173, complete writer/callback/background freeze, fresh security evidence, new exact-SHA CI/images/post-pull and operational approvals remain required. No cutover approval is submitted. Maintain COD ON, Demo OFF, payOS/Public Wallet LOCKED. No new paid infrastructure is authorized. M2–M4 remain active outstanding work; this milestone is not completion of the entire Marketplace upgrade.
+**Commercial: NO-GO. New revision online readiness: BLOCKED. LIVE b8 defense: prior PARTIAL_READ_ONLY observations only.** Original blank-page incident stays OPEN pending a trace establishing its cause. Production checkpoint/isolated restore, Railway BL-173, complete writer/callback/background freeze, fresh security evidence, new exact-SHA CI/images/post-pull and operational approvals remain required. No cutover approval is submitted. Maintain COD ON, Demo OFF, payOS/Public Wallet LOCKED. No new paid infrastructure is authorized. Remaining M2 and M3–M4 stay active outstanding work; this milestone is not completion of the entire Marketplace upgrade.
+
+
+## M2 inventory milestone — 15 December 2026 ICT
+
+Parent local revision `47a32b87da0911989cf7a697ca1389a2139da36b`; evidence is bound to changed-source hashes, not a new image. Material FRESH/WAX/DRIED/ARTIFICIAL/GIFT is independent of availability IN_STOCK/SAME_DAY/PRE_ORDER/MADE_TO_ORDER. Legacy material NULL remains unknown. SAME_DAY requires FRESH and dated lots, never direct-stock fallback; stock admission uses the ICT business date and rechecks after lock waits. Sale date and physical expiry are separate. Post-sale cancellation/GOOD return/count-in preserves physical stock as SALE_CLOSED without relisting or inventing waste. Old MTO allocations without a snapshot retain their original physical release contract; new calendar-backed MTO snapshots do not create physical stock.
+
+Seller calendar API checks active owner/session, explicit mode binding, optimistic mode-aware revision, reserved capacity, closed dates, bounded input, guard, idempotency and append-only audit. Legacy untyped calendars cannot establish new MTO capacity. A stale form after a sale-mode change returns409 with no calendar/audit insert. No background writer or LIVE endpoint was enabled.
+
+Costing report separates currently unreserved salable, closed-sale and future-sale units/value using one explicit inventory_as_of_date. Unknown costs remain NULL. This is current inventory, not a historical closing balance or a complete reserved/transit total. Real PostgreSQL oracles include receipt replay, closed-sale returns, count-in, mixed unknown costs, refund/COGS/net revenue and unchanged historical order money/Wallet. External freight accounting is not implemented in this milestone.
+
+Evidence under `output/marketplace-upgrade`:
+
+- `m2-backend-milestone-green.log`: **1725 PASS,64 SKIP,54 subtests PASS**; selected top-level Backend suite. Original first milestone log retains1719PASS/3FAIL/64SKIP; original assertions were retained. Causes were untyped-calendar MTO acceptance and legacy FEFO helper compatibility, corrected before the green run.
+- `postgres-20261214T180518Z/receipt.json` and pytest.log: **60 PASS**, actual additive SQL/ACL and concurrent transactions, network none, empty isolated PostgreSQL, source hashes unchanged. This closes the selected inventory scope only, not all prior52 PostgreSQL skips or three integration skips.
+- `m2-frontend-final-units.log`: **176 PASS,0 SKIP**; `m2-frontend-final-build.log`: Commercial build PASS, existing large map chunk warning retained.
+- `inventory-calendar-mode-final/results.json`: actual Chrome component, six widths, manual write/conflict/stable-key retry, read-only guard, stale SKU mode and malformed GET response; synthetic Backend. `m2-storefront-browser/results.json`: actual product/cart at1366/390/360 with SAME_DAY stock cap and material, synthetic Backend.
+- `confirmation-prototype-red`, `confirmation-code-collision-red` preserve actual render failures; `confirmation-final` verifies free text/prototype names with no writes/errors. These concern an Admin confirmation modal, **not the original unresolved Login blank page**.
+
+Independent read-only source review by agent `/root/market_admin_arch`: PASS for inventory/calendar/valuation, financial history, ACL and exact confirmation text; verified all325 recorded Backend hashes against the60-case PG receipt. This is separate-agent review, not an external human audit or cloud certification. Final UI checks are separate browser evidence.
+
+Rollback safety: old7aa6/47a32 Backend ignores sale_date and can treat SAME_DAY as an unknown mode. Additive columns alone are not safe rollback compatibility. Keep all writers/callbacks/jobs frozen until a proven compatible app/data state is restored, or use a separately reviewed rollback image enforcing the new inventory invariants. SQL down refuses removal of retained data/history. Production checkpoint/freeze/restore/BL-173 and explicit maintenance/deploy approvals remain BLOCKED; no cutover is proposed.
+
+Approved external-shipping contract for the next implementation: Backend-verified prepaid only, no external COD/internal Driver; effective-dated Seller carrier/region fees; greater of actual and volumetric mass; Backend checkout snapshot. Customer freight credited to Seller; Seller bears carrier cost/difference. Before handoff refund all freight; after handoff use a documented evidence case. Manual tracking/status must identify Seller as source. No API/infrastructure spend or LIVE capability unlock is authorized.

@@ -7,7 +7,7 @@ const names = {
   shipping_cost: 'Chi phí giao', failed_fee: 'Phí giao thất bại', seller_fee: 'Shop chịu',
   driver_fee: 'Tài xế chịu', platform_fee: 'Nền tảng chịu', evidence_ref: 'Mã chứng từ',
   evidence: 'Chứng từ', movement_ref: 'Mã giao dịch', reference: 'Mã giao dịch',
-  action:'Thao tác',full_name:'Họ tên mới',recipient_ids:'ID tài khoản nhận',role:'Nhóm vai trò',title:'Tiêu đề thông báo',body:'Nội dung thông báo',
+  reason_code:'Mã lý do',action:'Thao tác',full_name:'Họ tên mới',recipient_ids:'ID tài khoản nhận',role:'Nhóm vai trò',title:'Tiêu đề thông báo',body:'Nội dung thông báo',
   beneficiary_last_four: 'Bốn số cuối tài khoản', reason: 'Lý do', transfer_image: 'Ảnh chứng từ',
 }
 const terms = {
@@ -63,9 +63,9 @@ export default function FinanceConfirmation() {
       <p>{entry.context?.title || 'Xác thực thao tác đã chọn'}{entry.context?.recipient && ` · ${entry.context.recipient}`}</p>
       {entry.context?.reference && <p>Mã hồ sơ <strong>{entry.context.reference}</strong></p>}
       {entry.context?.amount != null && <p>Số tiền hồ sơ <strong>{money(entry.context.amount)}</strong></p>}
-      <dl>{Object.entries(entry.body || {}).filter(([key, value]) => names[key] && value != null && value !== '')
+      <dl>{Object.entries(entry.body || {}).filter(([key, value]) => Object.hasOwn(names,key) && value != null && value !== '')
         .map(([key, value]) => <div key={key}><dt>{names[key]}</dt>
-          <dd>{key === 'transfer_image' ? 'Đã chọn ảnh' : amounts.has(key) ? money(value) : Array.isArray(value)?value.join(', '):terms[value] || value}</dd></div>)}</dl>
+          <dd>{key === 'transfer_image' ? 'Đã chọn ảnh' : amounts.has(key) ? money(value) : Array.isArray(value)?value.join(', '):['action','role','reason_code'].includes(key)&&Object.hasOwn(terms,value)?terms[value]:value}</dd></div>)}</dl>
       {Math.max(Number(entry.context?.amount || 0), ...[...amounts].map(key => Number(entry.body?.[key] || 0))) >= entry.limit * 0.8 &&
         <p role="alert">Giao dịch gần hoặc vượt hạn mức {money(entry.limit)}. Đối chiếu lại số tiền và người nhận.</p>}
       {error && <p role="alert">{error}</p>}

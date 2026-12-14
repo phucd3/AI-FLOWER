@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Date, case, cast, func, literal_column, select, text
+from sqlalchemy import or_, Date, case, cast, func, literal_column, select, text
 
 from app.models import AvailabilityCalendar, Delivery, DeliverySlot, InventoryBatch, ProductVariant, Shop
 
@@ -53,12 +53,35 @@ def consume_stock(variant: Any, quantity: int) -> Any:
     return variant
 
 
+def validate_sale_date(variant, sale_date, expires_at, *, today=None):
+    today = today or business_date()
+    if variant.availability_type == 'SAME_DAY':
+        if sale_date is None or sale_date < today or sale_date > expires_at:
+            raise InventoryReservationError('INVALID_SALE_DATE','Chọn ngày bán chưa qua và không sau hạn dùng cho lô hoa trong ngày.')
+    elif sale_date is not None:
+        raise InventoryReservationError('INVALID_SALE_DATE','Ngày bán của lô chỉ áp dụng cho SKU hoa trong ngày.')
+
+
+def batch_sale_eligible(batch, variant, on_date, *, today=None):
+    today = today or business_date()
+    sale_day = getattr(batch,'sale_date',None)
+    return (batch.status == 'ACTIVE' and batch.expires_at >= on_date
+            and (sale_day == today if getattr(variant,'availability_type',None)=='SAME_DAY'
+                 else sale_day is None or sale_day == today))
+
+
+def batch_sale_clause(variant, *, today=None):
+    today = today or business_date()
+    return (InventoryBatch.sale_date == today if getattr(variant,'availability_type',None)=='SAME_DAY'
+            else or_(InventoryBatch.sale_date.is_(None), InventoryBatch.sale_date == today))
+
+
 def sellable_stock(variant, on_date: date):
     batches = getattr(variant, "inventory_batches", ())
     if batches:
         return sum(batch.available_quantity for batch in batches
-                   if batch.status == "ACTIVE" and batch.expires_at >= on_date)
-    return variant.stock_quantity
+                   if batch_sale_eligible(batch,variant,on_date))
+    return 0 if getattr(variant,'availability_type',None)=='SAME_DAY' else variant.stock_quantity
 
 
 def reserve_variant_stock(db, variant_id: int, quantity: int, required_date: date | None = None, *, allocation=None):
@@ -76,15 +99,20 @@ def reserve_variant_stock(db, variant_id: int, quantity: int, required_date: dat
     ).scalar_one_or_none()
     if not variant:
         raise InventoryReservationError("VARIANT_NOT_FOUND", "Biến thể không tồn tại")
+    from app.config import settings
+    if settings.commercial_live and required_date is not None:
+        earliest = business_date() + timedelta(days=max(variant.minimum_preorder_days or 0,variant.preparation_time_days or 0))
+        if required_date < earliest:
+            raise InventoryReservationError('DELIVERY_DATE_CHANGED','Ngày giao không còn đáp ứng ngày bán hoặc thời gian chuẩn bị. Hãy chọn lại ngày giao.')
     if not variant.is_active:
         raise InventoryReservationError("VARIANT_UNAVAILABLE", "Biến thể sản phẩm hiện không còn được bán")
     if quantity <= 0:
         raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
-    if variant.availability_type == "PRE_ORDER":
+    if variant.availability_type in {"PRE_ORDER","MADE_TO_ORDER"}:
         if allocation is not None:
             allocation.update(source="PRE_ORDER", stock_quantity=0)
         return variant
-    if db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant_id)) or 0:
+    if variant.availability_type == "SAME_DAY" or (db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant_id)) or 0):
         lots = []
         reserve_variant_batches(db, variant, quantity, required_date=required_date, lots=lots)
         if allocation is not None:
@@ -130,6 +158,7 @@ def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required
             InventoryBatch.variant_id == variant.id,
             InventoryBatch.status == "ACTIVE",
             InventoryBatch.expires_at >= earliest_usable_date,
+            batch_sale_clause(variant),
             InventoryBatch.available_quantity > 0,
         )
         .order_by(*order)
@@ -141,7 +170,7 @@ def reserve_variant_batches(db, variant: ProductVariant, quantity: int, required
         taken = min(batch.available_quantity, remaining)
         batch.available_quantity -= taken
         if lots is not None and taken:
-            lots.append({"batch_id": batch.id, "quantity": taken})
+            lots.append({"batch_id": batch.id, "quantity": taken, **({"sale_date": batch.sale_date.isoformat()} if getattr(batch,'sale_date',None) else {})})
         remaining -= taken
         if batch.available_quantity == 0:
             batch.status = "DEPLETED"
@@ -162,6 +191,11 @@ def reserve_variant_capacity(db, variant_id: int, delivery_date: date, quantity:
     if quantity <= 0:
         raise InventoryReservationError("INVALID_QUANTITY", "Số lượng phải lớn hơn 0")
 
+    from app.config import settings
+    variant=None
+    if settings.commercial_live:
+        variant=db.get(ProductVariant,variant_id,with_for_update=True,populate_existing=True)
+        if variant is None:raise InventoryReservationError('VARIANT_NOT_FOUND','Không tìm thấy SKU để giữ công suất.')
     calendar = db.execute(
         select(AvailabilityCalendar)
         .where(
@@ -171,7 +205,16 @@ def reserve_variant_capacity(db, variant_id: int, delivery_date: date, quantity:
         .with_for_update()
     ).scalar_one_or_none()
     if not calendar:
+        from app.config import settings
+        if settings.commercial_live:
+            variant = db.get(ProductVariant,variant_id)
+            if variant and variant.availability_type in {'PRE_ORDER','MADE_TO_ORDER'}:
+                raise InventoryReservationError('CALENDAR_MISSING','Shop chưa xác nhận công suất cho ngày giao này.')
         return None
+    if variant:
+        recorded_mode=getattr(calendar,'sale_mode',None)
+        if (variant.availability_type=='MADE_TO_ORDER' and recorded_mode!='MADE_TO_ORDER') or recorded_mode and recorded_mode!=variant.availability_type:
+            raise InventoryReservationError('CALENDAR_MISSING','Shop cần xác nhận công suất cho đúng hình thức bán của SKU.')
     if calendar.is_closed or calendar.capacity - calendar.reserved_quantity < quantity:
         raise InventoryReservationError("CAPACITY_EXCEEDED", "Capacity của ngày giao hàng đã đầy")
     calendar.reserved_quantity += quantity
@@ -241,7 +284,8 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
     if not variant:
         raise reconciliation_error()
     if allocation is None:
-        # Older orders recorded neither the lot nor the reservation source.
+        # Older MTO orders consumed physical stock; only new explicit source
+        # snapshots can establish that there are no physical units to return.
         if variant.availability_type == "PRE_ORDER":
             return
         batches = db.scalars(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id)
@@ -286,7 +330,7 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
         raise reconciliation_error()
     for batch in batches:
         room = batch.quantity - batch.available_quantity - (batch.wasted_quantity or 0)
-        if room < amounts[batch.id] or batch.status not in {"ACTIVE", "DEPLETED", "EXPIRED", "WASTED"}:
+        if room < amounts[batch.id] or batch.status not in {"ACTIVE", "DEPLETED", "EXPIRED", "WASTED", "SALE_CLOSED"}:
             raise reconciliation_error()
     for batch in batches:
         amount = amounts[batch.id]
@@ -294,7 +338,11 @@ def release_variant_stock(db, variant_id: int, quantity: int, allocation=None):
             batch.wasted_quantity = (batch.wasted_quantity or 0) + amount
         else:
             batch.available_quantity += amount
-            if batch.status == "DEPLETED":
+            if getattr(batch,'sale_date',None) and batch.sale_date < business_date():
+                # Return physical units without relisting a closed sale or
+                # silently converting still-fresh flowers into financial waste.
+                batch.status = 'SALE_CLOSED'
+            elif batch.status == "DEPLETED":
                 batch.status = "ACTIVE"
     # Another item in this order may release into the same lot before commit.
     db.flush()

@@ -27,10 +27,10 @@ export function cartLineStatus(item) {
   }
   if (item.commerceIssue) return { label: reasons[item.commerceIssue] || 'Tạm chưa thể đặt', canCheckout: false, canIncrease: false }
   const variant = item.selectedVariant
-  if (variant.availability_type === 'IN_STOCK') {
+  if (['IN_STOCK','SAME_DAY'].includes(variant.availability_type)) {
     if (!Number.isInteger(variant.stock_quantity)) return { label: 'Chưa xác nhận tồn kho', canCheckout: false, canIncrease: false }
     const stock = variant.stock_quantity
-    const label = stock <= 0 ? 'Hết hàng' : stock < item.quantity ? 'Chỉ còn ' + stock : 'Có sẵn · Còn ' + stock
+    const label = stock <= 0 ? 'Hết hàng' : stock < item.quantity ? 'Chỉ còn ' + stock : (variant.availability_type==='SAME_DAY'?'Hoa trong ngày · Còn ':'Có sẵn · Còn ') + stock
     return { label, canCheckout: stock >= item.quantity, canIncrease: stock > item.quantity && item.quantity < CART_INTEGER_MAX }
   }
   const label = { PRE_ORDER: 'Đặt trước', MADE_TO_ORDER: 'Làm theo yêu cầu' }[variant.availability_type]

@@ -1,6 +1,11 @@
+export function materialLabel(value) {
+  const labels={FRESH:'Hoa tươi',WAX:'Hoa sáp',DRIED:'Hoa khô',ARTIFICIAL:'Hoa nhân tạo',GIFT:'Quà tặng'}
+  return Object.hasOwn(labels,value)?labels[value]:'Chưa phân loại'
+}
+
 export function purchaseLimit(variant) {
   if (!variant || variant.is_active === false) return 0
-  if (variant.availability_type === 'IN_STOCK') {
+  if (['IN_STOCK','SAME_DAY'].includes(variant.availability_type)) {
     const stock = Number(variant.stock_quantity)
     return Number.isSafeInteger(stock) && stock > 0 ? stock : 0
   }

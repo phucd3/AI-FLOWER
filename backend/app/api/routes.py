@@ -3680,6 +3680,9 @@ def create_inventory_batch(variant_id: int, payload: InventoryBatchIn, user: Use
                 received = received.replace(tzinfo=timezone.utc)
             if received > datetime.now(timezone.utc) or business_date(received) > payload.expires_at:
                 raise HTTPException(422, "Ngày nhập không hợp lệ so với ngày hiện tại hoặc hạn dùng.")
+    from app.services.inventory_service import validate_sale_date
+    try: validate_sale_date(variant,payload.sale_date,payload.expires_at,today=_business_today())
+    except InventoryReservationError as exc: raise HTTPException(422,exc.message) from exc
     if payload.expires_at < (_business_today() if settings.commercial_live else date.today()):
         raise HTTPException(400, "Lô hàng đã hết hạn")
     if db.scalar(select(InventoryBatch).where(InventoryBatch.variant_id == variant_id, InventoryBatch.batch_code == payload.batch_code)):
@@ -3687,7 +3690,7 @@ def create_inventory_batch(variant_id: int, payload: InventoryBatchIn, user: Use
     received_at = payload.received_at or _legacy_utc_now()
     if received_at.tzinfo is not None:
         received_at = received_at.astimezone(timezone.utc).replace(tzinfo=None)
-    batch = InventoryBatch(variant_id=variant_id, batch_code=payload.batch_code, received_at=received_at, expires_at=payload.expires_at, quantity=payload.quantity, available_quantity=payload.quantity)
+    batch = InventoryBatch(variant_id=variant_id, sale_date=payload.sale_date, batch_code=payload.batch_code, received_at=received_at, expires_at=payload.expires_at, quantity=payload.quantity, available_quantity=payload.quantity)
     db.add(batch); db.commit(); db.refresh(batch)
     return batch
 
@@ -3762,6 +3765,16 @@ def _validate_product_edit(db, payload, variants, options, product=None):
         return
     if payload.category_id is not None and not db.get(Category, payload.category_id):
         raise HTTPException(422, "Danh mục đã chọn không tồn tại.")
+    material = payload.material_type if 'material_type' in payload.model_fields_set else getattr(product,'material_type',None)
+    for row in payload.variants:
+        if row.availability_type == 'SAME_DAY':
+            if material != 'FRESH' or row.minimum_preorder_days or row.preparation_time_days or row.stock_quantity:
+                raise HTTPException(422,'Hoa trong ngày cần chất liệu hoa tươi, tồn trực tiếp 0 và không có lead time.')
+            prior=variants.get(row.id)
+            if prior and prior.availability_type!='SAME_DAY' and (prior.stock_quantity or db.scalar(select(InventoryBatch.id).where(InventoryBatch.variant_id==prior.id,InventoryBatch.sale_date.is_(None)).limit(1))):
+                raise HTTPException(409,'Tạo SKU riêng hoặc xử lý tồn/lô chưa có ngày bán trước khi đổi sang hoa trong ngày.')
+    if product and material!=product.material_type and any(has_open_variant_orders(db,v.id) for v in variants.values()):
+        raise HTTPException(409,'Không thể đổi chất liệu khi sản phẩm còn đơn đang xử lý.')
     max_days = (date.max - _business_today()).days - 8
     if any(max(row.minimum_preorder_days, row.preparation_time_days) > max_days for row in payload.variants):
         raise HTTPException(422, "Số ngày chuẩn bị vượt phạm vi của lịch giao.")
@@ -3795,6 +3808,7 @@ def adjust_direct_stock(variant_id: int, payload: DirectStockIn, user: User = De
         raise HTTPException(409, "SKU theo lô. Hãy điều chỉnh từ lô hàng.")
     if variant.stock_quantity != payload.expected_quantity:
         raise HTTPException(409, "Tồn trực tiếp vừa thay đổi. Hãy tải lại và kiểm kê trước khi lưu.")
+    if variant.availability_type=='SAME_DAY': raise HTTPException(409,'Hoa trong ngày chỉ nhập tồn bằng lô có ngày bán.')
     if payload.quantity != variant.stock_quantity and has_open_variant_orders(db, variant.id):
         raise HTTPException(409, "SKU còn đơn đang xử lý. Chờ xử lý xong trước khi điều chỉnh tồn trực tiếp.")
     variant.stock_quantity = payload.quantity
@@ -3810,7 +3824,7 @@ def create_seller_product(payload: ProductCreateIn, user: User = Depends(current
         raise HTTPException(400, "Hãy thiết lập thông tin shop trước khi thêm sản phẩm")
     _validate_product_edit(db, payload, {}, {})
     payload = _with_canonical_product_images(payload)
-    product = Product(shop_id=shop.id, category_id=payload.category_id, name=payload.name, description=payload.description, image_url=payload.image_url, image_urls=payload.image_urls, video_urls=payload.video_urls, flower_type=payload.flower_type, color=payload.color, occasion=payload.occasion, base_price=payload.base_price)
+    product = Product(shop_id=shop.id, material_type=payload.material_type, category_id=payload.category_id, name=payload.name, description=payload.description, image_url=payload.image_url, image_urls=payload.image_urls, video_urls=payload.video_urls, flower_type=payload.flower_type, color=payload.color, occasion=payload.occasion, base_price=payload.base_price)
     db.add(product); db.flush()
     for v in payload.variants:
         db.add(ProductVariant(product_id=product.id, **v.model_dump(exclude={"id"})))
@@ -3840,6 +3854,7 @@ def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User 
             variant = existing_variants.get(row.id)
             if variant and row.availability_type != variant.availability_type and has_open_variant_orders(db, variant.id):
                 raise HTTPException(409, "Không thể đổi loại hàng khi biến thể còn đơn đang xử lý.")
+    if 'material_type' in payload.model_fields_set: product.material_type=payload.material_type
     product.name=payload.name; product.description=payload.description; product.image_url=payload.image_url; product.image_urls=payload.image_urls; product.video_urls=payload.video_urls; product.flower_type=payload.flower_type; product.color=payload.color; product.occasion=payload.occasion; product.base_price=payload.base_price; product.category_id=payload.category_id; product.status=payload.status
     incoming_variant_ids = set()
     for row in payload.variants:
@@ -3994,12 +4009,16 @@ def _catalog_price(minimum=None, maximum=None):
     lots = select(
         InventoryBatch.variant_id,
         func.sum(case(
-            (and_(InventoryBatch.status == "ACTIVE", InventoryBatch.expires_at >= _business_today()),
+            (and_(InventoryBatch.status == "ACTIVE", InventoryBatch.expires_at >= _business_today(),
+                   or_(InventoryBatch.sale_date.is_(None),InventoryBatch.sale_date == _business_today())),
              InventoryBatch.available_quantity),
             else_=0,
         )).label("available"),
+        func.sum(case((and_(InventoryBatch.status=='ACTIVE',InventoryBatch.expires_at>=_business_today(),
+                           InventoryBatch.sale_date==_business_today()),InventoryBatch.available_quantity),else_=0)).label('dated_available'),
     ).group_by(InventoryBatch.variant_id).subquery()
-    stock = func.coalesce(lots.c.available, ProductVariant.stock_quantity)
+    stock = case((ProductVariant.availability_type=='SAME_DAY',func.coalesce(lots.c.dated_available,0)),
+                 else_=func.coalesce(lots.c.available, ProductVariant.stock_quantity))
     return select(
         ProductVariant.product_id,
         func.min(ProductVariant.price).label("minimum"),
@@ -4008,7 +4027,7 @@ def _catalog_price(minimum=None, maximum=None):
         ProductVariant.price >= minimum if minimum is not None else true(),
         ProductVariant.price <= maximum if maximum is not None else true(),
         or_(ProductVariant.availability_type.in_(("PRE_ORDER", "MADE_TO_ORDER")),
-            and_(ProductVariant.availability_type == "IN_STOCK", stock > 0)),
+            and_(ProductVariant.availability_type.in_(("IN_STOCK","SAME_DAY")), stock > 0)),
     ).group_by(ProductVariant.product_id).subquery()
 
 
@@ -4658,7 +4677,7 @@ def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, 
         variants = [v for v in (product.variants or []) if v.is_active]
     min_price = min((v.price for v in variants), default=product.base_price)
     max_price = max((v.price for v in variants), default=product.base_price)
-    stock = sum(max(sellable_stock(v, requested_date or _business_today()) or 0, 0) for v in variants if v.availability_type == "IN_STOCK")
+    stock = sum(max(sellable_stock(v, requested_date or _business_today()) or 0, 0) for v in variants if v.availability_type in {"IN_STOCK","SAME_DAY"})
     delivery_available = None; earliest = None; delivery_label = "Chưa chọn ngày giao"
     if requested_date:
         active = [v for v in variants if v.is_active]
@@ -4689,7 +4708,7 @@ def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, 
             db.info['public_ai_sales'].uncertain.update(extra.uncertain)
             db.info['public_ai_sales_ids'].add(product.id)
         sale_fields=sales_view(db.info['public_ai_sales'],product.id)
-    return AIProductCard(**sale_fields,id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
+    return AIProductCard(**sale_fields,material_type=getattr(product,'material_type',None),id=product.id, name=product.name, shop_id=product.shop_id, shop_name=product.shop.name if product.shop else None, shop_city=product.shop.city if product.shop else None, shop_district=product.shop.district if product.shop else None, base_price=product.base_price, image_url=product.image_url, image_urls=product.image_urls or [], description=product.description, flower_type=product.flower_type, color=product.color, occasion=product.occasion, rating=product.rating, review_count=product.review_count or 0, min_price=min_price, max_price=max_price, stock_quantity=stock, delivery_available=delivery_available, requested_delivery_date=requested_date, earliest_delivery_date=earliest, delivery_label=delivery_label, variants=variant_cards, recommendation_reason=reason)
 
 
 def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session, requested_date=None, *, availability_snapshot=None):
@@ -4744,9 +4763,9 @@ def _quantity_eligibility(product, requirement: QuantityRequirement, db: Session
         "availability_unknown": ("AVAILABILITY_UNKNOWN", "AVAILABILITY_UNKNOWN", "Không xác định được trạng thái cung ứng của biến thể."),
     }
     if ok:
-        state = availability_type if availability_type in {"IN_STOCK", "PRE_ORDER"} else "AVAILABILITY_UNKNOWN"
+        state = availability_type if availability_type in {"IN_STOCK", "PRE_ORDER", "MADE_TO_ORDER", "SAME_DAY"} else "AVAILABILITY_UNKNOWN"
         return {
-            "eligible_to_order": state in {"IN_STOCK", "PRE_ORDER"},
+            "eligible_to_order": state in {"IN_STOCK", "PRE_ORDER", "MADE_TO_ORDER", "SAME_DAY"},
             "eligibility_status": state,
             "eligibility_reason": None if state != "AVAILABILITY_UNKNOWN" else "AVAILABILITY_UNKNOWN",
             "eligibility_message": "Đã kiểm tra biến thể và số lượng theo tồn kho/lịch hiện có." if state != "AVAILABILITY_UNKNOWN" else "Không xác định được trạng thái cung ứng của biến thể.",
@@ -6021,7 +6040,7 @@ def create_product_quote(conversation_id: int, payload: QuoteCreateIn, user: Use
         raise HTTPException(422, "Giá báo phải bao gồm toàn bộ phụ kiện đã chọn")
     if payload.unit_price * payload.quantity > _ORDER_AMOUNT_MAX:
         raise HTTPException(422, "Thành tiền báo giá vượt giới hạn đơn hàng")
-    if variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(variant, _business_today()):
+    if variant.availability_type in {"IN_STOCK","SAME_DAY"} and payload.quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
     if payload.note:
         _validate_conversation_content(db, conv, user, payload.note)
@@ -6074,7 +6093,7 @@ def accept_quote(conversation_id: int, message_id: int, user: User = Depends(cur
     quantity = (item.quantity if item else 0) + msg.quantity
     if quantity > CART_INTEGER_MAX or msg.unit_price * quantity > _ORDER_AMOUNT_MAX:
         raise HTTPException(409, "Tổng số lượng hoặc thành tiền vượt giới hạn giỏ hàng")
-    if variant.availability_type == "IN_STOCK" and quantity > sellable_stock(variant, _business_today()):
+    if variant.availability_type in {"IN_STOCK","SAME_DAY"} and quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
     if not item:
         item = CartItem(cart_id=cart.id, product_id=product.id, variant_id=variant.id,
@@ -6270,7 +6289,7 @@ def add_cart(payload: CartItemIn, user: User = Depends(current_user), db: Sessio
     requested_quantity = (item.quantity if item else 0) + payload.quantity
     if requested_quantity > CART_INTEGER_MAX:
         raise HTTPException(409, "Tổng số lượng của dòng vượt giới hạn lưu trữ giỏ hàng.")
-    if variant.availability_type == "IN_STOCK" and requested_quantity > sellable_stock(variant, _business_today()):
+    if variant.availability_type in {"IN_STOCK","SAME_DAY"} and requested_quantity > sellable_stock(variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
     if item:
         item.quantity = requested_quantity
@@ -6314,7 +6333,7 @@ def update_cart_item(item_id: int, payload: CartItemQuantityIn, user: User = Dep
         validate_commerce_status(item.product.shop, item.product, item.variant)
     except DeliveryValidationError as exc:
         raise HTTPException(409, exc.message)
-    if item.variant.availability_type == "IN_STOCK" and payload.quantity > sellable_stock(item.variant, _business_today()):
+    if item.variant.availability_type in {"IN_STOCK","SAME_DAY"} and payload.quantity > sellable_stock(item.variant, _business_today()):
         raise HTTPException(409, "Số lượng vượt quá tồn kho hiện có")
     item.quantity = payload.quantity
     db.commit()
@@ -6577,28 +6596,30 @@ def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=F
         return False, earliest, None, "preorder_window"
 
     availability_type = str(getattr(variant, "availability_type", "") or "").upper()
-    if strict and availability_type == "PRE_ORDER" and any(value is None for value in raw_required_days):
+    if strict and availability_type in {"PRE_ORDER","MADE_TO_ORDER"} and any(value is None for value in raw_required_days):
         return False, earliest, None, "availability_unknown"
-    if availability_type == "IN_STOCK":
+    if availability_type in {"IN_STOCK","SAME_DAY"}:
+        from app.services.inventory_service import batch_sale_eligible, batch_sale_clause
         batch_count = (len(snapshot['batches'].get(variant.id, [])) if snapshot is not None else
                        db.scalar(select(func.count(InventoryBatch.id)).where(InventoryBatch.variant_id == variant.id)) or 0)
         if batch_count:
             batch_stock = (sum(row.available_quantity for row in snapshot['batches'].get(variant.id, [])
-                               if row.status == 'ACTIVE' and row.expires_at >= delivery_date) if snapshot is not None else
+                               if batch_sale_eligible(row,variant,delivery_date,today=_business_today())) if snapshot is not None else
                            db.scalar(select(func.coalesce(func.sum(InventoryBatch.available_quantity), 0)).where(
                 InventoryBatch.variant_id == variant.id,
                 InventoryBatch.status == "ACTIVE",
                 InventoryBatch.expires_at >= delivery_date,
+                batch_sale_clause(variant,today=_business_today()),
             )) or 0)
             if batch_stock < quantity:
                 return False, earliest, batch_stock, "stock"
         else:
-            stock_quantity = getattr(variant, "stock_quantity", None)
+            stock_quantity = 0 if availability_type=="SAME_DAY" else getattr(variant, "stock_quantity", None)
             if not isinstance(stock_quantity, int) or isinstance(stock_quantity, bool) or stock_quantity < 0:
                 return False, earliest, None, "stock_unknown"
             if stock_quantity < quantity:
                 return False, earliest, stock_quantity, "stock"
-    elif strict and availability_type not in {"PRE_ORDER"}:
+    elif (strict or settings.commercial_live) and availability_type not in {"PRE_ORDER","MADE_TO_ORDER"}:
         return False, earliest, None, "availability_unknown"
 
     cal = snapshot['calendars'].get((variant.id, delivery_date)) if snapshot is not None else db.scalar(
@@ -6608,6 +6629,10 @@ def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=F
         )
     )
     if cal:
+        recorded_mode=getattr(cal,'sale_mode',None)
+        if ((availability_type=='MADE_TO_ORDER' and recorded_mode!='MADE_TO_ORDER')
+                or recorded_mode and recorded_mode!=availability_type):
+            return False,earliest,0,'calendar_missing'
         if (not isinstance(cal.capacity, int) or isinstance(cal.capacity, bool) or cal.capacity < 0
                 or not isinstance(cal.reserved_quantity, int) or isinstance(cal.reserved_quantity, bool)
                 or cal.reserved_quantity < 0 or not isinstance(cal.is_closed, bool)):
@@ -6615,7 +6640,7 @@ def availability_for_variant(variant, delivery_date, db, quantity=1, *, strict=F
         remaining = max(cal.capacity - cal.reserved_quantity, 0)
         if cal.is_closed or remaining < quantity:
             return False, earliest, remaining, "capacity"
-    elif availability_type == "PRE_ORDER" and (strict or variant.daily_capacity is not None):
+    elif availability_type in {"PRE_ORDER","MADE_TO_ORDER"} and (strict or settings.commercial_live or variant.daily_capacity is not None):
         # Preorders require an explicit business calendar even when a default
         # daily_capacity is configured; capacity cannot be asserted without the
         # date-specific reservation state.

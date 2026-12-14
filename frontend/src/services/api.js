@@ -245,6 +245,8 @@ async function uploadFile(path, file, fields = {}, fileField = 'file', headers) 
 }
 
 export const api = {
+  sellerAvailability:(id,day,signal)=>request(`/seller/variants/${id}/availability/${day}`,{signal}),
+  saveSellerAvailability:(id,day,body)=>request(`/seller/variants/${id}/availability/${day}`,{method:'PUT',body:JSON.stringify(body)}),
   adminAccounts: query => request(`/admin/accounts?${new URLSearchParams(Object.entries(query).filter(([,v])=>v!==''&&v!=null))}`),
   adminAccount: id => request(`/admin/accounts/${id}`),
   adminAccountAction: (id, body) => financeRequest(`/admin/accounts/${id}/actions`, {method:'POST',headers:{'Idempotency-Key':body.idempotency_key},body:JSON.stringify(body)}, {kind:'ACCOUNT',title:({LOCK:'Khóa tài khoản',UNLOCK:'Mở lại tài khoản',DISABLE:'Vô hiệu hóa tài khoản',UPDATE_PROFILE:'Cập nhật họ tên'})[body.action],recipient:`Tài khoản #${id}`}),

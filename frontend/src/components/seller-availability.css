@@ -1,0 +1,7 @@
+.sellerAvailabilityCalendar{min-width:0;max-width:100%;box-sizing:border-box}
+.sellerAvailabilityCalendar label{display:grid;gap:5px;min-width:0;margin-block:10px}
+.sellerAvailabilityCalendar input,.sellerAvailabilityCalendar textarea{width:100%;min-width:0;box-sizing:border-box}
+.sellerAvailabilityCalendar fieldset{min-width:0;max-width:100%;padding:10px;box-sizing:border-box}
+.sellerAvailabilityCalendar textarea{min-height:75px;max-height:180px;resize:vertical}
+.sellerAvailabilityCalendar .availabilityToggle{display:flex;align-items:center;gap:8px}
+.sellerAvailabilityCalendar .availabilityToggle input[type=checkbox]{width:18px;height:18px;min-height:18px;flex:0 0 18px;margin:0}

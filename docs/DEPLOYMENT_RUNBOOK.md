@@ -241,3 +241,8 @@ Chạy từng bước trên Safari/iPhone và Chrome/Android. Ghi mẫu máy, OS
 3. Customer thêm vào giỏ, sửa số lượng, checkout, chọn địa chỉ và phương thức Wallet/COD, xem trang thanh toán. Kiểm đúng tổng và phương thức tạm khóa không hiện. Đăng lại sau refresh và kiểm một đơn đúng ledger.
 4. Theo dõi đơn, refresh và phục hồi sau mất mạng. Kiểm trạng thái, ảnh đúng quyền và khả năng cuộn.
 5. Admin/Seller dashboard trên mobile, mở menu, dialog, chứng từ và ảnh. Thử sticky/fixed, vùng an toàn, thanh trình duyệt mở/thu, xoay màn hình và kiểm không tràn ngang.
+
+
+### Marketplace dated-stock rollback prerequisite (15/12/2026, TEST source only)
+
+The new material/sale-date/calendar migrations do not by themselves make old Backend images compatible. After SAME_DAY or dated lots are written, Backend7aa6/47a32 can ignore sale_date and admit an unknown sale mode. Do not reopen writers on those images against new inventory data. Before an approved production change, rehearse a compatible rollback build or an explicitly reconciled isolated restore, including DB/media checkpoint and every newer business transaction. Keep booking, callbacks, background jobs and other writers frozen until the app/data invariant is proven. SQL down migrations intentionally refuse removing existing dated/material or calendar-audit history. No production maintenance, migration, restore or deploy is authorized by this development note.

@@ -1,7 +1,7 @@
 import { Star, ShoppingBag, Zap } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useState } from 'react'
-import { formatProductPrice, productPrice } from '../utils/storefrontProduct'
+import { formatProductPrice, productPrice, materialLabel } from '../utils/storefrontProduct'
 import SoldQuantity from './SoldQuantity'
 
 export default function ProductCard({ p }) {
@@ -54,6 +54,7 @@ export default function ProductCard({ p }) {
           </> : 'Chưa có đánh giá'}
         </div>
 
+        {p.material_type&&<small>{materialLabel(p.material_type)}</small>}
         <SoldQuantity value={p.sold_quantity} status={p.sold_quantity_status}/>
 
         {/* Footer */}

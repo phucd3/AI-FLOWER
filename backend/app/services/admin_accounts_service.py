@@ -51,9 +51,15 @@ def append_operation_audit(db, actor_id, action, subject_type, subject_id, reaso
     """Reuse the journal for location attestation; caller owns the transaction."""
     actor = db.get(User, actor_id)
     if not actor or actor.status != 'ACTIVE': raise HTTPException(403, 'Tài khoản không được ghi nhận thao tác này.')
-    if action not in ('LOCATION_CONFIRM', 'LOCATION_REVIEW', 'LOCATION_REVOKE'):
+    if action not in ('LOCATION_CONFIRM', 'LOCATION_REVIEW', 'LOCATION_REVOKE','CAPACITY_UPDATE'):
         raise ValueError('Use the account or notification service for this action')
-    if subject_type == 'SHOP':
+    if action=='CAPACITY_UPDATE' and subject_type!='VARIANT_DAY': raise ValueError('Capacity audit requires a variant/day subject')
+    if subject_type == 'VARIANT_DAY' and action=='CAPACITY_UPDATE':
+        from app.models import Product,ProductVariant
+        variant_id=int(str(subject_id).split(':',1)[0])
+        location=db.scalar(select(ProductVariant).where(ProductVariant.id==variant_id))
+        owner=db.scalar(select(Seller.user_id).join(Shop,Shop.seller_id==Seller.id).join(Product,Product.shop_id==Shop.id).where(Product.id==location.product_id)) if location else None
+    elif subject_type == 'SHOP':
         location = db.get(Shop, int(subject_id))
         owner = db.get(Seller, location.seller_id).user_id if location else None
     elif subject_type == 'CUSTOMER_ADDRESS':
@@ -61,8 +67,8 @@ def append_operation_audit(db, actor_id, action, subject_type, subject_id, reaso
         owner = location.customer_id if location else None
     else: raise ValueError('Unsupported location subject')
     if not location or owner is None: raise HTTPException(404, 'Không tìm thấy địa chỉ.')
-    if action == 'LOCATION_CONFIRM':
-        if actor.id != owner or actor.role not in ('CUSTOMER','SELLER'):
+    if action in ('LOCATION_CONFIRM','CAPACITY_UPDATE'):
+        if actor.id != owner or actor.role not in (('SELLER',) if action=='CAPACITY_UPDATE' else ('CUSTOMER','SELLER')):
             raise HTTPException(403, 'Chỉ chủ sở hữu được xác nhận địa chỉ.')
     else: require_admin(actor)
     if settings.recovery_mode or settings.demo_read_only: raise HTTPException(503, 'Hệ thống đang chỉ xem hoặc bảo trì.')

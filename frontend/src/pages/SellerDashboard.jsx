@@ -19,6 +19,7 @@ import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCente
 import { maskEmail, maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import InventoryCosting from '../components/InventoryCosting'
+import SellerAvailabilityCalendar from '../components/SellerAvailabilityCalendar'
 import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
@@ -49,7 +50,7 @@ const emptyVariant = () => ({
   stock_quantity: COMMERCIAL_LIVE ? '' : 20, availability_type: 'IN_STOCK',
   minimum_preorder_days: 0, preparation_time_days: 0, daily_capacity: COMMERCIAL_LIVE ? null : 20,
 })
-const emptyBatch = () => ({ batch_code: '', expires_at: '', quantity: COMMERCIAL_LIVE ? '' : '20' })
+const emptyBatch = () => ({ batch_code: '', sale_date:'', expires_at: '', quantity: COMMERCIAL_LIVE ? '' : '20' })
 const sellableStock = variant => Math.max(0, Number(variant.sellable_stock_quantity ?? variant.stock_quantity ?? 0))
 const emptyOption = () => ({ name: 'Thiệp', price: '20000' })
 const statusLabels = { CONFIRMED: 'Đã xác nhận', PREPARING: 'Đang chuẩn bị', READY: 'Đã chuẩn bị xong', READY_FOR_PICKUP: 'Chờ lấy hàng', DELIVERING: 'Đang giao', DELIVERED: 'Đã giao thành công', CANCELLED: 'Đã hủy', FAILED: 'Giao thất bại', EXPIRED: 'Hết hạn', RETURN_PENDING: 'Chờ trả hàng', RETURNED: 'Đã trả hàng' }
@@ -578,7 +579,7 @@ function ProductCategoryField({ categoryId, onChange }) {
 function ProductEditor({ product, onSaved, onCancel, library = [] }) {
   const [form, setForm] = useState(product
     ? { ...product, image_urls: (product.image_urls?.length ? product.image_urls : [product.image_url].filter(Boolean)).slice(0, 1), variants: (product.variants || []).filter(v => v.is_active !== false).map(v => ({ ...v, image_urls: (v.image_urls || []).slice(0, 1), price: String(v.price) })), options: (product.options || []).map(o => ({ ...o, price: String(o.price) })) }
-    : { name: '', description: '', image_url: '', image_urls: [], flower_type: COMMERCIAL_LIVE ? '' : 'Hoa tươi', color: '', occasion: '', base_price: COMMERCIAL_LIVE ? '' : '450000', category_id: null, variants: [emptyVariant()], options: [] })
+    : { name: '', material_type:'', description: '', image_url: '', image_urls: [], flower_type: COMMERCIAL_LIVE ? '' : 'Hoa tươi', color: '', occasion: '', base_price: COMMERCIAL_LIVE ? '' : '450000', category_id: null, variants: [emptyVariant()], options: [] })
   const [saving, setSaving] = useState(false)
   const [generatingCopy, setGeneratingCopy] = useState(false)
   const [imageUploading, setImageUploading] = useState(false)
@@ -721,6 +722,9 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
         setError('Nhập tên và giá hợp lệ cho từng phụ kiện. Phụ kiện miễn phí có giá 0đ.')
         return
       }
+      if(form.variants.some(v=>v.availability_type==='SAME_DAY'&&(form.material_type!=='FRESH'||Number(v.stock_quantity||0)!==0||Number(v.minimum_preorder_days||0)!==0||Number(v.preparation_time_days||0)!==0))){
+        setError('Hoa trong ngày cần chất liệu hoa tươi, tồn trực tiếp 0 và không có lead time. Nhập số lượng bằng lô có ngày bán.');return
+      }
       const codes = form.variants.map(v => v.sku?.trim()).filter(Boolean)
       if (new Set(codes).size !== codes.length) {
         setError('SKU bị trùng trong sản phẩm.')
@@ -729,6 +733,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
       const payload = {
         ...form,
         base_price: basePrice,
+        material_type: form.material_type || null,
         category_id: form.category_id ? Number(form.category_id) : null,
         image_url: form.image_url || null,
         image_urls: (form.image_urls || []).slice(0, 1),
@@ -775,6 +780,9 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
             <h3>Thông tin cơ bản</h3>
             <div className="formGrid">
               <label className="isWide">Tên sản phẩm<input name="productName" value={form.name || ''} onChange={e => { e.target.setCustomValidity(''); update('name', e.target.value) }} required minLength={2} maxLength={180} placeholder="Ví dụ: Bó hồng đỏ 20 bông" /></label>
+              {COMMERCIAL_LIVE&&<label>Chất liệu<select value={form.material_type||''} onChange={e=>update('material_type',e.target.value)} required={!product}>
+                <option value="">Chưa phân loại</option><option value="FRESH">Hoa tươi</option><option value="WAX">Hoa sáp</option><option value="DRIED">Hoa khô</option><option value="ARTIFICIAL">Hoa nhân tạo</option><option value="GIFT">Quà tặng</option>
+              </select></label>}
               <label>Loại hoa<input value={form.flower_type || ''} onChange={e => update('flower_type', e.target.value)} placeholder="Hoa hồng" /></label>
               <label>Màu sắc<input value={form.color || ''} onChange={e => update('color', e.target.value)} placeholder="Đỏ, pastel..." /></label>
               <label>Dịp tặng<input value={form.occasion || ''} onChange={e => update('occasion', e.target.value)} placeholder="Sinh nhật, cưới..." /></label>
@@ -852,10 +860,10 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
                   <label>Giá (đ)<input required type="number" min="0.01" step="any" max="9999999999.99" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
                   {COMMERCIAL_LIVE && variant.id ? <small>Điều chỉnh số lượng trong mục Tồn kho.</small>
                     : <label>Tồn trực tiếp ban đầu<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>}
-                  <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option></select></label>
+                  <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option>{COMMERCIAL_LIVE&&<option value="SAME_DAY">Hoa trong ngày · theo lô ngày bán</option>}</select></label>
                   <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
                   <label>Ngày chuẩn bị<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
-                  <label>Công suất / ngày<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Trống = không giới hạn" /></label>
+                  <label>Công suất / ngày<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Tham chiếu khi tạo lịch ngày" /></label>
                   <label>SKU<input maxLength={80} value={variant.sku || ''} onChange={e => updateRow('variants', index, 'sku', e.target.value)} placeholder="Mã riêng (tuỳ chọn)" /></label>
                 </div>
                 <div className="imageUploadRow compact">
@@ -1154,7 +1162,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
     setSaving(true); setError('')
     try {
       setNotice('')
-      await api.createSellerBatch(variantId, { batch_code: batchForm.batch_code.trim(), expires_at: batchForm.expires_at, quantity: Number(batchForm.quantity) })
+      await api.createSellerBatch(variantId, { batch_code: batchForm.batch_code.trim(), expires_at: batchForm.expires_at, sale_date:selected?.availability_type==='SAME_DAY'?batchForm.sale_date||null:null, quantity: Number(batchForm.quantity) })
       setNotice('Đã ghi lô. Nếu danh sách chưa cập nhật, dùng Thử lại để tải lô.')
       setBatchForm(emptyBatch())
       await loadBatches(variantId)
@@ -1242,10 +1250,11 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
                 <span>{selected.name} · {money(selected.price)}</span>
                 <small>Tồn khả dụng: <b>{sellableStock(selected)}</b></small>
                 {COMMERCIAL_LIVE && <small>Đang giữ trước bàn giao: {selected.reserved_stock_quantity ?? 'Chưa xác định'}</small>}
-                {selected.daily_capacity != null && <small>Công suất cấu hình mỗi ngày: {selected.daily_capacity}</small>}
+                {selected.daily_capacity != null && <small>Công suất tham chiếu (cần lưu lịch ngày): {selected.daily_capacity}</small>}
               </div>}
+              {COMMERCIAL_LIVE&&selected&&<SellerAvailabilityCalendar key={selected.id} variant={selected}/>}
               {notice && <p role="status">{notice}</p>}
-              {COMMERCIAL_LIVE && selected && !selected.has_batches && (
+              {COMMERCIAL_LIVE && selected && !selected.has_batches && selected.availability_type!=='SAME_DAY' && (
                 directEdit?.id === selected.id ? <form className="batchCreate" onSubmit={saveDirectStock}>
                   <label>Tồn trực tiếp mới<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required value={directEdit.value}
                     onChange={event => setDirectEdit({ ...directEdit, value: event.target.value })}/></label>
@@ -1260,6 +1269,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
                 <h3>Nhập lô mới</h3>
                 <div className="formGrid">
                   <label>Mã lô<input value={batchForm.batch_code} onChange={e => setBatchForm({ ...batchForm, batch_code: e.target.value })} required maxLength={80} placeholder="VD: HONG-0410" /></label>
+                  {selected?.availability_type==='SAME_DAY'&&<label>Ngày bán duy nhất<input type="date" min={businessDate()} max={batchForm.expires_at||undefined} value={batchForm.sale_date} onChange={e=>setBatchForm({...batchForm,sale_date:e.target.value})} required/></label>}
                   <label>Ngày hết hạn<input type="date" min={businessDate()} value={batchForm.expires_at} onChange={e => setBatchForm({ ...batchForm, expires_at: e.target.value })} required /></label>
                   <label>Số lượng<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={batchForm.quantity} onChange={e => setBatchForm({ ...batchForm, quantity: e.target.value })} required /></label>
                 </div>
@@ -1286,8 +1296,8 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
                         return <div key={batch.id} className={`batchCard ${tone}`}>
                           <div>
                             <b>{batch.batch_code}</b>
-                            <small>Hạn dùng: {batch.expires_at === '9999-12-31' ? 'Dài hạn' : batch.expires_at} · khả dụng <b>{batch.available_quantity}</b> · tổng lô {batch.quantity} · hao hụt {batch.wasted_quantity}</small>
-                            <span className={`pill ${tone}`}>{batch.status === 'ACTIVE' ? (left < 0 ? 'Đã hết hạn' : left === 0 ? 'Hết hạn hôm nay' : batch.expires_at === '9999-12-31' ? 'Dài hạn' : `Còn ${left} ngày`) : batch.status === 'WASTED' ? 'Đã hao hụt' : batch.status}</span>
+                            <small>{batch.sale_date&&<>Ngày bán: {batch.sale_date} · {batch.sale_date===businessDate()?'Đang trong ngày bán':batch.sale_date<businessDate()?'Đã đóng ngày bán':'Chưa đến ngày bán'} · </>}Hạn dùng: {batch.expires_at === '9999-12-31' ? 'Dài hạn' : batch.expires_at} · tồn vật lý <b>{batch.available_quantity}</b> · có thể bán <b>{batch.status==='ACTIVE'&&batch.expires_at>=businessDate()&&(!batch.sale_date||batch.sale_date===businessDate())?batch.available_quantity:0}</b> · tổng lô {batch.quantity} · hao hụt {batch.wasted_quantity}</small>
+                            <span className={`pill ${tone}`}>{batch.status === 'ACTIVE' ? (left < 0 ? 'Đã hết hạn' : left === 0 ? 'Hết hạn hôm nay' : batch.expires_at === '9999-12-31' ? 'Dài hạn' : `Còn ${left} ngày`) : batch.status === 'WASTED' ? 'Đã hao hụt' : batch.status==='SALE_CLOSED'?'Đã đóng ngày bán':batch.status}</span>
                           </div>
                           {batch.status === 'ACTIVE' && batch.available_quantity > 0 && !selected?.costing_managed && <button type="button" className="ghostDanger smallBtn" onClick={() => wasteBatch(batch.id)} disabled={busy}>{wasting === batch.id ? 'Đang xử lý...' : 'Báo hao hụt'}</button>}
                         </div>

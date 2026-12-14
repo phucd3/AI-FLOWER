@@ -47,6 +47,7 @@ class ReceiptIn(BaseModel):
     unit_cost: Money
     received_on: InputDate
     expires_on: InputDate | None = None
+    sale_date: InputDate | None = None
     policy: Literal["FEFO", "LONG_LIFE"]
     evidence: Ref
 
@@ -185,7 +186,7 @@ def lots(shop_id: int, user: User = Depends(current_user), db: Session = Depends
     _require(db, user, shop_id)
     return [dict(row) for row in db.execute(text("""
         SELECT b.id,b.batch_code,p.name AS product,v.name AS variant,v.sku,b.received_at,b.expires_at,
-               b.quantity,b.available_quantity,b.wasted_quantity,b.status,d.unit_cost,d.receipt_ref,d.shelf_policy,s.name AS supplier
+               b.quantity,b.available_quantity,b.wasted_quantity,b.status,b.sale_date,d.unit_cost,d.receipt_ref,d.shelf_policy,s.name AS supplier
         FROM inventory_batches b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
         LEFT JOIN inventory_lot_details d ON d.batch_id=b.id LEFT JOIN inventory_suppliers s ON s.id=d.supplier_id
         WHERE p.shop_id=:shop ORDER BY b.received_at DESC,b.id DESC
@@ -225,17 +226,22 @@ def receive(shop_id: int, payload: ReceiptIn, key: Key, user: User = Depends(cur
         details = db.execute(text("SELECT * FROM inventory_lot_details WHERE batch_id=:batch"),
                              {"batch": batch.id}).mappings().first()
         if (prior and details and details["supplier_id"] == payload.supplier_id and details["unit_cost"] == payload.unit_cost
-                and details["shelf_policy"] == payload.policy and batch.expires_at == expires and batch.received_at == received_at):
+                and details["shelf_policy"] == payload.policy and batch.expires_at == expires and batch.received_at == received_at and batch.sale_date==payload.sale_date):
             return {"id": prior["id"]}
         raise HTTPException(409, "Mã lô đã được dùng")
     if not variant.sku or payload.received_on > today or expires < today:
         raise HTTPException(422, "Kiểm tra SKU, ngày nhập và hạn bảo quản.")
+    from app.services.inventory_service import validate_sale_date,InventoryReservationError
+    try: validate_sale_date(variant,payload.sale_date,expires,today=today)
+    except InventoryReservationError as exc: raise HTTPException(422,exc.message) from exc
+    if payload.sale_date and payload.received_on>payload.sale_date:
+        raise HTTPException(422,'Ngày nhập không được sau ngày bán của lô.')
     require_batch_transition(db, variant)
     supplier = db.scalar(text("SELECT id FROM inventory_suppliers WHERE id=:id AND shop_id=:shop AND active FOR SHARE"),
                          {"id": payload.supplier_id, "shop": shop_id})
     if supplier is None:
         raise HTTPException(404, "Nhà cung cấp không khả dụng")
-    batch = InventoryBatch(variant_id=variant.id, batch_code=payload.code, quantity=payload.quantity,
+    batch = InventoryBatch(variant_id=variant.id, sale_date=payload.sale_date, batch_code=payload.code, quantity=payload.quantity,
                            available_quantity=payload.quantity, expires_at=expires, received_at=received_at)
     db.add(batch)
     db.flush()
@@ -257,13 +263,13 @@ def adjust(shop_id: int, batch_id: int, payload: AdjustmentIn, key: Key,
     if prior:
         return {"id": prior["id"]}
     if payload.action == "COUNT_IN":
-        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED"}:
+        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED", "SALE_CLOSED"}:
             raise HTTPException(409, "Lô đóng hoặc quá hạn")
         if max(batch.quantity, batch.available_quantity) > CART_INTEGER_MAX - payload.quantity:
             raise HTTPException(409, "Tổng số lượng vượt giới hạn lưu trữ của lô.")
         batch.quantity += payload.quantity
         batch.available_quantity += payload.quantity
-        batch.status = "ACTIVE"
+        batch.status = "SALE_CLOSED" if batch.sale_date and batch.sale_date < business_date() else "ACTIVE"
     else:
         if batch.available_quantity < payload.quantity:
             raise HTTPException(409, "Số lượng vượt tồn khả dụng")
@@ -398,12 +404,12 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
     if not maximum or already + payload.quantity > maximum:
         raise HTTPException(409, "Thiếu lô thực xuất đã xác nhận hoặc số hoàn vượt số đã xuất")
     if action == "RETURN":
-        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED"}:
+        if batch.expires_at < business_date() or batch.status not in {"ACTIVE", "DEPLETED", "SALE_CLOSED"}:
             raise HTTPException(409, "Lô đóng hoặc hết hạn, cần ghi nhận hao hụt")
         if batch.available_quantity > CART_INTEGER_MAX - payload.quantity:
             raise HTTPException(409, "Tổng tồn khả dụng vượt giới hạn lưu trữ của lô.")
         batch.available_quantity += payload.quantity
-        batch.status = "ACTIVE"
+        batch.status = "SALE_CLOSED" if batch.sale_date and batch.sale_date < business_date() else "ACTIVE"
     else:
         if batch.wasted_quantity > CART_INTEGER_MAX - payload.quantity:
             raise HTTPException(409, "Tổng hao hụt vượt giới hạn lưu trữ của lô.")

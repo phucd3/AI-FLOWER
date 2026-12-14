@@ -18,8 +18,13 @@ tests=['tests/test_catalog_taxonomy.py','tests/test_catalog_verified_sales_searc
        'tests/test_marketplace_location_confirmation.py','tests/test_marketplace_admin_accounts.py',
        'tests/test_marketplace_postgres_migrations.py','tests/test_merchant_sla.py']
 image_only=sys.argv[1:]==['image']
-assert not sys.argv[1:] or image_only
+inventory_only=sys.argv[1:]==['inventory']
+costing_only=sys.argv[1:]==['inventory-costing']
+assert not sys.argv[1:] or image_only or inventory_only or costing_only
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
+if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
+if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
+
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
          CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',
          CATALOG_UPGRADE_NETWORK_NONE='1',PYTHONPATH='/source:/opt/ci-tools')

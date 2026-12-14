@@ -141,7 +141,7 @@ export default function InventoryCosting({ shopId, products }) {
     </details>
     <details className="incidentAction"><summary>Nhập lô có giá vốn</summary>
       <form className="sellerFinanceMISFilters" onSubmit={submit('POST','lots', row => ({...row,
-        variant_id:Number(row.variant_id),supplier_id:Number(row.supplier_id), quantity:Number(row.quantity), expires_on:row.expires_on || null}))}>
+        variant_id:Number(row.variant_id),supplier_id:Number(row.supplier_id), quantity:Number(row.quantity), expires_on:row.expires_on || null,sale_date:row.sale_date||null}))}>
         <label>SKU<select name="variant_id" required><option value="">Chọn SKU</option>{variants.map(v => <option key={v.id} value={v.id}>{v.sku} · {v.label}</option>)}</select></label>
         <label>Nhà cung cấp<select name="supplier_id" required><option value="">Chọn nhà cung cấp</option>{vendors.filter(v => v.active).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label>Mã lô<input name="code" required maxLength={80}/></label>
@@ -149,6 +149,7 @@ export default function InventoryCosting({ shopId, products }) {
         <label>Giá vốn một đơn vị (VND)<input type="number" name="unit_cost" min="0" step=".01" required/></label>
         <label>Ngày nhập<input type="date" name="received_on" max={businessDate()} required/></label>
         <label>Chính sách<select name="policy"><option value="FEFO">Hoa tươi · ưu tiên hạn gần</option><option value="LONG_LIFE">Bảo quản lâu</option></select></label>
+        <label>Ngày bán duy nhất (SKU hoa trong ngày)<input type="date" name="sale_date" min={businessDate()}/></label>
         <label>Hạn dùng<input type="date" name="expires_on" min={businessDate()}/></label>
         <label>Mã chứng từ<input name="evidence" minLength={3} maxLength={100} required/></label>
         <button className="secondary" disabled={busy}>Ghi phiếu nhập</button>
@@ -157,7 +158,7 @@ export default function InventoryCosting({ shopId, products }) {
     <div className="financeMITable" tabIndex={0}><table><thead><tr><th>Lô / SKU</th><th>Nhà cung cấp</th><th>Hạn dùng</th><th>Khả dụng</th><th>Tổng lô</th><th>Hao hụt</th><th>Giá vốn</th><th>Phiếu nhập</th></tr></thead>
       <tbody>{lots.map(item => <tr key={item.id}><td>{item.batch_code}<small>{item.sku} · {item.variant} · {vietnamDateTime(item.received_at,{dateStyle:'short'})}</small></td>
         <td>{item.supplier || 'Chưa xác định'}</td><td>{item.expires_at === '9999-12-31' ? 'Dài hạn' : item.expires_at}</td>
-        <td>{item.status === 'ACTIVE' && item.expires_at >= businessDate() ? item.available_quantity : 0}</td><td>{item.quantity}</td><td>{item.wasted_quantity}</td><td>{money(item.unit_cost)}</td><td>{item.receipt_ref || 'Chưa xác định'}</td></tr>)}</tbody></table></div>
+        <td>{item.status === 'ACTIVE' && item.expires_at >= businessDate() && (!item.sale_date||item.sale_date===businessDate()) ? item.available_quantity : 0}</td><td>{item.quantity}</td><td>{item.wasted_quantity}</td><td>{money(item.unit_cost)}</td><td>{item.receipt_ref || 'Chưa xác định'}</td></tr>)}</tbody></table></div>
     <label>Chọn lô để xem biến động<select value={selected} onChange={async event => {
       const id = event.target.value
       const request = ++historySequence.current
@@ -235,7 +236,9 @@ export default function InventoryCosting({ shopId, products }) {
       </li>)}</ul>
     </section>}
     {report && <div className="sellerFinanceMISGrid">
-      <article>Tồn khả dụng<strong>{money(report.inventory_value_vnd)}</strong><small>{report.costed_available_units}/{report.available_units} đơn vị có giá vốn</small></article>
+      <article>Tồn khả dụng hiện tại<strong>{money(report.inventory_value_vnd)}</strong><small>{report.costed_available_units}/{report.available_units} đơn vị có giá vốn</small></article>
+      {report.closed_sale_units!=null&&<article>Hàng chưa giữ · đã đóng ngày bán<strong>{money(report.closed_sale_value_vnd)}</strong><small>{report.closed_sale_units} đơn vị chưa giữ · không nhận đơn mới · chưa ghi hao hụt</small></article>}
+      {report.upcoming_sale_units!=null&&<article>Hàng chưa giữ · chưa đến ngày bán<strong>{money(report.upcoming_sale_value_vnd)}</strong><small>{report.upcoming_sale_units} đơn vị chưa giữ · chưa nhận đơn</small></article>}
       <article>Giá vốn hàng bán<strong>{money(report.cogs_vnd)}</strong><small>{report.units_costed}/{report.units_observed} đơn vị có giá vốn</small></article>
       <article>Doanh thu đã quyết toán sau hoàn<strong>{money(report.seller_net_revenue_vnd)}</strong></article>
       <article>Lãi gộp đã xác minh<strong>{money(report.gross_profit_vnd)}</strong></article>

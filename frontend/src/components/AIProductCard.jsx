@@ -5,7 +5,7 @@ import { formatMoney } from '../services/aiService'
 import { getAIEligibility, unitLabel } from '../utils/aiEligibility'
 import SoldQuantity from './SoldQuantity'
 import { useStore } from '../context/StoreContext'
-import { productSoldEvidence } from '../utils/storefrontProduct'
+import { productSoldEvidence, materialLabel } from '../utils/storefrontProduct'
 
 export default function AIProductCard({ p, compact = false, onAdd, onCompare }) {
   const { products } = useStore() || {}
@@ -50,6 +50,7 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
     : (p.minPrice === p.maxPrice ? formatMoney(p.minPrice) : `${formatMoney(p.minPrice)} – ${formatMoney(p.maxPrice)}`)
 
   return <div className={`chatProduct ${compact ? 'compactProduct' : 'richProduct'}`} data-testid="ai-product-card">
+    {p.material_type&&<small>{materialLabel(p.material_type)}</small>}
     <div className="chatProductTop">
       <Link to={detailPath} className="chatProductMain">
         {imageUrl && !imgFailed ? (

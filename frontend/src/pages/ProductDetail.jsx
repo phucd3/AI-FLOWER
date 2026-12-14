@@ -7,7 +7,7 @@ import ProductCard from '../components/ProductCard'
 import SoldQuantity from '../components/SoldQuantity'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { reviewRating } from '../services/reviewRating'
-import { purchaseLimit, formatProductPrice, variantPrice, productPrice } from '../utils/storefrontProduct'
+import { purchaseLimit, formatProductPrice, variantPrice, productPrice, materialLabel } from '../utils/storefrontProduct'
 import { buildProductGallery, nextProductImage } from '../utils/productGallery'
 
 const money = n => Number(n || 0).toLocaleString('vi-VN') + 'đ'
@@ -389,10 +389,10 @@ function ProductDetails({ id }) {
             </div>
           )}
 
-          <p role="status">{!canBuy ? (variant?.availability_type === 'IN_STOCK' && limit === 0 ? 'Mẫu đã hết hàng' : 'Mẫu hiện chưa thể đặt')
+          <p role="status">{!canBuy ? (['IN_STOCK','SAME_DAY'].includes(variant?.availability_type) && limit === 0 ? 'Mẫu đã hết hàng' : 'Mẫu hiện chưa thể đặt')
             : variant.availability_type === 'PRE_ORDER' ? 'Đặt trước · Kiểm tra lịch khi thanh toán'
             : variant.availability_type === 'MADE_TO_ORDER' ? 'Làm theo yêu cầu · Kiểm tra lịch khi thanh toán'
-            : 'Tồn có thể bán hiện tại: ' + limit}</p>
+            : (variant.availability_type==='SAME_DAY'?'Hoa trong ngày · Tồn có thể bán: ':'Tồn có thể bán hiện tại: ') + limit}</p>
           {/* Buy row */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end' }}>
             <div>
@@ -452,7 +452,7 @@ function ProductDetails({ id }) {
               <p style={{ color: 'var(--c-muted)', lineHeight: 1.8, marginBottom: 16 }}>{product.description || 'Người bán chưa cung cấp mô tả.'}</p>
             </div>
             <div style={{ background: 'var(--c-canvas)', borderRadius: 14, padding: 20 }}>
-              {[['Danh mục', product.category], ['Màu sắc', product.color || 'Theo mẫu'], ['Loại hoa', product.flower_type || 'Chưa cung cấp'], ['Phù hợp', product.occasion || 'Mọi dịp']].map(([k, v]) => (
+              {[['Chất liệu',materialLabel(product.material_type)],['Danh mục', product.category], ['Màu sắc', product.color || 'Theo mẫu'], ['Loại hoa', product.flower_type || 'Chưa cung cấp'], ['Phù hợp', product.occasion || 'Mọi dịp']].map(([k, v]) => (
                 <div key={k} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', padding: '10px 0', borderBottom: '1px solid var(--c-border)' }}>
                   <span style={{ color: 'var(--c-muted)' }}>{k}</span>
                   <b style={{ color: 'var(--c-text)' }}>{v}</b>

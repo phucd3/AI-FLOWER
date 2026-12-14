@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 
 from app.models import FinancialCase, SellerOrder, SellerSettlement
 from app.services import commercial_subsidies
+from app.services.inventory_service import business_date
 
 VN = timezone(timedelta(hours=7))
 ZERO = Decimal(0)
@@ -43,7 +44,7 @@ def _expenses(db, values, start, end):
 
 def build(db, shop_id, start, end):
     values = {"shop": shop_id, "start": _bound(start), "end": _bound(end), "day_start": start, "day_end": end,
-              "today": datetime.now(VN).date()}
+              "today": business_date()}
     days = _series(start, end)
     sales = list(db.execute(select(SellerSettlement, SellerOrder).join(SellerOrder).where(
         SellerOrder.shop_id == shop_id, SellerSettlement.created_at >= values["start"],
@@ -194,7 +195,20 @@ def build(db, shop_id, start, end):
         FROM inventory_batches b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
         LEFT JOIN inventory_lot_details d ON d.batch_id=b.id
         WHERE p.shop_id=:shop AND b.expires_at>=:today AND b.status='ACTIVE'
+          AND (b.sale_date IS NULL AND v.availability_type!='SAME_DAY' OR b.sale_date=:today)
     """), values).one()
+    held_sale_stock = db.execute(text("""
+        SELECT
+          COALESCE(SUM(b.available_quantity) FILTER (WHERE b.status='SALE_CLOSED' OR b.sale_date<:today),0),
+          COALESCE(SUM(b.available_quantity) FILTER (WHERE (b.status='SALE_CLOSED' OR b.sale_date<:today) AND d.unit_cost IS NOT NULL),0),
+          COALESCE(SUM(b.available_quantity*d.unit_cost) FILTER (WHERE b.status='SALE_CLOSED' OR b.sale_date<:today),0),
+          COALESCE(SUM(b.available_quantity) FILTER (WHERE b.status='ACTIVE' AND b.sale_date>:today),0),
+          COALESCE(SUM(b.available_quantity) FILTER (WHERE b.status='ACTIVE' AND b.sale_date>:today AND d.unit_cost IS NOT NULL),0),
+          COALESCE(SUM(b.available_quantity*d.unit_cost) FILTER (WHERE b.status='ACTIVE' AND b.sale_date>:today),0)
+        FROM inventory_batches b JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
+        LEFT JOIN inventory_lot_details d ON d.batch_id=b.id
+        WHERE p.shop_id=:shop AND b.expires_at>=:today AND b.status IN ('ACTIVE','DEPLETED','SALE_CLOSED')
+    """),values).one()
     uncosted_stock = db.scalar(text("""
         SELECT COALESCE(SUM(v.stock_quantity),0) FROM product_variants v JOIN products p ON p.id=v.product_id
         WHERE p.shop_id=:shop AND v.availability_type='IN_STOCK'
@@ -250,11 +264,16 @@ def build(db, shop_id, start, end):
     for key in day_unknown:
         days[key]["known"] = False
     return {
+        "inventory_as_of_date": values["today"].isoformat(),
         "units_costed": measured, "units_observed": total, "known_cogs_vnd": cogs,
         "cogs_vnd": cogs if known else None, "returned_cogs_adjustment_vnd": returns_value,
         "available_units": int(stock[0] + uncosted_stock), "costed_available_units": int(stock[1]),
         "known_available_value_vnd": stock[2],
         "inventory_value_vnd": stock[2] if stock[0] + uncosted_stock == stock[1] else None,
+        "closed_sale_units":int(held_sale_stock[0]), "closed_sale_costed_units":int(held_sale_stock[1]),
+        "closed_sale_value_vnd":held_sale_stock[2] if held_sale_stock[0]==held_sale_stock[1] else None,
+        "upcoming_sale_units":int(held_sale_stock[3]), "upcoming_sale_costed_units":int(held_sale_stock[4]),
+        "upcoming_sale_value_vnd":held_sale_stock[5] if held_sale_stock[3]==held_sale_stock[4] else None,
         "recorded_waste_cost_vnd": waste, "unpriced_waste_events": unknown_waste, "has_untracked_waste": legacy_waste,
         "gross_profit_vnd": gross, "seller_net_revenue_vnd": revenue if not revenue_unknown else None,
         "forecast_gross_vnd": forecast_gross, "forecast_revenue_vnd": pending_revenue,
