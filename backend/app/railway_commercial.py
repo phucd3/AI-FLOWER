@@ -84,19 +84,38 @@ def provider_location_schema_ready(connection):
 
 
 def apply_provider_location_migration(connection):
-    if provider_location_schema_ready(connection):
-        return False
-    migration_path = MIGRATIONS / "20261129_provider_location_verification.up.sql"
-    lines = migration_path.read_text(encoding="utf-8").rstrip().splitlines()
-    if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
-        raise RuntimeError("Unexpected provider location migration transaction wrapper")
-    connection.exec_driver_sql("\n".join(line for line in lines if line not in {"BEGIN;", "COMMIT;"}))
-    return True
+    changed = False
+    migrations = []
+    if not provider_location_schema_ready(connection):
+        migrations.append("20261129_provider_location_verification.up.sql")
+    if not owner_location_schema_ready(connection):
+        migrations.append("20261215_owner_confirmed_location.up.sql")
+    migrations.append("20261215_marketplace_admin.up.sql")
+    migrations.append("20261215_merchant_sla.up.sql")
+    for name in migrations:
+        lines = (MIGRATIONS / name).read_text(encoding="utf-8").rstrip().splitlines()
+        if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
+            raise RuntimeError("Unexpected location migration transaction wrapper")
+        connection.exec_driver_sql("\n".join(line for line in lines if line not in {"BEGIN;", "COMMIT;"}))
+        changed = True
+    return changed
+
+
+def owner_location_schema_ready(connection):
+    return bool(connection.exec_driver_sql("""
+        SELECT EXISTS (SELECT 1 FROM pg_attribute
+                       WHERE attrelid=to_regclass('public.routing_location_approvals')
+                         AND attname='review_required' AND attnotnull AND NOT attisdropped)
+           AND EXISTS (SELECT 1 FROM pg_constraint
+                       WHERE conrelid=to_regclass('public.routing_location_approvals')
+                         AND conname='ck_routing_location_verification_evidence' AND convalidated
+                         AND position('OWNER_CONFIRMED' in pg_get_constraintdef(oid)) > 0)
+    """).scalar())
 
 
 def verify_provider_location_schema(engine=runtime_engine):
     with engine.connect() as connection:
-        location_schema_ready = provider_location_schema_ready(connection)
+        location_schema_ready = provider_location_schema_ready(connection) and owner_location_schema_ready(connection)
         acl_ready = connection.exec_driver_sql("""
             SELECT has_table_privilege(current_user, 'public.routing_location_approvals', 'SELECT')
                AND has_table_privilege(current_user, 'public.routing_location_approvals', 'INSERT')

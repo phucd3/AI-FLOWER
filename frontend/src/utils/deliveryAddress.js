@@ -42,21 +42,61 @@ export function deliveryAddressDraft(location) {
   return { ...location, ...splitDeliveryAddress(location.address, location) }
 }
 
-export function mergeProviderLocation(draft, place) {
-  const provider = splitDeliveryAddress(place.street_detail ?? place.address, place)
-  const city = place.city || draft.city
-  const district = place.district ?? draft.district
+const providerText = value => {
+  if (value == null) return ''
+  if (typeof value !== 'string') throw new TypeError('Invalid location response')
+  return value.trim()
+}
+
+const coordinate = value => typeof value === 'number' ? value
+  : typeof value === 'string' && /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value.trim()) ? Number(value) : NaN
+
+export function hasLocationPin(latitude, longitude) {
+  const lat = coordinate(latitude), lon = coordinate(longitude)
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180
+}
+
+export function locationSearchMatches(results) {
+  if (!Array.isArray(results)) throw new TypeError('Invalid location search response')
+  const seen = new Set()
+  return results.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new TypeError('Invalid location search result')
+    const ref_id = providerText(item.ref_id), label = providerText(item.label)
+    if (!ref_id || !label) throw new TypeError('Invalid location search result')
+    if (seen.has(ref_id)) return null
+    seen.add(ref_id)
+    return { ref_id, label }
+  }).filter(Boolean)
+}
+
+export function mergeProviderLocation(draft, place, { preferProvider = false } = {}) {
+  if (!place || typeof place !== 'object' || Array.isArray(place) || !hasLocationPin(place.latitude, place.longitude)) {
+    throw new TypeError('Invalid location coordinates')
+  }
+  const normalized = {
+    address: providerText(place.street_detail ?? place.address),
+    ward: providerText(place.ward), city: providerText(place.city), district: providerText(place.district),
+  }
+  const provider = splitDeliveryAddress(normalized.address, normalized)
+  const city = normalized.city || draft.city
+  const district = place.district == null ? draft.district : normalized.district
+  const regionChanged = key(city) !== key(draft.city) || key(district) !== key(draft.district)
   const typed = splitDeliveryAddress(draft.address, {
-    city, district, ward: draft.ward || provider.ward,
+    city: draft.city, district: draft.district, ward: draft.ward,
   })
   return {
-    address: typed.address || provider.address,
-    ward: typed.ward,
+    // Reverse lookup describes a newly selected point. An old street/ward must
+    // not survive it, even when the provider only returns an area. The user can
+    // then enter missing house/lane detail explicitly. Search selections retain
+    // the manually typed detail, including ward-only autocomplete results.
+    address: preferProvider ? provider.address : typed.address || provider.address,
+    ward: preferProvider || regionChanged ? provider.ward : typed.ward || provider.ward,
     city,
     district,
-    latitude: place.latitude,
-    longitude: place.longitude,
-    location_verification_token: place.location_verification_token || '',
+    latitude: Number(place.latitude),
+    longitude: Number(place.longitude),
+    location_verification_token: providerText(place.location_verification_token),
+    location_verification_source: providerText(place.verification_source ?? place.location_verification_source),
     location_verification_confirmed: false,
   }
 }

@@ -165,7 +165,7 @@ export async function sendAIImage(file, conversation = [], signal, { localModel,
     if (!matchesLocalImageModel(localModel)) throw new Error('Chưa xác minh được mô hình tìm ảnh.')
     const result = await embedLocalImage(file, { signal, onStatus, model: localModel })
     signal?.throwIfAborted()
-    local = { local_embedding: result.vector, local_model: result.model }
+    local = { local_embedding: result.vector, local_model: result.model, local_image_sha256: result.image_sha256 }
     onStatus?.('Đang đối chiếu với sản phẩm trong catalog…')
   }
   const result = await api.aiImageSearch(COMMERCIAL_LIVE ? null : file, conversation, signal, local)

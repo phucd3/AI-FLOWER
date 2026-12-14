@@ -66,7 +66,8 @@ self.onmessage = async ({ data }) => {
     const result = await session.run({ pixel_values: new ort.Tensor('float32', pixels, [1, 3, 224, 224]) })
     const vector = normalizedImageVector(result.pooler_output?.data || result.image_embeds?.data)
     for (const tensor of Object.values(result)) tensor.dispose()
-    self.postMessage({ vector, model: LOCAL_IMAGE_MODEL, latency_ms: performance.now() - start })
+    const image_sha256 = hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
+    self.postMessage({ vector, model: LOCAL_IMAGE_MODEL, image_sha256, latency_ms: performance.now() - start })
   } catch (error) {
     self.postMessage({ error: error.message || 'Thiết bị chưa hỗ trợ tìm ảnh. Bạn có thể tìm bằng mô tả.' })
   } finally { bitmap?.close() }

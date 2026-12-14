@@ -102,9 +102,12 @@ class RoutingLocationApproval(Base):
     subject_id: Mapped[int] = mapped_column(primary_key=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
     revision: Mapped[str] = mapped_column(String(32))
-    approved_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int|None] = mapped_column(ForeignKey("users.id"), nullable=True)
     evidence_reference: Mapped[str] = mapped_column(String(255))
     approved_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    verification_source: Mapped[str] = mapped_column(String(24), default="ADMIN", server_default="ADMIN")
+    provider_evidence_hash: Mapped[str|None] = mapped_column(String(64), nullable=True)
+    review_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
 
 
 class EmailOtp(Base):
@@ -447,6 +450,14 @@ class SellerOrder(Base):
     commission_amount: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
     seller_payout: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
     status: Mapped[str] = mapped_column(String(30), default="CONFIRMED")
+    operations_policy: Mapped[str|None] = mapped_column(String(40), nullable=True)
+    operations_activated_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    confirmation_due_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    seller_confirmed_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    preparation_due_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    prepared_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    seller_confirmed_by: Mapped[int|None] = mapped_column(ForeignKey('users.id'), nullable=True)
+    prepared_by: Mapped[int|None] = mapped_column(ForeignKey('users.id'), nullable=True)
     order: Mapped[Order] = relationship(back_populates="seller_orders")
     shop: Mapped[Shop] = relationship()
     delivery: Mapped["Delivery|None"] = relationship(back_populates="seller_order", uselist=False, cascade="all, delete-orphan")

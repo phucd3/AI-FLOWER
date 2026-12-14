@@ -75,6 +75,17 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   const popupWasOpen = useRef(false)
   const followLatest = useRef(true)
   const [newMessages, setNewMessages] = useState(false)
+  const [viewport, setViewport] = useState(() => ({height: window.visualViewport?.height || window.innerHeight, gap: 0}))
+  useEffect(() => {
+    const visible = window.visualViewport
+    const update = () => setViewport({height: visible?.height || window.innerHeight,
+      gap: Math.max(0, window.innerHeight - (visible?.height || window.innerHeight) - (visible?.offsetTop || 0))})
+    update()
+    visible?.addEventListener('resize', update)
+    visible?.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
+    return () => { visible?.removeEventListener('resize', update); visible?.removeEventListener('scroll', update); window.removeEventListener('resize', update) }
+  }, [])
   useLayoutEffect(() => {
     if (!compact || hidden) return
     if (open) {
@@ -276,21 +287,23 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     </div>
   )
 
-  const renderComposer = () => <div className="assistantComposer" role="group" aria-label="Gửi yêu cầu trợ lý">
+  const renderComposer = () => <>
+      <div className="assistantFeedbackRegion">
         {loginPrompt&&<div className="assistantFeedback assistantLogin" role="status"><span>Đăng nhập để trò chuyện và tìm ảnh. Hội thoại chỉ lưu cho tài khoản của bạn.</span><button type="button" onClick={login}>Đăng nhập và quay lại</button></div>}
         {attachmentError && <p className="assistantFeedback" role="alert">{attachmentError}</p>}
         {requestError && <div className="assistantFeedback" role="status">
           {requestError.image ? 'Chưa phân tích được ảnh.' : 'Chưa nhận được phản hồi.'}
           <button type="button" className="secondary smallBtn" disabled={loading} onClick={() => requestError.image ? sendImage() : send(requestError.text)}>Thử lại</button>
         </div>}
-        {preview && <div className="imagePreview">
+      </div>
+        {preview && <div className="imagePreview assistantAttachment">
           <img src={preview.url} alt="Ảnh chuẩn bị gửi"/>
           <div className="attachmentInfo"><b>Ảnh hoa mẫu</b><button type="button" className="assistantChangeImage" onClick={() => fileRef.current?.click()} disabled={loading}>Đổi ảnh</button></div>
           <button type="button" className="attachmentRemove" aria-label="Bỏ ảnh mẫu" onClick={() => { removePreview(); setRequestError(null) }} disabled={loading}><X size={18}/></button>
           {COMMERCIAL_LIVE && <div className="localImageConsent">
             {imageCapabilityLoading ? <p role="status">Đang kiểm tra tính năng tìm ảnh…</p> : localModel
               ? <label><input type="checkbox" checked={modelConsent} onChange={event => setModelConsent(event.target.checked)} disabled={loading}/>
-                <span>Đồng ý tải mô hình 63 MB và bộ xử lý 15 MB.<small>Ảnh ở trên thiết bị; chỉ gửi vector đến AI FLOWER.</small></span></label>
+                <span>Đồng ý tải mô hình 63 MB và bộ xử lý 15 MB.<small>Ảnh ở trên thiết bị; chỉ gửi đặc trưng và mã băm ảnh đến AI FLOWER.</small></span></label>
               : <p role="status">Tìm ảnh hiện chưa sẵn sàng. Bạn có thể mô tả loại hoa, màu và ngân sách.</p>}
             {localModel && <details><summary>Nguồn mô hình và quyền riêng tư</summary><small>Dùng lại cache hợp lệ; miễn phí API. Mô hình tải từ Hugging Face. <a href="/licenses/local-image-NOTICE.txt" target="_blank" rel="noopener noreferrer">Nguồn mô hình và giấy phép</a></small></details>}
           </div>}
@@ -301,7 +314,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}
         </div>}
         {newMessages && <button type="button" className="assistantNewMessages" onClick={() => { followLatest.current = true; setNewMessages(false); const body = chatBodyRef.current; if (body) body.scrollTop = body.scrollHeight }}>Xem tin nhắn mới</button>}
-        <div className="chatInput">
+        <div className="assistantComposer" role="group" aria-label="Gửi yêu cầu trợ lý"><div className="chatInput">
           <button type="button" className="assistantPickImage" aria-label="Chọn ảnh hoa mẫu" title="Tìm hoa bằng hình ảnh"
             onClick={() => fileRef.current?.click()} disabled={loading}><Image size={19} aria-hidden="true"/></button>
           <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={loading} onChange={onFile}/>
@@ -313,13 +326,16 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           <button type="button" className={`send ${preview ? 'imageSend' : ''}`} aria-label={preview ? (COMMERCIAL_LIVE ? 'Tìm ảnh tương đồng' : 'Phân tích ảnh') : 'Gửi câu hỏi'}
             onClick={() => preview ? sendImage() : send()} disabled={loading || (!text.trim() && !preview) || (Boolean(preview) && COMMERCIAL_LIVE && (!modelConsent || !localModel))}>{preview ? <><Sparkles size={17}/><span>Tìm ảnh</span></> : <Send size={18}/>}</button>
         </div>
-        <div className="hint"><ShoppingBag size={12}/> {compact ? 'Giá · đánh giá · ngày giao. Nhấn tiêu đề để mở AI Assistant đầy đủ.' : 'AI lấy dữ liệu trực tiếp từ marketplace. Bạn có thể hỏi tiếp, so sánh, xem chi tiết và thêm vào giỏ.'}</div>
-  </div>
+        </div>
+        <div className="hint assistantFooter"><ShoppingBag size={12}/> {compact ? 'Giá · đánh giá · ngày giao. Nhấn tiêu đề để mở AI Assistant đầy đủ.' : 'AI lấy dữ liệu trực tiếp từ marketplace. Bạn có thể hỏi tiếp, so sánh, xem chi tiết và thêm vào giỏ.'}</div>
+  </>
 
   if (hidden) return null
   const assistant = <>
     {compact && !open && <button ref={launcherRef} type="button" className="aiFab" aria-label="Mở trợ lý AI" onClick={() => setOpen(true)}><Sparkles size={19}/> AI</button>}
-    {(full || open) && <div className={`chatOverlay assistant-ui ${full ? 'fullChat' : ''} ${historyOpen ? 'hasHistory' : 'historyCollapsed'}`} role={compact?'dialog':undefined} aria-label={compact?'Trợ lý AI nhanh':undefined}>
+    {(full || open) && <div className={`chatOverlay assistant-ui ${full ? 'fullChat' : ''} ${historyOpen ? 'hasHistory' : 'historyCollapsed'}`}
+      style={{'--assistant-visible-height': `${viewport.height}px`, '--assistant-keyboard-gap': `${viewport.gap}px`}}
+      role={compact?'dialog':undefined} aria-label={compact?'Trợ lý AI nhanh':undefined}>
       <div className="chatPanel">
         <div className="chatHead">
           <div className="aiAvatar"><Sparkles size={19}/></div>

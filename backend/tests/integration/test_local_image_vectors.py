@@ -38,7 +38,7 @@ def test_local_image_migration_scope_stale_images_and_readonly_runtime():
                 image_sha256=str(index+1)*64,catalog_fingerprint=snapshots[product.id].fingerprint,
                 vector=[float(i==index) for i in range(768)])
         query=[1.]+[0.]*767
-        assert store.rank_image_candidates(db,query,[products[1].id])[0][0]==products[1].id
+        assert store.rank_image_candidates(db,query,[products[1].id])==[]
         assert store.rank_image_candidates(db,query,[row.id for row in products])[0]==(products[0].id,1.)
         batch={'model':{'model_id':store.MODEL_ID,'model_revision':store.MODEL_REVISION,
                        'weights_sha256':store.WEIGHTS_SHA256,'preprocessing_version':store.PREPROCESSING_VERSION},
@@ -57,5 +57,5 @@ def test_local_image_migration_scope_stale_images_and_readonly_runtime():
         # A rejected later row must not publish the first row's new vector.
         assert store.rank_image_candidates(db,query,[row.id for row in products])[0]==(products[0].id,1.)
         products[0].image_url='/media/'+'f'*32+'.jpg';db.flush()
-        assert [pid for pid,_ in store.rank_image_candidates(db,query,[row.id for row in products])]==[products[1].id]
+        assert store.rank_image_candidates(db,query,[row.id for row in products])==[]
         assert db.execute(text('SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments),(SELECT count(*) FROM wallet_transactions)')).one()==before

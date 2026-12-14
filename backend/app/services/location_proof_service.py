@@ -1,9 +1,9 @@
 """Short-lived provider proofs for commercial delivery locations.
 
-Coordinates are accepted for automatic routing only when they are bound to a
-server-verified VIETMAP Place or Reverse response. The token is scoped to the
-authenticated owner, location kind, provider coordinates/region and expiry.
-The stored approval fingerprints the complete delivery address separately.
+Provider evidence and explicit owner declarations have different audit sources.
+The token binds the authenticated owner, kind, coordinates and expiry; owner
+declarations also bind the full address. Route/geofence checks still determine
+delivery eligibility. An Admin review flag cannot be cleared by either source.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from app.config import settings
 from app.services.routing_location_service import location_fingerprint
 
 PROOF_LIFETIME = timedelta(minutes=10)
-PROOF_SOURCES = {"VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4"}
+PROOF_SOURCES = {"VIETMAP_PLACE_V4", "VIETMAP_REVERSE_V4", "OWNER_CONFIRMED"}
 
 
 def _text(value) -> str:
@@ -55,7 +55,7 @@ def _proof_key() -> bytes:
 
 
 def issue_location_proof(user, kind: str, location, source: str, provider_evidence: str, *, provider_pin: bool = False) -> str:
-    if source not in PROOF_SOURCES:
+    if source not in PROOF_SOURCES or (source == "OWNER_CONFIRMED" and provider_pin):
         raise ValueError("Unsupported provider proof source")
     evidence_hash = hashlib.sha256(provider_evidence.encode("utf-8")).hexdigest()
     now = datetime.now(timezone.utc)
@@ -81,6 +81,7 @@ def _decode(token: str, user, kind: str, location) -> dict:
         raise HTTPException(409, "LOCATION_VERIFICATION_EXPIRED_OR_INVALID") from None
     scope = claims.get("scope", "exact-address-v1")
     if (scope not in ("exact-address-v1", "provider-pin-v2")
+            or (claims.get("source") == "OWNER_CONFIRMED" and scope != "exact-address-v1")
             or claims.get("sub") != str(user.id) or claims.get("role") != user.role or claims.get("kind") != kind
             or claims.get("location") != location_payload_digest(kind, location, provider_pin=scope == "provider-pin-v2")
             or not isinstance(claims.get("source"), str) or claims.get("source") not in PROOF_SOURCES
@@ -111,11 +112,16 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
     if not consumed:
         raise HTTPException(409, "LOCATION_VERIFICATION_REPLAYED")
 
-    # Preserve a current human approval instead of downgrading its audit source.
+    # This SELECT and nonce consume share the caller's transaction. A refusal
+    # rolls both back; no provider or owner proof can clear an Admin risk flag.
     current = db.execute(text("""
-        SELECT fingerprint, verification_source FROM public.routing_location_approvals
-        WHERE kind = :kind AND subject_id = :subject_id
+        SELECT fingerprint, verification_source, review_required FROM public.routing_location_approvals
+        WHERE kind = :kind AND subject_id = :subject_id FOR UPDATE
     """), {"kind": kind, "subject_id": subject_id}).one_or_none()
+    if current and getattr(current, "review_required", False):
+        raise HTTPException(409, "LOCATION_REVIEW_REQUIRED")
+
+    # Preserve a current human approval instead of downgrading its audit source.
     if current and current.fingerprint == fingerprint and current.verification_source == "ADMIN":
         return True
 
@@ -125,20 +131,30 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
     db.execute(text("""
         INSERT INTO public.routing_location_approvals
             (kind, subject_id, fingerprint, revision, approved_by, evidence_reference, approved_at,
-             verification_source, provider_evidence_hash)
-        VALUES (:kind, :subject_id, :fingerprint, :revision, NULL, :evidence_reference,
-                CURRENT_TIMESTAMP AT TIME ZONE 'UTC', :source, :evidence_hash)
+             verification_source, provider_evidence_hash, review_required)
+        VALUES (:kind, :subject_id, :fingerprint, :revision, :approved_by, :evidence_reference,
+                CURRENT_TIMESTAMP AT TIME ZONE 'UTC', :source, :evidence_hash, FALSE)
         ON CONFLICT (kind, subject_id) DO UPDATE SET
             fingerprint = EXCLUDED.fingerprint,
             revision = EXCLUDED.revision,
-            approved_by = NULL,
+            approved_by = EXCLUDED.approved_by,
             evidence_reference = EXCLUDED.evidence_reference,
             approved_at = EXCLUDED.approved_at,
             verification_source = EXCLUDED.verification_source,
             provider_evidence_hash = EXCLUDED.provider_evidence_hash
     """), {"kind": kind, "subject_id": subject_id, "fingerprint": fingerprint,
            "revision": uuid4().hex, "evidence_reference": evidence_reference,
-           "source": source, "evidence_hash": evidence_hash})
+           "source": source, "evidence_hash": evidence_hash,
+           "approved_by": user.id if source == "OWNER_CONFIRMED" else None})
+    if source == 'OWNER_CONFIRMED':
+        from app.services.admin_accounts_service import append_operation_audit
+        append_operation_audit(db, user.id, 'LOCATION_CONFIRM',
+            'SHOP' if kind == 'shop' else 'CUSTOMER_ADDRESS', subject_id,
+            'Chủ địa chỉ đã kiểm tra và xác nhận ghim.',
+            {'fingerprint': current.fingerprint if current else None},
+            {'fingerprint': fingerprint, 'verification_source': source,
+             'evidence_hash': evidence_hash, 'review_required': False},
+            idempotency_key='location:' + claims['jti'])
     return True
 
 

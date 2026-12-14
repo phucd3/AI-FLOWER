@@ -46,6 +46,7 @@ from app.services import grab_webhook_log
 from app.services import receipt_service
 from app.services.catalog_sales import SalesMap, sales_view, verified_quantities, verified_sales_projection, verified_units_query
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
+from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
 from app.services import commercial_subsidies, loyalty_checkout
 from app.api.receipts import router as receipt_router
@@ -2593,8 +2594,12 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
         delivery.sla_delivered_at = None
         delivery.driver_name = delivery.driver_phone = None
         delivery.sla_breached = False
+    old['merchant_preparation_due_at'] = parcel.preparation_due_at.isoformat() if parcel.preparation_due_at else None
     delivery.delivery_date = order.requested_delivery_date = day
     delivery.time_slot = order.requested_time_slot = slot
+    from app.services import merchant_sla
+    if parcel.operations_policy == merchant_sla.POLICY and parcel.operations_activated_at and delivery.delivery_type in {'STANDARD','SCHEDULED'}:
+        parcel.preparation_due_at = start.replace(tzinfo=None) - timedelta(minutes=60)
     delivery.sla_started_at, delivery.sla_deadline_at = start.replace(tzinfo=None), end.replace(tzinfo=None)
     if settings.delivery_calendar_enabled:
         db.merge(DeliveryAppointment(delivery_id=delivery.id, starts_at=start, ends_at=end))
@@ -2603,7 +2608,7 @@ def confirm_incident_schedule(order_id: int, proposal_id: int, user: User = Depe
                          metadata_json={"proposal_id": proposal_id, "request_id": proposal.metadata_json.get("request_id"),
                                         "kind": proposal.metadata_json.get("kind", "RESCHEDULE"), "previous": old,
                                         "updated": {"day": str(day), "slot": slot, "sla_start": start.isoformat(),
-                                                    "sla_end": end.isoformat()}}))
+                                                    "sla_end": end.isoformat(), "merchant_preparation_due_at": parcel.preparation_due_at.isoformat() if parcel.preparation_due_at else None}}))
     db.commit()
     return {"status": "CONFIRMED", "proposal_id": proposal_id}
 
@@ -2831,6 +2836,9 @@ def _address_view(db, address):
     value = CustomerAddressOut.model_validate(address)
     if settings.commercial_live:
         value.routing_verified = bool(approval_revision(db, "customer-address", address))
+        approval = db.get(RoutingLocationApproval, ("customer-address", address.id))
+        value.routing_verification_source = approval.verification_source if approval and value.routing_verified else None
+        value.location_review_required = bool(approval and approval.review_required)
     return value
 
 
@@ -2848,10 +2856,16 @@ def _existing_customer_address(db, user, payload, data):
         return None
     if not _same_saved_address(address, data):
         raise HTTPException(409, "Địa chỉ và số điện thoại này đã được lưu. Hãy chọn hoặc sửa địa chỉ hiện có.")
+    proof_applied = False
+    if payload.location_verification_token and not approval_revision(db, "customer-address", address):
+        proof_applied = store_provider_approval(db, user, "customer-address", address.id, address,
+            payload.location_verification_token, user_confirmed=payload.location_verification_confirmed)
     if payload.is_default and not address.is_default:
         db.query(CustomerAddress).filter(CustomerAddress.customer_id == user.id).update(
             {CustomerAddress.is_default: False})
         address.is_default = True
+        db.commit()
+    elif proof_applied:
         db.commit()
     return _address_view(db, address)
 
@@ -3332,6 +3346,10 @@ def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db
     return ShopOut.model_validate(shop).model_copy(update={
         "delivery_fee": None, "express_fee": None,
         "routing_verified": bool(approval_revision(db, "shop", shop)) if settings.commercial_live else False,
+        "routing_verification_source": (db.get(RoutingLocationApproval, ("shop", shop.id)).verification_source
+            if settings.commercial_live and approval_revision(db, "shop", shop) else None),
+        "location_review_required": bool(settings.commercial_live and
+            (approval := db.get(RoutingLocationApproval, ("shop", shop.id))) and approval.review_required),
     })
 
 @router.put("/seller/shop", response_model=ShopOut)
@@ -3386,6 +3404,10 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
     return ShopOut.model_validate(shop).model_copy(update={
         "delivery_fee": None, "express_fee": None,
         "routing_verified": bool(approval_revision(db, "shop", shop)) if settings.commercial_live else False,
+        "routing_verification_source": (db.get(RoutingLocationApproval, ("shop", shop.id)).verification_source
+            if settings.commercial_live and approval_revision(db, "shop", shop) else None),
+        "location_review_required": bool(settings.commercial_live and
+            (approval := db.get(RoutingLocationApproval, ("shop", shop.id))) and approval.review_required),
     })
 
 @router.get("/seller/shop/delivery-slots")
@@ -3937,8 +3959,8 @@ def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: in
         query = query.where(Product.shop_id == shop_id)
     if city:
         query = query.where(Shop.city.ilike(f"%{city}%"))
-    terms = _norm_text(q or "").split()
-    if terms and settings.commercial_live:
+    terms = parse_catalog_query(q)[0]
+    if terms:
         # Match the same Unicode search text, but avoid hydrating every product
         # and its relations for a selective search. No unaccent extension needed.
         search_fields = query.with_only_columns(
@@ -3947,8 +3969,7 @@ def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: in
         ).execution_options(yield_per=500)
         matches = []
         for product_id, *fields in db.execute(search_fields):
-            value = _norm_text(" ".join(filter(None, fields)))
-            if all(term in value for term in terms):
+            if catalog_matches(terms, fields, flower=fields[2], color=fields[3]):
                 matches.append(product_id)
         if not matches:
             return []
@@ -3956,10 +3977,6 @@ def products(q: Annotated[str | None, Query(max_length=200)] = None, shop_id: in
     query = query.options(selectinload(Product.variants).selectinload(ProductVariant.inventory_batches),
                           selectinload(Product.options), selectinload(Product.shop))
     rows = db.scalars(query.order_by(Product.id.desc())).all()
-    if terms and not settings.commercial_live:
-        rows = [row for row in rows if all(term in _norm_text(" ".join(filter(None, (
-            row.name, row.description, row.flower_type, row.color, row.occasion, row.shop.name,
-        )))) for term in terms)]
     return _public_catalog_products(db, rows)
 
 
@@ -4008,13 +4025,10 @@ def public_catalog_suggestions(
                    Product.occasion, Product.color, Shop.id, Shop.name).join(Shop).where(
         Product.status == "ACTIVE", Shop.status == "ACTIVE",
     )
-    if minimum is not None or maximum is not None:
-        prices = _catalog_price(minimum, maximum)
-        scope = scope.join(prices, prices.c.product_id == Product.id)
-        if minimum is not None:
-            scope = scope.where(prices.c.minimum >= minimum)
-        if maximum is not None:
-            scope = scope.where(prices.c.minimum <= maximum)
+    # An autocomplete item is a purchase suggestion, not an arbitrary active
+    # catalogue row. Rank and budget cannot resurrect unsellable variants.
+    prices = _catalog_price(minimum, maximum)
+    scope = scope.join(prices, prices.c.product_id == Product.id)
     cursor = db.execute(scope.execution_options(yield_per=500))
     try:
         return catalog_suggestions(cursor, q, limit)
@@ -4036,9 +4050,6 @@ def public_products(
     recommended: Annotated[list[int] | None, Query(max_length=12)] = None,
     db: Session = Depends(get_db),
 ):
-    if not settings.commercial_live:
-        return products(q, shop_id, city, db)
-
     terms, query_min, query_max = parse_catalog_query(q)
     if query_min is not None:
         min_vnd = max(min_vnd or 0, query_min)
@@ -4089,7 +4100,7 @@ def public_products(
             for pid, tag, *fields in cursor:
                 if occasion and occasion not in _norm_text(tag or "Khác"):
                     continue
-                if pid not in rank and not catalog_matches(terms, (*fields, tag or "Khác"), flower=fields[2], color=fields[3]):
+                if not catalog_matches(terms, (*fields, tag or "Khác"), flower=fields[2], color=fields[3]):
                     continue
                 if use_relevance:
                     import heapq
@@ -4459,6 +4470,30 @@ def _parse_ai_context(message: str, conversation: list[dict]):
             flower_type = mentioned
             excluded_flowers.discard(mentioned)
     occasion = first_match(occasions, current_norm, normalized)
+    # One taxonomy contract for text, semantic, hybrid and image candidates.
+    # Ordinary conversational words are not catalogue AND terms; only the
+    # explicit species, palette and composition intent is carried here.
+    catalog_intent = dict(required_species=[], excluded_species=[], colors=[], pure_species=False)
+    for turn in turns:
+        update_intent = catalog_query_intent(turn)
+        normalized_turn = _norm_text(turn)
+        if re.search(r"\b(?:bo dieu kien loai hoa|bo loc loai hoa|loai hoa nao cung duoc)\b", normalized_turn):
+            catalog_intent.update(required_species=[], excluded_species=[], pure_species=False)
+        if update_intent['required_species']:
+            catalog_intent['required_species'] = update_intent['required_species']
+            catalog_intent['pure_species'] = update_intent['pure_species']
+            canonical_species = update_intent['required_species'][0]
+            flower_type = next((label for alias,label in flowers
+                                if canonical_species in catalog_query_intent(alias)['required_species']),
+                               FLOWER_LABELS.get(canonical_species, flower_type))
+        elif update_intent['pure_species']:
+            catalog_intent['pure_species'] = True
+        catalog_intent['excluded_species'] = sorted(set(catalog_intent['excluded_species']) |
+                                                    set(update_intent['excluded_species']))
+        if update_intent['colors']:
+            catalog_intent['colors'] = update_intent['colors']
+        if re.search(r"\b(?:bo dieu kien mau|bo loc mau|mau nao cung duoc)\b", normalized_turn):
+            catalog_intent['colors'] = []
 
     district_aliases = [
         ("nam tu liem", "Nam Từ Liêm"),
@@ -4560,7 +4595,7 @@ def _parse_ai_context(message: str, conversation: list[dict]):
             "budget_min": parsed_budget["budget_min"], "budget_max": parsed_budget["budget_max"],
             "budget_strict_min": parsed_budget["budget_strict_min"],
             "color": color, "flower_type": flower_type, "occasion": occasion, "city": city,
-            "excluded_flowers": sorted(excluded_flowers),
+            "excluded_flowers": sorted(excluded_flowers), "catalog_intent": catalog_intent,
             "district": district,
             "requested_date": requested_date, "date_label": date_label,
             "requested_time_slot": None if delivery_deadline else requested_time_slot, "delivery_type": delivery_type,
@@ -4595,14 +4630,15 @@ def _ai_reference_filter(ctx):
 
 def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
     kind = _norm_text(requested_type)
-    if settings.commercial_live:
-        return catalog_matches(parse_catalog_query(kind)[0],(product.name,product.description,product.flower_type,product.occasion,product.color),flower=product.flower_type,color=product.color)
-    if re.search(r"(?<!\w)" + re.escape(kind) + r"(?!\w)", hay):
-        return True
-    if settings.commercial_live and academic_gemini.commercial_flower_matches(hay, requested_type):
-        return True
-    return (kind == "hoa hong" and not product.flower_type
-            and bool(re.search(r"(?<!\w)(?:bo|gio|lang)\s+hong(?!\w)", _norm_text(product.name))))
+    return catalog_matches(parse_catalog_query(kind)[0],
+        tuple(getattr(product,field,None) for field in ('name','description','flower_type','occasion','color')),
+        flower=getattr(product,'flower_type',None), color=getattr(product,'color',None))
+
+
+def _matches_catalog_intent(product, ctx):
+    return catalog_constraints(ctx.get('catalog_intent', {}),
+        tuple(getattr(product,field,None) for field in ('name','description','flower_type','occasion','color')),
+        flower=getattr(product,'flower_type',None), color=getattr(product,'color',None))
 
 
 def _primary_catalog_flower(product, requested_type):
@@ -4872,6 +4908,8 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     for product in rows:
         if strict_recommendations and not any((ctx["flower_type"], ctx["excluded_flowers"], ctx["occasion"], ctx["color"],
                 ctx["referenced_product_ids"], re.search(r"\b(?:hoa|bo qua|lang qua)\b", current))):
+            continue
+        if not _matches_catalog_intent(product, ctx):
             continue
         if not _shop_matches_area(product.shop, ctx["city"], ctx["district"]):
             continue
@@ -5336,6 +5374,8 @@ def _search_catalog(payload, user, db, ctx):
             prices = [variant.price for variant in variants]
             document = product_embedding_document(product)
             hay = _norm_text(document)
+            if not _matches_catalog_intent(product, ctx):
+                continue
             flower_source = _norm_text(product.flower_type or product.name)
             if any(_matches_ai_flower_type(product, flower_source, kind) for kind in ctx["excluded_flowers"]):
                 continue
@@ -5572,8 +5612,8 @@ def _local_visual_snapshot(rows,ctx,db):
     return snapshot
 
 
-def _local_visual_search(vector,ctx,db):
-    from app.services.image_vector_store import rank_image_candidates
+def _local_visual_search(vector,ctx,db,image_sha256=None):
+    from app.services.image_vector_store import match_image_candidates
     # Fold sales into the catalog read rather than issuing extra queries per
     # response/card. Schema discovery plus all existing eligibility reads retain
     # the established eight-query ceiling, independent of catalog size.
@@ -5595,6 +5635,8 @@ def _local_visual_search(vector,ctx,db):
     day=ctx['requested_date'] or _business_today()
     references=_ai_reference_filter(ctx)
     for product in rows:
+        if not _matches_catalog_intent(product, ctx):
+            continue
         if references is not None and product.id not in references:
             continue
         if not _shop_matches_area(product.shop,ctx['city'],ctx['district']):
@@ -5620,7 +5662,8 @@ def _local_visual_search(vector,ctx,db):
                 continue
         eligible[product.id]=(product,variants,requirement,decision)
     try:
-        matches=rank_image_candidates(db,vector,list(eligible),**_local_visual_descriptor(),limit=6)
+        visual_decision=match_image_candidates(db,vector,list(eligible),image_sha256=image_sha256,**_local_visual_descriptor(),limit=6)
+        matches=visual_decision.matches
     except (SQLAlchemyError,ValueError):
         raise HTTPException(503,'Chỉ mục tìm ảnh hiện chưa sẵn sàng. Bạn có thể tìm bằng mô tả.') from None
     cards=[]
@@ -5630,17 +5673,18 @@ def _local_visual_search(vector,ctx,db):
             continue
         product,variants,requirement,decision=eligible[product_id]
         card=_product_ai_card(product,db,ctx['requested_date'],
-            'Ảnh sản phẩm có đặc điểm thị giác tương tự; chưa xác nhận cùng loài hoa hoặc mẫu trùng khớp.',
+            ('Dấu vân tay ảnh khớp ảnh catalog; hãy kiểm tra mô tả và ngày giao.' if visual_decision.status=='EXACT_MATCH' else
+             'Ảnh tương đồng vượt ngưỡng đã kiểm thử; chưa xác nhận loài hoa từ ảnh.'),
             variants=variants,availability_snapshot=snapshot)
         card=_apply_quantity_eligibility(card,requirement,decision)
         card.relevance_score=max(-1.0,min(1.0,float(score)))
         cards.append(card)
     return AIChatOut(intent='VISUAL_SEARCH' if cards else 'NO_MATCH',retrieval_mode='local_image_similarity',
-        reply=('Các ảnh sản phẩm bên dưới có đặc điểm thị giác tương tự. Mình chưa xác nhận loại hoa từ ảnh. '
+        reply=('Chỉ hiển thị mẫu ảnh đạt điều kiện đối chiếu. Mình chưa xác nhận loài hoa từ ảnh. '
                'Bạn có thể nêu loại hoa, màu hoặc ngân sách để lọc thêm.' if cards else
                'Chưa tìm thấy ảnh sản phẩm phù hợp với các điều kiện hiện tại. Bạn có thể nêu loại hoa hoặc tìm bằng mô tả.'),
-        products=cards,visual_similarity=True,vision_status='similarity_only',
-        vision_reason='similar_catalog_images' if cards else 'no_eligible_catalog_match',
+        products=cards,visual_similarity=True,vision_status=visual_decision.status,
+        vision_reason=visual_decision.reason,
         vision_provider='browser_siglip2',vision_model=_local_visual_descriptor()['model_id'],
         suggestions=['So sánh các mẫu này','Mẫu nào rẻ hơn?','Có mẫu giao ngày mai không?'])
 
@@ -5649,7 +5693,8 @@ def _local_visual_search(vector,ctx,db):
 async def ai_image_search(file: UploadFile | None = File(None), conversation: str | None = Form(None),
                           db: Session = Depends(get_db), request: Request = None,
                           consent: bool = Form(False), response: Response = None,
-                          local_embedding: str | None = Form(None), local_model: str | None = Form(None)):
+                          local_embedding: str | None = Form(None), local_model: str | None = Form(None),
+                          local_image_sha256: str | None = Form(None)):
     """Consented commercial Vision, or the explicitly labeled legacy color mode."""
     local_mode=isinstance(local_embedding,str)
     raw = await file.read(MAX_IMAGE_BYTES + 1) if file is not None and not local_mode else b''
@@ -5700,7 +5745,9 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
                 raise ValueError
         except (ValueError,TypeError,RecursionError):
             raise HTTPException(422,'Vector phải gồm 768 giá trị hữu hạn đã chuẩn hóa từ đúng model được công bố.') from None
-        return await run_in_threadpool(_local_visual_search,vector,image_ctx,db)
+        if local_image_sha256 is not None and not re.fullmatch('[0-9a-f]{64}',local_image_sha256):
+            raise HTTPException(422,'Dấu vân tay ảnh không hợp lệ.')
+        return await run_in_threadpool(_local_visual_search,vector,image_ctx,db,local_image_sha256)
     vision = None
     vision_meta = {}
     if customer_uploads:
@@ -5758,6 +5805,8 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
     vision_products = {}
     day = image_ctx["requested_date"] or _business_today()
     for product in rows:
+        if not _matches_catalog_intent(product, image_ctx):
+            continue
         if not _shop_matches_area(product.shop, image_ctx["city"], image_ctx["district"]):
             continue
         kind = _norm_text(product.flower_type or product.name)
@@ -7701,6 +7750,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             {row[0].id: redemption.plan.item_vnd.get(row[0].id, 0) for row in rows}, voucher_line_ids, voucher_policy)
         commission = commercial_money.round_amount(commission_basis * rate / Decimal("100"), commercial_money.quantum())
         so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=seller_goods-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
+        if settings.commercial_live:
+            from app.services import merchant_sla
+            merchant_sla.enroll(so)
         db.add(so); db.flush()
         if commission_basis > sub:
             commercial_subsidies.snapshot_commission(db, so.id, rate, voucher_credit, commission_basis - sub - voucher_credit)
@@ -7712,6 +7764,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                 and dispatch_cutoff.enrolled(order) and not delivery.sla_deadline_at):
             starts, ends = delivery_window(delivery.delivery_date, delivery.time_slot)
             delivery.sla_started_at, delivery.sla_deadline_at = starts.replace(tzinfo=None), ends.replace(tzinfo=None)
+        if settings.commercial_live and (is_cod or is_wallet):
+            merchant_sla.activate(so, delivery, order.confirmed_at)
         db.add(delivery)
         db.flush()
         if shop.id in packing_by_shop:
@@ -8687,6 +8741,10 @@ def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current
     if normalized_status not in allowed:
         raise HTTPException(400,"Invalid status")
     if so.status == normalized_status:
+        if settings.commercial_live:
+            from app.services import merchant_sla
+            if merchant_sla.acknowledge(so,normalized_status,_legacy_utc_now(),user.id):
+                db.commit()
         return {"message": "unchanged", "seller_order_id": so.id, "status": so.status, "order_status": so.order.status}
     if normalized_status == "READY" and is_payos_delivery(so.delivery):
         job = ensure_delivery_job(db, so.delivery, user.id)
@@ -8697,6 +8755,9 @@ def update_seller_order(seller_order_id:int,status:str,user:User=Depends(current
     try:
         update_order_status(so, normalized_status)
         so.status = normalized_status
+        if settings.commercial_live:
+            from app.services import merchant_sla
+            merchant_sla.acknowledge(so,normalized_status,_legacy_utc_now(),user.id)
         if so.delivery:
             mapping={
                 "CONFIRMED":"SCHEDULED",

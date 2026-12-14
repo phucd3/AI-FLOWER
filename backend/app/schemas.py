@@ -154,6 +154,8 @@ class PromoBannerIn(BaseModel):
     link: str|None = Field(default=None, max_length=500)
 
 class ShopOut(BaseModel):
+    routing_verification_source: str|None = None
+    location_review_required: bool = False
     model_config = ConfigDict(from_attributes=True)
     id: int; code: str|None = None; seller_id: int; name: str; description: str|None = None; address: str|None = None
     city: str|None = None; district: str|None = None; service_area: str|None = None
@@ -692,6 +694,8 @@ class CustomerAddressIn(CustomerAddressFields):
         return value
 
 class CustomerAddressOut(CustomerAddressFields):
+    routing_verification_source: str|None = None
+    location_review_required: bool = False
     model_config = ConfigDict(from_attributes=True)
     recipient_name: str
     recipient_phone: str

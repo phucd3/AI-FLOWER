@@ -1,0 +1,11 @@
+{
+  "version": "siglip2-catalog-family-precision-v1",
+  "weights_sha256": "03e61be280fb24114facd87a1e1e6b2b654aad49845686da2f930c72740914aa",
+  "minimum_similarity": 0.937009334564209,
+  "minimum_gap": 0.015498518943786623,
+  "calibration_sha256": "a874a45d81d263bfa2ae710a79ca61f4ca44e4381cf6f6e4b4030ecf90fdf6a1",
+  "validation_queries": 28,
+  "holdout_queries": 24,
+  "holdout_false_positives": 0,
+  "scope": "Small group-disjoint catalogue-family validation; not species recognition"
+}

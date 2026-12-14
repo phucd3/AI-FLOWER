@@ -29,6 +29,19 @@ export function soldQuantity(value) {
 export function soldQuantityLabel(value, status) {
   const quantity = soldQuantity(value)
   if (status==='UNAVAILABLE') return 'Đã bán: chưa đủ dữ liệu xác minh'
-  if (status==='PARTIAL') return `Đã xác minh ${quantity?.toLocaleString('vi-VN')||0} đã bán`
+  if (status==='PARTIAL') return quantity != null && quantity > 0
+    ? `Đã xác minh ${quantity.toLocaleString('vi-VN')} đã bán`
+    : 'Đã bán: chưa đủ dữ liệu xác minh'
+  if (status && !['VERIFIED', 'NONE'].includes(status) || status==='NONE' && quantity!==0) {
+    return 'Đã bán: chưa xác định'
+  }
   return quantity == null ? 'Đã bán: chưa xác định' : `Đã bán ${quantity.toLocaleString('vi-VN')}`
+}
+
+export function productSoldEvidence(product, fallback) {
+  // Value and evidence status are one observation. Explicit unknown/null from a
+  // current AI response must not borrow an older catalogue's verified number.
+  const source = product && (Object.hasOwn(product, 'sold_quantity') || Object.hasOwn(product, 'sold_quantity_status'))
+    ? product : fallback
+  return { value: source?.sold_quantity ?? null, status: source?.sold_quantity_status ?? null }
 }

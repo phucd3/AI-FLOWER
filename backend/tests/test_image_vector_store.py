@@ -72,8 +72,9 @@ def image_pg():
     if not dsn:
         pytest.skip('Requires exact disposable image-vector PostgreSQL fixture')
     url = make_url(dsn)
+    host='127.0.0.1' if getenv('IMAGE_VECTOR_NETWORK_NONE')=='1' else 'image-vector-test-db'
     assert (url.get_backend_name(), url.host, url.port, url.database, url.username) == (
-        'postgresql', 'image-vector-test-db', 5432, 'image_vector_test', 'image_vector_fixture')
+        'postgresql', host, 5432, 'image_vector_test', 'image_vector_fixture')
     engine = create_engine(url)
     with engine.begin() as db:
         assert db.execute(text('SELECT current_database(),current_user')).one() == ('image_vector_test', 'image_vector_fixture')
@@ -131,16 +132,21 @@ def test_postgres_migration_idempotence_ranking_scope_stale_images_and_runtime_s
         index(db, 3, unit(1))
         assert store.image_index_status(db) == {'ready': True, 'product_count': 3}
         assert db.scalar(text('SELECT count(*) FROM product_image_embeddings')) == 3
-        assert [pid for pid, _ in store.rank_image_candidates(db, unit(), [2, 3], limit=1)] == [2]
+        # Retrieval still ranks the synthetic .8/.0 vectors, but the new
+        # Owner-requested precision admission must reject both as matches.
+        raw=store._image_candidate_rows(db,unit(),[2,3],limit=1)
+        assert raw[0][0]==2 and raw[0][1]==pytest.approx(.8)
+        assert store.rank_image_candidates(db, unit(), [2, 3], limit=1) == []
         ranked = store.rank_image_candidates(db, unit(), [1, 2, 3])
-        assert [pid for pid, _ in ranked] == [1, 2, 3]
-        assert ranked[0][1] == pytest.approx(1.) and ranked[1][1] == pytest.approx(.8)
+        assert [pid for pid, _ in ranked] == [1]
+        assert ranked[0][1] == pytest.approx(1.)
         db.get(Product, 1).image_url = '/media/' + 'a' * 32 + '.jpg'
         db.flush()
-        assert [pid for pid, _ in store.rank_image_candidates(db, unit(), [1, 2, 3])] == [2, 3]
+        assert store.rank_image_candidates(db, unit(), [1, 2, 3]) == []
         db.get(ProductVariant, 2).image_urls = ['/media/' + 'b' * 32 + '.jpg']
         db.flush()
-        assert [pid for pid, _ in store.rank_image_candidates(db, unit(), [1, 2, 3])] == [3]
+        assert [row[0] for row in store._image_candidate_rows(db,unit(),[1,2,3])]==[3]
+        assert store.rank_image_candidates(db, unit(), [1, 2, 3]) == []
         db.get(Product, 3).status = 'HIDDEN'
         db.flush()
         assert store.rank_image_candidates(db, unit(), [1, 2, 3]) == []

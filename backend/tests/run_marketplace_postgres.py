@@ -1,0 +1,91 @@
+"""Disposable local PostgreSQL, no ports/network/provider or shared database."""
+from pathlib import Path
+from datetime import datetime, timezone
+from hashlib import sha256
+from uuid import uuid4
+import json, os, secrets, subprocess as sp, time, sys
+
+ROOT=Path(__file__).resolve().parents[2]
+out=ROOT/'output/marketplace-upgrade'/('postgres-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
+out.mkdir(parents=True)
+name='flower-marketplace-pg-'+uuid4().hex[:12]
+label=uuid4().hex
+image='pgvector/pgvector:0.8.7-pg16-bookworm'
+tools='ai-flower-w07-ci04:test-tools'
+password=secrets.token_hex(24)
+tests=['tests/test_catalog_taxonomy.py','tests/test_catalog_verified_sales_search.py',
+       'tests/test_marketplace_catalog_intent.py','tests/test_marketplace_sales_evidence.py',
+       'tests/test_marketplace_location_confirmation.py','tests/test_marketplace_admin_accounts.py',
+       'tests/test_marketplace_postgres_migrations.py','tests/test_merchant_sla.py']
+image_only=sys.argv[1:]==['image']
+assert not sys.argv[1:] or image_only
+if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
+env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
+         CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',
+         CATALOG_UPGRADE_NETWORK_NONE='1',PYTHONPATH='/source:/opt/ci-tools')
+for key in ('JWT_SECRET','DELIVERY_OTP_SECRET','DELIVERY_OTP_LEGACY_SECRET'):env[key]=secrets.token_hex(32)
+if image_only:
+    env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
+               IMAGE_VECTOR_NETWORK_NONE='1')
+sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.parts]
+sources += list((ROOT/'backend/migrations').glob('20261215*sql'))
+sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
+sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
+before={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
+receipt=dict(started=datetime.now(timezone.utc).isoformat(),scope='Source under development; PostgreSQL fixture and selected related regressions, not immutable certification',
+             application_parent='7aa6c000bf5a6616af007e7fb95456369251c0ab',source_before=before,tests=tests,
+             resources=dict(postgres=name,ownership=label,network='none',ports=[]),cloud_actions=False)
+def command(*args,**kwargs):
+    result=sp.run(['docker',*args],capture_output=True,timeout=kwargs.pop('timeout',120),**kwargs)
+    if result.returncode:
+        (out/'setup-error.log').write_bytes(result.stderr.replace(password.encode(),b'[REDACTED_TEST_SECRET]'))
+        raise RuntimeError('Docker operation failed: '+args[0])
+    return result
+try:
+    receipt['postgres_image']=json.loads(command('image','inspect',image).stdout)[0]['Id']
+    receipt['tools_image']=json.loads(command('image','inspect',tools).stdout)[0]['Id']
+    command('run','-d','--pull=never','--name',name,'--label','ai-flower.marketplace='+label,'--network','none',
+            '--memory','512m','--cpus','1','--pids-limit','100','--tmpfs','/var/lib/postgresql/data:rw,nosuid,size=512m',
+            '--env','POSTGRES_PASSWORD','--env','POSTGRES_USER=catalog_fixture','--env','POSTGRES_DB=catalog_upgrade_test',
+            image,env={**os.environ,'POSTGRES_PASSWORD':password})
+    for _ in range(60):
+        ready=sp.run(['docker','exec',name,'pg_isready','-h','127.0.0.1','-U','catalog_fixture','-d','catalog_upgrade_test'],capture_output=True,timeout=10)
+        if ready.returncode==0:break
+        time.sleep(.2)
+    else:raise RuntimeError('Fresh TEST PostgreSQL not ready')
+    metadata=json.loads(command('inspect',name).stdout)[0]
+    assert metadata['HostConfig']['NetworkMode']=='none' and not metadata['HostConfig'].get('PortBindings')
+    assert metadata['Config']['Labels']['ai-flower.marketplace']==label
+    identity=command('exec',name,'psql','-XqAt','-U','catalog_fixture','-d','catalog_upgrade_test','-c',
+                     "SELECT json_build_object('database',current_database(),'user',current_user,'system',(pg_control_system()).system_identifier::text,'tables',(SELECT count(*) FROM pg_tables WHERE schemaname='public'))").stdout
+    receipt['database_identity']=json.loads(identity)
+    assert receipt['database_identity']['tables']==0
+    assert receipt['database_identity']['system']!='7710514030705856546'
+    if image_only:
+        sql="CREATE ROLE image_vector_fixture LOGIN PASSWORD '"+password+"'; CREATE DATABASE image_vector_test OWNER image_vector_fixture; ALTER ROLE image_vector_fixture SUPERUSER;"
+        command('exec','-i',name,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','catalog_fixture','-d','catalog_upgrade_test',input=sql.encode())
+    args=['run','--rm','--pull=never','--name',name+'-tests','--label','ai-flower.marketplace='+label,
+          '--network','container:'+name,'--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
+          '--memory','1g','--cpus','2','--pids-limit','120','--tmpfs','/tmp:rw,nosuid,nodev,size=64m,mode=1777',
+          '--mount',f'type=bind,source={ROOT / "backend"},target=/source,readonly','--workdir','/source']
+    for key in env:args+=['--env',key]
+    args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider']
+    with (out/'pytest.log').open('xb') as log:
+        result=sp.run(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT,timeout=180)
+    receipt['test_exit']=result.returncode
+    receipt['status']='PASS_SELECTED_POSTGRES_TESTS' if result.returncode==0 else 'FAIL_TESTS'
+except Exception as e:
+    receipt.update(status='FAIL_SETUP_OR_EXECUTION',error=type(e).__name__+': '+str(e))
+finally:
+    for resource in (name+'-tests',name):
+        item=sp.run(['docker','inspect',resource],capture_output=True,timeout=10)
+        if item.returncode==0:
+            assert json.loads(item.stdout)[0]['Config']['Labels']['ai-flower.marketplace']==label
+            sp.run(['docker','rm','-f',resource],capture_output=True,timeout=20)
+    receipt['source_after']={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
+    receipt['source_unchanged_during_run']=before==receipt['source_after']
+    receipt['finished']=datetime.now(timezone.utc).isoformat()
+    receipt['files']={p.name:sha256(p.read_bytes()).hexdigest() for p in out.iterdir() if p.is_file()}
+    (out/'receipt.json').write_bytes((json.dumps(receipt,indent=2)+'\n').encode())
+    print(json.dumps(dict(path=str(out/'receipt.json'),status=receipt['status'],error=receipt.get('error'))))
+raise SystemExit(0 if receipt['status'].startswith('PASS') and receipt['source_unchanged_during_run'] else 1)

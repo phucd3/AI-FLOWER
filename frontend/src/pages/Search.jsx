@@ -2,17 +2,16 @@ import { SlidersHorizontal, Sparkles, LoaderCircle } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { normalizeCatalogProduct, useStore } from '../context/StoreContext'
-import { api, COMMERCIAL_LIVE } from '../services/api'
+import { api } from '../services/api'
 import ProductCard from '../components/ProductCard'
 import CatalogSearch from '../components/CatalogSearch'
 import { suggestionDestination } from '../utils/catalogSuggestions'
-import { productPrice, soldQuantity } from '../utils/storefrontProduct'
 import { catalogPageNumber, maxVnd, normVi, parseSearchQuery, searchQuery } from '../utils/storefrontSearch'
 
 const CATEGORIES = ['Tất cả', 'Sinh nhật', 'Tình yêu', 'Kỷ niệm', 'Tốt nghiệp', 'Giáng sinh', 'Khai trương']
 
 export default function SearchPage() {
-  const { products, catalogLoading: baseLoading, error: baseError, retryCatalog, user } = useStore()
+  const { user } = useStore()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const activeQuery = searchQuery(params.get('q'))
@@ -63,9 +62,8 @@ export default function SearchPage() {
     } finally { setSearching(false) }
   }
 
-  const { queryMax, tokens, invalidBudget } = parseSearchQuery(activeQuery)
+  const { queryMax, invalidBudget } = parseSearchQuery(activeQuery)
   const semanticIds = semanticState.query === activeQuery && semanticState.ids ? new Set(semanticState.ids) : null
-  const semanticOrder = semanticIds ? new Map(semanticState.ids.map((id, idx) => [id, idx])) : null
 
   const requestParams = new URLSearchParams({ page: String(page), sort })
   if (activeQuery) requestParams.set('q', activeQuery)
@@ -78,7 +76,7 @@ export default function SearchPage() {
   const ready = pageResult?.query === query && pageResult?.attempt === attempt
 
   useEffect(() => {
-    if (!COMMERCIAL_LIVE || invalidBudget) return
+    if (invalidBudget) return
     const controller = new AbortController()
     api.catalogPage(query, controller.signal).then(result => {
       if (controller.signal.aborted) return
@@ -90,35 +88,11 @@ export default function SearchPage() {
     return () => controller.abort()
   }, [query, attempt, invalidBudget])
 
-  const catalogLoading = COMMERCIAL_LIVE ? !invalidBudget && !ready : baseLoading
-  const error = COMMERCIAL_LIVE ? !invalidBudget && ready && pageResult.error : baseError
-  const prices = new Map(products.map(product => [product.id, productPrice(product)?.min ?? null]))
-  const priceOf = p => prices.get(p.id)
-  const filtered = (COMMERCIAL_LIVE ? [] : products).filter(p => {
-    if (invalidBudget) return false
-    const catNorm = normVi(cat)
-    const occasionHay = normVi(`${p.category || ''} ${p.occasion || ''}`)
-    if (cat !== 'Tất cả' && !occasionHay.includes(catNorm)) return false
-    const pPrice = priceOf(p)
-    if (priceLimit != null && (pPrice == null || pPrice > priceLimit)) return false
-    if (queryMax != null && (pPrice == null || pPrice > queryMax)) return false
-    if (minRating && (p.rating == null || Number(p.rating) < Number(minRating))) return false
-    if (semanticIds && semanticIds.has(p.id)) return true
-    if (!tokens.length) return true
-    const hay = normVi(`${p.name} ${p.shop} ${p.description} ${p.flower_type} ${p.color} ${p.occasion} ${p.category}`)
-    return tokens.every(tok => hay.includes(tok))
-  })
-
-  const list = COMMERCIAL_LIVE ? (!invalidBudget && ready ? pageResult.items || [] : []) : [...filtered].sort((a, b) => {
-    if (sort === 'priceAsc' || sort === 'priceDesc') {
-      const first = priceOf(a), second = priceOf(b)
-      if (first == null || second == null) return Number(first == null) - Number(second == null)
-      return sort === 'priceAsc' ? first - second : second - first
-    }
-    if (sort === 'rating') return (b.rating ?? -1) - (a.rating ?? -1)
-    if (sort === 'best_selling') return (soldQuantity(b.sold_quantity) ?? -1) - (soldQuantity(a.sold_quantity) ?? -1)
-    return semanticOrder ? ((semanticOrder.get(a.id) ?? 999) - (semanticOrder.get(b.id) ?? 999)) : 0
-  })
+  // Species, palette, budget and sellability are server-owned hard constraints
+  // in every profile. A semantic ID changes ordering, never product eligibility.
+  const catalogLoading = !invalidBudget && !ready
+  const error = !invalidBudget && ready && pageResult.error
+  const list = !invalidBudget && ready ? pageResult.items || [] : []
 
   const clearSearch = () => {
     setQ('')
@@ -209,7 +183,7 @@ export default function SearchPage() {
       {/* Result meta toolbar */}
       <div className="resultToolbar">
         <p className="resultCount">
-          {catalogLoading ? 'Đang tải danh mục…' : searching ? 'Đang tìm theo ngữ nghĩa…' : `${list.length} sản phẩm${COMMERCIAL_LIVE ? ' trên trang này' : ''}`}
+          {catalogLoading ? 'Đang tải danh mục…' : searching ? 'Đang tìm theo ngữ nghĩa…' : `${list.length} sản phẩm trên trang này`}
         </p>
         <span style={{ fontSize: 11, color: 'var(--c-muted)' }}>
           {semanticIds ? 'Tìm kiếm ngữ nghĩa AI' : sort === 'relevance' ? (activeQuery ? 'Kết quả theo từ khóa' : 'Danh mục sản phẩm') : 'Đã áp dụng sắp xếp'}
@@ -218,7 +192,7 @@ export default function SearchPage() {
 
       {/* Results */}
       {error ? (
-        <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={COMMERCIAL_LIVE ? () => setAttempt(n => n + 1) : retryCatalog}>Thử lại</button></div>
+        <div className="notice" role="alert">Không thể tải danh mục sản phẩm. <button type="button" onClick={() => setAttempt(n => n + 1)}>Thử lại</button></div>
       ) : catalogLoading ? (
         <div className="empty" role="status">
           <LoaderCircle className="spin" size={28} />
@@ -243,7 +217,7 @@ export default function SearchPage() {
           <p>Thử từ khóa khác hoặc mở bộ lọc để điều chỉnh nhu cầu.</p>
         </div>
       )}
-      {COMMERCIAL_LIVE && !error && !catalogLoading && (page > 1 || pageResult?.hasMore) && (
+      {!error && !catalogLoading && (page > 1 || pageResult?.hasMore) && (
         <nav className="searchTips" aria-label="Phân trang sản phẩm">
           <button type="button" disabled={page === 1} onClick={() => updateParams({ page: page - 1 === 1 ? null : page - 1 })}>Trang trước</button>
           <span>Trang {page}</span>

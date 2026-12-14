@@ -196,6 +196,7 @@ function ConfirmDialog({ open, title, message, confirmLabel, confirming = false,
 
 
 function ShopForm({ shop, onSaved }) {
+  const { storefrontMode,storefrontModeStatus }=useStore()
   const creating = !shop
   const [form, setForm] = useState(() => shop && COMMERCIAL_LIVE ? deliveryAddressDraft(shop) : shop || {})
   const [saving, setSaving] = useState(false)
@@ -303,10 +304,12 @@ function ShopForm({ shop, onSaved }) {
       {COMMERCIAL_LIVE ? <label>Quận / huyện<input value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
         : <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>}
       {COMMERCIAL_LIVE ? <div className="full">
-        <CommercialLocationPicker address={form.address} ward={form.ward} city={form.city} district={form.district}
+        <CommercialLocationPicker ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} address={form.address} ward={form.ward} city={form.city} district={form.district}
           latitude={form.latitude} longitude={form.longitude} disabled={saving}
           locationVerificationToken={form.location_verification_token || ''}
           locationVerificationConfirmed={Boolean(form.location_verification_confirmed)}
+          locationVerificationSource={form.verification_source || form.routing_verification_source}
+          onInvalidateLocation={() => { setSaved(false); setForm(current => ({ ...current, location_verification_token: '', location_verification_confirmed: false })) }}
           onConfirmLocation={confirmed => setForm(current => ({ ...current, location_verification_confirmed: confirmed }))}
           onChangeAddress={value => setField('address', value)}
           onChangeWard={value => setField('ward', value)}
@@ -900,7 +903,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
             <h3>Xem trước</h3>
             <div className="editorPreview"><SellerProductImage url={form.image_url || form.image_urls[0]} alt="Ảnh xem trước của sản phẩm" /></div>
             <strong title={form.name}>{form.name.trim() || 'Tên sản phẩm'}</strong>
-            <div className="editorSummaryMeta"><b>{money(form.base_price)}</b><span>{form.variants.length} biến thể</span></div>
+            <div className="editorSummaryMeta"><b>{String(form.base_price ?? '').trim() && Number.isFinite(Number(form.base_price)) && Number(form.base_price)>0 ? money(form.base_price) : 'Chưa nhập giá hợp lệ'}</b><span>{form.variants.length} biến thể</span></div>
           </section>
           <div className="editorActions">
             {error && <div className="formError" role="alert">{error}</div>}

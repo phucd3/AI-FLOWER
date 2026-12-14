@@ -7,9 +7,12 @@ const names = {
   shipping_cost: 'Chi phí giao', failed_fee: 'Phí giao thất bại', seller_fee: 'Shop chịu',
   driver_fee: 'Tài xế chịu', platform_fee: 'Nền tảng chịu', evidence_ref: 'Mã chứng từ',
   evidence: 'Chứng từ', movement_ref: 'Mã giao dịch', reference: 'Mã giao dịch',
+  action:'Thao tác',full_name:'Họ tên mới',recipient_ids:'ID tài khoản nhận',role:'Nhóm vai trò',title:'Tiêu đề thông báo',body:'Nội dung thông báo',
   beneficiary_last_four: 'Bốn số cuối tài khoản', reason: 'Lý do', transfer_image: 'Ảnh chứng từ',
 }
 const terms = {
+  LOCK:'Khóa tài khoản',UNLOCK:'Mở lại tài khoản',DISABLE:'Vô hiệu hóa tài khoản',UPDATE_PROFILE:'Cập nhật họ tên',
+  CUSTOMER:'Customer',SELLER:'Seller',DRIVER:'Driver',
   EVIDENCE_VERIFIED: 'Đã đối chiếu chứng từ', EVIDENCE_REJECTED: 'Chứng từ chưa đạt',
   BENEFICIARY_MISMATCH: 'Thụ hưởng không khớp', INELIGIBLE: 'Không đủ điều kiện',
   BANK_REJECTED: 'Ngân hàng từ chối', UNEXECUTED_CONFIRMED: 'Chưa chuyển tiền',
@@ -56,13 +59,13 @@ export default function FinanceConfirmation() {
       } catch (err) { setError(err.message); input.focus() }
       finally { setBusy(false) }
     }}>
-      <h3 id="finance-confirmation-title">Xác nhận nghiệp vụ tài chính</h3>
+      <h3 id="finance-confirmation-title">{['ACCOUNT','NOTIFICATION'].includes(entry.context?.kind)?'Xác nhận thao tác quản trị':'Xác nhận nghiệp vụ tài chính'}</h3>
       <p>{entry.context?.title || 'Xác thực thao tác đã chọn'}{entry.context?.recipient && ` · ${entry.context.recipient}`}</p>
       {entry.context?.reference && <p>Mã hồ sơ <strong>{entry.context.reference}</strong></p>}
       {entry.context?.amount != null && <p>Số tiền hồ sơ <strong>{money(entry.context.amount)}</strong></p>}
       <dl>{Object.entries(entry.body || {}).filter(([key, value]) => names[key] && value != null && value !== '')
         .map(([key, value]) => <div key={key}><dt>{names[key]}</dt>
-          <dd>{key === 'transfer_image' ? 'Đã chọn ảnh' : amounts.has(key) ? money(value) : terms[value] || value}</dd></div>)}</dl>
+          <dd>{key === 'transfer_image' ? 'Đã chọn ảnh' : amounts.has(key) ? money(value) : Array.isArray(value)?value.join(', '):terms[value] || value}</dd></div>)}</dl>
       {Math.max(Number(entry.context?.amount || 0), ...[...amounts].map(key => Number(entry.body?.[key] || 0))) >= entry.limit * 0.8 &&
         <p role="alert">Giao dịch gần hoặc vượt hạn mức {money(entry.limit)}. Đối chiếu lại số tiền và người nhận.</p>}
       {error && <p role="alert">{error}</p>}

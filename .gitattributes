@@ -80,3 +80,8 @@ frontend/src/components/payment-availability.css text eol=lf
 frontend/src/utils/incidentQueueView.js text eol=lf
 frontend/src/utils/termsNotice.js text eol=lf
 frontend/test/commercialWorkspace.test.js text eol=lf
+
+# Hash-bound image calibration must have identical bytes on Windows and Linux.
+backend/tests/fixtures/image_match_calibration.json text eol=lf
+backend/app/services/image_match_policy.json text eol=lf
+docs/MARKETPLACE_UPGRADE_STATUS.md text eol=lf

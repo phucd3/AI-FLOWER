@@ -245,6 +245,13 @@ async function uploadFile(path, file, fields = {}, fileField = 'file', headers) 
 }
 
 export const api = {
+  adminAccounts: query => request(`/admin/accounts?${new URLSearchParams(Object.entries(query).filter(([,v])=>v!==''&&v!=null))}`),
+  adminAccount: id => request(`/admin/accounts/${id}`),
+  adminAccountAction: (id, body) => financeRequest(`/admin/accounts/${id}/actions`, {method:'POST',headers:{'Idempotency-Key':body.idempotency_key},body:JSON.stringify(body)}, {kind:'ACCOUNT',title:({LOCK:'Khóa tài khoản',UNLOCK:'Mở lại tài khoản',DISABLE:'Vô hiệu hóa tài khoản',UPDATE_PROFILE:'Cập nhật họ tên'})[body.action],recipient:`Tài khoản #${id}`}),
+  adminNotify: body => financeRequest('/admin/notifications', {method:'POST',headers:{'Idempotency-Key':body.idempotency_key},body:JSON.stringify(body)}, {kind:'NOTIFICATION',title:'Gửi thông báo trong ứng dụng',recipient:body.role?`Nhóm ${body.role}`:`Tài khoản ${body.recipient_ids.map(id=>'#'+id).join(', ')}`}),
+  adminOperations: query => request(`/admin/operations/inbox?${new URLSearchParams(query)}`),
+  notificationsInbox: (signal, page=1) => request('/notifications/inbox?page='+page+'&page_size=25', {signal}),
+  markNotificationRead: id => request(`/notifications/inbox/${id}/read`, {method:'POST'}),
   financeW04Get: (path, signal) => request(path, { signal }),
   financeW04Post: (path, body, key, signal) => request(path, {
     method:'POST', body:JSON.stringify(body), signal, headers:key ? { 'Idempotency-Key':key } : {}
@@ -254,6 +261,9 @@ export const api = {
   resolveAddress: (ref_id, signal) => request('/locations/address-place', { method: 'POST', body: JSON.stringify({ ref_id }), signal }),
   reverseAddress: (latitude, longitude, signal) => request('/locations/address-reverse', {
     method: 'POST', body: JSON.stringify({ latitude, longitude }), signal,
+  }),
+  locationOwnerConfirmation: (body, signal) => request('/locations/owner-confirmation', {
+    method: 'POST', body: JSON.stringify(body), signal,
   }),
   commercialMIS: (start, end) => request(`/admin/mis/overview?${new URLSearchParams({ start, end })}`),
   commercialMISCSV: async (start, end) => {
@@ -406,6 +416,10 @@ export const api = {
       // Local search never attaches a File, filename, image bytes or object URL.
       form.append('local_embedding', JSON.stringify(vector))
       form.append('local_model', JSON.stringify(local.local_model))
+      if (local.local_image_sha256 != null) {
+        if (!/^[0-9a-f]{64}$/.test(local.local_image_sha256)) throw new Error('Dấu vân tay ảnh không hợp lệ.')
+        form.append('local_image_sha256', local.local_image_sha256)
+      }
     } else {
       if (COMMERCIAL_LIVE) throw new Error('Tìm ảnh thương mại cần xử lý trên thiết bị trước khi gửi.')
       form.append('file', file)

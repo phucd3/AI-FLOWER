@@ -1,4 +1,6 @@
 import AdminSystemStatus from '../components/AdminSystemStatus'
+import AdminAccounts from '../components/AdminAccounts'
+import AdminOperationsInbox from '../components/AdminOperationsInbox'
 import '../admin-workspace.css'
 import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
 import { formatDeliveryAddress } from '../utils/deliveryAddress'
@@ -104,6 +106,7 @@ export default function AdminDashboard() {
   const financialAvailable = financialActionsAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const incidentQueue = useIncidentQueue(COMMERCIAL_LIVE && tab === 'incidents')
   const [incidentParcel, setIncidentParcel] = useState(null)
+  const [selectedAccountId,setSelectedAccountId]=useState(null)
   useEffect(() => {
     const params = new URLSearchParams(search)
     const target = params.get('tab')
@@ -368,6 +371,8 @@ export default function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="admin-content">
+        {COMMERCIAL_LIVE && tab === 'incidents' && <AdminOperationsInbox onIncident={setIncidentParcel}
+          onAccounts={id=>{setSelectedAccountId(id);setTab('users')}} onOrder={id=>{setSearchParams(current=>{const next=workspaceParams(current,'orders');next.set('orders_q',String(id));return next});setOrderTimeline(id)}}/>}
         {tab === 'incidents' && <section className="financeBox">
           <h3>Trung tâm công việc</h3>
           <div className="financeMetrics">
@@ -967,7 +972,7 @@ export default function AdminDashboard() {
         {/* TAB 6: USERS & SHOPS */}
         {tab === 'users' && available.users && available.shops && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-            <section className="admin-card">
+            {COMMERCIAL_LIVE ? <AdminAccounts selectedAccountId={selectedAccountId}/> : <section className="admin-card">
               <div className="admin-card-header">
                 <div>
                   <h3 className="admin-card-title">Danh sách Người dùng Hệ thống ({usersList.length})</h3>
@@ -1012,7 +1017,7 @@ export default function AdminDashboard() {
                   </table>
                 </div>
               </div>
-            </section>
+            </section>}
 
             <section className="admin-card">
               <div className="admin-card-header">

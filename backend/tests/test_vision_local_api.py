@@ -13,6 +13,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import AvailabilityCalendar, InventoryBatch, Product, ProductVariant, ShopDeliveryClosure
 from app.services import commercial_vision, image_vector_store
+from app.services.image_match_policy import ImageMatchDecision
 from test_full_demo_acceptance import demo_db
 
 
@@ -51,7 +52,7 @@ def test_local_request_without_file_requires_active_customer_and_flag(local_api,
                                    [float('nan')]+[0.0]*767,[float('inf')]+[0.0]*767,[10**400]+[0.0]*767])
 def test_local_invalid_vectors_never_query_index(local_api,monkeypatch,vector):
     data,post,_=local_api
-    monkeypatch.setattr(image_vector_store,'rank_image_candidates',lambda *a,**k:pytest.fail('Invalid vector reached index'))
+    monkeypatch.setattr(image_vector_store,'match_image_candidates',lambda *a,**k:pytest.fail('Invalid vector reached index'))
     assert asyncio.run(post(data['users']['customer'],vector=vector)).status_code==422
 
 
@@ -80,15 +81,15 @@ def test_local_ranker_receives_only_current_eligible_catalog_and_scores_are_not_
                   quantity=100,available_quantity=100,status='ACTIVE')]);db.commit()
     seen=[]
     def rank(db,vector,eligible_ids,**descriptor):
-        seen.append((eligible_ids,descriptor));return [(1,1.0000001),(2,.99)]
-    monkeypatch.setattr(image_vector_store,'rank_image_candidates',rank)
+        seen.append((eligible_ids,descriptor));return ImageMatchDecision('HIGH_CONFIDENCE_SIMILAR',((1,1.0000001),(2,.99)),'test_scope')
+    monkeypatch.setattr(image_vector_store,'match_image_candidates',rank)
     response=asyncio.run(post(data['users']['customer']))
     assert response.status_code==200
     body=response.json()
     assert seen[0][0]==[1] and [p['id'] for p in body['products']]==[1]
     assert body['products'][0]['relevance_score']==1.0
     assert body['retrieval_mode']=='local_image_similarity' and body['visual_similarity'] is True
-    assert body['vision_status']=='similarity_only' and body['vision_attributes'] is None
+    assert body['vision_status']=='HIGH_CONFIDENCE_SIMILAR' and body['vision_attributes'] is None
     assert 'chưa xác nhận' in body['reply']
     assert not asyncio.run(post(data['users']['customer'],history=[{'role':'user','content':'Dưới 100k'}])).json()['products']
     assert not asyncio.run(post(data['users']['customer'],history=[{'role':'user','content':'Tulip hồng'}])).json()['products']
@@ -100,8 +101,8 @@ def test_local_bulk_availability_has_bounded_queries_with_many_products(local_ap
         product=Product(id=index,shop_id=1,name=f'Fixture {index}',flower_type='Hoa hồng',color='Hồng',base_price=200000,status='ACTIVE')
         db.add(ProductVariant(id=index,product=product,name='Bouquet',price=200000,stock_quantity=10,is_active=True))
     db.commit()
-    monkeypatch.setattr(image_vector_store,'rank_image_candidates',lambda db,vector,eligible_ids,**kwargs:
-                        [(id_,.8) for id_ in eligible_ids[:6]])
+    monkeypatch.setattr(image_vector_store,'match_image_candidates',lambda db,vector,eligible_ids,**kwargs:
+                        ImageMatchDecision('HIGH_CONFIDENCE_SIMILAR',tuple((id_,.98) for id_ in eligible_ids[:6]),'test_scope'))
     queries=[]
     def observe(*args):queries.append(args[2])
     event.listen(db.get_bind(),'before_cursor_execute',observe)
@@ -115,8 +116,8 @@ def test_local_date_calendar_and_shop_closure_remain_authoritative(local_api,mon
     data,post,_=local_api;db=data['db'];tomorrow=routes._business_today()+timedelta(days=1)
     db.add(AvailabilityCalendar(variant_id=1,available_date=tomorrow,capacity=10,reserved_quantity=0,is_closed=False))
     db.commit()
-    monkeypatch.setattr(image_vector_store,'rank_image_candidates',lambda db,vector,eligible_ids,**kwargs:
-                        [(id_,.8) for id_ in eligible_ids[:6]])
+    monkeypatch.setattr(image_vector_store,'match_image_candidates',lambda db,vector,eligible_ids,**kwargs:
+                        ImageMatchDecision('HIGH_CONFIDENCE_SIMILAR',tuple((id_,.98) for id_ in eligible_ids[:6]),'test_scope'))
     history=[{'role':'user','content':'Giao ngày mai lúc 10h'}]
     response=asyncio.run(post(data['users']['customer'],history=history))
     assert response.status_code==200 and len(response.json()['products'])==1
@@ -124,3 +125,16 @@ def test_local_date_calendar_and_shop_closure_remain_authoritative(local_api,mon
     monkeypatch.setattr(settings,'delivery_calendar_enabled',True)
     response=asyncio.run(post(data['users']['customer'],history=history))
     assert response.status_code==200 and response.json()['products']==[]
+
+
+@pytest.mark.parametrize('status,matches',[('EXACT_MATCH',((1,1.),)),
+    ('HIGH_CONFIDENCE_SIMILAR',((1,.98),)),('NO_MATCH',()),('AMBIGUOUS',())])
+def test_visual_decision_is_not_overwritten_by_quantity_decision(local_api,monkeypatch,status,matches):
+    data,post,_=local_api
+    monkeypatch.setattr(image_vector_store,'match_image_candidates',lambda *a,**k:
+        ImageMatchDecision(status,matches,'targeted_regression'))
+    response=asyncio.run(post(data['users']['customer']))
+    assert response.status_code==200
+    assert response.json()['vision_status']==status
+    assert [p['id'] for p in response.json()['products']]==[p[0] for p in matches]
+    assert response.json()['vision_attributes'] is None

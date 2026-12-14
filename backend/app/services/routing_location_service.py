@@ -138,12 +138,12 @@ def approval_revision(db, kind, location, *, lock=False):
     if lock:
         query = query.with_for_update(read=True).execution_options(populate_existing=True)
     approval = db.scalar(query)
-    return approval.revision if approval and approval.fingerprint == fingerprint else None
+    return approval.revision if approval and not approval.review_required and approval.fingerprint == fingerprint else None
 
 
 def revoke_location_approval(db, kind, subject_id):
     approval = db.get(RoutingLocationApproval, (kind, subject_id))
-    if approval:
+    if approval and not approval.review_required:
         db.delete(approval)
 
 
@@ -158,6 +158,9 @@ def review_location(db, user, kind, subject_id, *, confirmation=None, revoke=Fal
     if not location:
         raise HTTPException(404, "Routing location not found")
     fingerprint = location_fingerprint(kind, location)
+    previous = db.get(RoutingLocationApproval, (kind, subject_id))
+    before = {'fingerprint': previous.fingerprint if previous else None,
+              'review_required': bool(previous and previous.review_required)}
     if confirmation:
         supplied, evidence = confirmation
         if not fingerprint or fingerprint != supplied or len(evidence.strip()) < 5:
@@ -166,35 +169,41 @@ def review_location(db, user, kind, subject_id, *, confirmation=None, revoke=Fal
             kind=kind, subject_id=subject_id, fingerprint=fingerprint, revision=uuid4().hex,
             approved_by=user.id, evidence_reference=evidence.strip(),
             approved_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            review_required=False, verification_source='ADMIN', provider_evidence_hash=None,
         ))
-        if settings.commercial_live:
-            db.flush()
-            db.execute(text("""
-                UPDATE public.routing_location_approvals
-                SET verification_source = 'ADMIN', provider_evidence_hash = NULL
-                WHERE kind = :kind AND subject_id = :subject_id
-            """), {"kind": kind, "subject_id": subject_id})
+        db.flush()
+        from app.services.admin_accounts_service import append_operation_audit
+        append_operation_audit(db, user.id, 'LOCATION_REVIEW',
+            'SHOP' if kind == 'shop' else 'CUSTOMER_ADDRESS', subject_id,
+            evidence.strip(), before, {'fingerprint': fingerprint, 'review_required': False})
         db.commit()
     if revoke:
-        revoke_location_approval(db, kind, subject_id)
+        # Keep the risk decision on the subject instead of deleting the only
+        # indication that automatic reconfirmation must remain blocked.
+        approval = db.get(RoutingLocationApproval, (kind, subject_id))
+        if approval is None:
+            approval = RoutingLocationApproval(kind=kind, subject_id=subject_id,
+                fingerprint=fingerprint or sha256(f"REVIEW:{kind}:{subject_id}".encode()).hexdigest(),
+                revision=uuid4().hex, approved_by=user.id,
+                evidence_reference="ADMIN_REVIEW_REQUIRED", verification_source="ADMIN")
+            db.add(approval)
+        approval.review_required = True
+        approval.revision = uuid4().hex
+        from app.services.admin_accounts_service import append_operation_audit
+        append_operation_audit(db, user.id, 'LOCATION_REVOKE',
+            'SHOP' if kind == 'shop' else 'CUSTOMER_ADDRESS', subject_id,
+            'Admin yêu cầu rà soát lại vị trí.', before,
+            {'fingerprint': fingerprint, 'review_required': True})
         db.commit()
-        return {"verified": False}
+        return {"verified": False, "review_required": True}
+    current_approval = db.get(RoutingLocationApproval, (kind, subject_id))
     result = {
         "kind": kind, "id": subject_id, "address": location.address, "city": location.city,
         "district": location.district, "latitude": location.latitude, "longitude": location.longitude,
         "fingerprint": fingerprint, "verified": bool(approval_revision(db, kind, location)),
+        "review_required": bool(current_approval and current_approval.review_required),
     }
-    if settings.commercial_live:
-        metadata = db.execute(text("""
-            SELECT verification_source, approved_by, provider_evidence_hash
-            FROM public.routing_location_approvals WHERE kind = :kind AND subject_id = :subject_id
-        """), {"kind": kind, "subject_id": subject_id}).one_or_none()
-        if metadata:
-            result.update(verification_source=metadata[0], approved_by=metadata[1],
-                          provider_evidence_hash=metadata[2].strip() if metadata[2] else None)
-        else:
-            result.update(verification_source=None, approved_by=None, provider_evidence_hash=None)
-    else:
-        result.update(verification_source="ADMIN" if result["verified"] else None, approved_by=None,
-                      provider_evidence_hash=None)
+    result.update(verification_source=current_approval.verification_source if current_approval else None,
+                  approved_by=current_approval.approved_by if current_approval else None,
+                  provider_evidence_hash=current_approval.provider_evidence_hash if current_approval else None)
     return result

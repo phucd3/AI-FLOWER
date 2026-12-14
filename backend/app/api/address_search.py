@@ -6,7 +6,7 @@ from urllib.request import HTTPRedirectHandler, build_opener
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.academic_limits import limit_address_lookup
 from app.auth import current_user
@@ -14,6 +14,7 @@ from app.config import settings
 from app.models import User
 from app.services.location_proof_service import issue_location_proof, proof_location_kind
 from app.services.vietnamese_address import address_parts
+from app.contact_validation import address_text
 
 router = APIRouter(prefix="/locations")
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -37,6 +38,46 @@ class ReverseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
+class OwnerConfirmationIn(ReverseIn):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    address: str = Field(min_length=5, max_length=255)
+    city: str = Field(min_length=2, max_length=100)
+    district: str = Field(min_length=2, max_length=100)
+    confirmed: bool = Field(strict=True)
+
+    @field_validator('address', 'city', 'district')
+    @classmethod
+    def address_fields(cls, value, info):
+        return address_text(value, required=info.field_name == 'address')
+
+
+@router.post('/owner-confirmation')
+def confirm_owner_location(payload: OwnerConfirmationIn, user: User = Depends(current_user)):
+    """Record an explicit declaration, never label it as provider verification.
+
+    No geocoder/provider request is made. Existing quote geofence, route-provider,
+    ownership and signed/replay-proof checks still decide delivery eligibility.
+    """
+    kind = proof_location_kind(user.role)
+    if settings.recovery_mode:
+        raise HTTPException(503, 'Hệ thống đang bảo trì, chưa thể xác nhận vị trí.')
+    if not payload.confirmed:
+        raise HTTPException(422, 'Bạn cần kiểm tra địa chỉ và xác nhận ghim trước khi tiếp tục.')
+    limit_address_lookup()
+    location = SimpleNamespace(**payload.model_dump(exclude={'confirmed'}))
+    evidence = json.dumps({'owner_id': user.id, 'kind': kind,
+                           'address': location.address, 'city': location.city,
+                           'district': location.district, 'latitude': location.latitude,
+                           'longitude': location.longitude, 'confirmed': True},
+                          ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    return {**payload.model_dump(exclude={'confirmed'}),
+            'location_verification_token': issue_location_proof(
+                user, kind, location, 'OWNER_CONFIRMED', evidence),
+            'verification_source': 'OWNER_CONFIRMED', 'needs_admin_review': False,
+            'requires_user_confirmation': False,
+            'notice': 'Vị trí do bạn xác nhận; điều kiện giao hàng vẫn được kiểm tra khi đặt đơn.'}
 
 
 class NoRedirect(HTTPRedirectHandler):

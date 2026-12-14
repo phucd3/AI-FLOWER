@@ -157,7 +157,7 @@ def image_index_status(db):
     return {'ready': bool(rows), 'product_count': int(rows)}
 
 
-def rank_image_candidates(db, vector, eligible_ids, *, model_id=MODEL_ID,
+def _image_candidate_rows(db, vector, eligible_ids, *, model_id=MODEL_ID,
                           model_revision=MODEL_REVISION, weights_sha256=WEIGHTS_SHA256,
                           preprocessing_version=PREPROCESSING_VERSION, limit=6):
     descriptor = _namespace(model_id, model_revision, weights_sha256, preprocessing_version)
@@ -167,15 +167,39 @@ def rank_image_candidates(db, vector, eligible_ids, *, model_id=MODEL_ID,
         raise ValueError('Image ranking limit must be between 1 and 20')
     if not ids:
         return []
-    rows = db.execute(text(f"""SELECT e.product_id,
+    rows = db.execute(text(f"""WITH scored AS (SELECT e.product_id, e.image_sha256,
          max(1-(e.embedding <=> CAST(:embedding AS vector))) AS similarity
         FROM public.product_image_embeddings e
         JOIN public.products p ON p.id=e.product_id JOIN public.shops s ON s.id=p.shop_id
         WHERE e.product_id IN :ids AND {_PUBLIC_SCOPE}
           AND e.model_id=:model_id AND e.model_revision=:model_revision AND e.weights_sha256=:weights_sha256
           AND e.preprocessing_version=:preprocessing_version AND e.catalog_fingerprint={_FINGERPRINT}
-        GROUP BY e.product_id ORDER BY similarity DESC,e.product_id ASC LIMIT :limit
+        GROUP BY e.product_id,e.image_sha256),
+        families AS (SELECT image_sha256, row_number() OVER
+            (ORDER BY max(similarity) DESC,image_sha256) AS family_rank
+            FROM scored GROUP BY image_sha256),
+        numbered AS (SELECT scored.*,row_number() OVER
+            (PARTITION BY image_sha256 ORDER BY similarity DESC,product_id) AS within_family
+            FROM scored)
+        SELECT n.product_id,n.image_sha256,n.similarity FROM numbered n
+        JOIN families f ON f.image_sha256=n.image_sha256
+        WHERE f.family_rank<=2 AND n.within_family<=:limit
+        ORDER BY f.family_rank,n.similarity DESC,n.product_id
         """).bindparams(bindparam('ids', expanding=True)), {
             **descriptor, 'embedding': literal, 'ids': ids, 'limit': limit,
         })
-    return [(int(row.product_id), max(-1.0, min(1.0, float(row.similarity)))) for row in rows]
+    return [(int(row.product_id), max(-1.0, min(1.0, float(row.similarity))),row.image_sha256) for row in rows]
+
+
+def match_image_candidates(db, vector, eligible_ids, *, image_sha256=None, limit=6, **descriptor):
+    from app.services.image_match_policy import accept_candidates
+    # Inspect competing image families even when the caller only needs one card.
+    # This bounded pool is ranking input, never a promise to return twenty items.
+    if type(limit) is not int or not 1<=limit<=20:
+        raise ValueError('Image ranking limit must be between 1 and 20')
+    rows=_image_candidate_rows(db,vector,eligible_ids,limit=20,**descriptor)
+    return accept_candidates(rows,image_sha256=image_sha256,limit=limit)
+
+
+def rank_image_candidates(db, vector, eligible_ids, *, limit=6, **descriptor):
+    return list(match_image_candidates(db,vector,eligible_ids,limit=limit,**descriptor).matches)

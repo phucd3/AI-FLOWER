@@ -222,6 +222,12 @@ export async function verifySellerProductWorkspace(browser, origin, out) {
       assert(result.filtered.documentWidth <= width, 'The long selected option exceeds the document viewport')
       await panel.scrollIntoViewIfNeeded()
       await page.screenshot({ path: join(out, 'seller-products-' + width + '.png'), animations: 'disabled' })
+      await panel.getByRole('button',{name:'Thêm sản phẩm',exact:true}).click()
+      const preview=page.locator('.editorSummaryMeta b')
+      await preview.waitFor()
+      assert.equal(await preview.textContent(),'Chưa nhập giá hợp lệ')
+      result.blankPricePreview=await preview.textContent()
+      await page.screenshot({path:join(out,'seller-blank-price-'+width+'.png'),animations:'disabled'})
       assert.deepEqual(result.writes, [], 'Reading and filtering products must not send a mutation')
       assert.deepEqual(result.pageErrors, [])
       result.status = 'PASS'

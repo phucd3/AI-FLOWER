@@ -10,13 +10,14 @@ import { cities } from '../data/locations'
 import { maskEmail, maskPhone } from '../utils/privacy'
 import { SocialConnections } from '../components/SocialAuth'
 import CommercialLocationPicker from '../components/CommercialLocationPicker'
+import AccountNotifications from '../components/AccountNotifications'
 import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress } from '../utils/deliveryAddress'
 
 const blankAddress = () => ({ recipient_name: '', recipient_phone: '', city: '', district: '', address: '', note: '', is_default: false })
 const blankPassword = () => ({ current_password: '', new_password: '', confirm_password: '' })
 
 export default function Settings() {
-  const { user, updateProfile, changePassword, logout } = useStore()
+  const { user, updateProfile, changePassword, logout, storefrontMode, storefrontModeStatus } = useStore()
   const navigate = useNavigate()
   const [name, setName] = useState(user?.full_name || '')
   const [profileSaving, setProfileSaving] = useState(false)
@@ -120,8 +121,12 @@ export default function Settings() {
       const saved = address.id ? await api.updateAddress(address.id, payload) : await api.createAddress(payload)
       setAddress(null)
       setAddressMessage(saved.routing_verified
-        ? 'Địa chỉ được VIETMAP xác minh tự động và đã lưu.'
-        : 'Địa chỉ đã lưu và đang chờ Admin rà soát độ tin cậy.')
+        ? saved.routing_verification_source === 'OWNER_CONFIRMED'
+          ? 'Đã lưu địa chỉ do bạn xác nhận. Điều kiện giao hàng được kiểm tra khi đặt đơn.'
+          : 'Đã lưu địa chỉ có bằng chứng xác minh vị trí.'
+        : saved.location_review_required
+          ? 'Địa chỉ đã lưu; Admin đang cần rà soát vị trí này.'
+          : 'Đã lưu địa chỉ. Hãy xác nhận ghim để sử dụng tính phí giao hàng.')
       await loadAddresses()
     } catch (error) { setAddressError(error.message || 'Không thể lưu địa chỉ.') }
     finally { setAddressSaving(false) }
@@ -187,6 +192,7 @@ export default function Settings() {
     </section>
 
     <SocialConnections />
+    {COMMERCIAL_LIVE && <AccountNotifications key={user?.id}/>}
     <section id="addresses" className="settingsSection dataCard">
       <div className="settingsSectionHeading"><span className="settingsSectionIcon"><MapPin size={18}/></span><div><h2>Sổ địa chỉ</h2><p>Địa chỉ được lưu riêng cho tài khoản này và có thể chọn khi thanh toán.</p></div><button className="secondary" type="button" onClick={() => { setAddress(blankAddress()); setAddressError('') }}><Plus size={15}/> Thêm địa chỉ</button></div>
       {addressMessage && <div className="settingsSuccess" role="status"><ShieldCheck size={15}/>{addressMessage}</div>}{addressError && <div className="formError" role="alert">{addressError}</div>}
@@ -202,10 +208,12 @@ export default function Settings() {
           <label>Tỉnh / thành phố<select value={address.city || ''} onChange={event => changeAddressLocation({ city: event.target.value, district: '' })}><option value="">Chọn tỉnh/thành</option>{(COMMERCIAL_LIVE && address.city && !cities.includes(address.city) ? [...cities, address.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
           <label>Quận / huyện<input value={address.district || ''} maxLength={100} onChange={event => changeAddressLocation({ district: event.target.value })}/></label>
           {COMMERCIAL_LIVE ? <div className="settingsWide">
-            <CommercialLocationPicker key={address.id || 'new'} address={address.address} ward={address.ward} city={address.city}
+            <CommercialLocationPicker ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} key={address.id || 'new'} address={address.address} ward={address.ward} city={address.city}
               district={address.district} latitude={address.latitude} longitude={address.longitude}
               locationVerificationToken={address.location_verification_token || ''}
               locationVerificationConfirmed={Boolean(address.location_verification_confirmed)}
+              locationVerificationSource={address.verification_source || address.routing_verification_source}
+              onInvalidateLocation={() => setAddress(current => ({ ...current, location_verification_token: '', location_verification_confirmed: false }))}
               onConfirmLocation={confirmed => setAddress(current => ({ ...current, location_verification_confirmed: confirmed }))}
               disabled={addressSaving}
               onChangeAddress={value => setAddress(current => ({ ...current, address: value, location_verification_confirmed: false }))}

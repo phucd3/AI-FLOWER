@@ -200,6 +200,8 @@ def apply_observation(db: Session, order, attempt, observation):
     payment.transaction_code = f'PAYOS-{attempt["reference"]}'
     order.status = parcels[0].status = 'CONFIRMED'
     delivery = parcels[0].delivery
+    from app.services import merchant_sla
+    merchant_sla.activate(parcels[0],delivery,confirmed_at)
     delivery.sla_started_at, delivery.sla_deadline_at = delivery_sla_window(
         confirmed_at, delivery.delivery_type, commercial_live=settings.commercial_live,
         delivery_date=order.requested_delivery_date, time_slot=order.requested_time_slot,

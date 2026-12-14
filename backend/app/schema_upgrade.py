@@ -11,6 +11,7 @@ from app.config import settings
 from app import models as _models  # Ensure all ORM tables are registered.
 from app.social_models import SOCIAL_TABLES
 from app.onboarding_models import ONBOARDING_TABLE_NAMES
+from app.admin_operations_models import ADMIN_OPERATIONS_TABLE_NAMES
 from app.services.social_oauth import available_providers
 
 SOCIAL_TABLE_NAMES = {table.name for table in SOCIAL_TABLES}
@@ -23,6 +24,7 @@ ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES = frozenset({
     'crm_customer_profiles', 'crm_marketing_consent_events', 'crm_policy_versions',
     'crm_loyalty_ledger', 'crm_campaigns', 'crm_support_tickets', 'crm_support_ticket_events',
 })
+ACADEMIC_UNUSED_ADMIN_OPERATIONS_TABLES = frozenset(ADMIN_OPERATIONS_TABLE_NAMES)
 
 
 def upgrade_schema(*, target_engine=engine, connection=None):
@@ -37,6 +39,7 @@ def upgrade_schema(*, target_engine=engine, connection=None):
         release_migration_tables = (
             _models.SELLER_FINANCE_TABLES | _models.FINANCIAL_RECONCILIATION_TABLES
             | _models.DELIVERY_CALENDAR_TABLES | _models.PARCEL_PRICING_TABLES | SOCIAL_TABLE_NAMES | ONBOARDING_TABLE_NAMES
+            | ADMIN_OPERATIONS_TABLE_NAMES
         )
         bootstrap_tables = [table for table in Base.metadata.sorted_tables
                             if table.name not in release_migration_tables]
@@ -345,7 +348,7 @@ def verify_schema_ready(*, target_engine=engine):
             missing.append("product_embeddings cosine index")
         social_enabled = bool(available_providers())
         for table in Base.metadata.sorted_tables:
-            if settings.academic_demo and table.name in ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES:
+            if settings.academic_demo and table.name in (ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES | ACADEMIC_UNUSED_ADMIN_OPERATIONS_TABLES):
                 continue
             if table.name in SOCIAL_TABLE_NAMES and not social_enabled:
                 continue

@@ -3,21 +3,19 @@ import { LocateFixed, MapPin, Search } from 'lucide-react'
 import { api } from '../services/api'
 import { cityCenters, vietnamCenter } from '../data/locations'
 import { commercialTermsPublication, commercialTermsVersion, PUBLIC_REGISTRATION_TERMS_VERSION } from '../utils/commercialTerms'
-import { formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
+import { deliveryAddressForStorage, formatDeliveryAddress, hasLocationPin, locationSearchMatches, mergeProviderLocation } from '../utils/deliveryAddress'
 import './commercial-location.css'
 
 const PinMap = lazy(() => import('./CommercialPinMap'))
 const automaticLookup = commercialTermsVersion(import.meta.env) === PUBLIC_REGISTRATION_TERMS_VERSION &&
   commercialTermsPublication(import.meta.env).approved
 
-export function hasLocationPin(latitude, longitude) {
-  return latitude !== '' && longitude !== '' && latitude != null && longitude != null &&
-    Math.abs(Number(latitude)) <= 90 && Math.abs(Number(longitude)) <= 180
-}
+export { hasLocationPin } from '../utils/deliveryAddress'
 
 export default function CommercialLocationPicker({
   address, ward, city, district, latitude, longitude, onChangeAddress, onChangeWard, onPickPlace, onPin, disabled, children,
   locationVerificationToken = '', locationVerificationConfirmed = false, onConfirmLocation = () => {},
+  locationVerificationSource = '', onInvalidateLocation = () => {}, ownerConfirmationAllowed = false,
 }) {
   const inputId = useId()
   const [matches, setMatches] = useState([])
@@ -33,7 +31,7 @@ export default function CommercialLocationPicker({
     setMatches([])
     setMessage('')
     setBusy('')
-  }, [city, district])
+  }, [city, district, disabled])
 
   const cancelLookup = () => {
     active.current?.abort()
@@ -51,19 +49,26 @@ export default function CommercialLocationPicker({
     try {
       await operation(controller.signal)
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (active.current === controller && !controller.signal.aborted) {
         setMessage(error.status === 429
           ? 'Bạn đã tìm nhiều lần. Hãy thử lại sau hoặc ghim trực tiếp trên bản đồ.'
+          : kind === 'confirm' && [409, 422].includes(error.status)
+          ? 'Chưa xác nhận được vị trí. Hãy kiểm tra địa chỉ và ghim rồi xác nhận lại.'
+          : kind === 'confirm'
+          ? 'Chưa xác nhận được vị trí lúc này. Địa chỉ và ghim vẫn được giữ; hãy thử lại sau.'
           : 'Không xác định được địa chỉ lúc này. Bạn có thể ghim trực tiếp trên bản đồ.')
       }
     } finally {
-      if (!controller.signal.aborted) setBusy('')
+      if (active.current === controller && !controller.signal.aborted) {
+        active.current = null
+        setBusy('')
+      }
     }
   }
 
   const search = (value = address) => run('search', async signal => {
     const text = formatDeliveryAddress(value, district, city, ward).slice(0, 255)
-    const results = await api.searchAddresses(text, signal)
+    const results = locationSearchMatches(await api.searchAddresses(text, signal))
     if (signal.aborted) return
     setMatches(results)
     if (results.length === 0) setMessage('Chưa tìm thấy địa chỉ. Thử tên đường khác hoặc ghim trên bản đồ.')
@@ -80,16 +85,20 @@ export default function CommercialLocationPicker({
   })
 
   const reversePin = async (point, signal) => {
+    if (!hasLocationPin(point?.latitude, point?.longitude)) {
+      setMessage('Điểm đã chọn chưa có tọa độ hợp lệ. Hãy chọn lại trên bản đồ.')
+      return
+    }
     onPin(point)
     setMapOpen(true)
     setMessage('Đang tìm địa chỉ gần vị trí đã chọn…')
     try {
       const result = await api.reverseAddress(point.latitude, point.longitude, signal)
       if (signal.aborted) return
-      onPickPlace(mergeProviderLocation({ address, ward, city, district }, result))
+      onPickPlace(mergeProviderLocation({ address, ward, city, district }, result, { preferProvider: true }))
       setMessage(result.location_verification_token
         ? 'VIETMAP tìm thấy địa chỉ gần ghim. Hãy kiểm tra địa chỉ và xác nhận ghim bên dưới trước khi lưu.'
-        : 'Đã tìm địa chỉ gần ghim nhưng kết quả chưa đủ tin cậy; Admin sẽ rà soát trước khi dùng để giao.')
+        : 'Đã tìm địa chỉ gần ghim. Kiểm tra địa chỉ và tự xác nhận vị trí trước khi lưu.')
     } catch (error) {
       if (signal.aborted) return
       setMessage(error.status === 429
@@ -115,19 +124,40 @@ export default function CommercialLocationPicker({
         : 'Chưa lấy được vị trí hiện tại. Hãy thử lại hoặc chọn điểm trên bản đồ.')
       return
     }
+    const coords = result.position?.coords
+    if (!hasLocationPin(coords?.latitude, coords?.longitude)) {
+      setMessage('Thiết bị chưa trả về tọa độ hợp lệ. Hãy thử lại hoặc chọn điểm trên bản đồ.')
+      return
+    }
     const point = {
-      latitude: Number(result.position.coords.latitude.toFixed(7)),
-      longitude: Number(result.position.coords.longitude.toFixed(7)),
+      latitude: Number(Number(coords.latitude).toFixed(7)),
+      longitude: Number(Number(coords.longitude).toFixed(7)),
     }
     await reversePin(point, signal)
   })
 
   const selectPin = point => run('reverse', signal => reversePin(point, signal))
-  const changeWard = event => { cancelLookup(); onChangeWard(event.target.value) }
+  const changeWard = event => { cancelLookup(); onInvalidateLocation(); onChangeWard(event.target.value) }
 
   const pin = hasLocationPin(latitude, longitude) ? [Number(latitude), Number(longitude)] : null
   const region = cityCenters[city] || vietnamCenter
   const searchable = (address || '').trim().length >= 5
+  const ownerConfirmable = pin && searchable && Boolean(city?.trim())
+  const confirmOwnerLocation = () => run('confirm', async signal => {
+    if (!ownerConfirmationAllowed || !ownerConfirmable || !locationVerificationConfirmed) return
+    const result = await api.locationOwnerConfirmation({
+      address: deliveryAddressForStorage({ address, ward, city, district }), city, district: district || '',
+      latitude: pin[0], longitude: pin[1], confirmed: true,
+    }, signal)
+    if (signal.aborted) return
+    const place = mergeProviderLocation({ address, ward, city, district }, result)
+    if (!place.location_verification_token || result.verification_source !== 'OWNER_CONFIRMED') {
+      throw new TypeError('Invalid owner location proof')
+    }
+    onPickPlace(place)
+    onConfirmLocation(true)
+    setMessage('Nguồn xác nhận vị trí: chính bạn. Hệ thống vẫn kiểm tra địa chỉ, tọa độ và khả năng giao hàng khi lưu.')
+  })
 
   return <div className="commercialLocation">
     <label htmlFor={inputId}>Địa chỉ chi tiết</label>
@@ -137,6 +167,7 @@ export default function CommercialLocationPicker({
         onChange={event => {
           const value = event.target.value
           cancelLookup()
+          onInvalidateLocation()
           onChangeAddress(value)
           if (automaticLookup && value.trim().length >= 5) {
             searchTimer.current = window.setTimeout(() => search(value), 800)
@@ -181,11 +212,18 @@ export default function CommercialLocationPicker({
         ? 'Đã ghim vị trí. Bạn có thể sửa địa chỉ chi tiết và kiểm tra lại ghim trước khi lưu.'
         : 'Tìm địa chỉ hoặc ghim chính xác điểm giao nhận.')}
     </div>
-    {locationVerificationToken && <label className="commercialLocationConfirm">
-      <input type="checkbox" checked={Boolean(locationVerificationConfirmed)} disabled={disabled}
+    {pin && <label className="commercialLocationConfirm" htmlFor={`${inputId}-confirm`}>
+      <input id={`${inputId}-confirm`} type="checkbox" checked={Boolean(locationVerificationConfirmed)} disabled={disabled || Boolean(busy)}
         onChange={event => onConfirmLocation(event.target.checked)}/>
       <span>Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận/giao hàng.</span>
     </label>}
+    {pin && !locationVerificationToken && <div className="commercialLocationOwnerConfirm">
+      <p>{!ownerConfirmationAllowed && <strong>Môi trường hiện tại chưa mở xác nhận vị trí tự phục vụ. </strong>}Đọc lại địa chỉ, kiểm tra ghim rồi xác nhận vị trí của bạn. Địa chỉ có rủi ro vẫn có thể cần được rà soát.</p>
+      <button className="secondary" type="button" disabled={disabled || !ownerConfirmationAllowed || Boolean(busy) || !ownerConfirmable || !locationVerificationConfirmed}
+        onClick={confirmOwnerLocation}>{busy === 'confirm' ? 'Đang xác nhận…' : 'Xác nhận vị trí của tôi'}</button>
+    </div>}
+    {locationVerificationToken && locationVerificationSource === 'OWNER_CONFIRMED' &&
+      <small className="commercialLocationStatus">Vị trí do chủ địa chỉ tự xác nhận.</small>}
     {children}
     {mapOpen && <Suspense fallback={<small role="status">Đang tải bản đồ…</small>}>
       <PinMap key={city || ''} pin={pin} center={region} zoom={cityCenters[city] ? 13 : 5}

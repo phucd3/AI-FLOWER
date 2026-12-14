@@ -132,6 +132,27 @@ def _base_lines():
                Payment.method.in_(('COD','PAYOS','WALLET')),
                Payment.status.in_(('PAID','PARTIALLY_REFUNDED'))))
 
+
+def _completed_history_lines():
+    """Find fulfilment history even when its payment/parcel proof is missing.
+
+    These rows never add sold units. They prevent incomplete delivered history
+    (including absent or conflicting payment records) from becoming a verified
+    zero merely because it failed the stricter sale-proof join above.
+    """
+    delivered = select(Delivery.id).outerjoin(DeliveryJob, DeliveryJob.delivery_id==Delivery.id).where(
+        Delivery.seller_order_id==SellerOrder.id,
+        or_(Delivery.status=='DELIVERED', DeliveryJob.status=='DELIVERED',
+            DeliveryJob.delivered_at.is_not(None))).exists()
+    return (select(OrderItem.id,OrderItem.product_id,OrderItem.variant_id,OrderItem.quantity)
+        .select_from(OrderItem).join(Order,Order.id==OrderItem.order_id)
+        .outerjoin(SellerOrder,and_(SellerOrder.order_id==OrderItem.order_id,
+            SellerOrder.shop_id==OrderItem.shop_id,SellerOrder.seller_id==OrderItem.seller_id))
+        .where(OrderItem.quantity>0,
+               ~and_(Order.status.in_(('FAILED','CANCELLED')),
+                     or_(SellerOrder.id.is_(None),SellerOrder.status.in_(('FAILED','CANCELLED')))),
+               or_(Order.status=='DELIVERED',SellerOrder.status=='DELIVERED',delivered)))
+
 def _verified_lines(db,product_ids=None):
     refund_goods=FinancialCase.details['goods'].as_string().cast(String)
     zero_goods=refund_goods.regexp_match(r'^[+-]?0+([.]0+)?([eE][+-]?[0-9]+)?$')
@@ -165,7 +186,7 @@ def verified_sales_projection(db,product_ids=None,*,by_variant=True):
     lines=_verified_lines(db,product_ids).cte('verified_sales_lines')
     # This state is deliberately independent of reviews and of seller settlement.
     # Unknown line attribution is omitted, not converted from a refund amount.
-    missing=_base_lines().where(_origin(db,uncertain=True),~OrderItem.id.in_(select(lines.c.id)))
+    missing=_completed_history_lines().where(_origin(db,uncertain=True),~OrderItem.id.in_(select(lines.c.id)))
     if product_ids is not None:missing=missing.where(OrderItem.product_id.in_(product_ids))
     combined=union_all(
         select(lines.c.product_id,lines.c.variant_id,lines.c.quantity,literal(0).label('uncertain')),

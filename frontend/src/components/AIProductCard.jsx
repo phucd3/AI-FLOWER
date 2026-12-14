@@ -5,10 +5,12 @@ import { formatMoney } from '../services/aiService'
 import { getAIEligibility, unitLabel } from '../utils/aiEligibility'
 import SoldQuantity from './SoldQuantity'
 import { useStore } from '../context/StoreContext'
+import { productSoldEvidence } from '../utils/storefrontProduct'
 
 export default function AIProductCard({ p, compact = false, onAdd, onCompare }) {
   const { products } = useStore() || {}
   const storeProduct = products?.find(item => item.id === p.id)
+  const sold = productSoldEvidence(p, storeProduct)
   const imageUrl = p.image_url || (p.image_urls && p.image_urls[0]) || storeProduct?.image_url || (storeProduct?.image_urls && storeProduct.image_urls[0]) || null
   const [imgFailed, setImgFailed] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -60,7 +62,7 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
         <div className="chatProductInfo"><b>{p.name}</b><small>{p.shop}</small></div>
       </Link>
     </div>
-    <SoldQuantity value={p.sold_quantity ?? storeProduct?.sold_quantity} status={p.sold_quantity_status || storeProduct?.sold_quantity_status}/>
+    <SoldQuantity value={sold.value} status={sold.status}/>
     <div className="chatMetaGrid">
       <div><strong>{priceLabel}</strong><small>{p.selected_variant_name || p.displayVariant?.name || (p.variants?.length > 1 ? `${p.variants.length} biến thể` : 'Khoảng giá')}</small></div>
       <div>{p.reviews > 0 && p.rating != null ? <><strong><Star size={12} fill="currentColor"/> {p.rating}</strong><small>{p.reviews} đánh giá</small></> : <small>Chưa có đánh giá</small>}</div>

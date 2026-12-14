@@ -1,0 +1,59 @@
+# Marketplace upgrade — development qualification
+
+Updated 14 December 2026 ICT. Branch `codex/marketplace-business-upgrade`, created from certified `7aa6c000bf5a6616af007e7fb95456369251c0ab`. This is a new development change, not a certified deployment. LIVE remains `b8c0d7c34b5886e4606d39a1da079cf1d09874bd`. No cloud resources, LIVE/Academic writes, deployment, migration, guard or domain changes were performed. New resource cost: USD 0.
+
+## Certification boundaries
+
+CI `49161115430` belongs to 7aa6 only. Its preserved GHCR backend is `sha256:d4d9922174a641434260605cca90495b29f79facffe124a60210fa41866f53b5`; frontend is `sha256:c8f02d38244edac97a57a0e2e8ef6569de226bc404b572e630b45467d8fcebaf`. No new hosted CI or GHCR digest has been issued for this change. Do not inherit old release-gate totals. The original certified worktree remains clean.
+
+## Validation matrix and requirement status
+
+| Requirement | Implemented and verified scope | Still open |
+|---|---|---|
+| R01 Search/AI | Shared species/color/component parsing and business constraints across catalog suggestions, text, semantic and visual routes; no mix/exclusions; missing composition cannot establish purity. Existing ordinary legacy name matching retained. | Full production catalog metadata audit and new-image online qualification. |
+| R02 sold evidence | Verified/partial/unknown projection; no unknown-to-zero conversion; payment/receipt/refund evidence checked; card projection keeps number and status paired. | Historical uncertainty remains explicitly unknown; no history repair claimed. |
+| R04/R07 location | Owner-bound signed proof, one-use replay protection, exact address/coordinates, flagged-address refusal and preserved Admin approval; GPS reverse-address replacement and stale-response cancellation; checkbox/mobile/error states. | Separate writer enablement approval; owner-confirmation stays blocked by the existing Commercial guard. No claim that this is enabled LIVE. |
+| R05 operations | Pre-job parcels included; existing incident workflow retained; first Seller acknowledgement and ready actor/time captured on SellerOrder; approved 60/60 policy for newly enrolled parcels. | End-to-end deployment qualification; Express/FAST preparation SLA remains UNKNOWN because no booked-slot preparation policy was approved. New queue does not replace financial dispute/refund authorization. |
+| R06 accounts | Search/filter/pagination, owner-scoped inbox, profile fullname, lock/unlock/disable with obligations, session revocation, append-only operation journal and in-app individual/group notifications; request-bound Admin confirmation; no role/financial edit or second Admin. | Activity view explicitly covers the new operation/location journal, not a reconstructed complete historical activity log. No external email/SMS channel claimed. |
+| AI image accuracy | Local pinned SigLIP model, calibrated absolute threshold plus competing-family gap, four result statuses, no filler, same-image shops permitted, eligibility before ranking. | White-rose-specific fixture, substantial background changes, broader independent images, current browser WASM/native equivalence and complete integrated image flow. Small fixture performance is not species recognition. |
+| AI layout | Separate body/attachment/quick/composer/footer; bounded autogrow/IME; Chrome/Edge responsive geometry, faults/cancel and actual Chromium zoom. | Physical mobile keyboard/device verification and full real-Backend browser journey; mocks are identified below. |
+| UI Shop/price | Shop hero contrast on white background, responsive widths; empty price preview says “Chưa nhập giá hợp lệ”; existing Seller table accessibility/filtering retained. | Final deployed-website verification. |
+| M2 R09–R13 | Not implemented in this change. Existing availability/batch/parcel services retained. | Separate material/sale/shipping dimensions, same-day lots, external fulfillment, mixed-method checkout, finance/MIS integration and independent review. |
+| M3 R08/R14–R16 | Existing VoucherWorkspace remains; no duplicate creation form or LIVE writer opened. | Follow, claim wallet, follower eligibility/lifecycle/budget/concurrency changes. |
+| M4 R03 | payOS and Public Wallet remain LOCKED. Existing payment capture only gains enrolled-SLA activation. | Pilot scope, provider conditions, mock/sandbox qualification, end-to-end ledger/MIS and fresh immutable certification. |
+
+## Approved merchant SLA semantics
+
+Owner selected confirmation within 60 minutes and preparation by 60 minutes before the delivery window. New Commercial checkout explicitly enrolls `MERCHANT_60_60_V1`; legacy rows keep NULL. COD/Wallet activate at fulfillment eligibility, payOS only at verified applicable capture; pending payment never starts the Shop clock. System-assigned CONFIRMED is not a Seller acknowledgement. Explicit same-status confirmation records the first actor/time, and retries preserve it. STANDARD/SCHEDULED use the existing Vietnam-time `delivery_window()` converted to UTC; Express/FAST preparation is UNKNOWN with a reason. A deadline already in the past is not clamped or restarted. Equality at the deadline is within time; the next instant is overdue.
+
+The existing customer-approved reschedule event records the previous/new preparation deadline. First confirmation/ready fields describe the initial cycle, not every redelivery attempt and not a complete append-only journal. Delivery SLA fields and financial history retain their existing meaning.
+
+Additive SQL: `20261215_owner_confirmed_location`, `20261215_marketplace_admin`, `20261215_merchant_sla`. Tested only in disposable PostgreSQL with network none. Down migrations refuse to erase attestation, review flags, operation history or enrolled SLA history. Application rollback retains additive columns/tables. New image requires verified schema/ACL and explicit migration authorization on its target; current Academic schema compatibility is not assumed.
+
+## Evidence and tests
+
+All paths below are relative to the repository root; raw prior failures remain alongside corrected results under `output/marketplace-upgrade`.
+
+- Full Backend milestone: **1688 PASS, 57 SKIP, 54 subtests PASS**, `backend-final-unit-regression.log`. This precedes the final missing-composition purity guard; its affected AI/catalog regression then passed **147**, `catalog-purity-final.log`. SKIP is not PASS. The newly added PostgreSQL-only migration/race cases were subsequently exercised separately; the entire old PostgreSQL/integration suite is not certified by these selected runs.
+- Current selected PostgreSQL: **133 PASS, 0 SKIP**, `postgres-20261214T165402Z/receipt.json` and `pytest.log`; actual additive SQL, runtime ACL, proof replay, legacy preservation, 60/60 boundaries, request-bound step-up and real two-transaction Seller/Driver races. Container ownership, empty DB identity, network none, source hashes and cleanup are recorded. No production data is present.
+- Actual pgvector/runtime-readonly image tests: **46 PASS**, `postgres-20261214T162747Z`; includes original three image-vector PostgreSQL cases. Scope predates later unrelated SLA changes; it is not a final immutable image certification.
+- Frontend units: **171 PASS, 0 SKIP**, `frontend-final-units.log`; build PASS, `frontend-final-build.log`. Existing large map chunk warning remains visible.
+- AI layout: Chrome 14 and Edge 14 mode/viewport combinations, including 390x460, `ai-layout-final` and `ai-layout-final-edge`. Interaction/fault/cancel/IME/model-state checks **16 PASS**, `ai-interactions-final`. Deliberately injected 429/500 resource errors are listed as expected; unexpected warnings/page errors are separately checked. Browser APIs and Worker are mocked for these tests.
+- Actual Chromium `chrome.tabs.setZoom`: 100%, 125%, 150%, `ai-native-zoom-chromium/native-zoom.json`; true DPR verified, not CSS/device-scale emulation. Branded Chrome extension could not start its service worker; that attempt is retained as a setup failure, not PASS.
+- Admin browser: `admin-stepup-final/results.json`, six widths, delayed-detail race, correct target, 25/10 notification pagination and real confirmation dialog before operation submission, synthetic API only. Backend confirmation/RBAC/idempotency are separately tested through ASGI.
+- Location browser: `location-guard-final-stable/location-ui-results.json`, Customer/Seller faults, GPS race, manual confirmation, six widths and guarded writer refusal; synthetic GPS/provider/proof routes. Server proof/ownership/ACL checks are separate PostgreSQL/API evidence.
+- Shop/Seller browser: `storefront-final-correct-route`, contrast **11.84:1** for white text over the worst-case white hero background, three widths; existing table keyboard/filter cases and blank-price preview. No business mutation.
+
+## Image calibration limits and metrics
+
+Pinned model SHA-256 `03e61be280fb24114facd87a1e1e6b2b654aad49845686da2f930c72740914aa`. Seven unique catalog-photo families. Derivatives of each original stay in one split. One pre-existing negative photo duplicated a catalog original; the first contaminated report is preserved under `image-accuracy/history` and is not qualified. Corrected split excludes that duplicate; no holdout-driven threshold adjustment.
+
+Validation: 28 queries (20 positive/8 negative). Holdout: 24 (15 positive/9 negative). Absolute threshold 0.937009334564209, gap 0.015498518943786623. On this fixture only: positive top-1 accuracy 1.0, accepted precision 1.0, negative rejection 1.0, false-positive rate 0.0. Holdout acceptance coverage is 15/24, not a universal 100% success claim. Returned-k precision at k=1/3/6 is 1.0 (holdout returned counts 15/20/20); empty slots are not filled or counted as retrieved products. `image-accuracy/returned-precision.json` defines denominator and binds the calibration SHA. This measures image-family relevance, not correctness of product taxonomy. Two catalog rows use the same picture with conflicting metadata; no LIVE catalog repair occurred.
+
+## Independent review and release decision
+
+Reviewer agent `/root/market_admin_arch` performed separate read-only architecture/security/business reviews, not an external human audit. Findings corrected include the visual-decision variable overwritten by quantity eligibility, stale Admin identity after lock wait, Seller checkout-lock ordering and FK deadlocks, incorrect SCHEDULED SLA, stale account detail, missing notification pagination/identity reset and incomplete step-up dialog context. Regression evidence is listed above. Final independent bounded review: PASS, confirmed after the133-case PG receipt and actual step-up dialog checks. Secret scan of73 changed source files passed with the pinned CI Gitleaks image and a synthetic canary; this is a local changed-source scan, not the Hosted history/security job. Final local review has explicit limits; no hosted, Railway or LIVE acceptance is inferred.
+
+At 14 December 2026 23:52 ICT, upstream Go DB still returned modified `2026-12-11T21:51:05Z` (`go-upstream-db.json`). Existing freshness deadline 14 December 04:51:05 ICT remains expired; no timestamp extension or stale scan relabeled current.
+
+**Commercial: NO-GO. New revision online readiness: BLOCKED. LIVE b8 defense: prior PARTIAL_READ_ONLY observations only.** Original blank-page incident stays OPEN pending a trace establishing its cause. Production checkpoint/isolated restore, Railway BL-173, complete writer/callback/background freeze, fresh security evidence, new exact-SHA CI/images/post-pull and operational approvals remain required. No cutover approval is submitted. Maintain COD ON, Demo OFF, payOS/Public Wallet LOCKED. No new paid infrastructure is authorized. M2–M4 remain active outstanding work; this milestone is not completion of the entire Marketplace upgrade.

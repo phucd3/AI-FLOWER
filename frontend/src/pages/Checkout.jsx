@@ -739,10 +739,11 @@ export default function Checkout() {
 
                 {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}
                 <div className="checkoutWideField">
-                  {COMMERCIAL_LIVE ? <CommercialLocationPicker key={addressId || 'new'} address={address} ward={ward} city={city} district={district}
+                  {COMMERCIAL_LIVE ? <CommercialLocationPicker ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} key={addressId || 'new'} address={address} ward={ward} city={city} district={district}
                     latitude={latitude} longitude={longitude} disabled={busy || savingAddress || refreshingAddress}
                     locationVerificationToken={locationVerificationToken}
                     locationVerificationConfirmed={locationVerificationConfirmed}
+                    onInvalidateLocation={() => { setLocationVerificationToken(''); setLocationVerificationConfirmed(false); startAddressEdit() }}
                     onConfirmLocation={setLocationVerificationConfirmed}
                     onChangeAddress={value => { setAddress(value); startAddressEdit() }}
                     onChangeWard={value => { setWard(value); startAddressEdit() }}
