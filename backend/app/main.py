@@ -29,6 +29,7 @@ from app.api.catalog_admin import router as catalog_admin_router
 from app.api.address_search import router as address_search_router
 from app.api.admin_accounts import router as admin_accounts_router
 from app.api.inventory_calendar import router as inventory_calendar_router
+from app.api.external_shipping import router as external_shipping_router
 from app.api.commercial_mis import router as commercial_mis_router
 from app.api.inventory_costing import router as inventory_costing_router
 from app.api.routes import _publish_delivery_update, router
@@ -283,6 +284,8 @@ if settings.commercial_live:
     api_app.include_router(inventory_costing_router, prefix="/api/v1")
     api_app.include_router(catalog_admin_router, prefix="/api/v1")
     api_app.include_router(address_search_router, prefix="/api/v1")
+if settings.commercial_live and settings.commercial_data_mode=='TEST':
+    api_app.include_router(external_shipping_router, prefix="/api/v1")
 if not settings.academic_demo:
     api_app.include_router(admin_accounts_router, prefix="/api/v1")
     api_app.include_router(inventory_calendar_router, prefix="/api/v1")

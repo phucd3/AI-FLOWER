@@ -1,0 +1,13 @@
+.sellerExternalTariffs{min-width:0;max-width:100%;box-sizing:border-box}
+.sellerExternalTariffs label{display:grid;gap:6px;min-width:0;margin-block:10px}
+.sellerExternalTariffs input,.sellerExternalTariffs select,.sellerExternalTariffs textarea{width:100%;min-width:0;max-width:100%;box-sizing:border-box;font:inherit;font-size:14px;min-height:44px;padding:10px;border:1px solid #b9a7ae;border-radius:8px;background:#fff}
+.sellerExternalTariffs fieldset{min-width:0;margin:12px 0;padding:12px;box-sizing:border-box;border:1px solid #dbcbd0;border-radius:10px}
+.sellerExternalTariffs button{font:inherit;min-height:44px;padding:8px 12px}
+.sellerExternalTariffs textarea{min-height:75px;max-height:180px;resize:vertical}
+.sellerExternalTariffs .externalTariffGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+.sellerExternalTariffs .externalTariffToggle{display:flex;align-items:center;gap:8px}
+.sellerExternalTariffs .externalTariffToggle input[type=checkbox]{width:18px;height:18px;min-height:18px;flex:0 0 18px;margin:0}
+.sellerExternalTariffs .externalTariffList{list-style:none;margin:0;padding:0;display:grid;gap:12px;overflow-wrap:anywhere}
+.sellerExternalTariffs .externalTariffList li{border:1px solid #dbcbd0;border-radius:12px;padding:12px;min-width:0}
+.sellerExternalTariffs .externalTariffPager{display:flex;gap:12px;margin-block:12px}
+@media(max-width:600px){.sellerExternalTariffs .externalTariffGrid{grid-template-columns:minmax(0,1fr)}}

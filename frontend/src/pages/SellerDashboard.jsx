@@ -20,6 +20,7 @@ import { maskEmail, maskPhone } from '../utils/privacy'
 import AuthorizedDeliveryPhoto from '../components/AuthorizedDeliveryPhoto'
 import InventoryCosting from '../components/InventoryCosting'
 import SellerAvailabilityCalendar from '../components/SellerAvailabilityCalendar'
+import SellerExternalTariffs from '../components/SellerExternalTariffs'
 import CRMWorkspace from '../components/CRMWorkspace'
 import IncidentQueue, { useIncidentQueue } from '../components/IncidentQueue'
 import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
@@ -1795,7 +1796,7 @@ export default function SellerDashboard() {
     {tab === 'inventory' && (loading && !loaded
       ? <div className="sellerLoading"><Loader2 size={18} className="addressInputSpin" /> Đang tải tồn kho...</div>
       : loaded && !feedErrors.products && <><InventoryBatchManager products={products} onReload={load} onAddProduct={() => setSearchParams({ tab: 'products', action: 'add' })} />
-          {COMMERCIAL_LIVE && shop?.id && <InventoryCosting key={shop.id} shopId={shop.id} products={products}/>}</>)}
+          {COMMERCIAL_LIVE && shop?.id && <><InventoryCosting key={shop.id} shopId={shop.id} products={products}/><SellerExternalTariffs shopId={shop.id} products={products}/></>}</>)}
     {tab === 'incidents' && !needsShop && <IncidentQueue queue={incidentQueue}/>}
     {tab === 'orders' && !needsShop && <SellerOrderManager onRefresh={load} initialOrders={orders} initialLoaded={ordersLoaded} pageLoading={loading} onIncident={openIncident} />}
     {tab === 'orders' && incidentParcel != null && <DeliveryIncident key={incidentParcel} parcelId={incidentParcel} onClose={() => openIncident(null)} onChange={incidentQueue.load}/>}

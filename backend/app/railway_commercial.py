@@ -94,6 +94,8 @@ def apply_provider_location_migration(connection):
     migrations.append("20261215_merchant_sla.up.sql")
     migrations.append("20261215_catalog_sale_dates.up.sql")
     migrations.append("20261215_inventory_calendar.up.sql")
+    if settings.commercial_data_mode == "TEST":
+        migrations.append("20261215_external_shipping_tariffs.up.sql")
     for name in migrations:
         lines = (MIGRATIONS / name).read_text(encoding="utf-8").rstrip().splitlines()
         if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
