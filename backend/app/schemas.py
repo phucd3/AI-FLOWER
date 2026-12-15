@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 import re
 from typing import Annotated, Literal
@@ -77,6 +77,7 @@ class TokenOut(BaseModel):
 
 class VariantOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    shipping_method: str = 'INTERNAL'
     id: int; name: str; price: Decimal; sku: str|None; image_urls: list[str] = Field(default_factory=list); stock_quantity: int; is_active: bool = True
     availability_type: str; minimum_preorder_days: int; preparation_time_days: int; daily_capacity: int|None
     sold_quantity: int | None = Field(default=None, ge=0)
@@ -421,6 +422,12 @@ class ProductOptionIn(CatalogNamedInput):
     price: Decimal = Field(default=Decimal("0"), ge=0)
 
 class ProductVariantIn(CatalogNamedInput):
+    @field_validator('shipping_method')
+    @classmethod
+    def shipping_profile(cls,value):
+        if value!='INTERNAL' and not (settings.commercial_live and settings.commercial_data_mode=='TEST'):
+            raise ValueError('Phương thức giao qua hãng chưa được mở ngoài Commercial TEST.')
+        return value
     _integers = field_validator(
         "id", "stock_quantity", "minimum_preorder_days", "preparation_time_days", "daily_capacity", mode="before"
     )(catalog_integer)
@@ -447,6 +454,7 @@ class ProductVariantIn(CatalogNamedInput):
     sku: str|None = Field(default=None, max_length=80)
     stock_quantity: int = Field(default=0, ge=0)
     availability_type: str = "IN_STOCK"
+    shipping_method: Literal['INTERNAL','EXTERNAL','BOTH'] = 'INTERNAL'
     minimum_preorder_days: int = Field(default=0, ge=0)
     preparation_time_days: int = Field(default=0, ge=0)
     daily_capacity: int|None = Field(default=None, ge=1)
@@ -519,6 +527,8 @@ class CartItemQuantityIn(BaseModel):
 
 
 class CheckoutIn(BaseModel):
+    external_tariffs: dict[Annotated[int,Field(gt=0,le=2147483647)],Annotated[str,Field(pattern='^[0-9a-f]{32}$')]] = Field(default_factory=dict,max_length=100)
+    external_dispatch_date: InputDate|None = None
     loyalty_points: int = Field(default=0, strict=True, ge=0, le=9_999_999_999)
     address_id: RecordId | None = None
     recipient_name: str = Field(min_length=2)
@@ -553,17 +563,28 @@ class CheckoutIn(BaseModel):
     @classmethod
     def delivery_type_ok(cls, v):
         v = v.upper()
-        if v not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}: raise ValueError("Unsupported delivery type")
+        if v not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS", "EXTERNAL"}: raise ValueError("Unsupported delivery type")
         return v
 
     @field_validator("requested_time_slot")
     @classmethod
     def slot_ok(cls, v):
+        if v=='':return v
         try:
             from app.services.delivery_service import normalize_slot
             return normalize_slot(v)
         except Exception as exc:
             raise ValueError(str(exc)) from exc
+
+    @model_validator(mode='after')
+    def fulfillment_fields(self):
+        if self.delivery_type=='EXTERNAL':
+            if not self.external_tariffs or not self.external_dispatch_date:raise ValueError('Kiện ngoài cần chọn biểu phí từng shop và ngày bàn giao dự kiến.')
+            if self.external_dispatch_date>date.max-timedelta(days=31):raise ValueError('Ngày bàn giao nằm ngoài khoảng thời gian được hỗ trợ.')
+            self.requested_time_slot=''
+        elif self.external_tariffs or self.external_dispatch_date or not self.requested_time_slot:
+            raise ValueError('Thông tin vận chuyển ngoài không áp dụng cho giao nội thành.')
+        return self
 
 class VoucherCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -740,6 +761,7 @@ class DeliveryOut(BaseModel):
 
 class SellerOrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    fulfillment_method: str = 'INTERNAL'
     id: int; seller_id: int; shop_id: int; shop_name: str|None = None; subtotal: Decimal; commission_amount: Decimal; seller_payout: Decimal; status: str
     delivery: DeliveryOut|None = None
 

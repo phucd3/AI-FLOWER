@@ -14,7 +14,8 @@ export function checkoutSelection(params) {
 }
 
 export function cartSelectionSignature(items) {
-  return JSON.stringify(items.map(item => [item.cartId, item.quantity, item.lineTotal]).sort((a, b) => a[0] - b[0]))
+  return JSON.stringify(items.map(item => item.selectedVariant?.shipping_method&&item.selectedVariant.shipping_method!=='INTERNAL'
+    ?[item.cartId,item.quantity,item.lineTotal,item.selectedVariant.shipping_method]:[item.cartId,item.quantity,item.lineTotal]).sort((a,b)=>a[0]-b[0]))
 }
 
 export function cartLineStatus(item) {

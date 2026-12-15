@@ -247,6 +247,9 @@ async function uploadFile(path, file, fields = {}, fileField = 'file', headers) 
 export const api = {
   sellerAvailability:(id,day,signal)=>request(`/seller/variants/${id}/availability/${day}`,{signal}),
   externalShippingRegions:(signal)=>request('/seller/external-shipping/regions',{signal}),
+  externalCapabilities:signal=>request('/orders/external/capabilities',{signal}),
+  externalOptions:(address,ids,signal)=>request(`/orders/external/options?address_id=${address}${ids?.length?'&cart_item_ids='+encodeURIComponent(ids.join(',')):''}`,{signal}),
+  externalOrderQuote:body=>request('/orders/external/quote',{method:'POST',body:JSON.stringify(body)}),
   externalTariffs:(shop,page=1,signal)=>request(`/seller/shops/${shop}/external-tariffs?page=${page}`,{signal}),
   createExternalTariff:(shop,body)=>request(`/seller/shops/${shop}/external-tariffs`,{method:'POST',body:JSON.stringify(body)}),
   retireExternalTariff:(shop,id,body)=>request(`/seller/shops/${shop}/external-tariffs/${id}/retire`,{method:'POST',body:JSON.stringify(body)}),

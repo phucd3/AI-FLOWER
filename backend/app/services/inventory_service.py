@@ -368,6 +368,9 @@ def release_item_reservation(db, item, delivery_date):
     from app.commercial_cod import require_order
     require_order(db, item.order_id)
     allocation = item.inventory_reservation
+    if isinstance(allocation,dict) and 'calendar_date' in allocation:
+        try:delivery_date=date.fromisoformat(allocation['calendar_date'])
+        except (TypeError,ValueError):raise reconciliation_error() from None
     if allocation is not None and not isinstance(allocation, dict):
         raise reconciliation_error()
     if allocation is not None and allocation.get("released"):

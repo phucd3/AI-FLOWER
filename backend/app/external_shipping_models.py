@@ -1,6 +1,6 @@
 """Seller tariff versions and retirement history; no order or financial writer."""
-from datetime import datetime
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from datetime import date,datetime
+from sqlalchemy import Boolean,CheckConstraint,Date,DateTime,ForeignKey,Integer,JSON,String,UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 from app.services.shipping_regions import PROVINCES
@@ -62,3 +62,21 @@ class ExternalTariffRetirement(Base):
     request_fingerprint: Mapped[str] = mapped_column(String(64))
 
 EXTERNAL_SHIPPING_TABLE_NAMES = {ExternalShippingTariff.__tablename__,ExternalTariffRetirement.__tablename__}
+
+class ExternalShipment(Base):
+    __tablename__='external_shipments'
+    __table_args__=(CheckConstraint('freight_vnd BETWEEN 0 AND 100000000',name='ck_external_shipment_freight'),
+        CheckConstraint('arrives_to>=arrives_from AND arrives_from>dispatch_date',name='ck_external_shipment_dates'))
+    parcel_id: Mapped[int] = mapped_column(ForeignKey('seller_orders.id'),primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey('orders.id'),index=True)
+    tariff_id: Mapped[str] = mapped_column(ForeignKey('external_shipping_tariffs.id'))
+    quote_id: Mapped[str] = mapped_column(String(32))
+    snapshot_hash: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    freight_vnd: Mapped[int] = mapped_column(Integer)
+    dispatch_date: Mapped[date] = mapped_column(Date)
+    arrives_from: Mapped[date] = mapped_column(Date)
+    arrives_to: Mapped[date] = mapped_column(Date)
+    payment_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+EXTERNAL_SHIPPING_TABLE_NAMES.add(ExternalShipment.__tablename__)

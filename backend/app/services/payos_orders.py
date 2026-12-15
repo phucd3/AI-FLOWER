@@ -88,6 +88,15 @@ def whole_vnd(total: Decimal) -> int:
 def reserve_attempt(db: Session, order):
     now = datetime.now(timezone.utc)
     expires_at = now + LINK_LIFETIME
+    if getattr(order,'delivery_type',None)=='EXTERNAL':
+        from app.services.external_fulfillment import payment_deadline
+        if (order.status!='PENDING_PAYMENT' or not order.payment or order.payment.method!='PAYOS' or order.payment.status!='PENDING'
+                or order.payment.amount!=order.total_amount or any(p.status!='PENDING' for p in order.seller_orders)
+                or expires_at>=payment_deadline(db,order)):
+            raise PaymentProtocolError('Kiện ngoài chưa đủ điều kiện tạo link thanh toán.')
+        attempt=create_payos_attempt(db,attempt_id=uuid4(),order_id=order.id,amount=whole_vnd(order.total_amount),expires_at=expires_at)
+        payment_description(attempt['reference'],ORDER_PREFIX)
+        return attempt
     if (order.status != 'PENDING_PAYMENT' or order.payment.status != 'PENDING'
             or len(order.seller_orders) != 1 or order.payment.amount != order.total_amount
             or expires_at >= slot_start(order.requested_delivery_date, order.requested_time_slot)):
@@ -108,13 +117,20 @@ def intent_of(attempt) -> PaymentIntent:
 
 def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
     has_review = bool(attempt and payos_review_required(db, attempt['id']))
+    external=getattr(order,'delivery_type',None)=='EXTERNAL'
     now = datetime.now(timezone.utc)
+    external_deadline=None
+    if external:
+        from app.services.external_fulfillment import payment_deadline
+        from fastapi import HTTPException
+        try:external_deadline=payment_deadline(db,order)
+        except HTTPException:external_deadline=now;has_review=True
     pending_order = order.status == 'PENDING_PAYMENT' and order.payment.status == 'PENDING'
     payable = False
     status = order.payment_status
     eligible_window = False
     if pending_order:
-        deadline = slot_start(order.requested_delivery_date, order.requested_time_slot)
+        deadline = external_deadline if external else slot_start(order.requested_delivery_date, order.requested_time_slot)
         eligible_window = now + LINK_LIFETIME < deadline
         if attempt:
             status = attempt['status']
@@ -124,19 +140,19 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
                     status = 'EXPIRED'
         elif not eligible_window:
             status = 'EXPIRED'
-    routing_review = any(parcel.delivery and parcel.delivery.status == ROUTING_REVIEW for parcel in order.seller_orders)
-    dispatch_review = any(dispatch_cutoff.dispatch_closed(parcel.delivery, now) for parcel in order.seller_orders)
+    routing_review = False if external else any(parcel.delivery and parcel.delivery.status == ROUTING_REVIEW for parcel in order.seller_orders)
+    dispatch_review = False if external else any(dispatch_cutoff.dispatch_closed(parcel.delivery, now) for parcel in order.seller_orders)
     if dispatch_review:
         payable = False
     can_create_link = can_create and attempt is None and pending_order and eligible_window and not dispatch_review
-    if can_create_link and len(order.seller_orders) == 1:
+    if can_create_link and not external and len(order.seller_orders) == 1:
         delivery = order.seller_orders[0].delivery
         routing_review = not delivery or not verified_payos_route(
             db, delivery, payos_routing_quote(db, order.id), lock=False
         )
     return {
         'status': 'UNKNOWN' if has_review else status,
-        'can_create': can_create_link and len(order.seller_orders) == 1 and not routing_review,
+        'can_create': can_create_link and (external or len(order.seller_orders) == 1) and not routing_review,
         'checkout_url': attempt['checkout_url'] if payable and can_create else None,
         'qr_payload': attempt['qr_payload'] if payable and can_create else None,
         'requires_review': has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN'),
@@ -179,13 +195,20 @@ def apply_observation(db: Session, order, attempt, observation):
     payment = order.payment
     parcels = order.seller_orders
     now = datetime.now(timezone.utc)
+    external=getattr(order,'delivery_type',None)=='EXTERNAL'
+    external_ok=False
+    if external:
+        from app.services.external_fulfillment import payment_deadline
+        from fastapi import HTTPException
+        try:external_ok=bool(parcels and all(p.status=='PENDING' for p in parcels) and now<payment_deadline(db,order))
+        except HTTPException:pass
     on_time = (order.status == 'PENDING_PAYMENT' and now < attempt['expires_at']
-               and now < slot_start(order.requested_delivery_date, order.requested_time_slot))
+               and (external_ok if external else now < slot_start(order.requested_delivery_date, order.requested_time_slot)))
     applicable = bool(payment and payment.method == 'PAYOS' and payment.status == 'PENDING'
                       and attempt['status'] in ('PENDING', 'UNKNOWN') and on_time
                       and payment.amount == order.total_amount == attempt['amount_vnd']
-                      and len(parcels) == 1 and parcels[0].status == 'PENDING' and parcels[0].delivery
-                      and not dispatch_cutoff.dispatch_closed(parcels[0].delivery, now)
+                      and (external_ok if external else len(parcels)==1 and parcels[0].status=='PENDING' and parcels[0].delivery
+                           and not dispatch_cutoff.dispatch_closed(parcels[0].delivery,now))
                       and not payos_review_required(db, attempt['id']))
     if not record_payos_receipt(db, attempt, observation.transaction_id, 'APPLIED' if applicable else 'REVIEW'):
         return
@@ -195,6 +218,13 @@ def apply_observation(db: Session, order, attempt, observation):
     record_observation(db, attempt['id'], observation)
     confirmed_at = now.replace(tzinfo=None)
     payment.status = order.payment_status = 'PAID'
+    if external:
+        from app.services import merchant_sla
+        payment.paid_at=order.confirmed_at=confirmed_at;payment.transaction_code=f'PAYOS-{attempt["reference"]}';order.status='CONFIRMED'
+        for parcel in parcels:
+            loyalty_checkout.close_parcel(db,order,parcel.id,capture=True)
+            parcel.status='CONFIRMED';merchant_sla.activate(parcel,None,confirmed_at)
+        return
     loyalty_checkout.close_parcel(db, order, parcels[0].id, capture=True)
     payment.paid_at = order.confirmed_at = confirmed_at
     payment.transaction_code = f'PAYOS-{attempt["reference"]}'

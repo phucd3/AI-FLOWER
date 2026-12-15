@@ -3,6 +3,7 @@ import { ArrowRight, ChevronLeft, Minus, Plus, Sparkles, Tag, Trash2 } from 'luc
 import { useEffect, useRef, useState } from 'react'
 import { checkoutErrorMessage } from '../utils/checkoutSchedule'
 import { useStore } from '../context/StoreContext'
+import {api,COMMERCIAL_LIVE} from '../services/api'
 import { cartLineStatus, cartSelectionSignature, VOUCHER_LENGTH } from '../utils/cartCheckout'
 
 const money = n => Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n.toLocaleString('vi-VN') + 'đ' : 'Chưa xác định'
@@ -113,6 +114,8 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity, cartRe
 export default function Cart() {
   const { cart, cartStatus, user, refreshCart, removeFromCart, updateCartQuantity } = useStore()
   const navigate = useNavigate()
+  const [externalAvailable,setExternalAvailable]=useState(false)
+  useEffect(()=>{const controller=new AbortController();setExternalAvailable(false);if(COMMERCIAL_LIVE&&user?.role==='CUSTOMER')api.externalCapabilities(controller.signal).then(value=>{if(!controller.signal.aborted)setExternalAvailable(value?.available===true)}).catch(()=>{});return()=>controller.abort()},[user?.id,user?.role])
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
   const selectionKey = 'ai_flower_cart_deselected_' + user?.id
@@ -128,6 +131,8 @@ export default function Cart() {
   const eligibleItems = cart.filter(item => cartLineStatus(item).canCheckout)
   const isSelected = item => cartLineStatus(item).canCheckout && !deselected.has(item.cartId)
   const selectedItems = eligibleItems.filter(isSelected)
+  const internalCompatible=selectedItems.every(item=>item.selectedVariant?.shipping_method!=='EXTERNAL')
+  const externalCompatible=selectedItems.every(item=>['EXTERNAL','BOTH'].includes(item.selectedVariant?.shipping_method))
   const selectedIds = selectedItems.map(item => item.cartId)
   const allSelected = eligibleItems.length > 0 && selectedItems.length === eligibleItems.length
   const partiallySelected = selectedItems.length > 0 && !allSelected
@@ -148,6 +153,7 @@ export default function Cart() {
 
   const goCheckout = () => {
     if (!cartReady) return
+    if(!internalCompatible){setMessage('Chọn riêng sản phẩm giao nội thành hoặc chọn giao qua hãng.');return}
     if (!selectedItems.length) { setMessage('Hãy chọn ít nhất 1 sản phẩm để thanh toán.'); return }
     navigate(`/checkout?items=${selectedIds.join(',')}`, { state: { voucherCode: code.trim(), cartSignature: cartSelectionSignature(selectedItems) } })
   }
@@ -272,7 +278,9 @@ export default function Cart() {
                 </small>
               )}
 
-              <button disabled={!cartReady || !selectedItems.length} onClick={goCheckout}
+              {externalAvailable&&<button type="button" className="secondary" disabled={!cartReady||!selectedItems.length||!externalCompatible} onClick={()=>navigate(`/checkout?fulfillment=external&items=${selectedIds.join(',')}`)}>Giao qua hãng vận chuyển · thanh toán trước</button>}
+              {!internalCompatible&&<p>Chọn riêng sản phẩm phù hợp với phương thức giao. Kiện qua hãng chỉ thanh toán trước khi tài khoản được mở.</p>}
+              <button disabled={!cartReady || !selectedItems.length || !internalCompatible} onClick={goCheckout}
                 style={{ width: '100%', padding: '16px', borderRadius: 12, border: 'none', background: selectedItems.length ? 'linear-gradient(135deg, var(--c-primary) 0%, var(--c-primary-dark) 100%)' : 'var(--c-border)', color: '#fff', fontWeight: 800, fontSize: '1rem', cursor: selectedItems.length ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, boxShadow: selectedItems.length ? '0 8px 24px var(--c-primary-glow)' : 'none', transition: 'all 0.2s' }}>
                 Tiến hành thanh toán{selectedItems.length !== cart.length ? ` (${selectedItems.length} món)` : ''} <ArrowRight size={17} />
               </button>

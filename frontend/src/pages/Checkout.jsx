@@ -1,4 +1,5 @@
 import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
+import ExternalCheckout from '../components/ExternalCheckout'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
@@ -36,7 +37,7 @@ function newCheckoutKey() {
 const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
   ? '/orders/' + id + '/payment' : '/orders/' + id
 
-export default function Checkout() {
+function InternalCheckout() {
   const { cart, cartStatus, user, refreshCart, storefrontMode, storefrontModeStatus } = useStore()
   const walletAllowed = walletSpendingAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const codAllowed = codCheckoutAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
@@ -1162,3 +1163,5 @@ export default function Checkout() {
     </main>
   )
 }
+
+export default function Checkout(){const [params]=useSearchParams();return params.get('fulfillment')==='external'?<ExternalCheckout/>:<InternalCheckout/>}

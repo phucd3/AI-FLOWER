@@ -18,9 +18,9 @@ CI `49161115430` belongs to 7aa6 only. Its preserved GHCR backend is `sha256:d4d
 | AI image accuracy | Local pinned SigLIP model, calibrated absolute threshold plus competing-family gap, four result statuses, no filler, same-image shops permitted, eligibility before ranking. | White-rose-specific fixture, substantial background changes, broader independent images, current browser WASM/native equivalence and complete integrated image flow. Small fixture performance is not species recognition. |
 | AI layout | Separate body/attachment/quick/composer/footer; bounded autogrow/IME; Chrome/Edge responsive geometry, faults/cancel and actual Chromium zoom. | Physical mobile keyboard/device verification and full real-Backend browser journey; mocks are identified below. |
 | UI Shop/price | Shop hero contrast on white background, responsive widths; empty price preview says “Chưa nhập giá hợp lệ”; existing Seller table accessibility/filtering retained. | Final deployed-website verification. |
-| M2 R09–R13 | Material, dated lots, owner capacity calendar and current-day valuation tested. Commercial TEST Seller tariff versions, retirement and nonpayable fee preview also tested. | External orders/fulfillment, mixed-method checkout, prepaid proof, receipt, freight settlement/refund/MIS and end-to-end qualification remain unimplemented. |
+| M2 R09–R13 | Material/lots/calendar/valuation and TEST tariff preparation; new TEST carrier checkout snapshots, verified payOS capture and unpaid cancellation implemented. See the scoped milestone below. | Carrier lifecycle/tracking/receipt, failure/returns/disputes, freight settlement/refund/MIS and combined internal/external parcels in one Order remain OPEN. Mixed carts currently require explicit selected subsets by method. |
 | M3 R08/R14–R16 | Existing VoucherWorkspace remains; no duplicate creation form or LIVE writer opened. | Follow, claim wallet, follower eligibility/lifecycle/budget/concurrency changes. |
-| M4 R03 | payOS and Public Wallet remain LOCKED. Existing payment capture only gains enrolled-SLA activation. | Pilot scope, provider conditions, mock/sandbox qualification, end-to-end ledger/MIS and fresh immutable certification. |
+| M6 R03 | payOS/Public Wallet LIVE remain LOCKED. Existing order payment engine reused for TEST carrier capture. | Full signed-provider API/reconciliation/refund/ledger pilot qualification and fresh immutable certification; no real-money pilot enabled. |
 
 ## Approved merchant SLA semantics
 
@@ -112,3 +112,58 @@ Existing checkout globally computes internal routing/slots and always creates De
 Preserve order+Shop uniqueness; use cart_item_ids for explicit split of incompatible methods within one Shop. Never invent Driver events, road distance or internal slots for carrier ETA. Verified applicable capture alone activates external fulfillment; late/incorrect capture stays review. Credit goods net plus retained Customer freight to Seller; carrier cost remains Seller expense. Cancel/handoff must lock the same parent order; refund all freight before handoff and use evidence case afterwards. MIS must separate freight income/carrier expense without GMV/platform-margin inflation. These changes are **not implemented or accepted** by preview tests.
 
 No push, new GHCR digest, cloud resource, LIVE/Academic write/deploy/migration or new cost. CommercialNO-GO; new website revisionBLOCKED. LIVEb8 observations do not certify these changes. Original Login blank-page incident and production checkpoint/restore/freeze/BL-173 remain OPEN/BLOCKED.
+
+## Continuation requirement map — 15 December 2026 ICT
+
+The newest Owner numbering is M2 nationwide fulfillment, M3 Marketing/CRM, M4 image accuracy/AI layout, M5 remaining operations/location/search/login, M6 payOS pilot. Earlier milestone letters are historical; requirement IDs and source/evidence boundaries remain authoritative. M3 follow/claims/voucher lifecycle, M4 missing image fixtures/browser equivalence and M5 original blank-page trace remain open. Do not turn previous partial code/browser observations into full functional closure.
+
+## M2 prepaid carrier checkout milestone — implementation and qualification
+
+Parent `3a7141fbe6dd6bedb26bfe74d4fa892008641417`. New code is Commercial TEST only; no LIVE/Academic migration, deploy, config, guard/domain change or real payment. New infrastructure/API cost USD0. Source does not yet implement the complete shipping lifecycle or settlement.
+
+- ProductVariant has an independent shipping_method INTERNAL/EXTERNAL/BOTH; legacy defaults INTERNAL. Seller editor saves that dimension independently of material and sale mode. Changes with open orders are rejected; omitted fields preserve existing mode.
+- New Customer options/quote endpoints use `/orders/external/...`, avoiding the generic `/orders/{order_id}` route. They expose only owned-cart/address choices and supported live Seller tariffs, not internal tariff reasons. Capabilities are per-Customer and no-store. Old/LIVE unsupported endpoints do not enable the UI.
+- Shared checkout still determines goods/options/voucher/loyalty/commission/VND totals, stock and idempotency. EXTERNAL requires payOS, saved owned address, explicit tariff per Shop and dispatch date. It skips internal radius/routing/Driver-slot logic. Many Seller parcels share one payment; same-Shop incompatible cart lines require explicit cart_item_ids selection, keeping unselected lines. Across-method combined Orders remain unimplemented.
+- Backend persists an immutable ExternalShipment manifest with tariff/carrier/service, packing/weight/fee, address revision, dispatch/arrival range, quote ID/hash and derived payment deadline. SQL binds actual tariff Shop/terms, real OrderItem quantities and date/deadline projections; runtime cannot rewrite/delete manifests. No internal Delivery or DriverJob is created. DB and service fences reject external Driver jobs.
+- Both checkout methods lock Shop, sorted Product NO KEY UPDATE, then sorted Variant FOR UPDATE before prices/permissions/lead checks. Tests exercise Seller mode/lead changes during lock waits and two Customers competing for the last unit. Physical stock must remain fresh through the latest estimated arrival; production calendar uses dispatch date and its reservation snapshot releases that exact calendar on cancellation.
+- Existing payOS attempts/receipts/amount/reference/description guards are reused. Only applicable verified capture confirms all external parcels and starts merchant confirmation SLA. Wrong/late/duplicate observations retain existing review/idempotency boundaries. Payment GET shares the original status projection, including EXPIRED and cancellation precedence; it never mutates money. Before-payment cancellation releases stock once. Paid freight refunds/settlement are NOT implemented by this slice.
+
+Evidence under `output/marketplace-upgrade` (full exact image certification remains pending): first full regression1745PASS/4FAIL/93SKIP/54subtests is preserved. Four failures were fail-fast payload access on three legacy policy fixtures and a brittle source-literal Express contract; original assertions were retained. Targeted related regression84PASS/12SKIP/42subtests passed. A subsequent full run1749PASS/93SKIP/54subtests predates the final shared payment-view projection and added cancellation-view case; final milestone receipts are recorded separately. Actual current-source PostgreSQL24PASS verifies SQL, amounts, ownership, multi-Seller capture, concurrency, malformed runtime INSERTs, cancellation, dates and projections. Provider/environment availability is a mocked boundary; this is not full signed webhook/browser-provider or Railway acceptance.
+
+Actual Chrome/Edge checkout browser receipts `external-checkout-cart-chrome`, `external-checkout-cart-edge`: Cart entry/transport selection, six widths, explicit server quote, quote invalidation, same-key manual retry after unknown500, guarded/malformed API and navigation to a harness payment marker. Synthetic Backend here; no provider payment occurs. Seller editor `seller-shipping-ui-first` verifies three modes, six widths and actual save payload with synthetic Backend. Frontend176PASS/build; original large map chunk warning retained. Screenshots inspected. Scope and exact executable/version are in receipts.
+
+Independent agent `market_admin_arch` reviewed the prepaid slice separately, finding and reviewing fixes for stale shipping/lead checks, freshness, forged projections/ETA/quantities, description/date boundaries, missing JSON keys and payment status precedence. No external human audit or full M2 approval is claimed. Final source/evidence review is bounded to checkout, verified capture and unpaid cancellation.
+
+The local PG harness originally collided when two runs allocated the same second-based output directory. UUID suffixes now preserve independent receipts; old failures were not overwritten. A later Docker-daemon outage was a setup failure, not PASS; existing per-user Docker Desktop was started without installation or paid provisioning, and cached images/verified isolated targets were reused.
+
+### All 70 historical Backend SKIPs
+
+The saved3a7141f quiet log lacks exact node IDs; independent source reconstruction accounts for all70. New `prepaid-checkout-regression-green.xml` records actual generated IDs/reasons; machine map is `prepaid-checkout-skip-inventory-green.json`. The green run has93 SKIPs: those70 plus23 new carrier PostgreSQL cases. A subsequently added cancellation-view case needs PostgreSQL too. No SKIP is counted as PASS.
+
+| Historical file | Count | Required isolated fixture |
+|---|---:|---|
+| test_commercial_cod_fence.py | 30 | Dispatch PostgreSQL16 + disposable cluster marker |
+| test_commercial_demo_read_only.py | 3 | Dispatch PostgreSQL |
+| test_dispatch_cutoff.py | 2 | Dispatch PostgreSQL |
+| test_pending_refund_dispatch.py | 1 | Dispatch PostgreSQL |
+| test_payos_checkout.py | 12 | payOS PostgreSQL sentinel/migrator/runtime roles; provider transport mocked |
+| test_image_vector_store.py | 3 | Empty image-vector DB + pgvector |
+| test_operations_capabilities.py | 1 | Exact operations fixture DB/host/user |
+| test_marketplace_postgres_migrations.py | 4 | Empty catalog PostgreSQL |
+| test_merchant_sla.py | 1 | Catalog PostgreSQL |
+| test_inventory_calendar.py | 3 | Catalog PostgreSQL |
+| test_marketplace_sale_dates.py | 4 | Catalog PostgreSQL/costing SQL |
+| test_external_shipping_tariffs.py | 6 | Catalog PostgreSQL/runtime role |
+| **Total** | **70** | **All PostgreSQL prerequisites; no Gemini/live-provider SKIP here** |
+
+Dispatch admission uses FLOWER_DISPATCH_DISPOSABLE_DSN, non5432 loopback port, ai_flower_dispatch_cutoff_test/flower_dispatch_fixture, PG16 and flower.dispatch_fixture marker. payOS uses FLOWER_PAYOS_TEST_DSN/MARKER and matching sentinel in loopback ai_flower_staging. Image uses IMAGE_VECTOR_POSTGRES_URL, exact image_vector_test/image_vector_fixture, empty DB and optional network-none identity. Operations uses OPERATIONS_UPGRADE_POSTGRES_URL and exact operations-upgrade-test-db:5432/operations_upgrade_test/operations_fixture. Catalog uses CATALOG_UPGRADE_POSTGRES_URL and exact empty catalog_upgrade_test/catalog_fixture with verified loopback network-none or dedicated hostname.
+
+The SQLite runner intentionally strips these DSNs; rerunning it with injected variables will not close them. Dedicated admitted-target runs are required. Integration-directory Gemini live approval, three historical integration SKIPs, Railway handoff/checkpoint acceptance and immutable certification are separate evidence gaps, not part of the70. Historical receipts from other source revisions remain supporting history, not current-source closure.
+
+### Release/schema and remaining M2 boundary
+
+The two discriminator columns are globally mapped ORM fields while their migration currently runs only on Commercial TEST. Hiding external routes does NOT certify unchanged LIVE/Academic schema compatibility: ordinary reads also select the columns. No rollout is authorized; require target-specific additive compatibility, checkpoint/restore, freeze, BL-173 and new exact-SHA CI/images/security/post-pull. Old-image rollback with external/SAME_DAY data must stay writer-frozen until compatibility is proven.
+
+Next: authenticated Seller confirmation/preparation/packing/handoff/tracking; Customer notification and authoritative receipt; failure/returns/disputes; genuine external stock-issue proof; Seller freight entitlement and expense, refund and MIS oracles. Seller-reported delivery alone must never settle. These remain OPEN. Commercial NO-GO, new website revision BLOCKED, candidate7aa6 and LIVEb8 preserved.
+
+Final prepaid milestone: `prepaid-checkout-milestone-final.log/xml` **1749PASS/94SKIP/54subtests** on the final shared payment projection. `postgres-20261215T021936Z-f98a662832c6` **24PASS**, source stable, contains the final cancellation-view regression; separate prior tariff regression `postgres-20261215T021321Z-9807204e9b50`30PASS predates only the last payment projection change. Do not add these scoped totals or call them immutable certification. Original70 plus24 new carrier cases are PostgreSQL skips in the final unit run. `prepaid-checkout-skip-inventory-final.json` lists exact node IDs and reasons. The earlier93-case skip maps remain historical. Independent bounded review accepted the shared payment projection and24-case source; no M2 lifecycle/finance closure is inferred.

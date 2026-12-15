@@ -1,0 +1,11 @@
+.externalCheckout{max-width:1050px;overflow-wrap:anywhere}
+.externalCheckout h1{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.2}
+.externalCheckout label{display:grid;gap:8px;min-width:0;margin-block:14px}
+.externalCheckout fieldset{min-width:0;border:1px solid #dbcbd0;border-radius:12px;padding:16px;margin-top:16px}
+.externalCheckout input,.externalCheckout select{width:100%;max-width:100%;min-width:0;min-height:44px;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #b9a7ae;border-radius:8px;background:#fff}
+.externalCheckout .dataCard{min-width:0;padding:16px;margin-block:16px}
+.externalCheckout .externalCheckoutGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.externalCheckout button{min-height:44px;font:inherit;max-width:100%;white-space:normal}
+.externalCheckout dl>div{display:flex;justify-content:space-between;gap:15px;margin-block:12px}
+.externalCheckout dd{margin:0;text-align:right;font-weight:700}
+@media(max-width:600px){.externalCheckout .externalCheckoutGrid{grid-template-columns:minmax(0,1fr);gap:0}.externalCheckout{padding-inline:12px}}

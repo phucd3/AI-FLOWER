@@ -131,6 +131,9 @@ def _set_delivery_otp(job: DeliveryJob, ttl: timedelta = OTP_TTL) -> None:
 def ensure_delivery_job(db: Session, delivery: Delivery, actor_user_id: int | None = None,
                         *, pickup_revision: str | None = None, destination_revision: str | None = None,
                         routing_address_id: int | None = None, enroll_cutoff: bool = False) -> DeliveryJob:
+    if delivery.delivery_type=='EXTERNAL' or delivery.seller_order and delivery.seller_order.fulfillment_method=='EXTERNAL':
+        from fastapi import HTTPException
+        raise HTTPException(409,'Kiện qua hãng không được tạo nhiệm vụ Driver nội bộ.')
     job = db.scalar(select(DeliveryJob).where(DeliveryJob.delivery_id == delivery.id).with_for_update())
     if job:
         return job

@@ -48,7 +48,7 @@ import { absoluteMedia } from '../services/media'
 import AdvanceReturn from '../components/AdvanceReturn'
 const emptyVariant = () => ({
   name: COMMERCIAL_LIVE ? '' : '20 bông', price: COMMERCIAL_LIVE ? '' : '450000', sku: '',
-  stock_quantity: COMMERCIAL_LIVE ? '' : 20, availability_type: 'IN_STOCK',
+  stock_quantity: COMMERCIAL_LIVE ? '' : 20, availability_type: 'IN_STOCK', shipping_method:'INTERNAL',
   minimum_preorder_days: 0, preparation_time_days: 0, daily_capacity: COMMERCIAL_LIVE ? null : 20,
 })
 const emptyBatch = () => ({ batch_code: '', sale_date:'', expires_at: '', quantity: COMMERCIAL_LIVE ? '' : '20' })
@@ -578,6 +578,8 @@ function ProductCategoryField({ categoryId, onChange }) {
 }
 
 function ProductEditor({ product, onSaved, onCancel, library = [] }) {
+  const [externalAllowed,setExternalAllowed]=useState(false)
+  useEffect(()=>{let active=true;if(COMMERCIAL_LIVE)api.externalShippingRegions().then(result=>{if(active)setExternalAllowed(result?.version==='VN-19-2025')}).catch(()=>{});return()=>{active=false}},[])
   const [form, setForm] = useState(product
     ? { ...product, image_urls: (product.image_urls?.length ? product.image_urls : [product.image_url].filter(Boolean)).slice(0, 1), variants: (product.variants || []).filter(v => v.is_active !== false).map(v => ({ ...v, image_urls: (v.image_urls || []).slice(0, 1), price: String(v.price) })), options: (product.options || []).map(o => ({ ...o, price: String(o.price) })) }
     : { name: '', material_type:'', description: '', image_url: '', image_urls: [], flower_type: COMMERCIAL_LIVE ? '' : 'Hoa tươi', color: '', occasion: '', base_price: COMMERCIAL_LIVE ? '' : '450000', category_id: null, variants: [emptyVariant()], options: [] })
@@ -739,7 +741,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
         image_url: form.image_url || null,
         image_urls: (form.image_urls || []).slice(0, 1),
         video_urls: (form.video_urls || []).slice(0, 3),
-        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: Number(v.price), sku: v.sku?.trim() || null, ...(!COMMERCIAL_LIVE || !v.id ? { stock_quantity: Number(v.stock_quantity || 0) } : {}), availability_type: v.availability_type || 'IN_STOCK', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
+        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: Number(v.price), sku: v.sku?.trim() || null, ...(!COMMERCIAL_LIVE || !v.id ? { stock_quantity: Number(v.stock_quantity || 0) } : {}), availability_type: v.availability_type || 'IN_STOCK', shipping_method:v.shipping_method||'INTERNAL', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
         options: form.options.filter(o => o.name.trim()).map(o => ({ ...(product && o.id ? { id: o.id } : {}), name: o.name.trim(), price: Number(o.price) })),
       }
       const result = product ? await api.updateSellerProduct(product.id, payload) : await api.createSellerProduct(payload)
@@ -862,6 +864,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
                   {COMMERCIAL_LIVE && variant.id ? <small>Điều chỉnh số lượng trong mục Tồn kho.</small>
                     : <label>Tồn trực tiếp ban đầu<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>}
                   <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option>{COMMERCIAL_LIVE&&<option value="SAME_DAY">Hoa trong ngày · theo lô ngày bán</option>}</select></label>
+                  {externalAllowed&&<label>Phương thức vận chuyển<select aria-label="Phương thức vận chuyển" value={variant.shipping_method||'INTERNAL'} onChange={e=>updateRow('variants',index,'shipping_method',e.target.value)}><option value="INTERNAL">Giao nội thành</option><option value="EXTERNAL">Chỉ qua hãng vận chuyển</option><option value="BOTH">Nội thành hoặc qua hãng</option></select></label>}
                   <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
                   <label>Ngày chuẩn bị<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
                   <label>Công suất / ngày<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Tham chiếu khi tạo lịch ngày" /></label>

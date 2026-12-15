@@ -6,7 +6,7 @@ from uuid import uuid4
 import json, os, secrets, subprocess as sp, time, sys
 
 ROOT=Path(__file__).resolve().parents[2]
-out=ROOT/'output/marketplace-upgrade'/('postgres-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
+out=ROOT/'output/marketplace-upgrade'/('postgres-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid4().hex[:12])
 out.mkdir(parents=True)
 name='flower-marketplace-pg-'+uuid4().hex[:12]
 label=uuid4().hex
@@ -21,11 +21,13 @@ image_only=sys.argv[1:]==['image']
 inventory_only=sys.argv[1:]==['inventory']
 costing_only=sys.argv[1:]==['inventory-costing']
 freight_only=sys.argv[1:]==['freight']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only
+external_orders=sys.argv[1:]==['external-orders']
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
 if freight_only:tests=['tests/test_external_shipping_tariffs.py']
+if external_orders:tests=['tests/test_external_checkout.py']
 
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
          CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',
@@ -40,7 +42,8 @@ sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
 sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
 before={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
 receipt=dict(started=datetime.now(timezone.utc).isoformat(),scope='Source under development; PostgreSQL fixture and selected related regressions, not immutable certification',
-             application_parent='7aa6c000bf5a6616af007e7fb95456369251c0ab',source_before=before,tests=tests,
+             certified_baseline='7aa6c000bf5a6616af007e7fb95456369251c0ab',
+             worktree_head=sp.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),source_before=before,tests=tests,
              resources=dict(postgres=name,ownership=label,network='none',ports=[]),cloud_actions=False)
 def command(*args,**kwargs):
     result=sp.run(['docker',*args],capture_output=True,timeout=kwargs.pop('timeout',120),**kwargs)

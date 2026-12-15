@@ -16,6 +16,7 @@ from app.services.admin_accounts_service import fingerprint,require_writable
 from app.services.parcel_pricing import shipping_profiles,stacked_geometry,volumetric_grams
 from app.services.delivery_tariff_service import DeliveryTariffError
 from app.services.shipping_regions import REGION_VERSION,PROVINCES,province_code
+from app.services.external_shipping_values import tariff_view,calculate
 
 router=APIRouter()
 PositiveId=Annotated[int,Path(gt=0,le=2147483647)]
@@ -98,15 +99,6 @@ class TariffIn(RequestBase):
         steps=(self.max_billable_g-self.included_g+self.step_g-1)//self.step_g
         if self.base_fee_vnd+steps*self.step_fee_vnd>100000000:raise ValueError('Cước tối đa vượt phạm vi VND cho phép.')
         return self
-
-def tariff_view(row,retired=None):
-    fields=('id','shop_id','carrier','service','region_version','origin_code','destination_code','included_g','step_g',
-        'max_billable_g','divisor','max_length_mm','max_width_mm','max_height_mm','base_fee_vnd','step_fee_vnd','eta_min_days','eta_max_days','reason')
-    result={key:getattr(row,key) for key in fields}
-    result.update({key:utc(getattr(row,key)).isoformat() for key in ('starts_at','ends_at','created_at')})
-    result['retired_at']=utc(retired.retired_at).isoformat() if retired else None
-    result['revision']=fingerprint(result)
-    return result
 
 @router.get('/seller/external-shipping/regions')
 def regions(user:User=Depends(current_user)):
@@ -202,17 +194,86 @@ def preview(shop_id:PositiveId,payload:PreviewIn,response:Response,user:User=Dep
         ProductVariant.id.in_(ids),ProductVariant.is_active.is_(True),Product.shop_id==shop_id,Product.status=='ACTIVE')))
     if valid!=ids:raise HTTPException(404,'Không tìm thấy SKU đang bán thuộc shop trong kiện.')
     profiles=shipping_profiles(db,payload.items)
-    try:geometry=stacked_geometry(payload.items,profiles)
-    except DeliveryTariffError as e:raise HTTPException(409,str(e)) from None
-    if any(geometry[key]>getattr(row,'max_'+key) for key in ('length_mm','width_mm','height_mm')):
-        raise HTTPException(409,'Kích thước kiện vượt giới hạn đã cấu hình cho hãng/dịch vụ.')
-    volumetric=volumetric_grams(geometry,row.divisor);billable=max(geometry['mass_g'],volumetric)
-    if billable>row.max_billable_g:raise HTTPException(409,'Khối lượng tính cước vượt giới hạn của biểu phí.')
-    steps=(max(0,billable-row.included_g)+row.step_g-1)//row.step_g
-    fee=row.base_fee_vnd+steps*row.step_fee_vnd
-    if fee>100000000:raise HTTPException(409,'Phí kiện vượt phạm vi báo giá.')
-    packing={str(item.variant_id):{key:getattr(profiles[item.variant_id],key) for key in ('mass_g','length_mm','width_mm','height_mm')} for item in payload.items}
-    return dict(tariff=tariff_view(row,retired),as_of=now.isoformat(),geometry_version='STACK_V1',geometry=geometry,
-        profiles=packing,items=[item.model_dump() for item in payload.items],volumetric_g=volumetric,billable_g=billable,
-        extra_steps=steps,fee_vnd=fee,eta_basis='ESTIMATED_CALENDAR_DAYS_AFTER_HANDOFF',source='SELLER_CONFIGURED_ESTIMATE',
+    return dict(tariff=tariff_view(row,retired),as_of=now.isoformat(),**calculate(row,payload.items,profiles),
+        eta_basis='ESTIMATED_CALENDAR_DAYS_AFTER_HANDOFF',source='SELLER_CONFIGURED_ESTIMATE',
         checkout_eligible=False,payment_authorized=False,carrier_api_integrated=False)
+
+from app.schemas import CheckoutIn
+
+@router.get('/orders/external/capabilities')
+def customer_capabilities(response:Response,user:User=Depends(current_user),db=Depends(get_db)):
+    from app.api import routes
+    test_only()
+    if user.role!='CUSTOMER' or user.status!='ACTIVE':raise HTTPException(403,'Chỉ Customer được kiểm tra phương thức giao đơn mua.')
+    response.headers['Cache-Control']='no-store'
+    return dict(available=routes.payos_checkout_available(db,user.id),payment_method='PAYOS',cod=False,wallet=False)
+
+@router.get('/orders/external/options')
+def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],response:Response,cart_item_ids:str|None=None,user:User=Depends(current_user),db=Depends(get_db)):
+    from app.api import routes
+    from app.models import CustomerAddress
+    from app.services import external_fulfillment as external
+    test_only()
+    if user.role!='CUSTOMER' or user.status!='ACTIVE':raise HTTPException(403,'Chỉ Customer được chọn tuyến cho đơn mua.')
+    address=db.scalar(select(CustomerAddress).where(CustomerAddress.id==address_id,CustomerAddress.customer_id==user.id))
+    if not address:raise HTTPException(404,'Không tìm thấy địa chỉ của bạn.')
+    wanted=None
+    if cart_item_ids is not None:
+        if not cart_item_ids or len(cart_item_ids)>2200 or any(not value.isascii() or not value.isdigit() or not 0<int(value)<=2147483647 for value in cart_item_ids.split(',')):
+            raise HTTPException(422,'Danh sách sản phẩm được chọn không hợp lệ.')
+        wanted=list(map(int,cart_item_ids.split(',')))
+        if len(wanted)>100 or len(set(wanted))!=len(wanted):raise HTTPException(422,'Chọn tối đa 100 dòng giỏ hàng, không trùng lặp.')
+    items,shops=routes._quote_cart(db,user.id,wanted,strict_selection=True)
+    destination=province_code(address.city)
+    if not destination:raise HTTPException(409,'Địa chỉ nhận chưa có tỉnh/thành rõ ràng trong danh mục hỗ trợ.')
+    now=clock(db);groups=[]
+    for shop_id,shop in shops.items():
+        lines=[item for item in items if item.product.shop_id==shop_id]
+        rates=db.scalars(select(Tariff).outerjoin(Retirement).where(Tariff.shop_id==shop_id,Tariff.origin_code==province_code(shop.city),
+            Tariff.destination_code==destination,Tariff.starts_at<=now,Tariff.ends_at>now,Retirement.tariff_id.is_(None))
+            .order_by(Tariff.carrier,Tariff.service,Tariff.id).limit(100)).all()
+        groups.append(dict(shop_id=shop_id,shop_name=shop.name,eligible=all(item.variant.shipping_method in {'EXTERNAL','BOTH'} for item in lines),
+            lines=[dict(cart_id=item.id,name=item.product.name,variant_name=item.variant.name,quantity=item.quantity) for item in lines],
+            tariffs=[dict(id=rate.id,carrier=rate.carrier,service=rate.service,eta_min_days=rate.eta_min_days,eta_max_days=rate.eta_max_days) for rate in rates]))
+    response.headers['Cache-Control']='no-store'
+    return dict(shops=groups,payment_available=routes.payos_checkout_available(db,user.id),payment_method='PAYOS',carrier_api_integrated=False)
+
+@router.post('/orders/external/quote')
+def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db=Depends(get_db)):
+    from app.api import routes
+    from app.services import external_fulfillment as external
+    from app.services.delivery_quote_service import issue_delivery_quote
+    from app.services import commercial_vouchers
+    from decimal import Decimal
+    from collections import defaultdict
+    external.require_test()
+    if user.role!='CUSTOMER' or user.status!='ACTIVE':raise HTTPException(403,'Chỉ Customer đang hoạt động được lấy báo giá đơn mua.')
+    if payload.delivery_type!='EXTERNAL':raise HTTPException(422,'Chọn giao qua hãng để lấy báo giá kiện ngoài.')
+    if not routes.payos_checkout_available(db,user.id):raise HTTPException(503,'PAYMENT_PROVIDER_UNAVAILABLE')
+    external.destination(db,payload,user.id)
+    items,shops=routes._quote_cart(db,user.id,payload.cart_item_ids,strict_selection=True)
+    if not items:raise HTTPException(400,'Chưa có sản phẩm được chọn trong giỏ.')
+    groups=defaultdict(list);subtotals=defaultdict(Decimal)
+    for item in items:
+        try:routes.validate_commerce_status(item.product.shop,item.product,item.variant)
+        except routes.DeliveryValidationError as error:raise HTTPException(409,error.message) from None
+        ok,*_=routes.availability_for_variant(item.variant,payload.external_dispatch_date,db,item.quantity)
+        if not ok:raise HTTPException(409,'SKU chưa đủ tồn kho hoặc công suất cho ngày bàn giao.')
+        row=routes._checkout_line(db,item);groups[item.product.shop_id].append(row);subtotals[item.product.shop_id]+=row[2]
+    packing=external.parcels(db,payload,shops,groups,user.id)
+    fees={shop:Decimal(value['fee_vnd']) for shop,value in packing.items()}
+    voucher,discount,_,line_ids=routes._checkout_voucher(db,user.id,payload.voucher_code,subtotals,lock=False,
+        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows))
+    amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
+    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,lock=False)
+    policy=commercial_vouchers.funding_policy(db,voucher);subtotal=sum(subtotals.values(),Decimal(0))
+    total=routes._checkout_total(subtotal,sum(fees.values(),Decimal(0)),discount+redemption.discount)
+    if not routes.checkout_amount_allowed(total):raise HTTPException(409,'PAYOS_PILOT_AMOUNT_LIMIT')
+    if datetime.now(timezone.utc)+routes.LINK_LIFETIME>=external.dispatch_deadline(payload.external_dispatch_date):
+        raise HTTPException(409,'Không còn đủ thời gian thanh toán trước ngày bàn giao; chọn ngày khác.')
+    digest=external.digest(payload,user.id,items,fees,packing,subtotal,voucher,discount,amounts,line_ids,policy,redemption)
+    response.headers['Cache-Control']='no-store'
+    return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value()),
+        total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
+        parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
+        payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False)

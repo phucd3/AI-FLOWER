@@ -3852,7 +3852,7 @@ def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User 
     if settings.commercial_live:
         for row in payload.variants:
             variant = existing_variants.get(row.id)
-            if variant and row.availability_type != variant.availability_type and has_open_variant_orders(db, variant.id):
+            if variant and (row.availability_type != variant.availability_type or "shipping_method" in row.model_fields_set and row.shipping_method!=variant.shipping_method) and has_open_variant_orders(db, variant.id):
                 raise HTTPException(409, "Không thể đổi loại hàng khi biến thể còn đơn đang xử lý.")
     if 'material_type' in payload.model_fields_set: product.material_type=payload.material_type
     product.name=payload.name; product.description=payload.description; product.image_url=payload.image_url; product.image_urls=payload.image_urls; product.video_urls=payload.video_urls; product.flower_type=payload.flower_type; product.color=payload.color; product.occasion=payload.occasion; product.base_price=payload.base_price; product.category_id=payload.category_id; product.status=payload.status
@@ -3860,6 +3860,7 @@ def update_seller_product(product_id: int, payload: ProductUpdateIn, user: User 
     for row in payload.variants:
         data = row.model_dump(exclude={"id"})
         variant = existing_variants.get(row.id)
+        if variant is not None and "shipping_method" not in row.model_fields_set:data.pop("shipping_method",None)
         if variant is None:
             db.add(ProductVariant(product_id=product.id, **data))
             continue
@@ -6253,7 +6254,7 @@ def get_cart(user: User = Depends(current_user), db: Session = Depends(get_db)):
             commerce_issue = "OPTION_UNAVAILABLE"
         if quote_price_changed:
             commerce_issue = "QUOTE_PRICE_CHANGED"
-        rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"commerce_issue":commerce_issue,"availability_type":item.variant.availability_type,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
+        rows.append({"id":item.id,"product_id":item.product_id,"variant_id":item.variant_id,"name":item.product.name,"variant_name":item.variant.name,"image_url":prod_img,"image_urls":img_list,"quantity":item.quantity,"unit_price":unit,"custom_unit_price":item.custom_unit_price,"option_ids":item.option_ids or [],"options":[{"id":o.id,"name":o.name,"price":o.price} for o in opts],"option_total":option_total,"line_total":line,"shop_id":shop.id if shop else None,"shop_name":shop.name if shop else None,"delivery_fee":None,"commerce_issue":commerce_issue,"availability_type":item.variant.availability_type,"shipping_method":item.variant.shipping_method,"minimum_preorder_days":item.variant.minimum_preorder_days,"preparation_time_days":item.variant.preparation_time_days,"daily_capacity":item.variant.daily_capacity,"stock_quantity":sellable_stock(item.variant, _business_today())})
     return {"id":cart.id,"items":rows,"total":total,"delivery_fee_configured":False}
 
 def _lock_cart_writer(db, customer_id):
@@ -7358,6 +7359,11 @@ def checkout_recovery(
 @router.post("/orders/checkout",response_model=OrderOut,status_code=201)
 def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
     from app.production_policy import operational_guard
+    from app.services import external_fulfillment as external
+    is_external=getattr(payload,'delivery_type',None)=='EXTERNAL'
+    if is_external:
+        external.require_test()
+        if payload.payment_method!='PAYOS':raise HTTPException(403,'Kiện ngoài chưa hỗ trợ COD hoặc ví; cần thanh toán trước đã xác minh.')
     if operational_guard() and (not commercial_cod.enabled() or payload.payment_method != 'COD'):
         raise HTTPException(403, 'Chỉ COD được mở; yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
     if user.role != "CUSTOMER":
@@ -7382,6 +7388,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if settings.commercial_live and idempotency_key is None:
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
     hash_exclusions = {"delivery_quote_token", "expected_total"}
+    if not payload.external_tariffs:hash_exclusions.add("external_tariffs")
+    if payload.external_dispatch_date is None:hash_exclusions.add("external_dispatch_date")
     if not payload.loyalty_points:
         hash_exclusions.add("loyalty_points")  # Keep pre-redemption idempotency keys replayable.
     request_hash = hashlib.sha256(json.dumps(
@@ -7389,7 +7397,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     ).encode("utf-8")).hexdigest()
 
     customer_id = user.id
-    live_routing = settings.road_distance_provider.strip().casefold() == "vietmap"
+    live_routing = not is_external and settings.road_distance_provider.strip().casefold() == "vietmap"
     prior = _checkout_replay(db, user, idempotency_key, request_hash, response)
     if prior is not None:
         return prior
@@ -7434,6 +7442,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if prior is not None:
         return prior
     saved_address = None
+    if is_external:external.destination(db,payload,user.id)
     if is_demo and db.scalar(select(Order.id).join(Payment).where(
             Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT", Payment.method == "DEMO"
     ).limit(1)) is not None:
@@ -7443,7 +7452,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             CustomerAddress.id == payload.address_id,
             CustomerAddress.customer_id == user.id,
         )
-        if live_routing:
+        if live_routing or is_external:
             saved_address_query = saved_address_query.with_for_update(read=True)
         saved_address = db.scalar(saved_address_query)
         if not saved_address:
@@ -7492,7 +7501,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if payload.requested_delivery_date < _business_today():
         raise HTTPException(400, "Delivery date cannot be in the past")
     normalized_type = payload.delivery_type.upper()
-    if normalized_type not in {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"}:
+    if normalized_type not in {"STANDARD", "SCHEDULED", "EXPRESS", "FAST"} and not is_external:
         raise HTTPException(400, "Unsupported delivery_type")
     tariff_type = "STANDARD" if normalized_type in {"STANDARD", "SCHEDULED"} else "EXPRESS"
     shop_groups = defaultdict(list)
@@ -7504,14 +7513,20 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         select(Shop).where(Shop.id.in_(shop_ids)).order_by(Shop.id)
         .with_for_update().execution_options(populate_existing=True)
     )}
+    db.scalars(select(Product).where(Product.id.in_(sorted({ci.product_id for ci in checkout_items}))).order_by(Product.id)
+        .with_for_update(key_share=True).execution_options(populate_existing=True)).all()
+    db.scalars(select(ProductVariant).where(ProductVariant.id.in_(sorted({ci.variant_id for ci in checkout_items}))).order_by(ProductVariant.id)
+        .with_for_update().execution_options(populate_existing=True)).all()
     for ci in checkout_items:
         if not ci.product or not ci.variant or not ci.product.shop: raise HTTPException(400,f"Product {ci.product_id} is unavailable")
         try:
             validate_commerce_status(ci.product.shop, ci.product, ci.variant)
         except DeliveryValidationError as exc:
             raise HTTPException(409, exc.message)
-        ok,earliest,remaining,reason=availability_for_variant(ci.variant,payload.requested_delivery_date,db,ci.quantity)
+        if not is_external and ci.variant.shipping_method=='EXTERNAL':raise HTTPException(409,'SKU này chỉ giao qua hãng. Hãy checkout riêng các kiện ngoài.')
+        ok,earliest,remaining,reason=availability_for_variant(ci.variant,payload.external_dispatch_date if is_external else payload.requested_delivery_date,db,ci.quantity)
         if not ok:
+            if is_external:raise HTTPException(409,'SKU không đủ tồn kho, công suất hoặc thời gian chuẩn bị cho ngày bàn giao; hãy lấy lại báo giá.')
             if reason=="preorder_window":
                 raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} requires ordering by {earliest}")
             if reason=="calendar_missing":
@@ -7524,102 +7539,108 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         shop_groups[shop_id].append(row)
         shop_subtotals[shop_id] += row[2]
     subtotal = sum(shop_subtotals.values(), Decimal("0"))
-    for shop in checkout_shops.values():
-        _ensure_shop_delivery_slots(db, shop)
-    # Every shop is its own fulfilment unit, even when two shops share a seller.
-    # Never trust the legacy client distance; the configured road adapter must
-    # return route kilometres. There is deliberately no Haversine fallback.
-    shop_distances = {}
-    shop_etas = {}
-    pickup_revisions = {}
-    destination_revision = None
-    if live_routing:
-        destination_revision = approval_revision(db, "customer-address", saved_address, lock=True)
-        if not destination_revision:
-            raise HTTPException(409, "DESTINATION_UNVERIFIED")
-        for shop_id, shop in checkout_shops.items():
-            revision = approval_revision(db, "shop", shop, lock=True)
-            if not revision:
-                raise HTTPException(409, "PICKUP_UNVERIFIED")
-            pickup_revisions[shop_id] = revision
-        if (destination_revision, pickup_revisions) != snapshot[:2]:
-            raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
-    for shop in checkout_shops.values():
-        actual_distance = None
+    if is_external:
+        packing_by_shop=external.parcels(db,payload,checkout_shops,shop_groups,user.id)
+        shop_delivery_fees={shop_id:Decimal(value['fee_vnd']) for shop_id,value in packing_by_shop.items()}
+        total_delivery_fee=sum(shop_delivery_fees.values(),Decimal(0))
+        shop_distances={};shop_etas={};pickup_revisions={};destination_revision=None
+    else:
+        for shop in checkout_shops.values():
+            _ensure_shop_delivery_slots(db, shop)
+        # Every shop is its own fulfilment unit, even when two shops share a seller.
+        # Never trust the legacy client distance; the configured road adapter must
+        # return route kilometres. There is deliberately no Haversine fallback.
+        shop_distances = {}
+        shop_etas = {}
+        pickup_revisions = {}
+        destination_revision = None
         if live_routing:
-            if shop.id in route_failures:
-                raise HTTPException(503, route_failures[shop.id])
-            actual_distance, shop_etas[shop.id] = estimates[shop.id]
-            reason = _route_window_reason(normalized_type, shop_etas[shop.id], payload.requested_delivery_date,
-                                          payload.requested_time_slot)
-            if reason:
+            destination_revision = approval_revision(db, "customer-address", saved_address, lock=True)
+            if not destination_revision:
+                raise HTTPException(409, "DESTINATION_UNVERIFIED")
+            for shop_id, shop in checkout_shops.items():
+                revision = approval_revision(db, "shop", shop, lock=True)
+                if not revision:
+                    raise HTTPException(409, "PICKUP_UNVERIFIED")
+                pickup_revisions[shop_id] = revision
+            if (destination_revision, pickup_revisions) != snapshot[:2]:
+                raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
+        for shop in checkout_shops.values():
+            actual_distance = None
+            if live_routing:
+                if shop.id in route_failures:
+                    raise HTTPException(503, route_failures[shop.id])
+                actual_distance, shop_etas[shop.id] = estimates[shop.id]
+                reason = _route_window_reason(normalized_type, shop_etas[shop.id], payload.requested_delivery_date,
+                                              payload.requested_time_slot)
+                if reason:
+                    raise HTTPException(409, reason)
+            elif (payload.latitude is not None and payload.longitude is not None
+                    and shop.latitude is not None and shop.longitude is not None):
+                try:
+                    actual_distance, shop_etas[shop.id] = _shop_road_estimate(
+                        shop, payload.latitude, payload.longitude,
+                    )
+                except RoadDistanceError as exc:
+                    raise HTTPException(503, exc.code)
+            shop_distances[shop.id] = actual_distance
+            if payload.shipping_city and shop.city and _norm_text(payload.shipping_city) != _norm_text(shop.city):
+                raise HTTPException(400,f"Shop {shop.name} hiện chưa hỗ trợ giao tới thành phố {payload.shipping_city}")
+            zone_eligible, matched_zone, zone_reason = check_zone_eligibility(shop.id, actual_distance, db)
+            if actual_distance is None:
+                raise HTTPException(409, "LOCATION_UNAVAILABLE: cần tọa độ Shop và địa chỉ giao để xác minh giao hàng")
+            if not zone_eligible:
+                if zone_reason == "zone_not_configured":
+                    raise HTTPException(409, f"Khu vực giao hàng chưa được cấu hình cho shop {shop.name} (zone_not_configured)")
+                raise HTTPException(409, f"Địa chỉ vượt bán kính khu vực giao hàng của shop {shop.name}")
+            if live_routing and (reason := _route_mode_reason(shop, normalized_type, actual_distance)):
                 raise HTTPException(409, reason)
-        elif (payload.latitude is not None and payload.longitude is not None
-                and shop.latitude is not None and shop.longitude is not None):
+            if payload.delivery_type == "EXPRESS" and not shop.express_enabled:
+                raise HTTPException(409, f"Express không khả dụng tại shop {shop.name}")
+            if shop.service_area and payload.shipping_district:
+                area=_norm_text(shop.service_area)
+                if _norm_text(payload.shipping_district) not in area and _norm_text(shop.district or "") != _norm_text(payload.shipping_district):
+                    # Service area is advisory; only reject when a city is explicitly different. District can be outside the typed list and still be handled manually.
+                    pass
             try:
-                actual_distance, shop_etas[shop.id] = _shop_road_estimate(
-                    shop, payload.latitude, payload.longitude,
-                )
-            except RoadDistanceError as exc:
-                raise HTTPException(503, exc.code)
-        shop_distances[shop.id] = actual_distance
-        if payload.shipping_city and shop.city and _norm_text(payload.shipping_city) != _norm_text(shop.city):
-            raise HTTPException(400,f"Shop {shop.name} hiện chưa hỗ trợ giao tới thành phố {payload.shipping_city}")
-        zone_eligible, matched_zone, zone_reason = check_zone_eligibility(shop.id, actual_distance, db)
-        if actual_distance is None:
-            raise HTTPException(409, "LOCATION_UNAVAILABLE: cần tọa độ Shop và địa chỉ giao để xác minh giao hàng")
-        if not zone_eligible:
-            if zone_reason == "zone_not_configured":
-                raise HTTPException(409, f"Khu vực giao hàng chưa được cấu hình cho shop {shop.name} (zone_not_configured)")
-            raise HTTPException(409, f"Địa chỉ vượt bán kính khu vực giao hàng của shop {shop.name}")
-        if live_routing and (reason := _route_mode_reason(shop, normalized_type, actual_distance)):
-            raise HTTPException(409, reason)
-        if payload.delivery_type == "EXPRESS" and not shop.express_enabled:
-            raise HTTPException(409, f"Express không khả dụng tại shop {shop.name}")
-        if shop.service_area and payload.shipping_district:
-            area=_norm_text(shop.service_area)
-            if _norm_text(payload.shipping_district) not in area and _norm_text(shop.district or "") != _norm_text(payload.shipping_district):
-                # Service area is advisory; only reject when a city is explicitly different. District can be outside the typed list and still be handled manually.
-                pass
-        try:
-            validate_shop_delivery_hours(shop.opening_time, shop.closing_time, payload.requested_time_slot)
-        except DeliveryValidationError as exc:
-            raise HTTPException(400, f"{exc.message}: {shop.name}")
-    # Each shop has an hourly delivery capacity. A slot is usable only when every shop in the cart has capacity.
-    unavailable=[]
-    for shop in checkout_shops.values():
-        ok_slot,reserved,cap,reason=_shop_slot_state(shop,payload.requested_delivery_date,payload.requested_time_slot,db,payload.delivery_type)
-        if not ok_slot:
-            unavailable.append((shop,reserved,cap,reason))
-    if unavailable:
-        available_slots = sorted({row.time_slot for shop in checkout_shops.values() for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()}, key=lambda value: _slot_minutes(value)[0])
-        requested_start = _slot_minutes(payload.requested_time_slot)[0]
-        candidates=[candidate for candidate in available_slots if candidate != payload.requested_time_slot and all(_shop_slot_state(shop,payload.requested_delivery_date,candidate,db,payload.delivery_type)[0] for shop in checkout_shops.values())]
-        candidates.sort(key=lambda candidate: (abs(_slot_minutes(candidate)[0] - requested_start), _slot_minutes(candidate)[0]))
-        suggestion=candidates[0] if candidates else None
-        if suggestion:
-            raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất. Khung gần nhất còn chỗ: {suggestion}")
-        raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất và hôm đó không còn khung phù hợp cho toàn bộ shop trong giỏ hàng.")
+                validate_shop_delivery_hours(shop.opening_time, shop.closing_time, payload.requested_time_slot)
+            except DeliveryValidationError as exc:
+                raise HTTPException(400, f"{exc.message}: {shop.name}")
+        # Each shop has an hourly delivery capacity. A slot is usable only when every shop in the cart has capacity.
+        unavailable=[]
+        for shop in checkout_shops.values():
+            ok_slot,reserved,cap,reason=_shop_slot_state(shop,payload.requested_delivery_date,payload.requested_time_slot,db,payload.delivery_type)
+            if not ok_slot:
+                unavailable.append((shop,reserved,cap,reason))
+        if unavailable:
+            available_slots = sorted({row.time_slot for shop in checkout_shops.values() for row in db.scalars(select(DeliverySlot).where(DeliverySlot.shop_id == shop.id, DeliverySlot.is_active.is_(True))).all()}, key=lambda value: _slot_minutes(value)[0])
+            requested_start = _slot_minutes(payload.requested_time_slot)[0]
+            candidates=[candidate for candidate in available_slots if candidate != payload.requested_time_slot and all(_shop_slot_state(shop,payload.requested_delivery_date,candidate,db,payload.delivery_type)[0] for shop in checkout_shops.values())]
+            candidates.sort(key=lambda candidate: (abs(_slot_minutes(candidate)[0] - requested_start), _slot_minutes(candidate)[0]))
+            suggestion=candidates[0] if candidates else None
+            if suggestion:
+                raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất. Khung gần nhất còn chỗ: {suggestion}")
+            raise HTTPException(409,f"Khung {payload.requested_time_slot} đã đầy công suất và hôm đó không còn khung phù hợp cho toàn bộ shop trong giỏ hàng.")
 
-    shop_delivery_fees = {}
-    packing_by_shop = {}
-    pricing = settings.parcel_pricing
-    try:
-        for shop_id, distance in shop_distances.items():
-            if distance is None:
-                raise DeliveryTariffError("DISTANCE_UNAVAILABLE", "Road distance is unavailable")
-        shop_delivery_fees = {shop_id: Decimal(fee)
-                              for shop_id, fee in quote_parcel_fees(tariff_type, shop_distances).items()}
-        if pricing:
-            profiles = shipping_profiles(db, checkout_items)
-            for shop_id, rows in shop_groups.items():
-                _, packing, fee = _parcel_fee(tariff_type, shop_distances[shop_id], pricing,
-                                             [row[0] for row in rows], profiles)
-                packing_by_shop[shop_id] = packing
-                shop_delivery_fees[shop_id] = Decimal(fee)
-        total_delivery_fee = sum(shop_delivery_fees.values(), Decimal("0"))
-    except DeliveryTariffError as exc:
-        raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
+        shop_delivery_fees = {}
+        packing_by_shop = {}
+        pricing = settings.parcel_pricing
+        try:
+            for shop_id, distance in shop_distances.items():
+                if distance is None:
+                    raise DeliveryTariffError("DISTANCE_UNAVAILABLE", "Road distance is unavailable")
+            shop_delivery_fees = {shop_id: Decimal(fee)
+                                  for shop_id, fee in quote_parcel_fees(tariff_type, shop_distances).items()}
+            if pricing:
+                profiles = shipping_profiles(db, checkout_items)
+                for shop_id, rows in shop_groups.items():
+                    _, packing, fee = _parcel_fee(tariff_type, shop_distances[shop_id], pricing,
+                                                 [row[0] for row in rows], profiles)
+                    packing_by_shop[shop_id] = packing
+                    shop_delivery_fees[shop_id] = Decimal(fee)
+            total_delivery_fee = sum(shop_delivery_fees.values(), Decimal("0"))
+        except DeliveryTariffError as exc:
+            raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
 
     voucher, discount, eligible_subtotal, voucher_line_ids = _checkout_voucher(
         db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
@@ -7636,7 +7657,12 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if commercial_cod.guarded() and voucher_policy and voucher_policy['platform_bps'] > 0:
         raise HTTPException(403, 'COD đợt mở này chỉ sử dụng voucher do Seller tài trợ.')
     quote_id = None
-    if live_routing or settings.delivery_calendar_enabled or pricing:
+    if is_external:
+        digest=external.digest(payload,user.id,checkout_items,shop_delivery_fees,packing_by_shop,subtotal,voucher,discount,
+            {item.id:gross for rows in shop_groups.values() for item,_,gross,_ in rows},voucher_line_ids,voucher_policy,redemption)
+        quote_id=verified_delivery_quote_id(payload.delivery_quote_token,digest,settings.jwt_secret.get_secret_value())
+        if not quote_id or db.get(DeliveryQuoteRedemption,quote_id) is not None:raise HTTPException(409,'DELIVERY_QUOTE_CHANGED')
+    elif live_routing or settings.delivery_calendar_enabled or pricing:
         digest = delivery_quote_digest(
             user.id, payload.address_id, (payload.latitude, payload.longitude), normalized_type,
             payload.requested_delivery_date, payload.requested_time_slot, checkout_items, shop_delivery_fees,
@@ -7657,14 +7683,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if is_payos:
         if not checkout_amount_allowed(total):
             raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
-        if len(shop_groups) != 1:
+        if not is_external and len(shop_groups) != 1:
             raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
         try:
             whole_vnd(total)
         except PaymentProtocolError:
             raise HTTPException(409, "PAYOS_WHOLE_VND_REQUIRED") from None
         try:
-            if datetime.now(timezone.utc) + LINK_LIFETIME >= slot_start(payload.requested_delivery_date, payload.requested_time_slot):
+            deadline=external.dispatch_deadline(payload.external_dispatch_date) if is_external else slot_start(payload.requested_delivery_date,payload.requested_time_slot)
+            if datetime.now(timezone.utc) + LINK_LIFETIME >= deadline:
                 raise PaymentProtocolError("Insufficient time for a payOS link")
         except PaymentProtocolError:
             raise HTTPException(409, "PAYOS_DELIVERY_WINDOW_TOO_SOON") from None
@@ -7674,7 +7701,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(409, "PAYOS_PENDING_ORDER_EXISTS")
     if commercial_cod.guarded() and total > settings.commercial_cod_max_order_vnd:
         raise HTTPException(409, 'Tổng đơn COD vượt hạn mức đang áp dụng.')
-    if ((live_routing or settings.delivery_calendar_enabled or pricing) and payload.expected_total is None) or (
+    if ((is_external or live_routing or settings.delivery_calendar_enabled or pricing) and payload.expected_total is None) or (
         payload.expected_total is not None and payload.expected_total != total
     ):
         raise HTTPException(409, "CHECKOUT_TOTAL_CHANGED")
@@ -7691,7 +7718,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(409, "COMMERCIAL_PILOT_EXPOSURE_LIMIT")
 
     try:
-        for shop in sorted(checkout_shops.values(), key=lambda item: item.id):
+        for shop in ([] if is_external else sorted(checkout_shops.values(), key=lambda item: item.id)):
             reserve_delivery_slot_capacity(
                 db,
                 shop.id,
@@ -7703,23 +7730,24 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         reservations = {}
         for ci in sorted(checkout_items, key=lambda item: (item.variant_id, item.id)):
             allocation = {}
-            reserve_variant_stock(db, ci.variant_id, ci.quantity, required_date=payload.requested_delivery_date,
+            reserve_variant_stock(db, ci.variant_id, ci.quantity, required_date=date.fromisoformat(packing_by_shop[ci.product.shop_id]["arrives_to"]) if is_external else payload.requested_delivery_date,
                                   allocation=allocation)
             calendar = reserve_variant_capacity(
                 db,
                 ci.variant_id,
-                payload.requested_delivery_date,
+                payload.external_dispatch_date if is_external else payload.requested_delivery_date,
                 ci.quantity,
             )
             allocation["calendar_id"] = calendar.id if calendar else None
+            if is_external:allocation["calendar_date"]=payload.external_dispatch_date.isoformat()
             reservations[ci.id] = allocation
     except InventoryReservationError as exc:
         db.rollback()
         status_code = 409 if exc.code in {"SLOT_FULL", "CAPACITY_EXCEEDED", "OUT_OF_STOCK"} else 400
         raise HTTPException(status_code, exc.message)
 
-    eta_min, eta_max = min(shop_etas.values()), max(shop_etas.values())
-    distance_source = _distance_source()
+    eta_min,eta_max=(None,None) if is_external else (min(shop_etas.values()),max(shop_etas.values()))
+    distance_source = None if is_external else _distance_source()
     is_cod = payload.payment_method == "COD"
     is_wallet = payload.payment_method == "WALLET"
     # COD and WALLET enter fulfilment immediately. Online methods remain pending.
@@ -7775,6 +7803,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             {row[0].id: redemption.plan.item_vnd.get(row[0].id, 0) for row in rows}, voucher_line_ids, voucher_policy)
         commission = commercial_money.round_amount(commission_basis * rate / Decimal("100"), commercial_money.quantum())
         so=SellerOrder(order_id=order.id,seller_id=seller_id,shop_id=shop.id,subtotal=sub,commission_amount=commission,seller_payout=seller_goods-commission,status="CONFIRMED" if (is_cod or is_wallet) else "PENDING")
+        so.fulfillment_method="EXTERNAL" if is_external else "INTERNAL"
         if settings.commercial_live:
             from app.services import merchant_sla
             merchant_sla.enroll(so)
@@ -7782,25 +7811,26 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         if commission_basis > sub:
             commercial_subsidies.snapshot_commission(db, so.id, rate, voucher_credit, commission_basis - sub - voucher_credit)
         loyalty_parcels[shop_id] = so
-        distance = shop_distances.get(shop.id)
-        delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
-        delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_deadline,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
-        if (is_payos and delivery.delivery_type in dispatch_cutoff.STANDARD
-                and dispatch_cutoff.enrolled(order) and not delivery.sla_deadline_at):
-            starts, ends = delivery_window(delivery.delivery_date, delivery.time_slot)
-            delivery.sla_started_at, delivery.sla_deadline_at = starts.replace(tzinfo=None), ends.replace(tzinfo=None)
-        if settings.commercial_live and (is_cod or is_wallet):
-            merchant_sla.activate(so, delivery, order.confirmed_at)
-        db.add(delivery)
-        db.flush()
-        if shop.id in packing_by_shop:
-            db.add(DeliveryPackingSnapshot(delivery_id=delivery.id, details=packing_by_shop[shop.id]))
-        if settings.delivery_calendar_enabled:
-            starts_at, ends_at = delivery_window(delivery.delivery_date, delivery.time_slot)
-            db.add(DeliveryAppointment(delivery_id=delivery.id, starts_at=starts_at, ends_at=ends_at))
-        if not (is_payos or is_demo):
-            ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
-                                destination_revision=destination_revision, enroll_cutoff=dispatch_cutoff.enrolled(order))
+        if not is_external:
+            distance = shop_distances.get(shop.id)
+            delivery_eta_min = delivery_eta_max = shop_etas[shop.id]
+            delivery = Delivery(seller_order_id=so.id,shop_id=shop.id,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,recipient_latitude=payload.latitude,recipient_longitude=payload.longitude,delivery_date=payload.requested_delivery_date,time_slot=payload.requested_time_slot,delivery_fee=shop_delivery_fees[shop.id],delivery_type=payload.delivery_type,distance_km=distance,distance_source=distance_source,eta_min=delivery_eta_min,eta_max=delivery_eta_max,sla_started_at=sla_start,sla_deadline_at=sla_deadline,status="WAITING_FOR_DRIVER" if payload.delivery_type in {"EXPRESS", "FAST"} else "SCHEDULED",tracking_code=f"FA-{order.id}-{so.id:04d}",note=payload.delivery_note)
+            if (is_payos and delivery.delivery_type in dispatch_cutoff.STANDARD
+                    and dispatch_cutoff.enrolled(order) and not delivery.sla_deadline_at):
+                starts, ends = delivery_window(delivery.delivery_date, delivery.time_slot)
+                delivery.sla_started_at, delivery.sla_deadline_at = starts.replace(tzinfo=None), ends.replace(tzinfo=None)
+            if settings.commercial_live and (is_cod or is_wallet):
+                merchant_sla.activate(so, delivery, order.confirmed_at)
+            db.add(delivery)
+            db.flush()
+            if shop.id in packing_by_shop:
+                db.add(DeliveryPackingSnapshot(delivery_id=delivery.id, details=packing_by_shop[shop.id]))
+            if settings.delivery_calendar_enabled:
+                starts_at, ends_at = delivery_window(delivery.delivery_date, delivery.time_slot)
+                db.add(DeliveryAppointment(delivery_id=delivery.id, starts_at=starts_at, ends_at=ends_at))
+            if not (is_payos or is_demo):
+                ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
+                                    destination_revision=destination_revision, enroll_cutoff=dispatch_cutoff.enrolled(order))
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
             net_line = line - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
@@ -7812,6 +7842,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             loyalty_items[ci.id] = order_item
             if line_discount:
                 funded_items.append((order_item, line, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
+        if is_external:external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id])
     if voucher:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
@@ -7820,7 +7851,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     for ci in list(checkout_items): db.delete(ci)
     if quote_id:
         db.add(DeliveryQuoteRedemption(quote_id=quote_id, order_id=order.id))
-        if is_payos:
+        if is_payos and not is_external:
             shop_id, = checkout_shops
             record_payos_routing_quote(db, order.id, quote_id, shop_id, payload.address_id,
                                        pickup_revisions[shop_id], destination_revision)
@@ -8731,6 +8762,7 @@ def _locked_parcel(db: Session, parcel_id: int, seller: Seller | None) -> Seller
     if parcel is None:
         raise HTTPException(404, "Seller order not found")
     commercial_cod.require_order(db, parent_id)
+    if parcel.fulfillment_method!='INTERNAL':raise HTTPException(409,'Kiện qua hãng dùng quy trình vận chuyển ngoài, không dùng Driver/COD nội bộ.')
     return parcel
 
 
