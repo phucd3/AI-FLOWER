@@ -64,7 +64,8 @@ class ReturnIn(BaseModel):
     quantity: Qty
     refund_case_id: Annotated[str | None, Field(min_length=32, max_length=32)] = None
     incident_event_id: int | None = None
-    condition: Literal["GOOD", "DAMAGED", "EXPIRED"]
+    external_inspection_event_id: Annotated[int|None,Field(strict=True,gt=0,le=2147483647)] = None
+    condition: Literal["GOOD", "DAMAGED", "EXPIRED", "UNSALEABLE"]
     evidence: Ref
 
 
@@ -136,13 +137,16 @@ def _prior(db, batch_id, key, action, quantity, evidence, item_id=None, disposit
 
 
 def _post(db, batch, user, key, action, quantity, evidence, item_id=None, disposition=None,
-          *, refund_case_id=None, incident_event_id=None):
-    movement_id = db.scalar(text("""
-        INSERT INTO inventory_movements(batch_id,actor_id,order_item_id,action,quantity,evidence_ref,request_key,disposition,refund_case_id,incident_event_id)
-        VALUES (:batch,:actor,:item,:action,:quantity,:proof,:key,:disposition,:refund,:incident) RETURNING id
+          *, refund_case_id=None, incident_event_id=None,external_inspection_event_id=None):
+    # Keep legacy targets independent of the TEST-only external proof column.
+    column=',external_inspection_event_id' if external_inspection_event_id is not None else ''
+    value=',:external' if external_inspection_event_id is not None else ''
+    movement_id = db.scalar(text(f"""
+        INSERT INTO inventory_movements(batch_id,actor_id,order_item_id,action,quantity,evidence_ref,request_key,disposition,refund_case_id,incident_event_id{column})
+        VALUES (:batch,:actor,:item,:action,:quantity,:proof,:key,:disposition,:refund,:incident{value}) RETURNING id
     """), {"batch": batch.id, "actor": user.id, "item": item_id, "action": action,
            "quantity": quantity, "proof": evidence, "key": key, "disposition":disposition,
-           "refund":refund_case_id, "incident":incident_event_id})
+           "refund":refund_case_id, "incident":incident_event_id,'external':external_inspection_event_id})
     db.commit()
     return {"id": movement_id}
 
@@ -338,7 +342,13 @@ def confirm_dispatch(shop_id: int, parcel_id: int, payload: PickupIn,
     return {"confirmed": True}
 
 
-def _return_proofs(db, parcel, payload):
+def _return_proofs(db, parcel, payload,*,item_id=None):
+    if parcel and getattr(parcel,'fulfillment_method','INTERNAL')=='EXTERNAL':
+        from app.services.external_claims import validate_stock_return
+        validate_stock_return(db,parcel,item_id,payload)
+        return
+    if getattr(payload,'external_inspection_event_id',None) is not None:raise HTTPException(409,'Không dùng chứng từ hãng ngoài cho kiện nội bộ.')
+    if payload.condition=='UNSALEABLE':raise HTTPException(422,'Phân loại này chỉ dùng với biên bản hoàn qua hãng; kiện nội bộ dùng phân loại hiện hành.')
     job = parcel.delivery.job if parcel and parcel.delivery else None
     if not job or job.status not in {"FAILED", "DELIVERED"} or job.status != parcel.status:
         raise HTTPException(409, "Kiện chưa kết thúc")
@@ -370,6 +380,11 @@ def _return_proofs(db, parcel, payload):
 def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require(db, user, shop_id)
+    external=db.scalar(select(SellerOrder).join(OrderItem,(OrderItem.order_id==SellerOrder.order_id)&(OrderItem.shop_id==SellerOrder.shop_id))
+        .where(OrderItem.id==item_id,SellerOrder.shop_id==shop_id,SellerOrder.fulfillment_method=='EXTERNAL'))
+    if external:
+        from app.services.external_claims import scope
+        scope(db,user,external.id,write=True)  # Actor → parent before stock/request locks.
     prior_batch = _lock_stock_request(db, shop_id, key, "return", ["RETURN", "RETURN_WASTE"])
     if prior_batch is not None and prior_batch != payload.batch_id:
         raise HTTPException(409, "Khóa yêu cầu đã dùng để hoàn vào lô khác.")
@@ -382,18 +397,32 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
     item = db.get(OrderItem, item_id)
     parcel = db.scalar(select(SellerOrder).where(SellerOrder.order_id == order.id, SellerOrder.shop_id == shop_id))
     batch = _batch(db, shop_id, payload.batch_id)
-    action = "RETURN" if payload.condition == "GOOD" else "RETURN_WASTE"
-    prior = _prior(db, batch.id, key, action, payload.quantity, payload.evidence, item.id, payload.condition)
+    effective_condition=payload.condition
+    if parcel and parcel.fulfillment_method=='EXTERNAL' and payload.external_inspection_event_id is not None and payload.condition=='GOOD':
+        from app.services.external_claims import external_return_ready
+        from app.external_shipping_models import ExternalClaimEvent
+        if not external_return_ready(db):raise HTTPException(503,'Chứng từ nhập hàng hoàn chưa sẵn sàng; chưa điều chỉnh kho.')
+        proof=db.get(ExternalClaimEvent,payload.external_inspection_event_id)
+        verified=proof and proof.parcel_id==parcel.id and proof.action=='VERIFY_RETURN' and any(
+            line['order_item_id']==item.id and line['batch_id']==batch.id and line['condition']=='GOOD' for line in proof.details['return_lines'])
+        prior_movement=db.execute(text('SELECT disposition,external_inspection_event_id FROM inventory_movements WHERE batch_id=:batch AND request_key=:key'),dict(batch=batch.id,key=key)).first()
+        if verified:
+            if prior_movement and prior_movement.external_inspection_event_id==proof.id and prior_movement.disposition in {'GOOD','EXPIRED'}:
+                effective_condition=prior_movement.disposition
+            elif batch.expires_at<business_date():effective_condition='EXPIRED'
+    action = "RETURN" if effective_condition == "GOOD" else "RETURN_WASTE"
+    prior = _prior(db, batch.id, key, action, payload.quantity, payload.evidence, item.id, effective_condition)
     if prior:
         if (prior["refund_case_id"], prior["incident_event_id"]) != (payload.refund_case_id, payload.incident_event_id):
             raise HTTPException(409, "Khóa yêu cầu đã dùng cho hồ sơ khác")
+        if prior.get('external_inspection_event_id')!=payload.external_inspection_event_id:raise HTTPException(409,'Khóa yêu cầu đã dùng cho biên bản kiểm hàng khác.')
         return {"id": prior["id"]}
     values = {"item": item.id, "batch": batch.id, "evidence": payload.evidence}
     if db.scalar(text("SELECT id FROM inventory_movements WHERE order_item_id=:item AND batch_id=:batch AND evidence_ref=:evidence"), values):
         raise HTTPException(409, "Chứng từ này đã nhập cho dòng hàng và lô")
     if not parcel:
         raise HTTPException(409, "Không tìm thấy kiện của dòng hàng")
-    _return_proofs(db, parcel, payload)
+    _return_proofs(db, parcel, payload,item_id=item_id)
     maximum = db.scalar(text("""
         SELECT quantity FROM inventory_issues WHERE order_item_id=:item AND batch_id=:batch
     """), values)
@@ -414,8 +443,8 @@ def return_item(shop_id: int, item_id: int, payload: ReturnIn, key: Key,
         if batch.wasted_quantity > CART_INTEGER_MAX - payload.quantity:
             raise HTTPException(409, "Tổng hao hụt vượt giới hạn lưu trữ của lô.")
         batch.wasted_quantity += payload.quantity
-    return _post(db, batch, user, key, action, payload.quantity, payload.evidence, item.id, payload.condition,
-                 refund_case_id=payload.refund_case_id, incident_event_id=payload.incident_event_id)
+    return _post(db, batch, user, key, action, payload.quantity, payload.evidence, item.id, effective_condition,
+                 refund_case_id=payload.refund_case_id, incident_event_id=payload.incident_event_id,external_inspection_event_id=payload.external_inspection_event_id)
 
 
 @router.post("/{shop_id}/expense-declarations")

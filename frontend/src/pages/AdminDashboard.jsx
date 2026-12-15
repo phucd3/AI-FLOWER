@@ -1,5 +1,6 @@
 import AdminSystemStatus from '../components/AdminSystemStatus'
 import AdminAccounts from '../components/AdminAccounts'
+import ExternalClaimsQueue from '../components/ExternalClaimsQueue'
 import AdminOperationsInbox from '../components/AdminOperationsInbox'
 import '../admin-workspace.css'
 import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
@@ -373,6 +374,7 @@ export default function AdminDashboard() {
       <div className="admin-content">
         {COMMERCIAL_LIVE && tab === 'incidents' && <AdminOperationsInbox onIncident={setIncidentParcel}
           onAccounts={id=>{setSelectedAccountId(id);setTab('users')}} onOrder={id=>{setSearchParams(current=>{const next=workspaceParams(current,'orders');next.set('orders_q',String(id));return next});setOrderTimeline(id)}}/>}
+        {COMMERCIAL_LIVE && tab === 'incidents' && <ExternalClaimsQueue/>}
         {tab === 'incidents' && <section className="financeBox">
           <h3>Trung tâm công việc</h3>
           <div className="financeMetrics">

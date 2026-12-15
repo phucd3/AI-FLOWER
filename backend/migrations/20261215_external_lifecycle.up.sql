@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.external_shipment_events (
  parcel_id integer NOT NULL REFERENCES public.external_shipments(parcel_id),
  actor_id integer NOT NULL REFERENCES public.users(id),
  revision integer NOT NULL CHECK(revision>0),
- action varchar(24) NOT NULL CHECK(action IN ('CONFIRM','PREPARE','PACK','HANDOFF','REPORT_DELIVERED','REPORT_FAILED','REPORT_RETURNED','RECEIVE','DISPUTE')),
+ action varchar(24) NOT NULL CHECK(action IN ('CONFIRM','PREPARE','PACK','HANDOFF','REPORT_DELIVERED','REPORT_FAILED','REPORT_RETURNED','RECEIVE','RECEIVE_DISPUTED','DISPUTE')),
  state varchar(24) NOT NULL,
  reason varchar(1000) NOT NULL CHECK(length(btrim(reason)) BETWEEN 5 AND 1000),
  carrier varchar(8),tracking_code varchar(60),receipt_json json,
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.external_shipment_events (
  CONSTRAINT ck_external_event_tracking CHECK(
    (action='HANDOFF' AND carrier IN ('SPX','GHTK','GHN','JT') AND tracking_code ~ '^[A-Z0-9][A-Z0-9-]{4,59}$')
    OR (action<>'HANDOFF' AND carrier IS NULL AND tracking_code IS NULL)),
- CONSTRAINT ck_external_event_receipt CHECK((action='RECEIVE')=(receipt_json IS NOT NULL))
+ CONSTRAINT ck_external_event_receipt CHECK((action IN ('RECEIVE','RECEIVE_DISPUTED'))=(receipt_json IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS ix_external_shipment_events_parcel_id ON public.external_shipment_events(parcel_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_external_tracking ON public.external_shipment_events(carrier,tracking_code) WHERE action='HANDOFF';
@@ -38,8 +38,8 @@ BEGIN
  IF oid IS NULL THEN RAISE EXCEPTION 'External TEST order required'; END IF;
  PERFORM 1 FROM public.orders WHERE id=oid FOR UPDATE;
  IF NOT EXISTS(SELECT 1 FROM public.users WHERE id=NEW.actor_id AND status='ACTIVE'
-    AND ((NEW.action IN ('RECEIVE','DISPUTE') AND id=buyer AND role='CUSTOMER')
-     OR (NEW.action NOT IN ('RECEIVE','DISPUTE') AND id=seller_user AND role='SELLER')))
+    AND ((NEW.action IN ('RECEIVE','RECEIVE_DISPUTED','DISPUTE') AND id=buyer AND role='CUSTOMER')
+     OR (NEW.action NOT IN ('RECEIVE','RECEIVE_DISPUTED','DISPUTE') AND id=seller_user AND role='SELLER')))
  THEN RAISE EXCEPTION 'External event owner/role mismatch'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.payments p JOIN public.orders o ON o.id=p.order_id
     JOIN public.external_payment_attempts a ON a.order_id=o.id AND a.provider='PAYOS'
@@ -64,13 +64,14 @@ BEGIN
   WHEN NEW.action='REPORT_FAILED' AND current_state IN ('IN_TRANSIT','DELIVERY_REPORTED') THEN 'DELIVERY_FAILED'
   WHEN NEW.action='REPORT_RETURNED' AND current_state IN ('IN_TRANSIT','DELIVERY_FAILED','DELIVERY_REPORTED') THEN 'RETURN_REPORTED'
   WHEN NEW.action='RECEIVE' AND current_state IN ('IN_TRANSIT','DELIVERY_REPORTED','DELIVERY_FAILED') THEN 'RECEIVED'
+  WHEN NEW.action='RECEIVE_DISPUTED' AND current_state='DISPUTED' AND NOT EXISTS(SELECT FROM public.external_shipment_events WHERE parcel_id=NEW.parcel_id AND action IN ('RECEIVE','RECEIVE_DISPUTED')) THEN 'DISPUTED'
   WHEN NEW.action='DISPUTE' AND current_state IN ('IN_TRANSIT','DELIVERY_REPORTED','DELIVERY_FAILED','RETURN_REPORTED','RECEIVED') THEN 'DISPUTED'
   ELSE NULL END;
  IF target IS NULL OR NEW.state IS DISTINCT FROM target THEN RAISE EXCEPTION 'External lifecycle transition invalid'; END IF;
  IF NEW.action='HANDOFF' AND (NEW.carrier IS DISTINCT FROM snapshot_carrier OR NEW.tracking_code IS NULL OR NEW.tracking_code !~ '^[A-Z0-9][A-Z0-9-]{4,59}$')
     OR NEW.action<>'HANDOFF' AND (NEW.carrier IS NOT NULL OR NEW.tracking_code IS NOT NULL)
  THEN RAISE EXCEPTION 'Carrier/tracking differs from checkout handoff contract'; END IF;
- IF NEW.action='RECEIVE' THEN
+ IF NEW.action IN ('RECEIVE','RECEIVE_DISPUTED') THEN
   SELECT id INTO handoff FROM public.external_shipment_events WHERE parcel_id=NEW.parcel_id AND action='HANDOFF';
   IF json_typeof(NEW.receipt_json->'handoff_event_id') IS DISTINCT FROM 'number'
       OR (NEW.receipt_json->>'handoff_event_id')::numeric IS DISTINCT FROM handoff
@@ -120,7 +121,7 @@ BEGIN
      OR NOT EXISTS(SELECT 1 FROM public.users WHERE id=NEW.recipient_id AND role IN ('CUSTOMER','SELLER','DRIVER'))
    THEN RAISE EXCEPTION 'Invalid notification audience or audit'; END IF;
   ELSE
-   SELECT e.parcel_id,CASE WHEN e.action IN ('RECEIVE','DISPUTE') THEN v.user_id ELSE o.customer_id END,
+   SELECT e.parcel_id,CASE WHEN e.action IN ('RECEIVE','RECEIVE_DISPUTED','DISPUTE') THEN v.user_id ELSE o.customer_id END,
      CASE e.state WHEN 'CONFIRMED' THEN 'Shop đã xác nhận' WHEN 'PREPARING' THEN 'Shop đang chuẩn bị'
       WHEN 'PACKED' THEN 'Đã đóng gói' WHEN 'IN_TRANSIT' THEN 'Shop báo đã bàn giao hãng'
       WHEN 'DELIVERY_REPORTED' THEN 'Shop báo đã giao · chờ bạn xác nhận' WHEN 'DELIVERY_FAILED' THEN 'Shop báo giao không thành công'
@@ -250,7 +251,7 @@ CREATE OR REPLACE FUNCTION public.require_external_issue_completion() RETURNS tr
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE hid integer;
 BEGIN
- IF NEW.action NOT IN ('HANDOFF','RECEIVE') THEN RETURN NULL; END IF;
+ IF NEW.action NOT IN ('HANDOFF','RECEIVE','RECEIVE_DISPUTED') THEN RETURN NULL; END IF;
  hid:=CASE WHEN NEW.action='HANDOFF' THEN NEW.id ELSE (NEW.receipt_json->>'handoff_event_id')::integer END;
  IF NOT public.external_stock_issue_complete(NEW.parcel_id,hid)
  THEN RAISE EXCEPTION 'External handoff requires complete immutable stock issue proof' USING ERRCODE='PST01'; END IF;

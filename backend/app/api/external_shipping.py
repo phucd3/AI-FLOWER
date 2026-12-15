@@ -284,7 +284,7 @@ class ReceiptLine(RequestBase):
     quantity: Annotated[int,Field(strict=True,gt=0,le=2147483647)]
 
 class ShipmentActionIn(RequestBase):
-    action: Literal['CONFIRM','PREPARE','PACK','HANDOFF','REPORT_DELIVERED','REPORT_FAILED','REPORT_RETURNED','RECEIVE','DISPUTE']
+    action: Literal['CONFIRM','PREPARE','PACK','HANDOFF','REPORT_DELIVERED','REPORT_FAILED','REPORT_RETURNED','RECEIVE','RECEIVE_DISPUTED','DISPUTE']
     expected_revision: Annotated[int,Field(strict=True,ge=0,le=2147483646)]
     idempotency_key: Key
     reason: Reason
@@ -299,7 +299,7 @@ class ShipmentActionIn(RequestBase):
             raise ValueError('Chỉ bàn giao hãng mới nhận hãng và mã vận đơn, cần nhập đủ hai trường.')
         if self.action!='HANDOFF' and (self.carrier is not None or self.tracking_code is not None):
             raise ValueError('Không sửa hãng hoặc mã vận đơn ngoài lần bàn giao.')
-        if self.action=='RECEIVE':
+        if self.action in {'RECEIVE','RECEIVE_DISPUTED'}:
             if self.handoff_event_id is None or not self.receipt_lines or len({line.order_item_id for line in self.receipt_lines})!=len(self.receipt_lines):
                 raise ValueError('Xác nhận nhận hàng cần lần bàn giao và các dòng hàng không trùng.')
         elif self.handoff_event_id is not None or self.receipt_lines:raise ValueError('Chỉ xác nhận nhận hàng mới nhận danh sách hàng đã nhận.')

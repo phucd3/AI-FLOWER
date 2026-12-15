@@ -34,12 +34,14 @@ class OperationNotification(Base):
     __table_args__ = (
         UniqueConstraint('audit_id', 'recipient_id', name='uq_operation_notification_recipient'),
         UniqueConstraint('external_event_id', 'recipient_id', name='uq_operation_notification_external'),
+        UniqueConstraint('external_claim_event_id', 'recipient_id', name='uq_operation_notification_claim'),
         CheckConstraint('length(title) BETWEEN 2 AND 160', name='ck_operation_notification_title'),
         CheckConstraint('length(body) BETWEEN 5 AND 1000', name='ck_operation_notification_body'),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     audit_id: Mapped[int|None] = mapped_column(ForeignKey('admin_operation_audits.id', ondelete='RESTRICT'), nullable=True,index=True)
     external_event_id: Mapped[int|None] = mapped_column(ForeignKey('external_shipment_events.id', ondelete='RESTRICT'),nullable=True)
+    external_claim_event_id: Mapped[int|None] = mapped_column(ForeignKey('external_claim_events.id', ondelete='RESTRICT'),nullable=True)
     recipient_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='RESTRICT'), index=True)
     title: Mapped[str] = mapped_column(String(160))
     body: Mapped[str] = mapped_column(Text)

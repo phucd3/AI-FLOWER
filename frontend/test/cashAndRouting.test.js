@@ -37,5 +37,8 @@ test('protected image URLs resolve only to the configured API evidence endpoints
   assert.equal(evidenceURL('/api/v1/delivery-photos/13/content', base, origin), base + '/delivery-photos/13/content')
   assert.equal(evidenceURL('/admin/cod-collection/reports/2/evidence', '/api/v1', origin), origin + '/api/v1/admin/cod-collection/reports/2/evidence')
   assert.throws(() => evidenceURL('https://media.example.com/api/v1/delivery-photos/13/content', base, origin))
+  const claim='/orders/external/parcels/12/claims/documents/'+'a'.repeat(32)
+  assert.equal(evidenceURL('/api/v1'+claim,base,origin),base+claim)
+  for(const bad of [claim.replace('/12/','/0/'),claim+'/public',claim.replace('a'.repeat(32),'../secret'), 'https://other.example.com/api/v1'+claim])assert.throws(()=>evidenceURL(bad,base,origin))
   assert.equal(absoluteMedia('/media/products/1.png'), '/media/products/1.png')
 })

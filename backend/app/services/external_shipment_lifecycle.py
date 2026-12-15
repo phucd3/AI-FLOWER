@@ -72,6 +72,8 @@ def view(db,user,parcel_id):
         else:
             if state in TRANSIT:actions.append('RECEIVE')
             if state in TRANSIT|{'RETURN_REPORTED','RECEIVED'}:actions.append('DISPUTE')
+    if writable and not pending_case and order.payment_status=='PAID' and state=='DISPUTED' and user.role=='CUSTOMER' and not any(row.action in {'RECEIVE','RECEIVE_DISPUTED'} for row in history):
+        actions.append('RECEIVE_DISPUTED')
     tracking=next((row for row in history if row.action=='HANDOFF'),None)
     handoff_blocked_reason=None
     if 'HANDOFF' in actions and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
@@ -80,10 +82,10 @@ def view(db,user,parcel_id):
             actions.remove('HANDOFF')
             handoff_blocked_reason='Chưa đủ schema và quyền bất biến cho chứng từ xuất kho; chưa thể bàn giao hãng.'
     receipt_blocked_reason=None
-    if 'RECEIVE' in actions and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
+    if any(action in actions for action in ('RECEIVE','RECEIVE_DISPUTED')) and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
         from app.services.inventory_costing_service import external_issue_schema_ready
         if (not external_issue_schema_ready(db) or not db.scalar(text('SELECT public.external_stock_issue_complete(:pid,:hid)'),dict(pid=parcel_id,hid=tracking.id if tracking else None))):
-            actions.remove('RECEIVE')
+            actions[:]=[action for action in actions if action not in {'RECEIVE','RECEIVE_DISPUTED'}]
             receipt_blocked_reason='Chứng từ xuất kho của lần bàn giao chưa đầy đủ; cần đối soát, chưa thể xác nhận đã nhận đủ hàng.'
     return dict(business_write_allowed=writable,actor_role=user.role,parcel_id=parcel_id,revision=last.revision if last else 0,state=state,label=LABELS[state],
         carrier=shipment.snapshot['tariff']['carrier'],service=shipment.snapshot['tariff']['service'],
@@ -110,13 +112,13 @@ def act(db,user,parcel_id,payload):
     if current['revision']!=payload.expected_revision:raise HTTPException(409,'Kiện đã thay đổi. Tải lại trước khi thao tác.')
     if payload.action=='HANDOFF' and current['handoff_blocked_reason']:
         raise HTTPException(503,current['handoff_blocked_reason'])
-    if payload.action=='RECEIVE' and current['receipt_blocked_reason']:
+    if payload.action in {'RECEIVE','RECEIVE_DISPUTED'} and current['receipt_blocked_reason']:
         raise HTTPException(409,current['receipt_blocked_reason'])
     if payload.action not in current['actions']:raise HTTPException(409,'Không thể thực hiện thao tác ở trạng thái hoặc vai trò hiện tại.')
     if payload.action=='HANDOFF' and payload.carrier!=shipment.snapshot['tariff']['carrier']:
         raise HTTPException(409,'Hãng bàn giao phải khớp biểu phí đã chốt; thay đổi hãng cần đối soát riêng.')
     receipt=None
-    if payload.action=='RECEIVE':
+    if payload.action in {'RECEIVE','RECEIVE_DISPUTED'}:
         supplied={line.order_item_id:line.quantity for line in payload.receipt_lines}
         expected={line['order_item_id']:line['quantity'] for line in current['receipt_lines']}
         if supplied!=expected or payload.handoff_event_id!=current['handoff_event_id']:
@@ -141,7 +143,7 @@ def act(db,user,parcel_id,payload):
         from app.services.inventory_costing_service import record_external_handoff
         record_external_handoff(db,parcel,row)
         parcel.status='DELIVERING'
-    elif payload.action=='RECEIVE':parcel.status='DELIVERED'
+    elif payload.action in {'RECEIVE','RECEIVE_DISPUTED'}:parcel.status='DELIVERED'
     # A Seller report, failed delivery, return or dispute never fabricates customer receipt.
     db.flush()
     all_parcels=list(db.scalars(select(SellerOrder).where(SellerOrder.order_id==order.id).execution_options(populate_existing=True)))

@@ -98,6 +98,7 @@ def apply_provider_location_migration(connection):
         migrations.append("20261215_external_shipping_tariffs.up.sql")
         migrations.append("20261215_external_fulfillment.up.sql")
         migrations.append("20261215_external_lifecycle.up.sql")
+        migrations.append("20261215_external_claims.up.sql")
         migrations.append("20261215_external_stock_issue.up.sql")
     for name in migrations:
         if name == "20261215_external_stock_issue.up.sql" and not connection.exec_driver_sql(

@@ -24,7 +24,9 @@ freight_only=sys.argv[1:]==['freight']
 external_orders=sys.argv[1:]==['external-orders']
 lifecycle_only=sys.argv[1:]==['external-lifecycle']
 external_stock=sys.argv[1:]==['external-stock']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock
+external_claims=sys.argv[1:]==['external-claims']
+claims_browser=sys.argv[1:]==['external-claims-browser']
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
@@ -32,11 +34,14 @@ if freight_only:tests=['tests/test_external_shipping_tariffs.py']
 if external_orders:tests=['tests/test_external_checkout.py']
 if lifecycle_only:tests=['tests/test_external_lifecycle.py']
 if external_stock:tests=['tests/test_external_stock_issue.py','tests/test_external_lifecycle.py']
+if external_claims:tests=['tests/test_external_claims.py']
+if claims_browser:tests=['tests/test_external_claims.py::test_browser_real_api_fixture']
 
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
          CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',
          CATALOG_UPGRADE_NETWORK_NONE='1',PYTHONPATH='/source:/opt/ci-tools')
 for key in ('JWT_SECRET','DELIVERY_OTP_SECRET','DELIVERY_OTP_LEGACY_SECRET'):env[key]=secrets.token_hex(32)
+if claims_browser:env['FLOWER_CLAIMS_BROWSER']='1'
 if image_only:
     env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
                IMAGE_VECTOR_NETWORK_NONE='1')
@@ -44,6 +49,7 @@ sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.par
 sources += list((ROOT/'backend/migrations').glob('20261215*sql'))
 sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
 sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
+sources += list((ROOT/'backend/tests/fixtures').glob('*.sql'))
 before={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
 receipt=dict(started=datetime.now(timezone.utc).isoformat(),scope='Source under development; PostgreSQL fixture and selected related regressions, not immutable certification',
              certified_baseline='7aa6c000bf5a6616af007e7fb95456369251c0ab',
@@ -82,10 +88,27 @@ try:
           '--network','container:'+name,'--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
           '--memory','1g','--cpus','2','--pids-limit','120','--tmpfs','/tmp:rw,nosuid,nodev,size=64m,mode=1777',
           '--mount',f'type=bind,source={ROOT / "backend"},target=/source,readonly','--workdir','/source']
+    # Exact test IDs/results are exported into this newly owned evidence directory only.
+    assert out.resolve().is_relative_to((ROOT/'output/marketplace-upgrade').resolve())
+    args+=['--mount',f'type=bind,source={out},target=/evidence']
     for key in env:args+=['--env',key]
-    args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider']
+    args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider','--junitxml=/evidence/junit.xml']
     with (out/'pytest.log').open('xb') as log:
-        result=sp.run(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT,timeout=180)
+        if claims_browser:
+            process=sp.Popen(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT)
+            try:
+                deadline=time.monotonic()+60
+                while not (out/'browser-ready.json').exists():
+                    if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real TEST browser fixture not ready')
+                    time.sleep(.2)
+                browser=sp.run(['node',str(ROOT/'frontend/e2e/external-claims-real.mjs'),name+'-tests',str(out)],capture_output=True,timeout=180)
+                (out/'browser-command.log').write_bytes(browser.stdout+browser.stderr)
+                (out/'browser-result.json').write_text(json.dumps(dict(exit_code=browser.returncode)),encoding='utf-8')
+                result=sp.CompletedProcess(process.args,process.wait(timeout=30))
+            finally:
+                if process.poll() is None:process.terminate()
+        else:
+            result=sp.run(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT,timeout=180)
     receipt['test_exit']=result.returncode
     receipt['status']='PASS_SELECTED_POSTGRES_TESTS' if result.returncode==0 else 'FAIL_TESTS'
 except Exception as e:
