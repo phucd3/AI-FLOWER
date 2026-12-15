@@ -1,7 +1,7 @@
 """TEST carrier lifecycle. No carrier API, Driver event, refund or settlement writer."""
 from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select,text
+from sqlalchemy.exc import IntegrityError,DBAPIError
 from app.models import Order,OrderItem,Payment,Seller,SellerOrder,User,FinancialCase
 from app.external_shipping_models import ExternalShipment,ExternalShipmentEvent as Event
 from app.admin_operations_models import OperationNotification
@@ -61,6 +61,7 @@ def paid(db,order):
 def view(db,user,parcel_id):
     order,parcel,shipment,_=scope(db,user,parcel_id)
     history=events(db,parcel_id);last=history[-1] if history else None
+    lines=list(db.scalars(select(OrderItem).where(OrderItem.order_id==order.id,OrderItem.shop_id==parcel.shop_id).order_by(OrderItem.id)))
     state=last.state if last else 'AWAITING_CONFIRMATION' if order.payment_status=='PAID' else 'AWAITING_PAYMENT'
     if parcel.status=='CANCELLED' or order.status=='CANCELLED':state='CANCELLED'
     pending_case=db.scalar(select(FinancialCase.id).where(FinancialCase.parcel_id==parcel_id,FinancialCase.status=='PENDING').limit(1))
@@ -72,12 +73,25 @@ def view(db,user,parcel_id):
             if state in TRANSIT:actions.append('RECEIVE')
             if state in TRANSIT|{'RETURN_REPORTED','RECEIVED'}:actions.append('DISPUTE')
     tracking=next((row for row in history if row.action=='HANDOFF'),None)
+    handoff_blocked_reason=None
+    if 'HANDOFF' in actions and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
+        from app.services.inventory_costing_service import external_issue_schema_ready
+        if not external_issue_schema_ready(db):
+            actions.remove('HANDOFF')
+            handoff_blocked_reason='Chưa đủ schema và quyền bất biến cho chứng từ xuất kho; chưa thể bàn giao hãng.'
+    receipt_blocked_reason=None
+    if 'RECEIVE' in actions and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
+        from app.services.inventory_costing_service import external_issue_schema_ready
+        if (not external_issue_schema_ready(db) or not db.scalar(text('SELECT public.external_stock_issue_complete(:pid,:hid)'),dict(pid=parcel_id,hid=tracking.id if tracking else None))):
+            actions.remove('RECEIVE')
+            receipt_blocked_reason='Chứng từ xuất kho của lần bàn giao chưa đầy đủ; cần đối soát, chưa thể xác nhận đã nhận đủ hàng.'
     return dict(business_write_allowed=writable,actor_role=user.role,parcel_id=parcel_id,revision=last.revision if last else 0,state=state,label=LABELS[state],
         carrier=shipment.snapshot['tariff']['carrier'],service=shipment.snapshot['tariff']['service'],
         tracking_code=tracking.tracking_code if tracking else None,carrier_api_integrated=False,
         handoff_event_id=tracking.id if tracking else None,
-        receipt_lines=[dict(order_item_id=line.id,quantity=line.quantity) for line in db.scalars(select(OrderItem)
-            .where(OrderItem.order_id==order.id,OrderItem.shop_id==parcel.shop_id).order_by(OrderItem.id))],
+        receipt_lines=[dict(order_item_id=line.id,quantity=line.quantity) for line in lines],
+        handoff_blocked_reason=handoff_blocked_reason,
+        receipt_blocked_reason=receipt_blocked_reason,
         tracking_source='SELLER_REPORTED',freight_vnd=shipment.freight_vnd,dispatch_date=shipment.dispatch_date,
         arrives_from=shipment.arrives_from,arrives_to=shipment.arrives_to,actions=actions,
         financial_case_pending=bool(pending_case),
@@ -94,6 +108,10 @@ def act(db,user,parcel_id,payload):
     paid(db,order)
     current=view(db,user,parcel_id)
     if current['revision']!=payload.expected_revision:raise HTTPException(409,'Kiện đã thay đổi. Tải lại trước khi thao tác.')
+    if payload.action=='HANDOFF' and current['handoff_blocked_reason']:
+        raise HTTPException(503,current['handoff_blocked_reason'])
+    if payload.action=='RECEIVE' and current['receipt_blocked_reason']:
+        raise HTTPException(409,current['receipt_blocked_reason'])
     if payload.action not in current['actions']:raise HTTPException(409,'Không thể thực hiện thao tác ở trạng thái hoặc vai trò hiện tại.')
     if payload.action=='HANDOFF' and payload.carrier!=shipment.snapshot['tariff']['carrier']:
         raise HTTPException(409,'Hãng bàn giao phải khớp biểu phí đã chốt; thay đổi hãng cần đối soát riêng.')
@@ -119,7 +137,10 @@ def act(db,user,parcel_id,payload):
     if payload.action in {'CONFIRM','PREPARE','PACK'}:
         parcel.status={'CONFIRM':'CONFIRMED','PREPARE':'PREPARING','PACK':'READY'}[payload.action]
         merchant_sla.acknowledge(parcel,parcel.status,now,user.id)
-    elif payload.action=='HANDOFF':parcel.status='DELIVERING'
+    elif payload.action=='HANDOFF':
+        from app.services.inventory_costing_service import record_external_handoff
+        record_external_handoff(db,parcel,row)
+        parcel.status='DELIVERING'
     elif payload.action=='RECEIVE':parcel.status='DELIVERED'
     # A Seller report, failed delivery, return or dispute never fabricates customer receipt.
     db.flush()
@@ -128,5 +149,10 @@ def act(db,user,parcel_id,payload):
     recipient=order.customer_id if user.role=='SELLER' else seller.user_id
     db.add(OperationNotification(external_event_id=row.id,recipient_id=recipient,title=f'Cập nhật kiện #{parcel_id}',
         body=f'{LABELS[target]}. Mở chi tiết đơn để xem lịch sử và mã vận đơn.'))
-    db.flush();result=dict(event_id=row.id,replayed=False,shipment=view(db,user,parcel_id));db.commit()
+    db.flush();result=dict(event_id=row.id,replayed=False,shipment=view(db,user,parcel_id))
+    try:db.commit()
+    except DBAPIError as error:
+        db.rollback()
+        if getattr(error.orig,'sqlstate',None)=='PST01':raise HTTPException(409,'Chứng từ xuất kho chưa đầy đủ; chưa ghi nhận bàn giao hoặc nhận hàng.') from None
+        raise
     return result

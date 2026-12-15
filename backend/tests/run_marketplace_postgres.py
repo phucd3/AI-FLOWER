@@ -23,13 +23,15 @@ costing_only=sys.argv[1:]==['inventory-costing']
 freight_only=sys.argv[1:]==['freight']
 external_orders=sys.argv[1:]==['external-orders']
 lifecycle_only=sys.argv[1:]==['external-lifecycle']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only
+external_stock=sys.argv[1:]==['external-stock']
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
 if freight_only:tests=['tests/test_external_shipping_tariffs.py']
 if external_orders:tests=['tests/test_external_checkout.py']
 if lifecycle_only:tests=['tests/test_external_lifecycle.py']
+if external_stock:tests=['tests/test_external_stock_issue.py','tests/test_external_lifecycle.py']
 
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
          CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',

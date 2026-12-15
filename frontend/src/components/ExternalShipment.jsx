@@ -8,6 +8,9 @@ const labels={CONFIRM:'Xác nhận đơn',PREPARE:'Bắt đầu chuẩn bị',PA
  RECEIVE:'Xác nhận đã nhận đủ hàng',DISPUTE:'Mở tranh chấp'}
 const valid=value=>value&&typeof value==='object'&&Number.isSafeInteger(value.revision)&&value.revision>=0&&
  typeof value.business_write_allowed==='boolean'&&['CUSTOMER','SELLER'].includes(value.actor_role)&&typeof value.label==='string'&&typeof value.carrier==='string'&&Array.isArray(value.actions)&&value.actions.every(action=>Object.hasOwn(labels,action))&&
+ typeof value.service==='string'&&typeof value.arrives_from==='string'&&typeof value.arrives_to==='string'&&
+ (value.tracking_code==null||typeof value.tracking_code==='string')&&(value.handoff_blocked_reason==null||typeof value.handoff_blocked_reason==='string')&&
+ (value.receipt_blocked_reason==null||typeof value.receipt_blocked_reason==='string')&&
  Array.isArray(value.events)&&value.events.every(event=>event&&Number.isSafeInteger(event.id)&&typeof event.label==='string'&&typeof event.reason==='string')&&
  Array.isArray(value.receipt_lines)&&value.receipt_lines.every(line=>Number.isSafeInteger(line.order_item_id)&&Number.isSafeInteger(line.quantity)&&line.quantity>0)
 
@@ -59,12 +62,14 @@ export default function ExternalShipment({parcelId,role,items=[],onChange}){
    <p className="externalShipmentNote">Trạng thái hãng do Shop cập nhật; chưa tích hợp API hãng. Dùng mã vận đơn để tra cứu trên kênh chính thức của hãng.</p>
    {role==='SELLER'&&<p className="externalShipmentNote">Shop tự đặt vận chuyển và chịu chi phí hãng. Báo đã giao không thay thế xác nhận của Khách và không tự quyết toán.</p>}
    {!data.business_write_allowed&&<p role="status">Hệ thống đang chỉ xem; không thể ghi cập nhật kiện.</p>}
+   {data.handoff_blocked_reason&&<p role="status">Chứng từ xuất kho chưa sẵn sàng. Chưa thể bàn giao hãng; vui lòng liên hệ quản trị viên.</p>}
+   {data.receipt_blocked_reason&&<p role="status">{data.receipt_blocked_reason}</p>}
    {data.financial_case_pending&&<p role="status">Kiện đang có hồ sơ tài chính chờ xử lý; chưa thể cập nhật giao nhận.</p>}
    {!!data.actions.length&&data.business_write_allowed&&data.actor_role===role&&!pending.current&&<label>Thao tác<select aria-label="Thao tác" value={action} disabled={busy} onChange={e=>choose(e.target.value)}><option value="">Chọn thao tác</option>{data.actions.map(value=><option key={value} value={value}>{labels[value]}</option>)}</select></label>}
    {data.business_write_allowed&&data.actor_role===role&&(action||pending.current)&&<div className="externalShipmentForm">
     {action==='HANDOFF'&&<label>Mã vận đơn ({data.carrier})<input value={tracking} maxLength={60} disabled={busy||!!pending.current} onChange={e=>setTracking(e.target.value.toUpperCase())} autoComplete="off"/></label>}
     {action==='RECEIVE'&&<fieldset disabled={busy||!!pending.current}><legend>Chỉ xác nhận khi đã kiểm tra đủ hàng</legend>{data.receipt_lines.map(line=>{
-     const item=items.find(item=>item.id===line.order_item_id)
+     const item=Array.isArray(items)?items.find(item=>item.id===line.order_item_id):null
      return <label className="externalReceiptLine" key={line.order_item_id}><input type="checkbox" checked={!!checked[line.order_item_id]} onChange={e=>setChecked(value=>({...value,[line.order_item_id]:e.target.checked}))}/><span>Đã nhận đủ {line.quantity} × {item?.product_name||'sản phẩm trong kiện'}{item?.variant_name?` · ${item.variant_name}`:''}</span></label>
     })}<small>Thiếu, sai hoặc hư hỏng: mở tranh chấp thay vì xác nhận đã nhận đủ.</small></fieldset>}
     <label>Ghi chú<textarea value={reason} minLength={5} maxLength={1000} rows={3} disabled={busy||!!pending.current} onChange={e=>setReason(e.target.value)} placeholder="Mô tả sự kiện, không nhập thông tin ngân hàng hoặc mật khẩu"/></label>

@@ -23,7 +23,7 @@ try{
   if(path==='/products')return route.fulfill({json:[]})
   if(path==='/cart')return route.fulfill({json:{items:[]}})
   if(path==='/notifications/inbox'&&request.method()==='GET')return route.fulfill({json:{items:[{id:7,title:'Cập nhật kiện #1',body:'Shop đã xác nhận kiện TEST.',created_at:'2026-12-15T03:00:00',read_at:null}],total:1,page:1,page_size:25,unread:1}})
-  if(path==='/orders/external/parcels/1'&&request.method()==='GET')return route.fulfill({status:unsupported?404:200,json:unsupported?{detail:'TEST chưa hỗ trợ'}:bad?null:{...model,business_write_allowed:!readonly,actor_role:role}})
+  if(path==='/orders/external/parcels/1'&&request.method()==='GET')return route.fulfill({status:unsupported?404:200,json:unsupported?{detail:'TEST chưa hỗ trợ'}:bad===true?null:{...model,business_write_allowed:!readonly,actor_role:role,...(bad||{})}})
   if(path==='/orders/external/parcels/1/events'&&request.method()==='POST'){
    const body=request.postDataJSON();writes.push(body)
    if(unknown&&!failed){failed=true;return route.fulfill({status:500,json:{detail:'TEST mất phản hồi có chủ đích'}})}
@@ -74,7 +74,22 @@ try{
  cases.push('Customer exact-line receipt requires explicit checkbox, dispute, both roles six viewport widths')
  model.actions=['RECEIVE'];readonly=true;await page.reload();await page.getByText('Hệ thống đang chỉ xem; không thể ghi cập nhật kiện.',{exact:true}).waitFor();assert.equal(await page.getByLabel('Thao tác',{exact:true}).count(),0);readonly=false
  cases.push('Readonly projection disables every write control')
- bad=true;await page.reload();await page.getByRole('alert').waitFor();assert.equal(await page.getByLabel('Thao tác',{exact:true}).count(),0)
+ role='SELLER';model={...model,revision:3,state:'PACKED',label:'Đã đóng gói',tracking_code:null,handoff_event_id:null,events:model.events.slice(0,3),actions:[],handoff_blocked_reason:'Chưa đủ chứng từ xuất kho TEST; chưa thể bàn giao hãng.'}
+ const beforeBlocked=writes.length
+ await page.goto(origin+'/e2e/external-lifecycle-harness.html?role=SELLER')
+ await page.getByText('Chứng từ xuất kho chưa sẵn sàng. Chưa thể bàn giao hãng; vui lòng liên hệ quản trị viên.',{exact:true}).waitFor()
+ assert.equal(await page.getByLabel('Thao tác',{exact:true}).count(),0);assert.equal(writes.length,beforeBlocked)
+ await page.screenshot({path:`${out}/handoff-blocked-360.png`,fullPage:true})
+ cases.push('Missing immutable stock-proof prerequisite hides handoff and explains why without POST')
+ role='CUSTOMER';model={...model,revision:4,state:'IN_TRANSIT',label:'Shop báo đã bàn giao hãng',tracking_code:'GHTK-TEST123',handoff_event_id:4,events:[...model.events,{id:4,label:'Shop báo đã bàn giao hãng',reason:'Kiện TEST thiếu chứng từ xuất kho',created_at:'2026-12-15T03:00:00Z'}],actions:['DISPUTE'],handoff_blocked_reason:null,receipt_blocked_reason:'Chứng từ bàn giao TEST chưa đầy đủ; cần đối soát trước khi xác nhận nhận hàng.'}
+ await page.goto(origin+'/e2e/external-lifecycle-harness.html?role=CUSTOMER')
+ await page.getByText('Chứng từ bàn giao TEST chưa đầy đủ; cần đối soát trước khi xác nhận nhận hàng.',{exact:true}).waitFor()
+ assert.equal(await page.getByRole('option',{name:'Xác nhận đã nhận đủ hàng',exact:true}).count(),0)
+ assert.equal(writes.length,beforeBlocked)
+ cases.push('Older unproven handoff stays readable with dispute available and receipt blocked')
+ for(const shape of [true,{tracking_code:{}},{handoff_blocked_reason:{}},{receipt_blocked_reason:{}}]){
+  bad=shape;await page.reload();await page.getByRole('alert').waitFor();assert.equal(await page.getByLabel('Thao tác',{exact:true}).count(),0)
+ }
  bad=false;unsupported=true;await page.reload();await page.getByRole('alert').waitFor();assert.equal(await page.getByLabel('Thao tác',{exact:true}).count(),0)
  cases.push('Malformed and unsupported404 fail closed')
  unsupported=false;const beforeInbox=writes.length

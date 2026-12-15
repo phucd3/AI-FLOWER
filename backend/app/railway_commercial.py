@@ -98,7 +98,14 @@ def apply_provider_location_migration(connection):
         migrations.append("20261215_external_shipping_tariffs.up.sql")
         migrations.append("20261215_external_fulfillment.up.sql")
         migrations.append("20261215_external_lifecycle.up.sql")
+        migrations.append("20261215_external_stock_issue.up.sql")
     for name in migrations:
+        if name == "20261215_external_stock_issue.up.sql" and not connection.exec_driver_sql(
+            "SELECT to_regclass('public.inventory_issues') IS NOT NULL AND to_regclass('public.inventory_lot_details') IS NOT NULL"
+        ).scalar():
+            # Existing costing is an explicit prerequisite, never manufacture a replacement schema.
+            # BATCH carrier handoff fails closed until this TEST migration can run.
+            continue
         lines = (MIGRATIONS / name).read_text(encoding="utf-8").rstrip().splitlines()
         if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":
             raise RuntimeError("Unexpected location migration transaction wrapper")
