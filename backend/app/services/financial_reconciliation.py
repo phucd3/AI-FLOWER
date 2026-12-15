@@ -146,10 +146,16 @@ def funding_only(details):
 def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
+    from app.services import external_finance
+    carrier=external_finance.external(parcel)
+    shipping_charge=Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else parcel.delivery.delivery_fee if parcel.delivery else ZERO
+    if carrier:external_finance.validate_refund_evidence(db,order,parcel,details,excluding)
+    elif Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id'):
+        raise HTTPException(409,'Phân bổ cước hãng ngoài không áp dụng cho kiện nội bộ.')
     commercial_money.require_whole_for_order(db, order.id, *(Decimal(details[key])
         for key in ("goods", "freight", "seller_share")))
     cancel = details.get("cancel_unfulfilled",False)
-    if cancel:
+    if cancel and not carrier:
         from app.services.delivery_attempts import validate_prepaid_cancellation
 
         paid = validate_prepaid_cancellation(db,parcel,excluding,allow_partial=settings.finance_ui_w04_test_enabled)
@@ -164,7 +170,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         if payment.method=="PAYOS":
             order_refund_w03.validate_payos_receipt(db,order)
     job = parcel.delivery.job if parcel.delivery else None
-    if not cancel and details.get("failed_return"):
+    if not carrier and not cancel and details.get("failed_return"):
         from app.services.driver_service import count_job_photos
         from app.models import DeliveryJob
 
@@ -178,7 +184,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                 or payment is None or payment.method not in {"WALLET", "PAYOS"}
                 or Decimal(details["seller_share"]) != ZERO or details["funded_by"] != "PLATFORM"):
             raise HTTPException(409, "Cần kiện trả trước đã trả về, có kiểm hàng và ảnh bàn giao")
-    elif not cancel and (parcel.status != "DELIVERED" or not job
+    elif not carrier and not cancel and (parcel.status != "DELIVERED" or not job
                          or job.status != "DELIVERED" or not job.delivered_at):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
     if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
@@ -198,7 +204,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         if not debit or debit.amount != payment.amount or not payment.paid_at or not payment.transaction_code:
             raise HTTPException(409, "Không tìm thấy bút toán thanh toán Wallet khớp")
         ledger_paid = debit.amount
-        parcel_paid = parcel.subtotal + parcel.delivery.delivery_fee
+        parcel_paid = parcel.subtotal + shipping_charge
     elif payment.method == "COD":
         collected = cod.confirmed_collections(db, order.id)
         ledger_paid = min(payment.amount, sum(collected.values(), ZERO))
@@ -209,7 +215,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         if not payment.paid_at or not payment.transaction_code or payment.amount != order.total_amount:
             raise HTTPException(409, "Thiếu giao dịch payOS đã xác minh")
         ledger_paid = payment.amount
-        parcel_paid = parcel.subtotal + parcel.delivery.delivery_fee
+        parcel_paid = parcel.subtotal + shipping_charge
 
     settlement = db.get(SellerSettlement, parcel.id)
     direct = payment.method == "COD" and (
@@ -250,7 +256,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
             share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
     if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and returned_budget > ZERO))
             or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
-            or freight + sum_detail(same, "freight") > parcel.delivery.delivery_fee
+            or freight + sum_detail(same, "freight") > shipping_charge
             or share + sum_detail(same, "seller_share") > share_cap
             or goods + freight + sum_detail(same, "goods") + sum_detail(same, "freight") > parcel_paid
             or prior + reserved + goods + freight > ledger_paid):
@@ -263,10 +269,20 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
     require_finance_closed()
     from app.services import seller_finance_service as finance
 
+    from app.services import external_finance
+    candidate=db.get(SellerOrder,parcel_id)
+    carrier=candidate is not None and external_finance.external(candidate)
+    if carrier:external_finance.operator(db,actor)
     order, parcel = lock_parcel(db, parcel_id)
     details = dict(values)
-    if not parcel.delivery:
+    if not carrier:
+        if Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id'):
+            raise HTTPException(409,'Phân bổ cước hãng ngoài không áp dụng cho kiện nội bộ.')
+        details.pop('seller_freight_share',None);details.pop('external_resolution_id',None)
+        if not details.get('cancel_unfulfilled'):details.pop('cancel_unfulfilled',None)
+    if not parcel.delivery and not carrier:
         raise HTTPException(409, "Kiện chưa có thông tin giao")
+    if carrier and kind=="SHIPPING":raise HTTPException(409,"Chi phí hãng thuộc Seller; ghi chứng từ chi phí trong hồ sơ quyết toán, không phân bổ chênh lệch cho Customer.")
     if kind == "SHIPPING":
         quoted = Decimal(parcel.delivery.delivery_fee)
         if quoted < ZERO:
@@ -308,6 +324,9 @@ def apply_refund(db, order, parcel, row, actor):
 
     details = row.details
     destination = order_refund_w03.destination(db, details, row.id)
+    from app.services import external_finance
+    carrier=external_finance.external(parcel)
+    if carrier and destination!='ORIGINAL':raise HTTPException(409,'Kiện ngoài chỉ hoàn theo kênh gốc; không mở đích Public Wallet.')
     paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
     share = Decimal(details["seller_share"])
@@ -360,7 +379,7 @@ def apply_refund(db, order, parcel, row, actor):
         # Recalling a platform subsidy is separate from the buyer's cash refund.
         recoverable_share = share if details["funded_by"] == "PLATFORM" else ZERO
         seller_subsidy_recovery = subsidy_reversed - subsidy_relief
-        recovery = recoverable_share + seller_subsidy_recovery
+        recovery = recoverable_share + seller_subsidy_recovery + (Decimal(details.get("seller_freight_share",0)) if carrier else ZERO)
         if recovery:
             finance_approval.enforce_limit(recovery)
             seller = db.get(Seller, parcel.seller_id)
@@ -389,6 +408,7 @@ def apply_refund(db, order, parcel, row, actor):
             "platform_subsidy_reversed_vnd": str(subsidy_reversed),
             "points_subsidy_reversed_vnd": str(points_reversed), "subsidy_commission_relief_vnd": str(subsidy_relief),
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
+            **({"seller_freight_share":str(Decimal(details.get("seller_freight_share",0)))} if carrier else {}),
             "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,
             "commission_review": bool(settled and settled.custody == "DIRECT"
                                       and Decimal(details["goods"]) - share > commission_reduced)}
@@ -399,7 +419,10 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     require_finance_closed()
     from app.services import seller_finance_service as finance
 
+    from app.services import external_finance
     parcel_id = db.scalar(select(FinancialCase.parcel_id).where(FinancialCase.id == case_id))
+    candidate=db.get(SellerOrder,parcel_id) if parcel_id else None
+    if candidate is not None and external_finance.external(candidate):external_finance.operator(db,actor)
     if parcel_id is None:
         raise HTTPException(404, "Không tìm thấy hồ sơ")
     order, parcel = lock_parcel(db, parcel_id)

@@ -37,6 +37,7 @@ def schema_state(db):
       AND NOT has_table_privilege('flower_commercial_api','public.external_claim_events','UPDATE,DELETE,TRUNCATE')
       AND has_function_privilege('flower_commercial_api',to_regprocedure('public.protect_external_claim()'),'EXECUTE')
       AND has_function_privilege('flower_commercial_api',to_regprocedure('public.protect_external_claim_document()'),'EXECUTE')
+      AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.external_claim_root_closed(integer)'),'EXECUTE'),false)
       AND has_sequence_privilege('flower_commercial_api',to_regclass('public.external_claim_events_id_seq'),'USAGE')
     """)))
     return present,ready
@@ -91,7 +92,8 @@ def holds(db,parcel_id):
     rows=history(db,parcel_id);cases=roots(rows)
     legacy=list(db.scalars(select(ShipmentEvent).where(ShipmentEvent.parcel_id==parcel_id,ShipmentEvent.action=='DISPUTE')))
     if any(not any(case['root'].dispute_event_id==event.id for case in cases.values()) for event in legacy):return True
-    return any(not case['resolution'] or case['resolution'].details.get('outcome')!='RELEASE' for case in cases.values())
+    from app.services.external_finance import resolution_complete
+    return any(not case['resolution'] or (case['resolution'].details.get('outcome')!='RELEASE' and not resolution_complete(db,case)) for case in cases.values())
 
 def view(db,user,parcel_id,*,admin=False):
     order,parcel=scope(db,user,parcel_id,admin=admin);rows=history(db,parcel_id)
@@ -101,9 +103,11 @@ def view(db,user,parcel_id,*,admin=False):
     if user.role=='ADMIN':
         from app.services.finance_approval import single_admin
         writable=writable and single_admin() and settings.seller_finance_enabled and settings.financial_reconciliation_enabled
-    cases=roots(rows);openable=not any(not case['resolution'] or case['resolution'].details['outcome']!='RELEASE' for case in cases.values())
+    cases=roots(rows)
+    from app.services.external_finance import resolution_complete
+    openable=all(resolution_complete(db,case) for case in cases.values())
     def actions(case):
-        if not writable or case['resolution'] and case['resolution'].details['outcome']=='RELEASE':return []
+        if not writable or resolution_complete(db,case):return []
         result=['EVIDENCE'];verified={event.details['report_event_id'] for event in case['verified_returns']}
         if user.role=='SELLER' and case['return_authorization']:
             allowed={line['order_item_id']:line['quantity'] for line in case['return_authorization'].details['lines']}
@@ -226,14 +230,16 @@ def event(db,user,parcel_id,payload,*,admin=False):
     if revision!=payload.expected_revision:raise HTTPException(409,'Hồ sơ đã thay đổi. Tải lại trước khi ghi nhận.')
     cases=roots(rows);details=payload.details.model_dump(exclude_none=True)
     if payload.action=='OPEN':
-        if user.role!='CUSTOMER' or any(not case['resolution'] or case['resolution'].details['outcome']!='RELEASE' for case in cases.values()):
+        from app.services.external_finance import resolution_complete
+        if user.role!='CUSTOMER' or any(not resolution_complete(db,case) for case in cases.values()):
             raise HTTPException(409,'Chỉ người mua được mở hồ sơ mới khi không còn hồ sơ đang xử lý.')
         current=lifecycle.events(db,parcel_id);dispute=next((row for row in reversed(current) if row.action=='DISPUTE'),None)
         if not dispute or dispute.actor_id!=user.id:raise HTTPException(409,'Mở tranh chấp của kiện trước khi bổ sung nội dung hồ sơ.')
         root_id=None;dispute_id=dispute.id
     else:
         case=cases.get(payload.root_id)
-        if not case or case['resolution'] and (case['resolution'].details['outcome']=='RELEASE' or payload.action=='RESOLVE'):
+        from app.services.external_finance import resolution_complete
+        if not case or resolution_complete(db,case) or case['resolution'] and payload.action=='RESOLVE':
             raise HTTPException(409,'Không tìm thấy hồ sơ mở của đúng kiện.')
         root_id=case['root'].id;dispute_id=case['root'].dispute_event_id
         if payload.action=='REPORT_RETURN' and user.role!='SELLER':raise HTTPException(403,'Chỉ Shop được báo kiểm hàng hoàn.')

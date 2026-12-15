@@ -163,8 +163,8 @@ export function ParcelTable({ rows, admin = false, onIncident }) {
         {Number(row.cod_unconfirmed_vnd) > 0 && <small>{money(row.cod_unconfirmed_vnd)} COD chưa xác nhận</small>}
         {Number(row.cod_pending_vnd) > 0 && <small>{money(row.cod_pending_vnd)} báo thu chờ duyệt</small>}</td>
       <td>{money(row.goods_vnd)}</td>
-      <td>{money(row.commission_vnd)} hoa hồng<small>{money(row.shipping_charge_vnd)} phí giao</small>
-        {row.shipping_cost_vnd != null && <small>{money(row.shipping_cost_vnd)} chi phí giao</small>}</td>
+      <td>{money(row.commission_vnd)} hoa hồng<small>{money(row.shipping_charge_vnd)} phí giao{row.fulfillment_method==='EXTERNAL'?' thuộc Nhà bán':''}</small>
+        {row.shipping_cost_vnd != null && <small>{money(row.shipping_cost_vnd)} chi phí {row.fulfillment_method==='EXTERNAL'?'hãng do Nhà bán chịu':'giao'}</small>}</td>
       <td>{money(row.refund_vnd)}</td><td>{money(row.seller_revenue_vnd)}{row.seller_revenue_estimated && <small>Ước tính</small>}</td>
       {admin && <td>{money(row.gross_platform_profit_vnd)}</td>}
     </tr>)}

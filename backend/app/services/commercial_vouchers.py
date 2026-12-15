@@ -202,9 +202,9 @@ def _refund_plan(db, parcel, details, excluding):
     supplied = details.get("refund_lines") or []
     lines = refund_lines(db, parcel, excluding)
     if not any(line["policy"] == "PRORATE_VERIFIED_LINES" for line in lines):
-        if supplied:
+        if not supplied:return []
+        if getattr(parcel,"fulfillment_method","INTERNAL")!="EXTERNAL":
             raise HTTPException(422, "Kiện không có chính sách hoàn ngân sách theo dòng hàng")
-        return []
     goods = Decimal(details["goods"])
     free_lines = {line["id"] for line in lines if line["cash"] == 0
                   and line["policy"] == "PRORATE_VERIFIED_LINES" and not line["funding_reversed"]}

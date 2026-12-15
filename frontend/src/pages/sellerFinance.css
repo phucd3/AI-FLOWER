@@ -20,6 +20,10 @@
   font: inherit;
 }
 .financeForm :is(input, select):focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+.financePanel .financeForm button { min-height: 44px; }
+.financeForm .carrierRefund { grid-column: 1 / -1; min-width: 0; display: grid; gap: 12px; padding: 12px; border: 1px solid var(--c-border); border-radius: 10px; }
+.financeForm .carrierRefund .financeConfirm { min-height: 44px; align-items: center; }
+.carrierInvoice { min-width: 0; display: grid; gap: 8px; }
 .sellerFinancePanel { gap: 16px; }
 .sellerFinancePanel .financeMetrics > .financeAvailable {
   background: var(--c-botanical);

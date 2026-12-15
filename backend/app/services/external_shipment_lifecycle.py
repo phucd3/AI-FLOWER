@@ -51,28 +51,34 @@ def scope(db,user,parcel_id,*,lock=False):
 def events(db,parcel_id):
     return list(db.scalars(select(Event).where(Event.parcel_id==parcel_id).order_by(Event.revision)))
 
-def paid(db,order):
-    payment=db.scalar(select(Payment).where(Payment.order_id==order.id).execution_options(populate_existing=True))
-    if not payment or payment.method!='PAYOS' or payment.status!='PAID' or order.payment_status!='PAID' or payment.amount!=order.total_amount or not payment.paid_at:
-        raise HTTPException(409,'Kiện chưa có toàn bộ thanh toán trả trước được xác minh.')
-    validate_payos_receipt(db,order)
-    external.payment_deadline(db,order)
+def paid(db,order,parcel=None):
+    from app.services import external_finance
+    if parcel is None:external_finance.capture(db,order)
+    elif not external_finance.fulfillment_allowed(db,parcel):raise HTTPException(409,'Kiện không còn đủ phần thanh toán hoặc đang có hồ sơ hoàn chờ xử lý.')
+
 
 def view(db,user,parcel_id):
     order,parcel,shipment,_=scope(db,user,parcel_id)
     history=events(db,parcel_id);last=history[-1] if history else None
     lines=list(db.scalars(select(OrderItem).where(OrderItem.order_id==order.id,OrderItem.shop_id==parcel.shop_id).order_by(OrderItem.id)))
-    state=last.state if last else 'AWAITING_CONFIRMATION' if order.payment_status=='PAID' else 'AWAITING_PAYMENT'
+    state=last.state if last else 'AWAITING_CONFIRMATION' if order.payment_status in {'PAID','PARTIALLY_REFUNDED'} else 'AWAITING_PAYMENT'
     if parcel.status=='CANCELLED' or order.status=='CANCELLED':state='CANCELLED'
     pending_case=db.scalar(select(FinancialCase.id).where(FinancialCase.parcel_id==parcel_id,FinancialCase.status=='PENDING').limit(1))
     writable=not (settings.recovery_mode or settings.demo_read_only or settings.commercial_operational_guard_enabled)
+    from app.services import external_finance
+    funding_ready=False;payment_blocked_reason=None
+    if order.payment_status in {'PAID','PARTIALLY_REFUNDED'}:
+        try:funding_ready=external_finance.fulfillment_allowed(db,parcel)
+        except HTTPException as error:payment_blocked_reason=error.detail
+    if not funding_ready and order.payment_status=='PARTIALLY_REFUNDED' and payment_blocked_reason is None:
+        payment_blocked_reason='Phần tiền của kiện chưa đủ điều kiện tiếp tục giao nhận hoặc có hồ sơ hoàn chờ xử lý.'
     actions=[]
-    if writable and not pending_case and order.payment_status=='PAID' and state not in {'CANCELLED','DISPUTED'}:
+    if writable and not pending_case and funding_ready and state not in {'CANCELLED','DISPUTED'}:
         if user.role=='SELLER':actions=[action for action,(allowed,_) in SELLER_STEPS.items() if state in allowed]
         else:
             if state in TRANSIT:actions.append('RECEIVE')
             if state in TRANSIT|{'RETURN_REPORTED','RECEIVED'}:actions.append('DISPUTE')
-    if writable and not pending_case and order.payment_status=='PAID' and state=='DISPUTED' and user.role=='CUSTOMER' and not any(row.action in {'RECEIVE','RECEIVE_DISPUTED'} for row in history):
+    if writable and not pending_case and funding_ready and state=='DISPUTED' and user.role=='CUSTOMER' and not any(row.action in {'RECEIVE','RECEIVE_DISPUTED'} for row in history):
         actions.append('RECEIVE_DISPUTED')
     tracking=next((row for row in history if row.action=='HANDOFF'),None)
     handoff_blocked_reason=None
@@ -96,7 +102,7 @@ def view(db,user,parcel_id):
         receipt_blocked_reason=receipt_blocked_reason,
         tracking_source='SELLER_REPORTED',freight_vnd=shipment.freight_vnd,dispatch_date=shipment.dispatch_date,
         arrives_from=shipment.arrives_from,arrives_to=shipment.arrives_to,actions=actions,
-        financial_case_pending=bool(pending_case),
+        financial_case_pending=bool(pending_case),payment_blocked_reason=payment_blocked_reason,
         events=[dict(id=row.id,revision=row.revision,action=row.action,state=row.state,label=LABELS[row.state],
             reason=row.reason,created_at=row.created_at) for row in history])
 
@@ -107,7 +113,7 @@ def act(db,user,parcel_id,payload):
     if prior:
         if prior.parcel_id!=parcel_id or prior.request_fingerprint!=identity:raise HTTPException(409,'Khóa yêu cầu đã được dùng cho nội dung khác.')
         return dict(event_id=prior.id,replayed=True,shipment=view(db,user,parcel_id))
-    paid(db,order)
+    paid(db,order,parcel)
     current=view(db,user,parcel_id)
     if current['revision']!=payload.expected_revision:raise HTTPException(409,'Kiện đã thay đổi. Tải lại trước khi thao tác.')
     if payload.action=='HANDOFF' and current['handoff_blocked_reason']:

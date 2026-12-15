@@ -23,6 +23,33 @@ CREATE TABLE IF NOT EXISTS public.external_shipment_events (
 );
 CREATE INDEX IF NOT EXISTS ix_external_shipment_events_parcel_id ON public.external_shipment_events(parcel_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_external_tracking ON public.external_shipment_events(carrier,tracking_code) WHERE action='HANDOFF';
+-- Applicable original capture with per-parcel remaining entitlement; another Shop's refund cannot freeze this parcel.
+CREATE OR REPLACE FUNCTION public.external_verified_funds(oid integer,pid integer) RETURNS boolean
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public AS $$
+DECLARE paid numeric; payment_state text; total_refund numeric; parcel_refund numeric; parcel_paid numeric;
+BEGIN
+ SELECT p.amount,p.status,s.subtotal+x.freight_vnd INTO paid,payment_state,parcel_paid
+ FROM public.orders o JOIN public.payments p ON p.order_id=o.id JOIN public.seller_orders s ON s.order_id=o.id
+ JOIN public.external_shipments x ON x.parcel_id=s.id
+ WHERE o.id=oid AND s.id=pid AND p.method='PAYOS' AND p.amount=o.total_amount AND p.paid_at IS NOT NULL
+   AND o.payment_status=p.status AND p.status IN ('PAID','PARTIALLY_REFUNDED') AND s.status<>'CANCELLED';
+ IF paid IS NULL THEN RETURN false; END IF;
+ IF EXISTS(SELECT FROM public.financial_cases c JOIN public.seller_orders s ON s.id=c.parcel_id
+    WHERE s.order_id=oid AND c.kind='REFUND' AND c.status='APPLIED'
+      AND (c.details->>'channel' IS DISTINCT FROM 'PAYOS' OR c.details->>'funded_by' IS DISTINCT FROM 'PLATFORM'
+        OR c.movement_ref IS NULL OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL'
+        OR coalesce(c.details->>'goods','') !~ '^[0-9]+([.]0+)?$' OR coalesce(c.details->>'freight','') !~ '^[0-9]+([.]0+)?$'))
+ THEN RETURN false; END IF;
+ SELECT coalesce(sum((c.details->>'goods')::numeric+(c.details->>'freight')::numeric),0),
+   coalesce(sum((c.details->>'goods')::numeric+(c.details->>'freight')::numeric) FILTER(WHERE c.parcel_id=pid),0)
+ INTO total_refund,parcel_refund FROM public.financial_cases c JOIN public.seller_orders s ON s.id=c.parcel_id
+ WHERE s.order_id=oid AND c.kind='REFUND' AND c.status='APPLIED';
+ RETURN total_refund<paid AND payment_state=(CASE WHEN total_refund=0 THEN 'PAID' ELSE 'PARTIALLY_REFUNDED' END)
+   AND parcel_refund<parcel_paid AND NOT EXISTS(SELECT FROM public.financial_cases WHERE parcel_id=pid AND kind='REFUND' AND status='PENDING');
+EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN false;
+END $$;
+REVOKE ALL ON FUNCTION public.external_verified_funds(integer,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.external_verified_funds(integer,integer) TO flower_commercial_api;
 CREATE OR REPLACE FUNCTION public.protect_external_lifecycle() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE oid integer; buyer integer; seller_user integer; current_state text; prev integer; target text; snapshot_carrier text; handoff integer;
@@ -44,7 +71,7 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM public.payments p JOIN public.orders o ON o.id=p.order_id
     JOIN public.external_payment_attempts a ON a.order_id=o.id AND a.provider='PAYOS'
     JOIN public.external_payment_receipts r ON r.attempt_id=a.id AND r.provider=a.provider
-    WHERE o.id=oid AND o.status<>'CANCELLED' AND o.payment_status='PAID' AND p.method='PAYOS' AND p.status='PAID'
+    WHERE o.id=oid AND o.status<>'CANCELLED' AND public.external_verified_funds(oid,NEW.parcel_id) AND p.method='PAYOS' AND p.status=o.payment_status
       AND p.amount=o.total_amount AND p.paid_at IS NOT NULL AND a.status='PAID' AND a.amount_vnd=p.amount
       AND r.amount_vnd=p.amount AND r.disposition='APPLIED' AND r.transaction_id=a.provider_transaction_id
       AND p.transaction_code='PAYOS-'||a.reference)

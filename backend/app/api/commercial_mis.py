@@ -281,6 +281,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             if decision == "PENDING" or (decision == "REFERRED" and event.metadata_json["kind"] == "REDELIVER"):
                 incident_by_parcel.setdefault(parcel_id, []).append({"id": event.id, "kind": event.metadata_json["kind"],
                     "reason": event.metadata_json["reason"], "state": decision})
+    from app.external_shipping_models import ExternalShipment
+    carrier_freight={row.parcel_id:Decimal(row.freight_vnd) for row in db.scalars(select(ExternalShipment).where(ExternalShipment.parcel_id.in_(parcel_ids)))} if any(row[0].fulfillment_method=="EXTERNAL" for row in found) else {}
+    carrier_ids={row[0].id for row in found if row[0].fulfillment_method=="EXTERNAL"}
+    carrier_recovery={}
     funding_by_parcel = commercial_subsidies.for_parcels(db, parcel_ids)
     subsidy_returns = {}
     subsidy_commission_relief = {}
@@ -305,7 +309,9 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
                     missing_refund_allocation.add(case_row.parcel_id)
                     continue
                 share = Decimal(str(details["seller_share"]))
-                refund["margin_adjustment"] += goods + freight - share
+                freight_recovery=Decimal(str(details.get("seller_freight_share",0))) if case_row.parcel_id in carrier_ids else Decimal(0)
+                carrier_recovery[case_row.parcel_id]=carrier_recovery.get(case_row.parcel_id,Decimal(0))+freight_recovery
+                refund["margin_adjustment"] += goods + freight - share - freight_recovery
                 refund["seller_share"] += share
             except (ArithmeticError, TypeError, ValueError):
                 missing_refund_allocation.add(case_row.parcel_id)
@@ -321,6 +327,11 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             .where(SellerOrder.order_id.in_(orders_by_id))).all()
     else:
         allocation_rows = []
+    # Payment allocation uses the complete order, including shops hidden by the
+    # requested output filter. Missing a sibling carrier fee changes every ratio.
+    external_ids=[row[0].id for row in allocation_rows if row[0].fulfillment_method=="EXTERNAL"]
+    if external_ids:
+        carrier_freight.update({row.parcel_id:Decimal(row.freight_vnd) for row in db.scalars(select(ExternalShipment).where(ExternalShipment.parcel_id.in_(external_ids)))})
     parcel_goods = {}
     for parcel, _, _ in allocation_rows:
         parcel_goods[parcel.order_id] = parcel_goods.get(parcel.order_id, Decimal(0)) + Decimal(parcel.subtotal or 0)
@@ -333,7 +344,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
                        max(Decimal(0), parcel_goods[order.id] - (Decimal(order.subtotal or 0) - Decimal(order.discount_amount or 0))))
         discount_share = residual * subtotal / parcel_goods[order.id] if parcel_goods[order.id] else Decimal(0)
         residual_discounts[parcel.id] = discount_share
-        shipping = Decimal(settlement.shipping_charge if settlement else delivery.delivery_fee if delivery else 0)
+        shipping = Decimal(settlement.shipping_charge if settlement else delivery.delivery_fee if delivery else carrier_freight.get(parcel.id,0))
         due = max(Decimal("0"), subtotal - discount_share + shipping)
         parcel_due_by_id[parcel.id] = due
         due_by_order[order.id] = due_by_order.get(order.id, Decimal("0")) + due
@@ -370,7 +381,8 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         collected = collected_by_parcel.get(parcel.id, Decimal("0"))
         goods = Decimal(settlement.goods if settlement else parcel.subtotal or 0)
         commission = Decimal(settlement.commission if settlement else parcel.commission_amount or 0)
-        shipping_estimate = Decimal(delivery.delivery_fee if delivery else 0)
+        carrier=parcel.id in carrier_ids
+        shipping_estimate = Decimal(delivery.delivery_fee if delivery else carrier_freight.get(parcel.id,0))
         shipping_charge = Decimal(settlement.shipping_charge) if settlement else shipping_estimate
         shipping_cost = Decimal(settlement.shipping_cost) if settlement else None
         seller_net = Decimal(settlement.seller_net if settlement else parcel.seller_payout or 0)
@@ -396,6 +408,13 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             stage = "RECONCILIATION"
         else:
             stage = "ELIGIBLE"
+        if carrier and stage not in {"SETTLED","EXCLUDED","NOT_DELIVERED","NOT_PAID"}:
+            from app.services import external_finance
+            try:external_finance.settlement_proof(db,parcel);stage="ELIGIBLE"
+            except HTTPException:stage="RECONCILIATION"
+        seller_freight=shipping_charge-carrier_recovery.get(parcel.id,Decimal(0)) if carrier else Decimal(0)
+        platform_shipping=Decimal(0) if carrier else shipping_charge
+        platform_shipping_cost=Decimal(0) if carrier else shipping_cost
         sla = parcel_sla(delivery, parcel.status, now)
         ledger = db.get(WalletTransaction, settlement.ledger_id) if settlement and settlement.ledger_id else None
         ledger_status = None
@@ -462,7 +481,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
             **sla,
             "sla_on_time": sla["sla_status"] == "ON_TIME" if sla["sla_status"] in SLA_COMPLETED else None,
-            "gross_profit_after_refunds_vnd": str(commission - commission_relief + shipping_charge - shipping_cost - refund["margin_adjustment"] - marketing_net) if settlement and has_refund_allocation else None,
+            "gross_profit_after_refunds_vnd": str(commission - commission_relief + platform_shipping - platform_shipping_cost - refund["margin_adjustment"] - marketing_net) if settlement and has_refund_allocation else None,
             "platform_marketing_cost_vnd": str(marketing_net) if settlement else None,
             "platform_voucher_vnd": str(funding.voucher_platform),
             "seller_voucher_vnd": str(funding.voucher_seller),
@@ -470,14 +489,18 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "order_status": order.status, "parcel_status": parcel.status,
             "payment_status": payment.status, "payment_stage": payment_stage, "payment_method": payment.method, "source": source,
             "goods_vnd": str(goods), "commission_vnd": str(commission),
+            "fulfillment_method":parcel.fulfillment_method,
+            "platform_shipping_revenue_vnd":str(platform_shipping),
+            "platform_shipping_cost_vnd":str(platform_shipping_cost) if platform_shipping_cost is not None else None,
+            "seller_freight_vnd":str(seller_freight),
             "shipping_charge_vnd": str(shipping_charge),
             "shipping_cost_vnd": str(shipping_cost) if shipping_cost is not None else None,
             "discount_vnd": str(discount), "refund_vnd": str(refund["total"]),
             "refund_goods_vnd": str(refund["goods"]),
-            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"])) if settlement and has_refund_allocation else None,
-            "seller_revenue_vnd": str(seller_net), "seller_revenue_estimated": settlement is None,
+            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"]) + seller_freight) if settlement and has_refund_allocation else None,
+            "seller_revenue_vnd": str(seller_net + (settlement.credit-settlement.seller_net if carrier and settlement else seller_freight)), "seller_revenue_estimated": settlement is None,
             "collected_allocated_vnd": str(collected),
-            "gross_platform_profit_vnd": str(commission + shipping_charge - shipping_cost - funding.platform) if settlement else None,
+            "gross_platform_profit_vnd": str(commission + platform_shipping - platform_shipping_cost - funding.platform) if settlement else None,
             "settlement_status": "SETTLED" if settlement else "PENDING",
             "settlement_custody": settlement.custody if settlement else None,
         })
@@ -643,6 +666,9 @@ def _finance_summary(rows):
         "commission_settled_vnd": str(sum((Decimal(row["commission_vnd"]) for row in settled), Decimal(0))),
         "shipping_estimated_vnd": str(dec("shipping_estimated_vnd")),
         "shipping_settled_vnd": str(sum((Decimal(row["shipping_charge_vnd"]) for row in settled), Decimal(0))),
+        "platform_shipping_settled_vnd":str(sum((Decimal(row.get("platform_shipping_revenue_vnd",row["shipping_charge_vnd"])) for row in settled),Decimal(0))),
+        "carrier_seller_freight_vnd":str(sum((Decimal(row.get("seller_freight_vnd") or 0) for row in settled),Decimal(0))),
+        "carrier_seller_cost_vnd":str(sum((Decimal(row["shipping_cost_vnd"] or 0) for row in settled if row.get("fulfillment_method")=="EXTERNAL"),Decimal(0))),
         "external_receipts_vnd": str(dec("external_receipts_vnd")),
         "cod_unconfirmed_vnd": str(dec("cod_unconfirmed_vnd")),
         "cod_pending_vnd": str(dec("cod_pending_vnd")),
@@ -653,12 +679,12 @@ def _finance_summary(rows):
         "sales_after_refunds_vnd": str(sum((Decimal(row["goods_vnd"]) - Decimal(row["discount_vnd"])
                                              - Decimal(row["refund_goods_vnd"])
                                              for row in recognized), Decimal("0"))),
-        "commission_vnd": str(dec("commission_vnd")), "shipping_revenue_vnd": str(dec("shipping_charge_vnd")),
-        "shipping_cost_verified_vnd": str(sum((Decimal(row["shipping_cost_vnd"] or "0") for row in settled), Decimal("0"))),
+        "commission_vnd": str(dec("commission_vnd")), "shipping_revenue_vnd": str(sum((Decimal(row.get("platform_shipping_revenue_vnd",row["shipping_charge_vnd"])) for row in rows),Decimal(0))),
+        "shipping_cost_verified_vnd": str(sum((Decimal(row.get("platform_shipping_cost_vnd",row["shipping_cost_vnd"]) or "0") for row in settled), Decimal("0"))),
         "gross_platform_profit_verified_vnd": str(sum((Decimal(row["gross_platform_profit_vnd"] or "0") for row in settled), Decimal("0"))),
         "gross_profit_after_refunds_vnd": str(dec("gross_profit_after_refunds_vnd")) if profit_known else None,
         "platform_marketing_cost_vnd": str(sum((Decimal(row.get("platform_marketing_cost_vnd") or 0) for row in settled), Decimal(0))),
-        "platform_revenue_vnd": str(sum((Decimal(row["commission_vnd"]) + Decimal(row["shipping_charge_vnd"])
+        "platform_revenue_vnd": str(sum((Decimal(row["commission_vnd"]) + Decimal(row.get("platform_shipping_revenue_vnd",row["shipping_charge_vnd"]))
                                         for row in settled), Decimal(0))),
         "gross_platform_profit_scope": "Đã quyết toán; chưa trừ hoàn tiền và chi phí vận hành khác",
         "refunds_vnd": str(dec("refund_vnd")), "discounts_vnd": str(dec("discount_vnd")),
@@ -707,10 +733,10 @@ def _trends(rows, start, end, bucket):
     for row in rows:
         groups[key(date.fromisoformat(row["report_at"][:10]))].append(row)
     return [{"date": stamp, "gmv_vnd": result["gmv_vnd"], "commission_vnd": result["commission_settled_vnd"],
-             "shipping_revenue_vnd": result["shipping_settled_vnd"],
+             "shipping_revenue_vnd": result["platform_shipping_settled_vnd"],
              "gross_profit_verified_vnd": result["gross_platform_profit_verified_vnd"],
              "seller_net_vnd": result["seller_revenue_settled_vnd"],
-             "platform_revenue_vnd": str(Decimal(result["commission_settled_vnd"]) + Decimal(result["shipping_settled_vnd"])),
+             "platform_revenue_vnd": result["platform_revenue_vnd"],
              "delivery_cost_vnd": result["shipping_cost_verified_vnd"],
              "profit_after_refunds_vnd": result["gross_profit_after_refunds_vnd"]}
             for stamp, selected in groups.items() for result in [_finance_summary(selected)]]
@@ -739,6 +765,8 @@ def _finance_csv(rows, response, filename, date_basis):
         ("Số lần giao", "delivery_attempt_count"), ("Số lần lỗi", "failed_attempt_count"),
         ("SLA cũ đã vi phạm", "prior_sla_breaches"), ("Trạng thái SLA", "sla_status"), ("Chênh lệch SLA (phút)", "sla_minutes"), ("Hạn giao VN", "sla_end_at"),
         ("Giao thực tế VN", "delivered_at"), ("Bút toán ví", "ledger_id"), ("Ghi có ví VND", "wallet_credit_vnd"), ("Giao đúng hạn", "sla_on_time"),
+        ("Phương thức giao", "fulfillment_method"), ("Cước còn thuộc Seller VND", "seller_freight_vnd"),
+        ("Doanh thu phí giao nền tảng VND", "platform_shipping_revenue_vnd"), ("Chi phí giao nền tảng VND", "platform_shipping_cost_vnd"),
     )
     writer.writerow([label for label, _ in columns] + ["Mốc lọc"])
     for row in rows:

@@ -92,6 +92,9 @@ class RefundLineIn(BaseModel):
 
 class RefundCaseIn(CaseBase):
     kind: Literal["REFUND"]
+    seller_freight_share: Money = Decimal(0)
+    external_resolution_id: Annotated[int|None,Field(strict=True,gt=0,le=2147483647)] = None
+    cancel_unfulfilled: Annotated[bool,Field(strict=True)] = False
     goods: Money
     freight: Money
     seller_share: Money
@@ -776,17 +779,29 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
                      ~select(SellerSettlement.seller_order_id).where(
                          SellerSettlement.seller_order_id == SellerOrder.id).exists())
                       .order_by(SellerOrder.id.desc()).offset(offset).limit(100))
-    return [{"seller_order_id": row.id, "seller_id": row.seller_id, "order_id": row.order_id,
-             "shop_name": row.shop_name, "goods": str(row.subtotal), "commission": str(row.commission_amount),
-             "shipping_charge": str(row.delivery.delivery_fee) if row.delivery else None,
-             "payment_method": row.order.payment.method if row.order.payment else None,
-             "payment_status": row.order.payment_status} for row in rows]
+    from app.services import external_finance
+    result=[]
+    for row in rows:
+        carrier=external_finance.external(row);reason=None;fee=str(row.delivery.delivery_fee) if row.delivery else None
+        if carrier:
+            try:
+                fee=str(external_finance.manifest(db,row).freight_vnd)
+                external_finance.settlement_proof(db,row)
+            except HTTPException as error:reason=error.detail
+        result.append(dict(seller_order_id=row.id,seller_id=row.seller_id,order_id=row.order_id,shop_name=row.shop_name,
+            goods=str(row.subtotal),commission=str(row.commission_amount),shipping_charge=fee,
+            fulfillment_method=row.fulfillment_method,settlement_blocked_reason=reason,
+            payment_method=row.order.payment.method if row.order.payment else None,payment_status=row.order.payment_status))
+    return result
 
 
 @router.post("/admin/finance/settlements/{parcel_id}", dependencies=[Depends(finance_approval.confirm_sensitive)])
 def settle(parcel_id: int, payload: SettlementIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     admin_actor(user)
     write_lock(db)
+    from app.services import external_finance
+    candidate=db.get(SellerOrder,parcel_id)
+    if candidate is not None and external_finance.external(candidate):external_finance.operator(db,user)
     row = commit_conflict_safe(db, lambda: finance.reconcile_parcel(
         db, parcel_id, user.id, payload.custody, payload.evidence_ref, payload.shipping_cost, payload.confirmed_amount))
     return settlement_view(row, admin=True)
@@ -922,6 +937,9 @@ def submit_reconciliation(parcel_id: int, payload: CaseIn,
               for name, value in payload.model_dump(exclude={"kind", "reason", "evidence_ref"}).items()}
     if not values.get("refund_lines"):
         values.pop("refund_lines", None)
+    from app.services import external_finance
+    candidate=db.get(SellerOrder,parcel_id)
+    if candidate is not None and external_finance.external(candidate):external_finance.operator(db,user)
     row = commit_conflict_safe(db, lambda: reconciliation.submit_case(
         db, parcel_id, payload.kind, user.id, key, payload.reason, payload.evidence_ref, values))
     parcel = db.get(SellerOrder, row.parcel_id)
@@ -938,6 +956,9 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
     case = db.get(FinancialCase, case_id)
     if not case:
         raise HTTPException(404, "Không tìm thấy hồ sơ")
+    from app.services import external_finance
+    candidate=db.get(SellerOrder,case.parcel_id)
+    if candidate is not None and external_finance.external(candidate):external_finance.operator(db,actor)
     order, parcel = reconciliation.lock_parcel(db, case.parcel_id)
     case = db.get(FinancialCase, case_id, populate_existing=True)
     approved = _approved_finance_case(db, case_id)
@@ -1046,6 +1067,9 @@ def review_reconciliation(case_id: str, payload: CaseDecisionIn,
         raise HTTPException(422, "Lý do không khớp quyết định")
     write_lock(db)
     amount = payload.verified_amount.quantize(finance.CENT) if payload.verified_amount is not None else None
+    from app.services import external_finance
+    candidate=db.scalar(select(SellerOrder).join(FinancialCase,FinancialCase.parcel_id==SellerOrder.id).where(FinancialCase.id==case_id))
+    if candidate is not None and external_finance.external(candidate):external_finance.operator(db,user)
     row = commit_conflict_safe(db, lambda: _apply_finance_decision(db, case_id, payload, user.id, amount))
     parcel = db.get(SellerOrder, row.parcel_id)
     return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)

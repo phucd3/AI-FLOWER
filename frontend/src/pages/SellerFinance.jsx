@@ -14,6 +14,7 @@ import { WalletFundingStatus } from './Wallet'
 import { vietnamDateTime as when } from '../utils/vietnamTime'
 import { useStore } from '../context/StoreContext'
 import { acknowledgeFinanceIntent, financeIntentSlot, pendingFinanceIntent, submitFinanceIntent } from '../services/financeIntent'
+import {carrierFinanceContext} from '../services/carrierFinanceContext'
 import './sellerFinance.css'
 
 const labels = {
@@ -588,6 +589,9 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       {budget && <><div><dt>Hoàn ngân sách nhà bán</dt><dd>{money(budget.seller_vnd)}</dd></div>
         <div><dt>Hoàn ngân sách nền tảng</dt><dd>{money(budget.platform_vnd)}</dd></div></>}
       {data.seller_share != null && <div><dt>Phần nhà bán chịu</dt><dd>{money(data.seller_share)}</dd></div>}
+      {data.seller_freight_share!=null&&Number(data.seller_freight_share)>0&&<div><dt>Cước thu hồi Nhà bán</dt><dd>{money(data.seller_freight_share)}</dd></div>}
+      {data.external_resolution_id&&<div><dt>Kết luận hồ sơ kiện</dt><dd>#{data.external_resolution_id}</dd></div>}
+      {data.cancel_unfulfilled&&<div><dt>Phạm vi hoàn</dt><dd>Hủy trước bàn giao · toàn bộ tiền hàng và cước</dd></div>}
       {data.channel && <div><dt>Kênh hoàn</dt><dd>{channels[data.channel]}</dd></div>}
       {data.funded_by && <div><dt>Bên chịu khoản chi</dt><dd>{funders[data.funded_by]}</dd></div>}
     </dl>
@@ -619,7 +623,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       setHistory(undefined)
       refresh()
     })}>
-      <label>Thao tác<select value={decision} onChange={event => { setDecision(event.target.value); setReported(''); setPreview(null) }} required>
+      <label>Thao tác<select aria-label="Thao tác" value={decision} onChange={event => { setDecision(event.target.value); setReported(''); setPreview(null) }} required>
         <option value="">Chọn thao tác</option>
         <option value={approval ? 'APPROVED' : 'APPLIED'} disabled={!amountReady}>{approval ? 'Duyệt để chuyển thủ công' : external ? 'Xác nhận đã chi / thu' : 'Duyệt'}</option>
         <option value="NEEDS_EVIDENCE">Yêu cầu bổ sung</option><option value="REJECTED">Từ chối</option>
@@ -640,24 +644,55 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   </article>
 }
 
+function CarrierInvoice({parcelId,busy}) {
+  const [documents,setDocuments]=useState([]),[error,setError]=useState(''),[attempt,setAttempt]=useState(0)
+  useEffect(()=>{let active=true;setDocuments([]);setError('')
+    api.externalClaims(parcelId,true).then(data=>{
+      if(!carrierFinanceContext(data,parcelId))throw new Error('Chưa tải được chứng từ của kiện.')
+      if(active)setDocuments(data.documents)
+    }).catch(error=>{if(active)setError(error.message)})
+    return()=>{active=false}
+  },[parcelId,attempt])
+  return <div className="carrierInvoice">
+    <label>Ảnh chứng từ chi phí hãng<select name="evidence_ref" aria-label="Ảnh chứng từ chi phí hãng" required disabled={busy} defaultValue="">
+      <option value="">Chọn ảnh đã lưu trong hồ sơ kiện</option>
+      {documents.map((doc,index)=><option key={doc.id} value={'external-doc:'+doc.id}>Chứng từ {index+1} · {when(doc.created_at)}</option>)}
+    </select></label>
+    {error&&<p role="alert">{error}</p>}
+    {!documents.length&&<small>Bổ sung ảnh trong hồ sơ giao nhận của kiện, rồi tải lại danh sách ảnh.</small>}
+    <button type="button" className="secondary" disabled={busy} onClick={()=>setAttempt(value=>value+1)}>Tải lại ảnh chứng từ</button>
+  </div>
+}
+
 export function AdminSellerFinance() {
   const { user } = useStore()
-  const submitCase = (parcel, body) => COMMERCIAL_LIVE
-    ? submitFinanceIntent(financeIntentSlot(user.id, 'case-' + parcel), body,
-      key => api.adminSubmitReconciliation(parcel, body, key))
-    : api.adminSubmitReconciliation(parcel, body, automaticRef())
+  const submitCase = async (parcel, body) => {
+    if(!Number.isSafeInteger(user?.id))throw new Error('Chưa xác minh được phiên Admin. Hãy tải lại trang trước khi lập hồ sơ.')
+    const result=await (COMMERCIAL_LIVE
+      ? submitFinanceIntent(financeIntentSlot(user.id, 'case-' + parcel), body,
+        key => api.adminSubmitReconciliation(parcel, body, key))
+      : api.adminSubmitReconciliation(parcel, body, automaticRef()))
+    setCaseReload(value=>value+1)
+    return result
+  }
   const [refundParcel, setRefundParcel] = useState('')
   const [caseKind, setCaseKind] = useState('SHIPPING')
   const [refundLines, setRefundLines] = useState([])
   const [lineError, setLineError] = useState('')
+  const [carrierContext,setCarrierContext]=useState(null),[carrierState,setCarrierState]=useState('idle'),[carrierCancel,setCarrierCancel]=useState(false),[carrierFreight,setCarrierFreight]=useState('')
   useEffect(() => {
     let current = true
     setRefundLines([])
-    setLineError('')
+    setLineError('');setCarrierContext(null);setCarrierState('idle');setCarrierCancel(false);setCarrierFreight('')
     if (!COMMERCIAL_LIVE || caseKind !== 'REFUND' || !refundParcel) return
-    const timer = setTimeout(() => api.adminRefundLines(refundParcel)
-      .then(lines => { if (current) setRefundLines(lines) })
-      .catch(error => { if (current) setLineError(error.message) }), 250)
+    setCarrierState('loading')
+    const timer=setTimeout(()=>{
+      api.adminRefundLines(refundParcel).then(lines=>{if(current)setRefundLines(lines)}).catch(error=>{if(current)setLineError(error.message)})
+      api.externalClaims(refundParcel,true).then(data=>{
+        if(!carrierFinanceContext(data,refundParcel))throw new Error('Phản hồi hồ sơ kiện chưa đầy đủ.')
+        if(current){setCarrierContext(data);setCarrierState('ready')}
+      }).catch(error=>{if(current){setCarrierState(error.status===404?'not-carrier':'error');if(error.status!==404)setLineError(error.message)}})
+    },250)
     return () => { current = false; clearTimeout(timer) }
   }, [refundParcel, caseKind])
   const [seller, setSeller] = useState(null)
@@ -719,13 +754,14 @@ export function AdminSellerFinance() {
           <summary>Đơn #{row.order_id} · Kiện #{row.seller_order_id} · {row.shop_name || 'Nhà bán #' + row.seller_id}
             {' · '}{channels[row.payment_method]} · {['PAID','PARTIALLY_REFUNDED'].includes(row.payment_status) ? 'Đã xác minh thanh toán' : 'Chưa xác minh thanh toán'}</summary>
           <p>Hàng {money(row.goods)} · Phí nền tảng {money(row.commission)} · Phí giao {money(row.shipping_charge)}</p>
-          {!['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
+          {row.fulfillment_method==='EXTERNAL'&&<p>Phí giao thuộc khoản phải trả Nhà bán. Nhà bán chịu chi phí hãng; không tính hoa hồng trên cước. Chọn ảnh chứng từ đã lưu trong hồ sơ giao nhận của kiện để đối chiếu chi phí.</p>}
+          {row.settlement_blocked_reason?<p role="status">{row.settlement_blocked_reason}</p>:!['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
           <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields,
             {title: 'Quyết toán đơn #' + row.order_id, recipient: row.shop_name, amount: fields.confirmed_amount}))}>
             <label>Luồng tiền<select name="custody"><option value="PLATFORM">Nền tảng thực giữ</option>{row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}</select></label>
             <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="0.01" required /></label>
             <label>Số tiền xác minh (VND)<input name="confirmed_amount" type="number" min="0" step="0.01" defaultValue={Number(row.goods) + Number(row.shipping_charge)} required /></label>
-            <ReferenceField /><button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>
+            {row.fulfillment_method==='EXTERNAL'?<CarrierInvoice parcelId={row.seller_order_id} busy={state.busy}/>:<ReferenceField/>}<button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>
           </form></FinancialActionBoundary>}
         </details>)}
         {data.settlements === null && <p role="alert">Chưa tải được lịch sử quyết toán. <button onClick={state.reload}>Tải lại lịch sử</button></p>}
@@ -810,20 +846,23 @@ export function AdminSellerFinance() {
                 ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
                 ...(fields.kind === 'REFUND' ? { goods: Number(fields.goods), freight: Number(fields.freight),
                   seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by,
+                  seller_freight_share:carrierContext&&!carrierCancel?Number(fields.freight):0,
+                  external_resolution_id:fields.external_resolution_id?Number(fields.external_resolution_id):null,
+                  cancel_unfulfilled:!!carrierContext&&carrierCancel,
                   ...(refundLines.length ? { refund_lines: refundLines.filter(line =>
                     line.fully_funded ? fields['returned_' + line.id] === 'on' : Number(fields['line_' + line.id]) > 0)
                     .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]) })) } : {}) } : {}),
                 ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
               }))}>
               <label>Mã kiện<input name="parcel_id" type="number" min="1" required value={refundParcel} onChange={event => setRefundParcel(event.target.value)} /></label>
-              <label>Loại hồ sơ<select name="kind" value={caseKind} onChange={event => setCaseKind(event.target.value)}>
+              <label>Loại hồ sơ<select name="kind" aria-label="Loại hồ sơ" value={caseKind} onChange={event => setCaseKind(event.target.value)}>
                 <option value="SHIPPING">Chênh lệch phí giao</option><option value="REFUND">Hoàn tiền</option>
                 <option value="REFUND_DEBT">Thu hồi công nợ hoàn tiền</option><option value="COMMISSION_DEBT">Thu hồi hoa hồng</option>
               </select></label>
               <label>Lý do<select name="reason"><option value="CARRIER_INVOICE">Hóa đơn đơn vị giao</option><option value="CUSTOMER_RETURN">Khách trả hàng</option><option value="GOODWILL">Hỗ trợ khách</option><option value="WRONG_ITEM">Giao sai hàng</option><option value="EXTERNAL_RECOVERY">Thu hồi ngoài hệ thống</option><option value="OTHER_VERIFIED">Khác đã xác minh</option></select></label>
               <ReferenceField />
               <label>Phí giao thực tế (VND, hồ sơ giao)<input name="actual" type="number" min="0" step="0.01" /></label>
-              <label>Hoàn tiền hàng (VND)<input name="goods" type="number" min="0" step="0.01" /></label>
+              <label>Hoàn tiền hàng (VND){carrierContext?<input key={'carrier-goods-'+refundParcel} name="goods" type="number" value={carrierCancel?carrierContext.goods_cap_vnd:0} readOnly/>:<input key="legacy-goods" name="goods" type="number" min="0" step="0.01"/>}</label>
               {lineError && <p role="alert">{lineError}</p>}
               {refundLines.map(line => line.fully_funded ? <label key={refundParcel + '-' + line.id}>
                 <input name={'returned_' + line.id} type="checkbox" />Chứng từ xác nhận đã thu hồi {line.name} · {line.variant} (khách trả 0đ)
@@ -831,12 +870,21 @@ export function AdminSellerFinance() {
                 Hoàn cho {line.name} · {line.variant} (tối đa {money(line.remaining_vnd)})
                 <input name={'line_' + line.id} type="number" min="0" max={line.remaining_vnd} step="1" />
               </label>)}
-              <label>Hoàn phí giao (VND)<input name="freight" type="number" min="0" step="0.01" /></label>
-              <label>Phần Seller chịu (VND)<input name="seller_share" type="number" min="0" step="0.01" /></label>
-              <label>Kênh hoàn<select name="channel"><option value="WALLET">Ví AI FLOWER</option><option value="COD">Thu tiền khi giao</option><option value="PAYOS">payOS</option></select></label>
-              <label>Bên đã tài trợ<select name="funded_by"><option value="PLATFORM">Nền tảng</option><option value="SELLER">Nhà bán</option></select></label>
+              <label>Hoàn phí giao (VND){carrierContext?<input key={'carrier-freight-'+refundParcel} name="freight" type="number" min="0" max={carrierContext.freight_cap_vnd} step="1" value={carrierCancel?carrierContext.freight_cap_vnd:carrierFreight} readOnly={carrierCancel} onChange={event=>setCarrierFreight(event.target.value)} required/>:<input key="legacy-freight" name="freight" type="number" min="0" step="0.01"/>}</label>
+              <label>Phần Seller chịu (VND){carrierContext?<input key={'carrier-share-'+refundParcel} name="seller_share" type="number" value="0" readOnly/>:<input key="legacy-share" name="seller_share" type="number" min="0" step="0.01"/>}</label>
+              {caseKind==='REFUND'&&carrierContext&&<fieldset className="carrierRefund"><legend>Kiện giao qua hãng vận chuyển</legend>
+                <p>Chỉ hoàn theo payOS gốc đã đối soát. Trước bàn giao: hoàn đủ tiền hàng và cước. Sau bàn giao: cần kết luận có chứng từ; hiện chỉ tiếp nhận hoàn cước, phần tiền hàng đang chờ chính sách được duyệt.</p>
+                <label className="financeConfirm"><input name="cancel_unfulfilled" type="checkbox" checked={carrierCancel} onChange={event=>setCarrierCancel(event.target.checked)}/>Hủy trả trước khi chưa bàn giao hãng</label>
+                {!carrierCancel&&<label>Kết luận hoàn có chứng từ<select name="external_resolution_id" aria-label="Kết luận hoàn có chứng từ" defaultValue="" required>
+                  <option value="">Chọn kết luận của Admin trong hồ sơ kiện</option>
+                  {carrierContext.cases.flatMap(item=>item.events).filter(event=>event.action==='RESOLVE'&&event.details.outcome==='REFUND_AUTHORIZED').map(event=><option key={event.id} value={event.id}>Hồ sơ kiện · {when(event.created_at)} · tối đa cước {money(event.details.freight_vnd)}</option>)}
+                </select></label>}
+                <small>Sau bàn giao, cước hoàn giảm đúng khoản phải trả Nhà bán; không chuyển chi phí hãng sang nền tảng hoặc thu thêm của Khách. Trước bàn giao, Nhà bán chưa được quyết toán.</small>
+              </fieldset>}
+              <label>Kênh hoàn<select name="channel" aria-label="Kênh hoàn" key={carrierContext?.parcel_id||'internal'} defaultValue={carrierContext?'PAYOS':'WALLET'}>{!carrierContext&&<><option value="WALLET">Ví AI FLOWER</option><option value="COD">Thu tiền khi giao</option></>}<option value="PAYOS">payOS</option></select></label>
+              <label>Bên đã tài trợ<select name="funded_by" aria-label="Bên đã tài trợ"><option value="PLATFORM">Nền tảng</option>{!carrierContext&&<option value="SELLER">Nhà bán</option>}</select></label>
               <label>Công nợ cần thu hồi (VND)<input name="amount" type="number" min="0.01" step="0.01" /></label>
-              <button className="secondary" disabled={state.busy}>Lập hồ sơ đối soát</button>
+              <button className="secondary" disabled={state.busy||(caseKind==='REFUND'&&(!!lineError||['loading','error'].includes(carrierState)||carrierContext?.business_write_allowed===false))}>Lập hồ sơ đối soát</button>
             </form></FinancialActionBoundary>
             <h4>Hồ sơ chờ đối soát</h4>
             {!reconciliation.cases.length && <p>Chưa có hồ sơ.</p>}

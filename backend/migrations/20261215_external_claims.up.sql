@@ -66,6 +66,44 @@ END $$;
 DROP TRIGGER IF EXISTS protect_external_claim_document ON public.external_documents;
 CREATE TRIGGER protect_external_claim_document BEFORE INSERT OR UPDATE OR DELETE ON public.external_documents
 FOR EACH ROW EXECUTE FUNCTION public.protect_external_claim_document();
+-- Authoritative closure projection; history is never rewritten to RELEASE.
+CREATE OR REPLACE FUNCTION public.external_claim_root_closed(rid integer) RETURNS boolean
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public AS $$
+DECLARE resolution public.external_claim_events; authorized_return public.external_claim_events; line json; item json; verification record; n numeric;
+BEGIN
+ SELECT * INTO resolution FROM public.external_claim_events WHERE root_id=rid AND action='RESOLVE';
+ IF resolution.id IS NULL THEN RETURN false; END IF;
+ IF resolution.details->>'outcome'='RELEASE' THEN RETURN true; END IF;
+ IF resolution.details->>'outcome'<>'REFUND_AUTHORIZED' THEN RETURN false; END IF;
+ IF NOT EXISTS(SELECT FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED'
+     AND c.details->>'external_resolution_id'=resolution.id::text) THEN RETURN false; END IF;
+ IF EXISTS(SELECT FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED'
+     AND c.details->>'external_resolution_id'=resolution.id::text AND (c.details->>'channel' IS DISTINCT FROM 'PAYOS'
+       OR c.details->>'funded_by' IS DISTINCT FROM 'PLATFORM' OR c.movement_ref IS NULL OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL')) THEN RETURN false; END IF;
+ IF EXISTS(SELECT FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='PENDING'
+     AND c.details->>'external_resolution_id'=resolution.id::text) THEN RETURN false; END IF;
+ IF (SELECT coalesce(sum((c.details->>'goods')::numeric),0) FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND c.details->>'external_resolution_id'=resolution.id::text) IS DISTINCT FROM (resolution.details->>'goods_vnd')::numeric
+ OR (SELECT coalesce(sum((c.details->>'freight')::numeric),0) FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND c.details->>'external_resolution_id'=resolution.id::text) IS DISTINCT FROM (resolution.details->>'freight_vnd')::numeric THEN RETURN false; END IF;
+ SELECT * INTO authorized_return FROM public.external_claim_events WHERE root_id=rid AND action='AUTHORIZE_RETURN';
+ IF authorized_return.id IS NULL THEN RETURN true; END IF;
+ IF to_regclass('public.inventory_movements') IS NULL THEN RETURN false; END IF;
+ FOR line IN SELECT value FROM json_array_elements(authorized_return.details->'lines') LOOP
+  SELECT coalesce(sum((value->>'quantity')::numeric),0) INTO n FROM public.external_claim_events e CROSS JOIN LATERAL json_array_elements(e.details->'return_lines')
+   WHERE e.root_id=rid AND e.action='VERIFY_RETURN' AND value->>'order_item_id'=line->>'order_item_id';
+  IF n IS DISTINCT FROM (line->>'quantity')::numeric THEN RETURN false; END IF;
+ END LOOP;
+ FOR verification IN SELECT * FROM public.external_claim_events WHERE root_id=rid AND action='VERIFY_RETURN' LOOP
+  FOR item IN SELECT value FROM json_array_elements(verification.details->'return_lines') LOOP
+   SELECT coalesce(sum(quantity),0) INTO n FROM public.inventory_movements WHERE external_inspection_event_id=verification.id
+     AND order_item_id=(item->>'order_item_id')::integer AND batch_id=(item->>'batch_id')::integer AND action IN ('RETURN','RETURN_WASTE');
+   IF n IS DISTINCT FROM (item->>'quantity')::numeric THEN RETURN false; END IF;
+  END LOOP;
+ END LOOP;
+ RETURN true;
+EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN false;
+END $$;
+REVOKE ALL ON FUNCTION public.external_claim_root_closed(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.external_claim_root_closed(integer) TO flower_commercial_api;
 CREATE OR REPLACE FUNCTION public.protect_external_claim() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE oid integer; buyer integer; seller_user integer; role_name text; previous_revision integer; root public.external_claim_events; line json; doc json; allowed text[]; report public.external_claim_events;
@@ -94,11 +132,11 @@ BEGIN
  IF NEW.action='OPEN' THEN
   IF NEW.root_id IS NOT NULL OR NEW.details->>'claim_type' IS NULL OR NEW.details->>'claim_type' NOT IN ('NOT_RECEIVED','DAMAGED','WRONG_ITEM','MISSING_ITEMS')
     OR EXISTS(SELECT FROM public.external_claim_events r WHERE r.parcel_id=NEW.parcel_id AND r.action='OPEN'
-        AND NOT EXISTS(SELECT FROM public.external_claim_events d WHERE d.root_id=r.id AND d.action='RESOLVE' AND d.details->>'outcome'='RELEASE'))
+        AND NOT public.external_claim_root_closed(r.id))
   THEN RAISE EXCEPTION 'An existing claim remains open or claim classification invalid'; END IF;
  ELSE
   SELECT * INTO root FROM public.external_claim_events WHERE id=NEW.root_id AND parcel_id=NEW.parcel_id AND action='OPEN';
-  IF root.id IS NULL OR root.dispute_event_id<>NEW.dispute_event_id OR EXISTS(
+  IF root.id IS NULL OR root.dispute_event_id<>NEW.dispute_event_id OR public.external_claim_root_closed(root.id) OR EXISTS(
       SELECT FROM public.external_claim_events d WHERE d.root_id=root.id AND d.action='RESOLVE' AND (d.details->>'outcome'='RELEASE' OR NEW.action='RESOLVE'))
   THEN RAISE EXCEPTION 'External root claim missing or closed'; END IF;
  END IF;

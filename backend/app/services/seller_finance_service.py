@@ -90,6 +90,10 @@ def credit_payos_funding(db, user_id, amount, funding_id):
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
     # Same parent lock as cancellation and failed-return refund.
+    from app.services import external_finance
+    candidate=db.get(SellerOrder,parcel_id)
+    carrier=candidate is not None and external_finance.external(candidate)
+    if carrier:external_finance.operator(db,actor)
     from app.commercial_cod import guarded, require_resource
     require_resource(db, 'parcel', parcel_id)
     if guarded() and custody != "DIRECT":
@@ -114,7 +118,8 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         raise HTTPException(409, "Kiện hàng đã được đối soát")
     commercial_money.require_whole_for_order(db, order.id, shipping_cost, confirmed_amount)
     delivery, payment = parcel.delivery, order.payment
-    if (parcel.status != "DELIVERED" or not delivery or delivery.status != "DELIVERED"
+    if carrier:external_finance.settlement_proof(db,parcel)
+    if not carrier and (parcel.status != "DELIVERED" or not delivery or delivery.status != "DELIVERED"
             or not delivery.job or delivery.job.status != "DELIVERED" or not delivery.job.delivered_at):
         raise HTTPException(409, "Chưa có bằng chứng giao hàng hoàn tất")
     hardening = reconciliation.enabled()
@@ -125,10 +130,11 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
     seller = db.get(Seller, parcel.seller_id)
     if not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
         raise HTTPException(409, "Tài khoản Seller không khả dụng")
-    goods, commission, shipping_charge = parcel.subtotal, parcel.commission_amount, delivery.delivery_fee
+    goods, commission, shipping_charge = parcel.subtotal, parcel.commission_amount, Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else delivery.delivery_fee
+    if carrier:external_finance.carrier_cost_proof(db,parcel,actor,evidence,shipping_cost)
     funding = commercial_subsidies.for_parcels(db, [parcel_id]).get(parcel_id, commercial_subsidies.Funding())
     if not (goods + funding.platform >= commission >= ZERO and shipping_charge >= ZERO
-            and reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost)):
+            and (carrier or reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost))):
         raise HTTPException(409, "Chi phí giao thực tế hoặc phân bổ phí cần được đối soát riêng")
     seller_net = goods + funding.platform - commission
     if abs(seller_net - parcel.seller_payout) > (ZERO if funding.platform else CENT):
@@ -178,7 +184,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
     finance_approval.enforce_limit(confirmed_amount)
     # For direct COD the Seller already collected buyer goods outside the wallet.
     # Only the remaining subsidy is payable by the platform.
-    credit = seller_net if custody == "PLATFORM" else retained_subsidy
+    credit = seller_net + (external_finance.retained_freight(db,parcel) if carrier else ZERO) if custody == "PLATFORM" else retained_subsidy
     if credit:
         finance_approval.enforce_limit(credit)
     ledger = None
@@ -319,7 +325,7 @@ def review_withdrawal(db, withdrawal_id, actor, terms):
 
 def seller_summary(db, seller):
     wallet_id = select(Wallet.id).where(Wallet.user_id == seller.user_id).scalar_subquery()
-    credits = select(func.coalesce(func.sum(SellerSettlement.seller_net), ZERO).label("total"),
+    credits = select(func.coalesce(func.sum(case((SellerOrder.fulfillment_method == "EXTERNAL", SellerSettlement.credit), else_=SellerSettlement.seller_net)), ZERO).label("total"),
                      func.coalesce(func.sum(SellerSettlement.credit), ZERO).label("held")).join(SellerOrder)
     credits = credits.where(SellerOrder.seller_id == seller.id).subquery()
     pending_amount = select(func.coalesce(func.sum(SellerOrder.seller_payout), ZERO)).join(Order).where(
