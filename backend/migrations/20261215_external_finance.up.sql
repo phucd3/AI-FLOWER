@@ -23,6 +23,7 @@ BEGIN
  JOIN public.sellers v ON v.id=s.seller_id JOIN public.commercial_order_origin origin ON origin.order_id=o.id
  WHERE s.id=pid AND o.delivery_type='EXTERNAL' AND origin.data_mode='TEST' AND origin.source='TEST' AND origin.money_version=1;
  IF oid IS NULL THEN RAISE EXCEPTION 'Carrier finance requires original TEST provenance'; END IF;
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'Fresh READ COMMITTED carrier finance proof required' USING ERRCODE='PCR01'; END IF;
  PERFORM 1 FROM public.orders WHERE id=oid FOR UPDATE;
  IF NOT EXISTS(SELECT FROM public.payments p JOIN public.orders o ON o.id=p.order_id
    JOIN public.external_payment_attempts a ON a.order_id=o.id AND a.provider='PAYOS'
@@ -32,6 +33,7 @@ BEGIN
      AND r.transaction_id=a.provider_transaction_id AND p.transaction_code='PAYOS-'||a.reference)
  THEN RAISE EXCEPTION 'Original verified carrier payOS capture required'; END IF;
  IF TG_TABLE_NAME='seller_settlements' THEN
+  NEW.created_at:=timezone('UTC',clock_timestamp());
   actor:=NEW.reviewed_by;
   IF NEW.custody<>'PLATFORM' OR NEW.goods<>goods OR NEW.commission<>commission OR NEW.shipping_charge<>fee
      OR NEW.shipping_cost<0 OR NEW.shipping_cost::text IN ('NaN','Infinity','-Infinity') OR trunc(NEW.shipping_cost)<>NEW.shipping_cost

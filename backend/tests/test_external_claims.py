@@ -35,11 +35,15 @@ def claims(stock,monkeypatch):
     with sessions.begin() as db:
         script(db,'20261130_cod_failed_advance.up.sql')
         script(db,'20261215_external_claims.up.sql');script(db,'20261215_external_claims.up.sql')
+        script(db,'20261215_external_return_cost_basis.up.sql');script(db,'20261215_external_return_cost_basis.up.sql')
         db.get(User,1).password_hash=hash_password('Synthetic-stepup-test-only')
         db.execute(text('CREATE TABLE academic_rate_buckets(scope varchar(100) NOT NULL,subject char(64) NOT NULL,window_end bigint NOT NULL,hits integer NOT NULL CHECK(hits>0),PRIMARY KEY(scope,subject,window_end))'))
     try:yield target,bid
     finally:
         with sessions.begin() as db:
+            db.execute(text('DROP TRIGGER capture_external_return_cost_basis ON inventory_movements'))
+            db.execute(text('DROP TABLE external_return_cost_basis'))
+            for function in ('capture_external_return_cost_basis','guard_external_return_cost_basis','reject_external_return_cost_truncate'):db.execute(text('DROP FUNCTION public.'+function+'()'))
             db.execute(text('DROP TABLE academic_rate_buckets'))
             db.execute(text('DROP TABLE cod_failed_advance_events'))
 

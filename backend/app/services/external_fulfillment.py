@@ -69,9 +69,13 @@ def digest(payload,user_id,items,fees,packing,subtotal,voucher,discount,line_amo
         voucher_line_ids=voucher_line_ids,voucher_funding_id=voucher_policy['id'] if voucher_policy else None,
         loyalty_policy_id=redemption.policy.id if redemption.policy else None,loyalty_points=redemption.points,loyalty_rate=redemption.rate)
 
-def snapshot(db,order,parcel,quote_id,packing):
+def snapshot(db,order,parcel,quote_id,packing,*,refund_pricing=None):
     from datetime import date
     db.flush()  # Real OrderItems must exist before the immutable manifest trigger.
+    if refund_pricing is not None:
+        packing=dict(packing)
+        packing['refund_pricing']={'version':1,'commission_vnd':int(parcel.commission_amount),'lines':[
+            {**{key:value for key,value in row.items() if key!='item'},'item_id':row['item'].id,'quantity':row['item'].quantity} for row in refund_pricing]}
     dispatch=date.fromisoformat(packing['dispatch_date'])
     deadline=dispatch_deadline(dispatch)
     row=ExternalShipment(parcel_id=parcel.id,order_id=order.id,tariff_id=packing['tariff']['id'],quote_id=quote_id,

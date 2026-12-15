@@ -475,7 +475,10 @@ def declare_expenses(shop_id: int, payload: ExpensesIn, user: User = Depends(cur
     return {"recorded":True}
 
 
+from app.api.commercial_mis import _reporting_snapshot
+
 @router.get("/{shop_id}/report")
+@_reporting_snapshot
 def report(shop_id: int, start: date, end: date, user: User = Depends(current_user), db: Session = Depends(get_db)):
     from app.services.inventory_costing_report import build
 
@@ -505,12 +508,22 @@ def report_csv(shop_id: int, start: date, end: date, user: User = Depends(curren
                          row["gross_sales"], row["waste_cost"] if row["waste_known"] else None])
     for row in data["suppliers"]:
         writer.writerow([start, end, "Nhà cung cấp", "", cell(row["name"]), row["units"], "", "",
-                         row["cogs"], "", ""])
+                         row["cogs"] if row.get("known",True) else None, "", ""])
     writer.writerow([])
     writer.writerow(["Ngày VN", "Doanh thu Seller VND", "Lãi gộp VND"])
     writer.writerows((row["date"], row["revenue"], row["gross"]) for row in data["days"])
+    writer.writerow([])
+    writer.writerow(["Chỉ tiêu", "Giá trị VND"])
+    for label,key in (("Doanh thu Seller sau hoàn","seller_net_revenue_vnd"),
+                      ("Cước giao qua hãng thuộc Seller","carrier_freight_income_vnd"),
+                      ("Chi phí hãng có chứng từ","carrier_invoice_cost_vnd"),
+                      ("Phí giao cần đối chiếu tối thiểu","verified_seller_freight_floor_vnd"),
+                      ("Giá vốn hàng bán","cogs_vnd"),("Lãi gộp","gross_profit_vnd"),
+                      ("Hao hụt có giá vốn","recorded_waste_cost_vnd"),
+                      ("Lợi nhuận sau chi phí","operating_profit_vnd")):
+        writer.writerow([label,data.get(key)])
     return Response(content="\ufeff" + output.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition": 'attachment; filename="gia-von-va-ton-kho.csv"'})
+                    headers={"Content-Disposition": 'attachment; filename="gia-von-va-ton-kho.csv"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 
 @router.get("/{shop_id}/alerts")

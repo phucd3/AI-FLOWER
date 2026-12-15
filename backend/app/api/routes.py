@@ -7831,6 +7831,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             if not (is_payos or is_demo):
                 ensure_delivery_job(db, delivery, user.id, pickup_revision=pickup_revisions.get(shop.id),
                                     destination_revision=destination_revision, enroll_cutoff=dispatch_cutoff.enrolled(order))
+        refund_pricing=[]
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
             net_line = line - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
@@ -7840,9 +7841,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                              unit_price=net_line/ci.quantity, line_total=net_line, inventory_reservation=reservations[ci.id])
             db.add(order_item)
             loyalty_items[ci.id] = order_item
+            if is_external:
+                refund_pricing.append(dict(item=order_item,cash_vnd=int(net_line),seller_discount_vnd=int(line_discount-voucher_shares.get(ci.id,(0,0))[1]),
+                    platform_voucher_vnd=int(voucher_shares.get(ci.id,(0,0))[1]),loyalty_vnd=int(redemption.plan.item_vnd.get(ci.id,0)),
+                    taxable_voucher_vnd=int(voucher_shares.get(ci.id,(0,0))[1]) if voucher_policy and voucher_policy['commission_basis']=='SELLER_GOODS_BEFORE_COMMISSION' else 0,
+                    taxable_loyalty_vnd=int(redemption.plan.item_vnd.get(ci.id,0)) if voucher_policy and voucher_policy['commission_basis']=='SELLER_GOODS_BEFORE_COMMISSION' and ci.id in voucher_line_ids else 0,
+                    refund_budget=voucher_policy['refund_budget'] if voucher_policy else 'RETAIN'))
             if line_discount:
                 funded_items.append((order_item, line, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
-        if is_external:external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id])
+        if is_external:external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
     if voucher:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)

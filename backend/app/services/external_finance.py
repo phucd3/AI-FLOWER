@@ -49,6 +49,7 @@ def require_ready(db):
 
 def operator(db,actor):
     external_fulfillment.require_test();require_writable();require_ready(db)
+    if db.scalar(text("SELECT current_setting('transaction_isolation')"))!='read committed':raise HTTPException(503,'Chưa đủ điều kiện quan sát giao dịch mới; giữ nguyên hồ sơ tài chính.')
     if not finance_approval.single_admin() or not settings.seller_finance_enabled or not settings.financial_reconciliation_enabled:
         raise HTTPException(503,'Đối soát giao qua hãng chưa sẵn sàng trên TEST.')
     actor_id=actor.id if isinstance(actor,User) else actor
@@ -137,7 +138,7 @@ def validate_refund_evidence(db,order,parcel,details,excluding=None):
             raise HTTPException(409,'Hủy trước bàn giao phải hoàn đủ tiền hàng và toàn bộ cước, không ghi thu hồi Seller đã quyết toán.')
         return
     if amount['goods']:
-        raise HTTPException(503,'Phân bổ trách nhiệm hoàn tiền hàng sau bàn giao chưa được chốt; giữ hồ sơ và chứng từ, chưa ghi hoàn tiền.')
+        raise HTTPException(503,'Hoàn tiền hàng theo từng sản phẩm đang chờ đủ chứng từ phân bổ và xác minh giao dịch; chưa được thực hiện.')
     if not handoff(db,parcel):raise HTTPException(409,'Kiện chưa bàn giao phải dùng hồ sơ hủy hoàn toàn bộ.')
     resolution=db.get(ExternalClaimEvent,details.get('external_resolution_id')) if details.get('external_resolution_id') else None
     if not resolution or resolution.parcel_id!=parcel.id or resolution.action!='RESOLVE' or resolution.details.get('outcome')!='REFUND_AUTHORIZED':

@@ -205,7 +205,32 @@ def validate_stock_return(db,parcel,item_id,payload):
     already=db.scalar(text("SELECT coalesce(sum(quantity),0) FROM inventory_movements WHERE external_inspection_event_id=:proof AND order_item_id=:item AND batch_id=:batch AND action IN ('RETURN','RETURN_WASTE')"),dict(proof=proof.id,item=item_id,batch=payload.batch_id))
     if already+payload.quantity>row['quantity']:raise HTTPException(409,'Số hoàn vượt phần đã xác minh còn chưa ghi nhận.')
 
+def return_cost_basis_ready(db):
+    return bool(db.scalar(text("""SELECT
+      to_regclass('public.external_return_cost_basis') IS NOT NULL
+      AND (SELECT count(*)=3 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attname IN ('movement_id','parcel_id','observed_settlement_id') AND c.conkey=ARRAY[a.attnum]::smallint[]
+        JOIN pg_attribute b ON b.attrelid=c.confrelid AND c.confkey=ARRAY[b.attnum]::smallint[]
+        WHERE c.conrelid=to_regclass('public.external_return_cost_basis') AND c.contype='f' AND c.convalidated
+        AND (a.attname='movement_id' AND c.confrelid=to_regclass('public.inventory_movements') AND b.attname='id'
+          OR a.attname='parcel_id' AND c.confrelid=to_regclass('public.seller_orders') AND b.attname='id'
+          OR a.attname='observed_settlement_id' AND c.confrelid=to_regclass('public.seller_settlements') AND b.attname='seller_order_id'))
+      AND EXISTS(SELECT FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attname='movement_id'
+        WHERE c.conrelid=to_regclass('public.external_return_cost_basis') AND c.contype='p' AND c.convalidated AND c.conkey=ARRAY[a.attnum]::smallint[])
+      AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.external_return_cost_basis') AND conname='ck_external_return_cost_parcel' AND convalidated)
+      AND EXISTS(SELECT FROM pg_proc WHERE oid=to_regprocedure('public.capture_external_return_cost_basis()')
+         AND prosecdef AND provolatile='v' AND proowner<>(SELECT oid FROM pg_roles WHERE rolname='flower_commercial_api') AND proconfig=ARRAY['search_path=pg_catalog'])
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.inventory_movements') AND tgname='capture_external_return_cost_basis' AND tgtype=5 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.capture_external_return_cost_basis()') AND tgenabled IN ('O','A'))
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_return_cost_basis') AND tgname='guard_external_return_cost_basis' AND tgtype=31 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.guard_external_return_cost_basis()') AND tgenabled IN ('O','A'))
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_return_cost_basis') AND tgname='external_return_cost_truncate' AND tgtype=34 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.reject_external_return_cost_truncate()') AND tgenabled IN ('O','A'))
+      AND coalesce(has_table_privilege('flower_commercial_api',to_regclass('public.external_return_cost_basis'),'SELECT'),false)
+      AND NOT coalesce(has_table_privilege('flower_commercial_api',to_regclass('public.external_return_cost_basis'),'INSERT,UPDATE,DELETE,TRUNCATE'),true)
+      AND NOT coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.capture_external_return_cost_basis()'),'EXECUTE'),true)
+      AND NOT has_schema_privilege('flower_commercial_api','public','CREATE')
+    """)))
+
 def external_return_ready(db):
+    if not return_cost_basis_ready(db):return False
     if not db.scalar(text("SELECT to_regclass('public.inventory_movements') IS NOT NULL")):return False
     return bool(db.scalar(text("""SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.inventory_movements') AND attname='external_inspection_event_id' AND NOT attisdropped)
       AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.inventory_movements') AND conname='fk_inventory_external_inspection' AND convalidated AND confrelid=to_regclass('public.external_claim_events'))

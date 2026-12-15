@@ -28,7 +28,11 @@ external_claims=sys.argv[1:]==['external-claims']
 claims_browser=sys.argv[1:]==['external-claims-browser']
 external_finance=sys.argv[1:]==['external-finance']
 finance_browser=sys.argv[1:]==['external-finance-browser']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser
+external_costing=sys.argv[1:]==['external-costing']
+costing_drift=sys.argv[1:]==['external-costing-drift']
+costing_browser=sys.argv[1:]==['external-costing-browser']
+refund_allocation=sys.argv[1:]==['external-refund-allocation']
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
@@ -39,6 +43,10 @@ if external_stock:tests=['tests/test_external_stock_issue.py','tests/test_extern
 if external_claims:tests=['tests/test_external_claims.py']
 if external_finance:tests=['tests/test_external_finance.py']
 if finance_browser:tests=['tests/test_external_finance.py::test_browser_real_finance_fixture']
+if external_costing:tests=['tests/test_external_costing.py','tests/test_external_costing_temporal.py']
+if refund_allocation:tests=['tests/test_external_refund_allocation.py','tests/test_external_refund_postgres.py']
+if costing_drift:tests=['tests/test_external_costing_temporal.py::test_trigger_shape_drift_fails_closed_before_stock_movement']
+if costing_browser:tests=['tests/test_external_costing.py::test_browser_real_costing_fixture']
 if claims_browser:tests=['tests/test_external_claims.py::test_browser_real_api_fixture']
 
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
@@ -47,17 +55,20 @@ env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media
 for key in ('JWT_SECRET','DELIVERY_OTP_SECRET','DELIVERY_OTP_LEGACY_SECRET'):env[key]=secrets.token_hex(32)
 if claims_browser:env['FLOWER_CLAIMS_BROWSER']='1'
 if finance_browser:env['FLOWER_FINANCE_BROWSER']='1'
+if costing_browser:env['FLOWER_COSTING_BROWSER']='1'
 if image_only:
     env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
                IMAGE_VECTOR_NETWORK_NONE='1')
-sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.parts]
-sources += list((ROOT/'backend/migrations').glob('20261215*sql'))
-sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
-sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
-sources += list((ROOT/'backend/tests/fixtures').glob('*.sql'))
-if claims_browser or finance_browser:
-    sources += [p for folder in ('frontend/src','frontend/e2e') for p in (ROOT/folder).rglob('*') if p.is_file()]
-before={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
+def source_hashes():
+    sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.parts]
+    sources += list((ROOT/'backend/migrations').glob('20261215*sql'))
+    sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
+    sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
+    sources += list((ROOT/'backend/tests/fixtures').glob('*.sql'))
+    if claims_browser or finance_browser or costing_browser:
+        sources += [p for folder in ('frontend/src','frontend/e2e') for p in (ROOT/folder).rglob('*') if p.is_file()]
+    return {str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
+before=source_hashes()
 receipt=dict(started=datetime.now(timezone.utc).isoformat(),scope='Source under development; PostgreSQL fixture and selected related regressions, not immutable certification',
              certified_baseline='7aa6c000bf5a6616af007e7fb95456369251c0ab',
              worktree_head=sp.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),source_before=before,tests=tests,
@@ -101,14 +112,14 @@ try:
     for key in env:args+=['--env',key]
     args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider','--junitxml=/evidence/junit.xml']
     with (out/'pytest.log').open('xb') as log:
-        if claims_browser or finance_browser:
+        if claims_browser or finance_browser or costing_browser:
             process=sp.Popen(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT)
             try:
                 deadline=time.monotonic()+60
                 while not (out/'browser-ready.json').exists():
                     if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real TEST browser fixture not ready')
                     time.sleep(.2)
-                browser=sp.run(['node',str(ROOT/('frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
+                browser=sp.run(['node',str(ROOT/('frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
                 (out/'browser-command.log').write_bytes(browser.stdout+browser.stderr)
                 (out/'browser-result.json').write_text(json.dumps(dict(exit_code=browser.returncode)),encoding='utf-8')
                 result=sp.CompletedProcess(process.args,process.wait(timeout=30))
@@ -126,7 +137,7 @@ finally:
         if item.returncode==0:
             assert json.loads(item.stdout)[0]['Config']['Labels']['ai-flower.marketplace']==label
             sp.run(['docker','rm','-f',resource],capture_output=True,timeout=20)
-    receipt['source_after']={str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
+    receipt['source_after']=source_hashes()
     receipt['source_unchanged_during_run']=before==receipt['source_after']
     receipt['finished']=datetime.now(timezone.utc).isoformat()
     receipt['files']={p.name:sha256(p.read_bytes()).hexdigest() for p in out.iterdir() if p.is_file()}

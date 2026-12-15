@@ -241,6 +241,11 @@ export default function InventoryCosting({ shopId, products }) {
       {report.upcoming_sale_units!=null&&<article>Hàng chưa giữ · chưa đến ngày bán<strong>{money(report.upcoming_sale_value_vnd)}</strong><small>{report.upcoming_sale_units} đơn vị chưa giữ · chưa nhận đơn</small></article>}
       <article>Giá vốn hàng bán<strong>{money(report.cogs_vnd)}</strong><small>{report.units_costed}/{report.units_observed} đơn vị có giá vốn</small></article>
       <article>Doanh thu đã quyết toán sau hoàn<strong>{money(report.seller_net_revenue_vnd)}</strong></article>
+      {report.carrier_freight_income_vnd!==undefined&&<article>Cước giao qua hãng thuộc Nhà bán<strong>{money(report.carrier_freight_income_vnd)}</strong><small>Đã trừ phần cước hoàn cho Khách theo hồ sơ.</small></article>}
+      {report.carrier_invoice_cost_vnd!==undefined&&<article>Chi phí hãng có chứng từ<strong>{money(report.carrier_invoice_cost_vnd)}</strong><small>Đối chiếu trong tổng phí giao khai báo; không trừ thêm lần nữa.</small></article>}
+      {report.verified_seller_freight_floor_vnd!==undefined&&<article>Tổng phí giao cần đối chiếu tối thiểu<strong>{money(report.verified_seller_freight_floor_vnd)}</strong><small>Gồm chứng từ hãng và phân bổ giao thất bại đã duyệt.</small></article>}
+      {report.declared_freight_covers_verified===false&&<p role="alert">Tổng phí giao khai báo thấp hơn các chứng từ đã xác minh. Chưa thể xác định lợi nhuận sau chi phí.</p>}
+      {report.return_timing_review_required&&<p role="status">Hàng hoàn còn thiếu chứng từ xác định thời điểm quyết toán. Giá vốn và lợi nhuận liên quan chưa xác định; lịch sử xuất và hoàn được giữ nguyên.</p>}
       <article>Lãi gộp đã xác minh<strong>{money(report.gross_profit_vnd)}</strong></article>
       <article>Lãi gộp dự kiến<strong>{money(report.forecast_gross_vnd)}</strong></article>
       <article>Giảm giá vốn do hàng tốt nhập lại<strong>{money(report.returned_cogs_adjustment_vnd)}</strong></article>
@@ -268,7 +273,7 @@ export default function InventoryCosting({ shopId, products }) {
           <span>Giá vốn {money(row.known ? row.cogs : null)} · Hao hụt {money(row.waste_known ? row.waste_cost : null)}</span>
         </li>)}</ul>
       <h4>Giá vốn theo nhà cung cấp</h4>
-      <ul>{report.suppliers.map((row, index) => <li key={index}>{row.name || 'Chưa xác định'} · {row.units} xuất bán · {money(row.cogs)}</li>)}</ul>
+      <ul>{report.suppliers.map((row, index) => <li key={index}>{row.name || 'Chưa xác định'} · {row.units} xuất bán · {money(row.known===false?null:row.cogs)}</li>)}</ul>
       <h4>Doanh thu và lãi gộp theo ngày (VND)</h4>
       <div className="inventoryCostChart">
         {report.days.map(day => <div key={day.date} title={day.date + ' · Doanh thu ' + money(day.revenue) + ' · Lãi gộp ' + money(day.gross)}>

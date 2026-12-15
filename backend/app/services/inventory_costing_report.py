@@ -22,7 +22,7 @@ def _business_day(value):
 
 
 def _series(start, end):
-    return {(start + timedelta(days=offset)).isoformat(): {"revenue": ZERO, "cogs": ZERO, "known": True}
+    return {(start + timedelta(days=offset)).isoformat(): {"revenue": ZERO, "cogs": ZERO, "known": True, "revenue_known":True}
             for offset in range((end - start).days)}
 
 
@@ -38,7 +38,9 @@ def _expenses(db, values, start, end):
             return None
         next_day = row["period_end"]
         for field in amounts:
-            amounts[field] += row[field]
+            value=row[field]
+            if value is None or not value.is_finite() or value<ZERO:return None
+            amounts[field] += value
     return amounts if next_day == end else None
 
 
@@ -46,30 +48,52 @@ def build(db, shop_id, start, end):
     values = {"shop": shop_id, "start": _bound(start), "end": _bound(end), "day_start": start, "day_end": end,
               "today": business_date()}
     days = _series(start, end)
+    from app.services.external_claims import return_cost_basis_ready
+    basis_ready=return_cost_basis_ready(db)
+    # The table is optional on older readers. Never manufacture a missing proof.
+    prior_return_join=("""LEFT JOIN LATERAL (
+      SELECT coalesce(sum(m.quantity),0) AS quantity FROM public.inventory_movements m
+      JOIN public.external_return_cost_basis c ON c.movement_id=m.id
+      WHERE c.parcel_id=p.id AND c.observed_settlement_id IS NULL
+        AND m.order_item_id=i.id AND m.batch_id=x.batch_id AND m.action IN ('RETURN','RETURN_WASTE')
+    ) prior_return ON true""" if basis_ready else "LEFT JOIN LATERAL(SELECT 0 AS quantity) prior_return ON true")
+    basis_join=("LEFT JOIN public.external_return_cost_basis cb ON cb.movement_id=m.id" if basis_ready else
+      "LEFT JOIN LATERAL(SELECT NULL::integer AS movement_id,NULL::integer AS observed_settlement_id,NULL::timestamp AS recorded_at) cb ON true")
     sales = list(db.execute(select(SellerSettlement, SellerOrder).join(SellerOrder).where(
         SellerOrder.shop_id == shop_id, SellerSettlement.created_at >= values["start"],
         SellerSettlement.created_at < values["end"])))
-    entries = db.execute(text("""
+    entries = db.execute(text(f"""
         SELECT i.id AS item_id,i.product_name,i.quantity,i.variant_id,i.line_total,v.sku,
                s.created_at,s.goods,s.commission,x.quantity AS issued,x.unit_cost,
+               CASE WHEN p.fulfillment_method='EXTERNAL' THEN prior_return.quantity ELSE 0 END AS excluded_units,
                l.supplier_id,u.name AS supplier
         FROM seller_settlements s JOIN seller_orders p ON p.id=s.seller_order_id
         JOIN order_items i ON i.order_id=p.order_id AND i.shop_id=p.shop_id
         JOIN product_variants v ON v.id=i.variant_id
         LEFT JOIN inventory_issues x ON x.order_item_id=i.id
+        {prior_return_join}
         LEFT JOIN inventory_lot_details l ON l.batch_id=x.batch_id
         LEFT JOIN inventory_suppliers u ON u.id=l.supplier_id
         WHERE p.shop_id=:shop AND s.created_at>=:start AND s.created_at<:end
         ORDER BY i.id,x.batch_id
     """), values).mappings()
     sku, supplier = {}, {}
-    measured = total = 0
+    measured = total = excluded_units = 0
     day_unknown = set()
     lines = {}
-    cogs = revenue = seller_refund = ZERO
+    cogs = revenue = seller_refund = carrier_income = carrier_refund = carrier_cost = ZERO
+    carrier_income_known = carrier_cost_known = True
+    revenue_unknown = False
     funding = commercial_subsidies.for_parcels(db, [parcel.id for _, parcel in sales])
     for settlement, parcel in sales:
         base = settlement.goods - settlement.commission + funding.get(parcel.id, commercial_subsidies.Funding()).platform
+        if parcel.fulfillment_method=='EXTERNAL':
+            fee,cost=Decimal(settlement.shipping_charge),Decimal(settlement.shipping_cost)
+            if not fee.is_finite() or fee<0 or fee!=fee.to_integral_value():
+                carrier_income_known=False;revenue_unknown=True;day_unknown.add(_business_day(settlement.created_at));days[_business_day(settlement.created_at)]['revenue_known']=False
+            else:base+=fee;carrier_income+=fee
+            if not cost.is_finite() or cost<0 or cost!=cost.to_integral_value():carrier_cost_known=False
+            else:carrier_cost+=cost
         revenue += base
         days[_business_day(settlement.created_at)]["revenue"] += base
     for row in entries:
@@ -90,14 +114,17 @@ def build(db, shop_id, start, end):
         if row["unit_cost"] is None:
             continue
         count = row["issued"]
-        cost = count * row["unit_cost"]
+        excluded=row["excluded_units"] or 0
+        if excluded>count:day_unknown.add(day);sku_row["known"]=False;continue
+        excluded_units+=excluded
+        cost = (count-excluded) * row["unit_cost"]
         measured += count
         line["costed"] += count
         cogs += cost
         days[day]["cogs"] += cost
         sku_row["cogs"] += cost
         sku_row["costed_units"] += count
-        source = supplier.setdefault(row["supplier_id"], {"name": row["supplier"], "units": 0, "cogs": ZERO})
+        source = supplier.setdefault(row["supplier_id"], {"name": row["supplier"], "units": 0, "cogs": ZERO, "known": True})
         source["units"] += count
         source["cogs"] += cost
     for line in lines.values():
@@ -108,19 +135,26 @@ def build(db, shop_id, start, end):
         if not any(item.shop_id == parcel.shop_id for item in parcel.order.items):
             day_unknown.add(_business_day(settlement.created_at))
 
-    refunds = db.execute(select(FinancialCase, SellerSettlement).join(SellerOrder, SellerOrder.id == FinancialCase.parcel_id)
+    refunds = db.execute(select(FinancialCase, SellerSettlement, SellerOrder).join(SellerOrder, SellerOrder.id == FinancialCase.parcel_id)
         .join(SellerSettlement, SellerSettlement.seller_order_id == SellerOrder.id)
         .where(SellerOrder.shop_id == shop_id, FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED",
                FinancialCase.reviewed_at < values["end"], SellerSettlement.created_at < values["end"],
                (FinancialCase.reviewed_at >= values["start"]) | (SellerSettlement.created_at >= values["start"])))
-    revenue_unknown = False
-    for case, settlement in refunds:
+    for case, settlement, parcel in refunds:
         day = _business_day(max(case.reviewed_at, settlement.created_at))
         if case.details.get("seller_share") is None:
             revenue_unknown = True
+            days[day]["revenue_known"]=False
             day_unknown.add(day)
             continue
         amount = Decimal(case.details["seller_share"]) + commercial_subsidies.recovered(case) - commercial_subsidies.commission_relief(case)
+        if parcel.fulfillment_method=='EXTERNAL':
+            raw=case.details.get('seller_freight_share')
+            try:freight=Decimal(raw) if raw is not None else None
+            except (ValueError,TypeError,ArithmeticError):freight=None
+            if freight is None or not freight.is_finite() or freight<0 or freight!=freight.to_integral_value():
+                revenue_unknown=True;carrier_income_known=False;day_unknown.add(day);days[day]["revenue_known"]=False;continue
+            amount+=freight;carrier_refund+=freight
         seller_refund += amount
         days[day]["revenue"] -= amount
     revenue -= seller_refund
@@ -136,26 +170,31 @@ def build(db, shop_id, start, end):
     """), values).scalars()
     for day in legacy_days:
         revenue_unknown = True
+        days[_business_day(day)]["revenue_known"]=False
         day_unknown.add(_business_day(day))
 
     waste = ZERO
     unknown_waste = 0
     returns_value = ZERO
-    movements = db.execute(text("""
+    movements = db.execute(text(f"""
         SELECT m.action,m.quantity,m.created_at,i.product_name,v.id AS variant_id,v.sku,
                x.unit_cost AS issued_cost,l.unit_cost AS lot_cost,l.supplier_id,u.name AS supplier,
-               s.created_at AS sold_at,x.order_item_id AS issue_id
+               CASE WHEN s.created_at<:end THEN s.created_at END AS sold_at,x.order_item_id AS issue_id,
+               sale.fulfillment_method,cb.movement_id AS cost_basis_id,cb.observed_settlement_id,cb.recorded_at AS cost_recorded_at
         FROM inventory_movements m JOIN inventory_batches b ON b.id=m.batch_id
         JOIN product_variants v ON v.id=b.variant_id JOIN products p ON p.id=v.product_id
         LEFT JOIN order_items i ON i.id=m.order_item_id
         LEFT JOIN inventory_issues x ON x.order_item_id=m.order_item_id AND x.batch_id=m.batch_id
         LEFT JOIN inventory_lot_details l ON l.batch_id=b.id LEFT JOIN inventory_suppliers u ON u.id=l.supplier_id
-        LEFT JOIN seller_settlements s ON s.seller_order_id=x.parcel_id AND s.created_at<:end
+        LEFT JOIN seller_orders sale ON sale.id=x.parcel_id
+        LEFT JOIN seller_settlements s ON s.seller_order_id=x.parcel_id
+        {basis_join}
         WHERE p.shop_id=:shop AND m.action IN ('WASTE','COUNT_OUT','RETURN','RETURN_WASTE')
-          AND m.created_at>=:start AND m.created_at<:end
+          AND coalesce(cb.recorded_at,m.created_at)>=:start AND coalesce(cb.recorded_at,m.created_at)<:end
     """), values).mappings()
     for row in movements:
-        day = _business_day(row["created_at"])
+        carrier=row['fulfillment_method']=='EXTERNAL'
+        day = _business_day(row['cost_recorded_at'] if carrier and row['cost_basis_id'] is not None else row['created_at'])
         action = row["action"]
         count = row["quantity"]
         returned = action.startswith("RETURN")
@@ -167,7 +206,15 @@ def build(db, shop_id, start, end):
         })
         if returned:
             sku_row["returned_units"] += count
-        if action == "RETURN" and row["sold_at"]:
+        if carrier and returned and row['cost_basis_id'] is None:
+            day_unknown.add(day);sku_row['known']=False
+            if action=='RETURN_WASTE':sku_row['waste_units']+=count;sku_row['waste_known']=False
+            continue
+        sold_before_return=row['observed_settlement_id'] is not None if carrier else bool(row['sold_at'])
+        if action == "RETURN_WASTE" and sold_before_return:
+            # Physical waste is still counted; its cost already belongs to COGS.
+            sku_row['waste_units']+=count
+        if action == "RETURN" and sold_before_return:
             if value is None:
                 day_unknown.add(day)
                 sku_row["known"] = False
@@ -177,9 +224,9 @@ def build(db, shop_id, start, end):
                 cogs -= adjustment
                 days[day]["cogs"] -= adjustment
                 sku_row["cogs"] -= adjustment
-                source = supplier.setdefault(row["supplier_id"], {"name": row["supplier"], "units": 0, "cogs": ZERO})
+                source = supplier.setdefault(row["supplier_id"], {"name": row["supplier"], "units": 0, "cogs": ZERO, "known": True})
                 source["cogs"] -= adjustment
-        elif (action in {"WASTE", "COUNT_OUT"} or (action == "RETURN_WASTE" and not row["sold_at"])):
+        elif (action in {"WASTE", "COUNT_OUT"} or (action == "RETURN_WASTE" and not sold_before_return)):
             sku_row["waste_units"] += count
             if value is None:
                 unknown_waste += 1
@@ -228,11 +275,33 @@ def build(db, shop_id, start, end):
         JOIN seller_orders p ON p.id=d.seller_order_id
         WHERE p.shop_id=:shop AND v.action='APPROVE' AND v.created_at>=:start AND v.created_at<:end
     """), values)
+    # No historical backfill: a missing observation is not a recorded NULL.
+    # Both the movement period and a later settlement period remain unknown.
+    timing = db.execute(text(f"""
+        SELECT m.created_at AS returned_at,s.created_at AS settled_at,x.order_item_id,i.variant_id,l.supplier_id,u.name AS supplier
+        FROM inventory_movements m JOIN inventory_issues x ON x.order_item_id=m.order_item_id AND x.batch_id=m.batch_id
+        JOIN seller_orders p ON p.id=x.parcel_id
+        JOIN order_items i ON i.id=x.order_item_id
+        LEFT JOIN inventory_lot_details l ON l.batch_id=x.batch_id
+        LEFT JOIN inventory_suppliers u ON u.id=l.supplier_id
+        LEFT JOIN seller_settlements s ON s.seller_order_id=p.id
+        {basis_join}
+        WHERE p.shop_id=:shop AND p.fulfillment_method='EXTERNAL' AND m.action IN ('RETURN','RETURN_WASTE')
+          AND cb.movement_id IS NULL
+          AND (m.created_at>=:start AND m.created_at<:end OR s.created_at>=:start AND s.created_at<:end)
+    """),values).mappings().all()
+    for row in timing:
+        if row['variant_id'] in sku:sku[row['variant_id']]['known']=False
+        source=supplier.setdefault(row['supplier_id'],dict(name=row['supplier'],units=0,cogs=ZERO,known=False));source['known']=False
+        for stamp in (row['returned_at'],row['settled_at']):
+            if stamp is not None and _business_day(stamp) in days:day_unknown.add(_business_day(stamp))
     expenses = _expenses(db, values, start, end)
+    verified_freight_floor=fee_cost+carrier_cost if carrier_cost_known else None
+    freight_covered=expenses['seller_freight']>=verified_freight_floor if expenses is not None and verified_freight_floor is not None else None
     known = not day_unknown and not revenue_unknown
     gross = revenue - cogs if known else None
     profit = gross - waste - sum(expenses.values(), ZERO) if (
-        gross is not None and expenses is not None and expenses['seller_freight'] >= fee_cost
+        gross is not None and expenses is not None and freight_covered is True
         and not unknown_waste and not legacy_waste
     ) else None
     margin = profit * 100 / revenue if profit is not None and revenue > 0 else None
@@ -263,9 +332,13 @@ def build(db, shop_id, start, end):
     forecast_gross = pending_revenue - forecast[2] if forecast[0] and forecast[0] == forecast[1] and pending_revenue is not None else None
     for key in day_unknown:
         days[key]["known"] = False
+    for collection in (sku,supplier):
+        for row in collection.values():
+            row['known_cogs_vnd']=row['cogs']
+            if row.get('known') is False:row['cogs']=None
     return {
         "inventory_as_of_date": values["today"].isoformat(),
-        "units_costed": measured, "units_observed": total, "known_cogs_vnd": cogs,
+        "units_costed": measured, "units_observed": total, "units_returned_before_settlement":excluded_units, "known_cogs_vnd": cogs,
         "cogs_vnd": cogs if known else None, "returned_cogs_adjustment_vnd": returns_value,
         "available_units": int(stock[0] + uncosted_stock), "costed_available_units": int(stock[1]),
         "known_available_value_vnd": stock[2],
@@ -279,7 +352,13 @@ def build(db, shop_id, start, end):
         "forecast_gross_vnd": forecast_gross, "forecast_revenue_vnd": pending_revenue,
         "operating_profit_vnd": profit, "margin_pct": margin.quantize(Decimal(".01")) if margin is not None else None,
         "seller_failed_freight_vnd": fee_cost, "seller_refund_vnd": seller_refund,
+        "carrier_freight_income_vnd":carrier_income-carrier_refund if carrier_income_known else None,
+        "carrier_freight_refund_vnd":carrier_refund if carrier_income_known else None,
+        "carrier_invoice_cost_vnd":carrier_cost if carrier_cost_known else None,
+        "verified_seller_freight_floor_vnd":verified_freight_floor,
+        "declared_freight_covers_verified":freight_covered,
+        "return_timing_review_required":bool(timing),
         "declared_expenses": expenses, "skus": list(sku.values()), "suppliers": list(supplier.values()),
-        "days": [{"date": day, "revenue": row["revenue"], "gross": row["revenue"] - row["cogs"] if row["known"] else None}
+        "days": [{"date": day, "revenue": row["revenue"] if row["revenue_known"] else None, "gross": row["revenue"] - row["cogs"] if row["known"] else None}
                  for day, row in days.items()],
     }
