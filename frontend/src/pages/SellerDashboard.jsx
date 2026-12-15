@@ -1,3 +1,4 @@
+import ExternalShipment from '../components/ExternalShipment'
 import { useWorkspaceSearchParams } from '../hooks/useWorkspaceSearchParams'
 import VoucherWorkspace from '../components/VoucherWorkspace'
 import {
@@ -1475,7 +1476,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
         : <div className="sellerOrderList">{visible.map(order => {
           const legacyBooking = order.delivery?.provider === 'GRABEXPRESS'
           const cutoff = order.delivery?.dispatch_cutoff
-          const next = legacyBooking || (cutoff && cutoff.state !== 'WARNING') || !recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'can_prepare') ? null : NEXT_STATUSES[order.status]
+          const next = order.fulfillment_method === 'EXTERNAL' || legacyBooking || (cutoff && cutoff.state !== 'WARNING') || !recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, order, 'can_prepare') ? null : NEXT_STATUSES[order.status]
           const overdue = isOverdueOrder(order)
           return <article key={order.id} className={`premiumOrderCard${overdue ? ' overdueOrder' : ''}`}>
             <div className="orderCardTop">
@@ -1496,6 +1497,7 @@ function SellerOrderManager({ onRefresh, initialOrders = [], initialLoaded = fal
                 <span className={`sellerStatusBadge ${statusTone(order.status)}`}>{statusLabels[order.status] || order.status}</span>
               </div>
             </div>
+            {order.fulfillment_method === 'EXTERNAL' && <ExternalShipment parcelId={order.id} role="SELLER" items={order.items} onChange={onRefresh}/>}
             <DispatchCutoffNotice cutoff={cutoff} seller/>
             {overdue && (!cutoff || cutoff.state === 'WARNING') && <div className="overdueBanner"><AlertTriangle size={13} /> {overdueLabel(order)} · ưu tiên xử lý ngay.</div>}
             <div className="sellerOrderItems">

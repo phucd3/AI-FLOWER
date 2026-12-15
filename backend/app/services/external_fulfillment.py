@@ -34,8 +34,12 @@ def destination(db,payload,user_id):
         setattr(payload,target,getattr(row,source))
     return fingerprint([row.id,row.customer_id,row.recipient_name,row.recipient_phone,row.address,row.city,row.district])
 
+def validate_line_count(items):
+    if len(items)>100:raise HTTPException(409,'Kiện ngoài chỉ checkout tối đa 100 dòng giỏ hàng; chọn riêng các sản phẩm cần mua.')
+
 def parcels(db,payload,shops,groups,user_id):
     require_test()
+    validate_line_count([ci for rows in groups.values() for ci,*_ in rows])
     if payload.payment_method!='PAYOS':raise HTTPException(403,'Kiện ngoài chỉ dùng payOS được Backend xác minh; chưa hỗ trợ COD hoặc ví.')
     if set(payload.external_tariffs)!=set(shops):raise HTTPException(409,'Chọn đúng một biểu phí cho mỗi shop được checkout.')
     if payload.external_dispatch_date<business_date():raise HTTPException(422,'Ngày bàn giao hãng không được ở quá khứ.')

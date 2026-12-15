@@ -517,6 +517,8 @@ export const api = {
     method: 'POST', body: JSON.stringify({ outcome }),
   }),
   pay: id => request(`/orders/${id}/pay`,{method:'POST'}),
+  externalShipment: id => request(`/orders/external/parcels/${id}`),
+  externalShipmentAction: (id,body) => request(`/orders/external/parcels/${id}/events`,{method:'POST',body:JSON.stringify(body)}),
   sellerOrders: () => request('/seller/orders'),
   sellerAiInsights: () => request('/seller/ai/insights'),
   sellerStatus: (id,status) => request(`/seller/orders/${id}/status?status=${encodeURIComponent(status)}`,{method:'PATCH'}),

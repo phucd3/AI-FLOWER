@@ -929,6 +929,7 @@ class SellerOrderItemManageOut(BaseModel):
     product_name: str; variant_name: str; quantity: int; unit_price: Decimal; line_total: Decimal; option_summary: str|None = None
 
 class SellerOrderManageOut(BaseModel):
+    fulfillment_method: str = "INTERNAL"
     id: int; order_id: int; order_code: str|None = None; shop_id: int; shop_name: str; customer_name: str; customer_phone: str; subtotal: Decimal; commission_amount: Decimal; seller_payout: Decimal; status: str
     requested_delivery_date: date; requested_time_slot: str; shipping_address: str; shipping_city: str|None = None; shipping_district: str|None = None
     delivery: DeliveryOut|None = None

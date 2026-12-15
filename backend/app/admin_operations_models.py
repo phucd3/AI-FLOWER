@@ -5,6 +5,7 @@ from sqlalchemy import CheckConstraint, DateTime, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.external_shipping_models import ExternalShipmentEvent  # Register notification FK for isolated metadata creation.
 
 
 class AdminOperationAudit(Base):
@@ -32,11 +33,13 @@ class OperationNotification(Base):
     __tablename__ = 'operation_notifications'
     __table_args__ = (
         UniqueConstraint('audit_id', 'recipient_id', name='uq_operation_notification_recipient'),
+        UniqueConstraint('external_event_id', 'recipient_id', name='uq_operation_notification_external'),
         CheckConstraint('length(title) BETWEEN 2 AND 160', name='ck_operation_notification_title'),
         CheckConstraint('length(body) BETWEEN 5 AND 1000', name='ck_operation_notification_body'),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
-    audit_id: Mapped[int] = mapped_column(ForeignKey('admin_operation_audits.id', ondelete='RESTRICT'), index=True)
+    audit_id: Mapped[int|None] = mapped_column(ForeignKey('admin_operation_audits.id', ondelete='RESTRICT'), nullable=True,index=True)
+    external_event_id: Mapped[int|None] = mapped_column(ForeignKey('external_shipment_events.id', ondelete='RESTRICT'),nullable=True)
     recipient_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='RESTRICT'), index=True)
     title: Mapped[str] = mapped_column(String(160))
     body: Mapped[str] = mapped_column(Text)

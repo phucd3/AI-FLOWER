@@ -8271,7 +8271,7 @@ def seller_orders(user:User=Depends(current_user), db:Session=Depends(get_db)):
         if delivery_view and delivery_view.job and job:
             delivery_view.job.cod = cod.job_cod(job)
         out.append(SellerOrderManageOut(
-            id=so.id, order_id=order.id, order_code=order.order_code, shop_id=so.shop_id, shop_name=so.shop.name if so.shop else "Shop",
+            id=so.id, fulfillment_method=so.fulfillment_method, order_id=order.id, order_code=order.order_code, shop_id=so.shop_id, shop_name=so.shop.name if so.shop else "Shop",
             customer_name=customer.full_name if customer else "Khách hàng",
             customer_phone=order.recipient_phone, subtotal=so.subtotal, commission_amount=so.commission_amount, seller_payout=so.seller_payout, status=so.status,
             requested_delivery_date=order.requested_delivery_date, requested_time_slot=order.requested_time_slot, shipping_address=order.shipping_address,

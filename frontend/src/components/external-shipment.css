@@ -1,0 +1,8 @@
+.externalShipment{min-width:0;padding:16px;margin-block:12px;border:1px solid var(--c-border,#ccc);border-radius:12px;overflow-wrap:anywhere;background:var(--c-canvas,#fafafa)}
+.externalShipmentHeading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.externalShipmentHeading h4{margin:0}
+.externalShipment button,.externalShipment input,.externalShipment select{min-height:44px;max-width:100%}.externalShipment button{white-space:normal}
+.externalShipment dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.externalShipment dd{margin:4px 0}.externalShipment dt,.externalShipmentNote,.externalShipment small{font-size:.82rem;color:var(--c-muted,#555)}
+.externalShipment label{display:grid;gap:6px}.externalShipment select,.externalShipment input,.externalShipment textarea{width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid var(--c-border,#ccc);border-radius:8px;background:var(--c-surface,#fff);color:inherit}
+.externalShipmentForm{display:grid;gap:12px;margin-top:12px}.externalShipment fieldset{min-width:0;border:1px solid var(--c-border,#ccc);border-radius:8px}.externalShipment label.externalReceiptLine{display:flex;align-items:center;gap:10px}.externalReceiptLine input{width:20px;flex:none}
+.externalShipment details{margin-top:12px}.externalShipment summary{cursor:pointer;min-height:44px;display:flex;align-items:center}.externalShipment li{margin-bottom:12px}.externalShipment li small{display:block}.externalShipment li p{margin:4px 0}
+@media(max-width:480px){.externalShipment{padding:12px}.externalShipment dl{grid-template-columns:1fr}.externalShipmentForm button{width:100%}}

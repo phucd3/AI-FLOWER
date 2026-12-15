@@ -1,3 +1,4 @@
+import ExternalShipment from '../components/ExternalShipment'
 import FinanceW04 from '../components/FinanceW04'
 import DispatchCutoffNotice from '../components/DispatchCutoffNotice'
 import { vietnamDateTime } from '../utils/vietnamTime'
@@ -496,7 +497,9 @@ function OrderTracking({ id }) {
                 <DispatchCutoffNotice cutoff={sellerOrder.delivery?.dispatch_cutoff}
                   products={[...new Map((order.items || []).filter(item => item.shop_id === sellerOrder.shop_id)
                     .map(item => [item.product_id, item])).values()]}/>
-                <DeliveryCard delivery={sellerOrder.delivery} />
+                {sellerOrder.fulfillment_method === 'EXTERNAL'
+                  ? <ExternalShipment parcelId={sellerOrder.id} role="CUSTOMER" items={(order.items || []).filter(item=>item.shop_id===sellerOrder.shop_id)} onChange={()=>refreshOrder.current?.()}/>
+                  : <DeliveryCard delivery={sellerOrder.delivery} />}
 
                 {/* Delivery photos (shown after DELIVERED) */}
                 {parcelPhotos.length > 0 && (

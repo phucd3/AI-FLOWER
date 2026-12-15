@@ -224,6 +224,7 @@ def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],respons
         wanted=list(map(int,cart_item_ids.split(',')))
         if len(wanted)>100 or len(set(wanted))!=len(wanted):raise HTTPException(422,'Chọn tối đa 100 dòng giỏ hàng, không trùng lặp.')
     items,shops=routes._quote_cart(db,user.id,wanted,strict_selection=True)
+    external.validate_line_count(items)
     destination=province_code(address.city)
     if not destination:raise HTTPException(409,'Địa chỉ nhận chưa có tỉnh/thành rõ ràng trong danh mục hỗ trợ.')
     now=clock(db);groups=[]
@@ -277,3 +278,40 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False)
+
+class ReceiptLine(RequestBase):
+    order_item_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]
+    quantity: Annotated[int,Field(strict=True,gt=0,le=2147483647)]
+
+class ShipmentActionIn(RequestBase):
+    action: Literal['CONFIRM','PREPARE','PACK','HANDOFF','REPORT_DELIVERED','REPORT_FAILED','REPORT_RETURNED','RECEIVE','DISPUTE']
+    expected_revision: Annotated[int,Field(strict=True,ge=0,le=2147483646)]
+    idempotency_key: Key
+    reason: Reason
+    carrier: Carrier|None=None
+    tracking_code: Annotated[str,Field(pattern='^[A-Z0-9][A-Z0-9-]{4,59}$')]|None=None
+    handoff_event_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]|None=None
+    receipt_lines: Annotated[list[ReceiptLine],Field(max_length=100)]=Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def action_fields(self):
+        if (self.action=='HANDOFF')!=(self.carrier is not None and self.tracking_code is not None):
+            raise ValueError('Chỉ bàn giao hãng mới nhận hãng và mã vận đơn, cần nhập đủ hai trường.')
+        if self.action!='HANDOFF' and (self.carrier is not None or self.tracking_code is not None):
+            raise ValueError('Không sửa hãng hoặc mã vận đơn ngoài lần bàn giao.')
+        if self.action=='RECEIVE':
+            if self.handoff_event_id is None or not self.receipt_lines or len({line.order_item_id for line in self.receipt_lines})!=len(self.receipt_lines):
+                raise ValueError('Xác nhận nhận hàng cần lần bàn giao và các dòng hàng không trùng.')
+        elif self.handoff_event_id is not None or self.receipt_lines:raise ValueError('Chỉ xác nhận nhận hàng mới nhận danh sách hàng đã nhận.')
+        return self
+
+@router.get('/orders/external/parcels/{parcel_id}')
+def shipment_detail(parcel_id:PositiveId,response:Response,user:User=Depends(current_user),db=Depends(get_db)):
+    from app.services.external_shipment_lifecycle import view
+    response.headers['Cache-Control']='no-store'
+    return view(db,user,parcel_id)
+
+@router.post('/orders/external/parcels/{parcel_id}/events')
+def shipment_action(parcel_id:PositiveId,payload:ShipmentActionIn,user:User=Depends(current_user),db=Depends(get_db)):
+    from app.services.external_shipment_lifecycle import act
+    return act(db,user,parcel_id,payload)

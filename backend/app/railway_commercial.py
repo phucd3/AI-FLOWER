@@ -97,6 +97,7 @@ def apply_provider_location_migration(connection):
     if settings.commercial_data_mode == "TEST":
         migrations.append("20261215_external_shipping_tariffs.up.sql")
         migrations.append("20261215_external_fulfillment.up.sql")
+        migrations.append("20261215_external_lifecycle.up.sql")
     for name in migrations:
         lines = (MIGRATIONS / name).read_text(encoding="utf-8").rstrip().splitlines()
         if lines.count("BEGIN;") != 1 or lines.count("COMMIT;") != 1 or lines[-1] != "COMMIT;":

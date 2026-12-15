@@ -1,6 +1,6 @@
 """Seller tariff versions and retirement history; no order or financial writer."""
 from datetime import date,datetime
-from sqlalchemy import Boolean,CheckConstraint,Date,DateTime,ForeignKey,Integer,JSON,String,UniqueConstraint
+from sqlalchemy import Boolean,CheckConstraint,Date,DateTime,ForeignKey,Integer,JSON,String,UniqueConstraint,func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 from app.services.shipping_regions import PROVINCES
@@ -80,3 +80,24 @@ class ExternalShipment(Base):
     payment_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 EXTERNAL_SHIPPING_TABLE_NAMES.add(ExternalShipment.__tablename__)
+
+class ExternalShipmentEvent(Base):
+    """Carrier reports and the buyer's receipt are different, immutable facts."""
+    __tablename__='external_shipment_events'
+    __table_args__=(UniqueConstraint('parcel_id','revision',name='uq_external_event_revision'),
+        UniqueConstraint('actor_id','idempotency_key',name='uq_external_event_actor_key'))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    parcel_id: Mapped[int] = mapped_column(ForeignKey('external_shipments.parcel_id'),index=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey('users.id'))
+    revision: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(24))
+    state: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(String(1000))
+    carrier: Mapped[str|None] = mapped_column(String(8),nullable=True)
+    tracking_code: Mapped[str|None] = mapped_column(String(60),nullable=True)
+    receipt_json: Mapped[dict|None] = mapped_column(JSON(none_as_null=True),nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+EXTERNAL_SHIPPING_TABLE_NAMES.add(ExternalShipmentEvent.__tablename__)
