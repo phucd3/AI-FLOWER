@@ -393,6 +393,7 @@ export const api = {
     return financePages('/admin/finance/reconciliation' + (query.size ? `?${query}` : ''))
   },
   adminReconciliationCaseDetail: id => request(`/admin/finance/reconciliation/${id}`),
+  adminRefundPreview: (id,lines,signal) => request(`/admin/finance/parcels/${id}/refund-preview`,{method:'POST',body:JSON.stringify({lines}),signal}),
   adminRefundLines: id => request(`/admin/finance/parcels/${id}/refund-lines`),
   adminReconciliationObligations: () => financePages('/admin/finance/obligations'),
   adminSubmitReconciliation: (parcelId, body, key) => request(`/admin/finance/parcels/${parcelId}/reconciliation`, {method:'POST', body:JSON.stringify(body), headers:{'Idempotency-Key':key}}),

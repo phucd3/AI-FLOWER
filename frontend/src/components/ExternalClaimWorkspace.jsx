@@ -1,3 +1,4 @@
+import {refundSelection,validRefundPreview} from '../services/refundPreview'
 import {useEffect,useRef,useState} from 'react'
 import {api} from '../services/api'
 import {vietnamDateTime} from '../utils/vietnamTime'
@@ -20,6 +21,8 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
  const [root,setRoot]=useState(''),[action,setAction]=useState(''),[reason,setReason]=useState(''),[kind,setKind]=useState('NOT_RECEIVED')
  const [quantities,setQuantities]=useState({}),[returns,setReturns]=useState({}),[docs,setDocs]=useState({}),[shown,setShown]=useState({}),[file,setFile]=useState(null)
  const [outcome,setOutcome]=useState('REFUND_AUTHORIZED'),[responsibility,setResponsibility]=useState('SELLER'),[goods,setGoods]=useState(''),[freight,setFreight]=useState('')
+ const [unitQuote,setUnitQuote]=useState(null),[quoteError,setQuoteError]=useState('')
+ const unitSelection=refundSelection(quantities),unitSignature=JSON.stringify(unitSelection)
  const pending=useRef(null),generation=useRef(0),invoking=useRef(false),stockKeys=useRef(new Map()),identity=useRef(null),owner=useRef(null)
  useEffect(()=>{
   const version=++generation.current,controller=new AbortController();setData(null);setError('');setRoot('');setAction('');setDocs({});setShown({});setBusy(false)
@@ -34,6 +37,18 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
  const writable=data?.business_write_allowed===true&&data.actor_role===role
  const current=data?.cases.find(item=>String(item.id)===root)
  const available=current?.actions||(!root&&data?.can_open?['OPEN']:[])
+ useEffect(()=>{
+  setUnitQuote(null);setQuoteError('')
+  if(role!=='ADMIN'||action!=='RESOLVE'||outcome!=='REFUND_AUTHORIZED'||!unitSelection.length)return
+  let active=true;const controller=new AbortController()
+  const timer=setTimeout(()=>api.adminRefundPreview(parcelId,unitSelection,controller.signal).then(value=>{
+   if(!validRefundPreview(value,unitSelection))throw new Error('Phân bổ checkout chưa đầy đủ; chưa thể kết luận tiền hàng.')
+   if(active){setUnitQuote({signature:unitSignature,parcel:parcelId,root,value});setGoods(String(value.goods_vnd))}
+  }).catch(error=>{if(active&&!controller.signal.aborted)setQuoteError(error.message)}),250)
+  return()=>{active=false;clearTimeout(timer);controller.abort()}
+ },[parcelId,role,action,outcome,root,unitSignature])
+ const currentUnitQuote=unitQuote?.signature===unitSignature&&unitQuote.parcel===parcelId&&unitQuote.root===root?unitQuote.value:null
+ const quotePending=action==='RESOLVE'&&outcome==='REFUND_AUTHORIZED'&&unitSelection.length>0&&!currentUnitQuote
  const choose=value=>{setAction(value);setReason('');setQuantities({});setReturns({});setDocs({});setNotice('');setGoods('');setFreight('')}
  const recordReturn=async line=>{
   if(busy||invoking.current||!writable||!data.can_record_return||!line.remaining)return
@@ -83,8 +98,10 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
     if(action==='RESOLVE'){
      details={...details,outcome,responsibility}
      if(outcome==='REFUND_AUTHORIZED'){
-      if(!integer(goods)||!integer(freight)||Number(goods)>data.goods_cap_vnd||Number(freight)>data.freight_cap_vnd||Number(goods)+Number(freight)<=0){setError('Nhập tiền hàng và cước đề nghị hoàn theo số đã thu của kiện.');return}
-      details.goods_vnd=Number(goods);details.freight_vnd=Number(freight)
+      if(quotePending||quoteError||!integer(goods)||!integer(freight)||Number(goods)>data.goods_cap_vnd||Number(freight)>data.freight_cap_vnd||Number(goods)+Number(freight)<=0&&!unitSelection.length){setError('Nhập tiền hàng và cước đề nghị hoàn theo số đã thu của kiện.');return}
+      details.goods_vnd=unitSelection.length?currentUnitQuote.goods_vnd:Number(goods);details.freight_vnd=Number(freight)
+      if(unitSelection.length)details.refund_units=unitSelection.map(line=>({order_item_id:line.item_id,quantity:line.quantity}))
+      else if(Number(goods)>0){setError('Chọn rõ dòng và số lượng hàng được duyệt hoàn.');return}
      }
     }
     if(details.document_ids.length>5){setError('Mỗi thao tác dẫn tối đa 5 chứng từ. Bỏ chọn ảnh không cần thiết.');return}
@@ -122,16 +139,16 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
    {writable&&!!available.length&&<label>Thao tác hồ sơ<select aria-label="Thao tác hồ sơ" value={action} disabled={busy||!!pending.current} onChange={event=>choose(event.target.value)}><option value="">Chọn thao tác</option>{available.map(value=><option value={value} key={value}>{actions[value]}</option>)}</select></label>}
    {action&&<div className="externalClaimForm">
     {action==='OPEN'&&<label>Lý do khiếu nại<select aria-label="Lý do khiếu nại" value={kind} onChange={event=>setKind(event.target.value)} disabled={busy||!!pending.current}>{Object.entries(kinds).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}
-    {['OPEN','AUTHORIZE_RETURN'].includes(action)&&<fieldset disabled={busy||!!pending.current}><legend>Dòng hàng và số lượng</legend>{data.lines.map(line=><label key={line.order_item_id}>{line.name} · đã mua {line.quantity}<input aria-label={`Số lượng ${line.name}`} type="number" min="1" max={line.quantity} step="1" value={quantities[line.order_item_id]||''} onChange={event=>setQuantities(value=>({...value,[line.order_item_id]:event.target.value}))}/></label>)}</fieldset>}
+    {(['OPEN','AUTHORIZE_RETURN'].includes(action)||action==='RESOLVE'&&outcome==='REFUND_AUTHORIZED')&&<fieldset disabled={busy||!!pending.current}><legend>Dòng hàng và số lượng</legend>{data.lines.map(line=><label key={line.order_item_id}>{line.name} · đã mua {line.quantity}<input aria-label={`Số lượng ${line.name}`} type="number" min="1" max={line.quantity} step="1" value={quantities[line.order_item_id]||''} onChange={event=>{setUnitQuote(null);setGoods('');setQuantities(value=>({...value,[line.order_item_id]:event.target.value}))}}/></label>)}</fieldset>}
     {action==='REPORT_RETURN'&&<fieldset disabled={busy||!!pending.current}><legend>Kiểm hàng theo lô thực xuất</legend>{data.returnable_lots.map(lot=>{const key=`${lot.order_item_id}:${lot.batch_id}`;return <div key={key}><b>{data.lines.find(line=>line.order_item_id===lot.order_item_id)?.name} · lô {lot.batch_id} · đã xuất {lot.quantity}</b><label>Số lượng kiểm<input type="number" min="1" max={lot.quantity} step="1" value={returns[key]?.quantity||''} onChange={event=>setReturns(value=>({...value,[key]:{condition:value[key]?.condition||'GOOD',quantity:event.target.value}}))}/></label><label>Phân loại<select aria-label="Phân loại" value={returns[key]?.condition||'GOOD'} onChange={event=>setReturns(value=>({...value,[key]:{quantity:value[key]?.quantity||'',condition:event.target.value}}))}>{Object.entries(conditions).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></label></div>})}{!data.returnable_lots.length&&<p>Chưa có lô xuất được chứng nhận cho luồng kiểm hàng này. Bổ sung chứng từ để Admin đối soát.</p>}</fieldset>}
     {action==='VERIFY_RETURN'&&<p>Quyết định xác minh giữ nguyên các dòng, số lượng, phân loại và ảnh của biên bản Shop mới nhất. Nếu thông tin sai, yêu cầu Shop bổ sung biên bản trước khi xác minh.</p>}
     {action==='RESOLVE'&&<>
      <label>Kết luận<select aria-label="Kết luận" value={outcome} disabled={busy||!!pending.current} onChange={event=>setOutcome(event.target.value)}><option value="REFUND_AUTHORIZED">Cho phép lập hồ sơ hoàn tiền · tiếp tục giữ tiền</option><option value="RELEASE">Kết thúc giữ tiền · cần xác nhận nhận hàng của Customer</option></select></label>
      <label>Trách nhiệm<select aria-label="Trách nhiệm" value={responsibility} disabled={busy||!!pending.current} onChange={event=>setResponsibility(event.target.value)}><option value="SELLER">Shop</option><option value="CARRIER">Hãng vận chuyển</option><option value="CUSTOMER">Customer</option></select></label>
-     {outcome==='REFUND_AUTHORIZED'&&<><label>Tiền hàng đề nghị hoàn (VND)<input type="number" min="0" max={data.goods_cap_vnd} step="1" value={goods} disabled={busy||!!pending.current} onChange={event=>setGoods(event.target.value)}/></label><label>Cước đề nghị hoàn (VND)<input type="number" min="0" max={data.freight_cap_vnd} step="1" value={freight} disabled={busy||!!pending.current} onChange={event=>setFreight(event.target.value)}/></label><p>Không tự trừ phí hoàn hàng. Hồ sơ tiền thực tế phải được đối soát theo kênh đã thu.</p></>}
+     {outcome==='REFUND_AUTHORIZED'&&<><label>Tiền hàng đề nghị hoàn (VND)<input type="number" min="0" max={data.goods_cap_vnd} step="1" value={goods} disabled={busy||!!pending.current} readOnly={unitSelection.length>0} onChange={event=>setGoods(event.target.value)}/></label><label>Cước đề nghị hoàn (VND)<input type="number" min="0" max={data.freight_cap_vnd} step="1" value={freight} disabled={busy||!!pending.current} onChange={event=>setFreight(event.target.value)}/></label>{quotePending&&<p role="status">Đang xác minh tiền thực trả theo số lượng…</p>}{quoteError&&<p role="alert">{quoteError}</p>}<p>Không tự trừ phí hoàn hàng. Hồ sơ tiền thực tế phải được đối soát theo kênh đã thu.</p></>}
     </>}
     <label>Ghi chú hồ sơ<textarea rows={3} minLength={5} maxLength={1000} value={reason} disabled={busy||!!pending.current} onChange={event=>setReason(event.target.value)}/></label>
-    <button type="button" className="primary" disabled={!writable||busy||!!pending.current} onClick={()=>submit(false)}>{actions[action]}</button>
+    <button type="button" className="primary" disabled={!writable||busy||!!pending.current||quotePending||!!quoteError} onClick={()=>submit(false)}>{actions[action]}</button>
    </div>}
    {pending.current&&!busy&&<button type="button" disabled={!writable} onClick={()=>submit(pending.current.upload)}>Thử lại cùng yêu cầu hồ sơ</button>}
    {!!data.physical_returns.length&&<section aria-label="Ghi nhận hàng hoàn đã xác minh"><h5>Hàng hoàn đã được Admin xác minh</h5>{data.physical_returns.map(line=><article key={`${line.inspection_event_id}:${line.order_item_id}:${line.batch_id}`}><p>{data.lines.find(item=>item.order_item_id===line.order_item_id)?.name} · lô {line.batch_id} · {conditions[line.record_condition]} · Còn {line.remaining} chưa ghi nhận</p>{line.record_condition!==line.condition&&<p>Lô đã hết hạn sau khi kiểm hàng; chỉ ghi hao hụt, không đưa lại vào tồn bán.</p>}{data.can_record_return&&line.remaining>0&&<button type="button" disabled={busy||!!pending.current} onClick={()=>recordReturn(line)}>Ghi nhận {line.remaining} hàng hoàn · {conditions[line.record_condition]}</button>}</article>)}<small>Giữ nguyên chứng từ xuất kho. Ghi nhận hàng hoàn không tự hoàn tiền hoặc giải phóng công suất đã sử dụng.</small></section>}

@@ -88,6 +88,7 @@ class ShippingCaseIn(CaseBase):
 class RefundLineIn(BaseModel):
     item_id: Annotated[int, Field(gt=0, strict=True)]
     goods_vnd: Annotated[int, Field(ge=0, le=9_999_999_999, strict=True)]
+    quantity: Annotated[int|None,Field(gt=0,le=1000000,strict=True)] = None
 
 
 class RefundCaseIn(CaseBase):
@@ -103,6 +104,15 @@ class RefundCaseIn(CaseBase):
     funded_by: Literal["PLATFORM", "SELLER"]
 
 
+class RefundQuantityIn(BaseModel):
+    item_id: Annotated[int,Field(gt=0,strict=True)]
+    quantity: Annotated[int,Field(gt=0,le=1000000,strict=True)]
+
+
+class RefundPreviewIn(BaseModel):
+    lines: list[RefundQuantityIn] = Field(min_length=1,max_length=100)
+
+
 class DebtCaseIn(CaseBase):
     kind: Literal["REFUND_DEBT", "COMMISSION_DEBT"]
     amount: Money
@@ -112,7 +122,7 @@ CaseIn = Annotated[ShippingCaseIn | RefundCaseIn | DebtCaseIn, Field(discriminat
 
 
 class CaseDecisionIn(BaseModel):
-    status: Literal["APPROVED", "APPLIED", "REJECTED", "NEEDS_EVIDENCE"]
+    status: Literal["APPROVED", "APPLIED", "REJECTED", "NEEDS_EVIDENCE", "PROCESSING", "UNKNOWN", "FAILED_VERIFIED"]
     reason: Literal["EVIDENCE_VERIFIED", "EVIDENCE_REJECTED", "EVIDENCE_INCOMPLETE", "DUPLICATE_CASE", "NOT_EXECUTED"]
     evidence_ref: Reference
     movement_ref: Reference | None = None
@@ -758,17 +768,33 @@ def seller_payout_beneficiary(withdrawal_id: str, response: Response,
 
 
 @router.get("/admin/finance/parcels/{parcel_id}/refund-lines")
-def refund_lines(parcel_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def refund_lines(parcel_id: int, user: User = Depends(current_user), db: Session = Depends(get_db), response:Response=None):
     reconciliation_actor(user)
+    if response is not None:response.headers['Cache-Control']='no-store'
     parcel = db.get(SellerOrder, parcel_id)
     if not parcel:
         raise HTTPException(404, "Không tìm thấy kiện hàng")
+    from app.services import external_finance,external_refund_workflow
+    if external_finance.external(parcel):
+        external_finance.require_ready(db)
+        return external_refund_workflow.availability(db,parcel)
     lines = commercial_vouchers.refund_lines(db, parcel)
     if not any(row["policy"] == "PRORATE_VERIFIED_LINES" for row in lines):
         return []
     return [{"id": row["id"], "name": row["product_name"], "variant": row["variant_name"],
              "fully_funded": row["cash"] == 0 and row["policy"] == "PRORATE_VERIFIED_LINES" and not row["funding_reversed"],
              "remaining_vnd": row["cash"] - row["prior"]} for row in lines]
+
+
+@router.post('/admin/finance/parcels/{parcel_id}/refund-preview')
+def preview_refund(parcel_id:int,payload:RefundPreviewIn,response:Response,user:User=Depends(current_user),db:Session=Depends(get_db)):
+    reconciliation_actor(user)
+    from app.services import external_fulfillment,external_finance,external_refund_workflow
+    external_fulfillment.require_test();external_finance.require_ready(db)
+    parcel=db.get(SellerOrder,parcel_id)
+    if not parcel or not external_finance.external(parcel):raise HTTPException(404,'Không tìm thấy kiện giao qua hãng.')
+    response.headers['Cache-Control']='no-store'
+    return external_refund_workflow.preview(db,parcel,[row.model_dump() for row in payload.lines])
 
 
 @router.get("/admin/finance/settlements")
@@ -838,12 +864,15 @@ def case_view(row, seller_id, order_id, shop_id, db=None):
     parcel = db.get(SellerOrder, row.parcel_id) if db is not None else None
     customer = db.get(User, parcel.order.customer_id) if parcel else None
     funding_return = None
-    if parcel and row.kind == "REFUND" and reconciliation.funding_only(row.details):
+    if parcel and row.details.get('unit_allocation') and reconciliation.funding_only(row.details):
+        funding_return={'seller_vnd':sum(line['budget_seller_vnd'] for line in row.details['unit_allocation']),'platform_vnd':sum(line['budget_platform_vnd'] for line in row.details['unit_allocation'])}
+    elif parcel and row.kind == "REFUND" and reconciliation.funding_only(row.details):
         selected = {line["item_id"] for line in row.details["refund_lines"]}
         lines = [line for line in commercial_vouchers.refund_lines(db, parcel) if line["id"] in selected]
         funding_return = {"seller_vnd": sum(line["seller_vnd"] or 0 for line in lines),
                           "platform_vnd": sum(line["platform_vnd"] or 0 for line in lines)}
-    return dict(id=row.id, request_key=row.request_key, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
+    from app.services.external_refund_workflow import execution_state
+    return dict(execution_state=execution_state(db,row) if db is not None else row.status,id=row.id, request_key=row.request_key, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
                 shop_id=shop_id, shop_name=parcel.shop.name if parcel else None,
                 customer_name=customer.full_name if customer else None,
                 approved_by=approved.actor_id if approved else None, approved_at=approved.created_at if approved else None,
@@ -934,7 +963,7 @@ def submit_reconciliation(parcel_id: int, payload: CaseIn,
         raise HTTPException(422, "Idempotency-Key không hợp lệ")
     write_lock(db)
     values = {name: str(value.quantize(finance.CENT)) if isinstance(value, Decimal) else value
-              for name, value in payload.model_dump(exclude={"kind", "reason", "evidence_ref"}).items()}
+              for name, value in payload.model_dump(exclude={"kind", "reason", "evidence_ref"},exclude_none=True).items()}
     if not values.get("refund_lines"):
         values.pop("refund_lines", None)
     from app.services import external_finance
@@ -962,6 +991,27 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
     order, parcel = reconciliation.lock_parcel(db, case.parcel_id)
     case = db.get(FinancialCase, case_id, populate_existing=True)
     approved = _approved_finance_case(db, case_id)
+    from app.services import external_refund_workflow as workflow
+    carrier=candidate is not None and external_finance.external(candidate)
+    if payload.status in {'PROCESSING','UNKNOWN','FAILED_VERIFIED'}:
+        if Decimal(case.details.get('goods',0))+Decimal(case.details.get('freight',0))<=0:raise HTTPException(409,'Đảo ưu đãi không có giao dịch tiền mặt để chuyển sang trạng thái ngân hàng.')
+        if not carrier or case.status!='PENDING' or not approved or payload.movement_ref or amount is not None or payload.transfer_image:raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
+        state=workflow.execution_state(db,case)
+        allowed={'PROCESSING':{'APPROVED','PROCESSING'},'UNKNOWN':{'PROCESSING','UNKNOWN'},'FAILED_VERIFIED':{'PROCESSING','UNKNOWN','FAILED_VERIFIED'}}
+        if state not in allowed[payload.status]:raise HTTPException(409,'Trạng thái thực thi không hợp lệ; giữ nguyên hồ sơ.')
+        if payload.status=='FAILED_VERIFIED':
+            from app.services import external_claims
+            from app.external_shipping_models import ExternalDocument
+            reference=payload.evidence_ref.removeprefix('external-doc:')
+            document=db.get(ExternalDocument,reference)
+            if not document or document.parcel_id!=parcel.id:raise HTTPException(409,'Cần ảnh chứng từ xác minh chưa chi của đúng kiện.')
+            external_claims.document(db,db.get(User,actor),parcel.id,reference)
+        if payload.status=='FAILED_VERIFIED' and payload.reason!='NOT_EXECUTED':raise HTTPException(422,'Cần chứng từ xác minh giao dịch chưa chi trước khi giải phóng giữ chỗ.')
+        prior=db.scalar(select(SellerFinanceEvent).where(SellerFinanceEvent.subject_type=='RECONCILE',SellerFinanceEvent.subject_id==case.id,SellerFinanceEvent.action==payload.status))
+        if prior:
+            if prior.actor_id!=actor or prior.evidence_ref!=payload.evidence_ref:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
+        else:finance.event(db,actor,'RECONCILE',case.id,payload.status,evidence=payload.evidence_ref,reason=payload.reason)
+        return case
     if payload.status == "NEEDS_EVIDENCE":
         if (case.status != "PENDING" or approved or payload.movement_ref or amount is not None
                 or payload.transfer_image or payload.reason != "EVIDENCE_INCOMPLETE"):
@@ -980,7 +1030,7 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         return case
     manual_payos = (case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
                     and reconciliation.order_refund_w03.destination(db, case.details, case.id) == "ORIGINAL"
-                    and not reconciliation.funding_only(case.details))
+                    and (not reconciliation.funding_only(case.details) or carrier and workflow.economic(case.details)))
     if payload.status == "APPROVED":
         if not finance_approval.single_admin() or not manual_payos or case.status != "PENDING":
             raise HTTPException(409, "Hồ sơ chưa thể duyệt chuyển khoản thủ công")
@@ -999,6 +1049,10 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
     if payload.status == "APPLIED" and manual_payos and (finance_approval.single_admin() or approved):
+        gross=Decimal(case.details['goods'])+Decimal(case.details['freight'])
+        if carrier and gross==0:
+            if not approved or amount!=0 or payload.movement_ref or payload.transfer_image:raise HTTPException(409,'Đảo ưu đãi không thu tiền cần duyệt đúng số lượng, không lập giao dịch ngân hàng giả.')
+            return reconciliation.decide_case(db,case_id,actor,payload.status,payload.reason,payload.evidence_ref,None,amount)
         if not approved or not payload.transfer_image or not payload.movement_ref:
             raise HTTPException(409, "Cần duyệt trước rồi nhập mã giao dịch và ảnh xác nhận đã chuyển tiền")
         try:
@@ -1010,7 +1064,8 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         if case.status == "APPLIED" and digest != (case.outcome or {}).get("proof_sha256"):
             raise HTTPException(409, "Ảnh không khớp chứng từ đã xác nhận")
         path = _MEDIA_DIR / f"finance_refund_{case.id}_{digest}{extension}"
-        proof = {"proof_sha256": digest, "proof_type": media_type, "proof_extension": extension}
+        proof = {"proof_sha256": digest, "proof_type": media_type, "proof_extension": extension,**({"verification_kind":"MANUALLY_VERIFIED_TEST"} if carrier else {})}
+        if carrier:workflow.verify_transfer(db,order,case,actor,payload.movement_ref,amount,proof)
         record = reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
                                             payload.evidence_ref, payload.movement_ref, amount, transfer_proof=proof)
         db.flush()

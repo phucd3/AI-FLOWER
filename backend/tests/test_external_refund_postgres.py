@@ -62,6 +62,8 @@ def funded_checkout(carrier_finance):
         db.execute(text(raw.split('CREATE TABLE public.crm_loyalty_order_policy',1)[0].replace('BEGIN;','')))
         from test_marketplace_postgres_migrations import script
         script(db,'20261205_commercial_loyalty_refunds.up.sql')
+        db.execute(text('GRANT SELECT,INSERT ON crm_loyalty_ledger TO flower_commercial_api'))
+        db.execute(text('GRANT USAGE,SELECT ON SEQUENCE crm_loyalty_ledger_id_seq TO flower_commercial_api'))
         script(db,'20261203_commercial_voucher_terms.up.sql')
         db.execute(text('ALTER TABLE commercial_voucher_terms ADD COLUMN policy_enabled boolean'))
         db.execute(text('ALTER TABLE commercial_voucher_terms DROP CONSTRAINT commercial_voucher_terms_funded_by_check'))
@@ -74,7 +76,7 @@ def funded_checkout(carrier_finance):
         draft=db.scalar(text("INSERT INTO commercial_voucher_funding_drafts(voucher_id,funded_by,platform_bps,commission_basis,refund_budget,created_by) VALUES(:id,'PLATFORM',10000,'SELLER_GOODS_BEFORE_COMMISSION','PRORATE_VERIFIED_LINES',1) RETURNING id"),dict(id=voucher.id))
         db.execute(text('INSERT INTO commercial_voucher_funding_approvals(draft_id,approved_by) VALUES(:id,1)'),dict(id=draft))
         now=datetime.now(timezone.utc).replace(tzinfo=None)
-        policy=CRMPolicyVersion(policy_type='LOYALTY',version=1,status='APPROVED',policy_json=dict(redeem_vnd=1,max_redeem_percent=10,earn_per_vnd=100000,expiry_days=365),created_by=1,approved_by=1,approved_at=now)
+        policy=CRMPolicyVersion(policy_type='LOYALTY',version=1,status='APPROVED',policy_json=dict(redeem_vnd=1,max_redeem_percent=10,earn_vnd=100000,earn_points=1,expiry_days=365),created_by=1,approved_by=1,approved_at=now)
         db.add(policy);db.flush()
         db.execute(text("INSERT INTO crm_loyalty_ledger(customer_id,entry_type,points_delta,points_balance_after,source_ref,expires_at) VALUES(2,'ADJUSTMENT',100,100,'SYNTHETIC-PRIOR-POINTS',:expires)"),dict(expires=now+timedelta(days=30)))
         db.get(ProductVariant,2).shipping_method='EXTERNAL';db.get(ProductVariant,2).price=400000
@@ -105,11 +107,11 @@ def test_actual_voucher_loyalty_checkout_preserves_taxable_points_on_zero_vouche
         assert sum(row['seller_recovery_vnd'] for row in rows)==760000
 
 
-@pytest.mark.parametrize('corruption',['version-bool','duplicate','foreign','quantity','cash','budget','budget-zero-share','missing-subsidy','missing-lines','boolean-funding'])
-def test_economically_contradictory_new_manifest_is_refused_at_refund_read(funded_checkout,monkeypatch,corruption):
+@pytest.mark.parametrize('corruption',['version-bool','duplicate','foreign','quantity','cash','budget','budget-zero-share','missing-subsidy','missing-lines','boolean-funding','missing-quantity-replacement','missing-seller-discount-replacement'])
+def test_economically_contradictory_new_manifest_is_refused_at_postgres_checkout_commit(funded_checkout,monkeypatch,corruption):
     """Malicious input is inserted once at real checkout; no history rewrite.
 
-    This qualifies the refund reader boundary, NOT SQL insert rejection yet.
+    This now qualifies the deferred checkout SQL invariant, not hash authority.
     Hashing is performed by the genuine snapshot constructor after mutation.
     """
     from app.services import external_fulfillment as fulfillment
@@ -129,9 +131,12 @@ def test_economically_contradictory_new_manifest_is_refused_at_refund_read(funde
         elif corruption=='missing-subsidy':
             db.execute(text('DELETE FROM commercial_parcel_subsidy_commission WHERE parcel_id=:id'),dict(id=parcel.id))
         elif corruption=='missing-lines':pricing['lines']=[]
+        elif corruption=='missing-quantity-replacement':pricing['lines'][0].pop('quantity');pricing['lines'][0]['unexpected']=0
+        elif corruption=='missing-seller-discount-replacement':pricing['lines'][0].pop('seller_discount_vnd');pricing['lines'][0]['unexpected']=0
         row.snapshot=data;row.snapshot_hash=fingerprint(data)
         return row
     monkeypatch.setattr(fulfillment,'snapshot',altered)
-    data,_,_,_=quote_and_checkout(target)
+    with pytest.raises(Exception,match='External refund pricing disagrees'):
+        quote_and_checkout(target)
     with target[1]() as db:
-        with pytest.raises(ValueError):checkout_facts(db,db.get(SellerOrder,data['seller_orders'][0]['id']))
+        assert db.scalar(text('SELECT count(*) FROM external_shipments'))==0

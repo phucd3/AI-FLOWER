@@ -189,7 +189,9 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         raise HTTPException(409, "Luồng này chỉ xử lý refund sau khi có bằng chứng giao. Dùng luồng hủy hoặc hoàn hàng hiện có.")
     if not payment or payment.method not in {"WALLET", "COD", "PAYOS"}:
         raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
-    adjustment = funding_only(details) and commercial_vouchers.available(db)
+    from app.services import external_refund_workflow as workflow
+    units=carrier and workflow.economic(details)
+    adjustment = (funding_only(details) or units) and commercial_vouchers.available(db)
     if (payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if adjustment else {"PAID", "PARTIALLY_REFUNDED"})
             or payment.status != order.payment_status):
         raise HTTPException(409, "Thanh toán chưa được xác minh hoặc đã hoàn hết")
@@ -241,7 +243,11 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     goods, freight, share = (Decimal(details[key]) for key in ("goods", "freight", "seller_share"))
     share_cap = parcel.subtotal - parcel.commission_amount
     returned_budget = ZERO
-    if commercial_vouchers.available(db):
+    if units:
+        share_cap=workflow.cash_recovery_cap(db,parcel)
+        returned_budget=Decimal(sum(row['budget_platform_vnd']+row['budget_seller_vnd'] for row in details['unit_allocation']))
+        finance_approval.enforce_limit(max(goods+freight,returned_budget,Decimal(sum(row['seller_recovery_vnd'] for row in details['unit_allocation']))+freight))
+    elif commercial_vouchers.available(db):
         funding = commercial_subsidies.for_parcels(db, [parcel.id]).get(parcel.id, commercial_subsidies.Funding())
         voucher_reversal, seller_budget = commercial_vouchers.preview_refund(db, parcel, details, excluding=excluding)
         returned_budget = voucher_reversal + seller_budget
@@ -254,7 +260,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                                    for case in same), ZERO)
             relief = commercial_subsidies.refund_commission(db, parcel, same, voucher_reversal, points_reversal)
             share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
-    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and returned_budget > ZERO))
+    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and (returned_budget > ZERO or units and details['unit_allocation'])))
             or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
             or freight + sum_detail(same, "freight") > shipping_charge
             or share + sum_detail(same, "seller_share") > share_cap
@@ -291,7 +297,8 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
     prior = db.scalar(select(FinancialCase).where(FinancialCase.parcel_id == parcel.id,
                                                  FinancialCase.kind == kind, FinancialCase.request_key == key))
     if prior:
-        if (prior.details == details and prior.reason_code == reason and prior.evidence_ref == evidence
+        comparable={key:value for key,value in prior.details.items() if key!='unit_allocation'} if carrier else prior.details
+        if (comparable == details and prior.reason_code == reason and prior.evidence_ref == evidence
                 and prior.submitted_by == actor):
             return prior
         raise HTTPException(409, "Idempotency-Key đã được dùng với nội dung khác")
@@ -302,6 +309,9 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
         if not Decimal(details["difference"]) or active_cases(db, parcel.id, kind):
             raise HTTPException(409, "Không có chênh lệch hoặc đã có hồ sơ cho kiện")
     elif kind == "REFUND":
+        if carrier:
+            from app.services.external_refund_workflow import prepare
+            prepare(db,parcel,details)
         # Match the withdrawal wallet lock even during intake. A hold either
         # precedes the new exception intact or observes its pending exposure.
         seller = db.get(Seller, parcel.seller_id)
@@ -331,7 +341,14 @@ def apply_refund(db, order, parcel, row, actor):
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
     share = Decimal(details["seller_share"])
     subsidy_reversed = points_reversed = subsidy_relief = ZERO
-    if commercial_vouchers.available(db):
+    from app.services import external_refund_workflow as workflow
+    if carrier and workflow.economic(details):
+        workflow.budget(db,row)
+        allocations=workflow.sums(details)
+        points_reversed=allocations['loyalty_vnd']
+        subsidy_reversed=allocations['platform_voucher_vnd']+points_reversed
+        subsidy_relief=allocations['funding_commission_vnd']
+    elif commercial_vouchers.available(db):
         subsidy_reversed = commercial_vouchers.record_refund(db, parcel, row)
         points_reversed = commercial_loyalty.refund_subsidy_vnd(db, parcel, details)
         prior_cases = approved_refunds(db, parcel.id)
@@ -439,10 +456,13 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     cod_failed_advance.exclude_duplicate_reference(db, movement_ref, row.id)
     outcome = {"decision": decision, **(transfer_proof or {})}
     if target == "REJECTED":
+        if candidate is not None and external_finance.external(candidate):
+            from app.services.external_refund_workflow import reject_allowed
+            reject_allowed(db,row)
         if movement_ref or verified_amount is not None:
             raise HTTPException(422, "Từ chối hồ sơ chưa thực hiện không được kèm giao dịch đã chi")
     elif row.kind == "REFUND":
-        external = order_refund_w03.destination(db, row.details, row.id) == "ORIGINAL" and not funding_only(row.details)
+        external = order_refund_w03.destination(db, row.details, row.id) == "ORIGINAL" and Decimal(row.details["goods"])+Decimal(row.details["freight"])>0
         gross = Decimal(row.details["goods"]) + Decimal(row.details["freight"])
         finance_approval.enforce_limit(gross)
         if verified_amount != gross or bool(movement_ref) != external:
@@ -482,6 +502,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)
     db.flush()
     if target == "APPLIED" and row.kind == "REFUND":
+        if candidate is not None and external_finance.external(candidate):db.refresh(row)
         commercial_loyalty.sync_order_award(db, order)
     return row
 

@@ -31,8 +31,12 @@ finance_browser=sys.argv[1:]==['external-finance-browser']
 external_costing=sys.argv[1:]==['external-costing']
 costing_drift=sys.argv[1:]==['external-costing-drift']
 costing_browser=sys.argv[1:]==['external-costing-browser']
+refund_return=sys.argv[1:]==['external-refund-return']
+refund_temporal=sys.argv[1:]==['external-refund-temporal']
+refund_browser=sys.argv[1:]==['external-refund-browser']
+refund_workflow=sys.argv[1:]==['external-refund-workflow']
 refund_allocation=sys.argv[1:]==['external-refund-allocation']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal
 if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
@@ -44,6 +48,10 @@ if external_claims:tests=['tests/test_external_claims.py']
 if external_finance:tests=['tests/test_external_finance.py']
 if finance_browser:tests=['tests/test_external_finance.py::test_browser_real_finance_fixture']
 if external_costing:tests=['tests/test_external_costing.py','tests/test_external_costing_temporal.py']
+if refund_return:tests=['tests/test_external_refund_workflow.py::test_verified_partial_return_before_first_receipt_uses_only_remaining_physical_units']
+if refund_temporal:tests=['tests/test_external_refund_temporal.py']
+if refund_browser:tests=['tests/test_external_refund_workflow.py::test_browser_real_refund_fixture']
+if refund_workflow:tests=['tests/test_external_refund_workflow.py']
 if refund_allocation:tests=['tests/test_external_refund_allocation.py','tests/test_external_refund_postgres.py']
 if costing_drift:tests=['tests/test_external_costing_temporal.py::test_trigger_shape_drift_fails_closed_before_stock_movement']
 if costing_browser:tests=['tests/test_external_costing.py::test_browser_real_costing_fixture']
@@ -56,6 +64,7 @@ for key in ('JWT_SECRET','DELIVERY_OTP_SECRET','DELIVERY_OTP_LEGACY_SECRET'):env
 if claims_browser:env['FLOWER_CLAIMS_BROWSER']='1'
 if finance_browser:env['FLOWER_FINANCE_BROWSER']='1'
 if costing_browser:env['FLOWER_COSTING_BROWSER']='1'
+if refund_browser:env['FLOWER_REFUND_BROWSER']='1'
 if image_only:
     env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
                IMAGE_VECTOR_NETWORK_NONE='1')
@@ -65,7 +74,7 @@ def source_hashes():
     sources += list((ROOT/'backend/app/services').glob('image_match_policy.json'))
     sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
     sources += list((ROOT/'backend/tests/fixtures').glob('*.sql'))
-    if claims_browser or finance_browser or costing_browser:
+    if claims_browser or finance_browser or costing_browser or refund_browser:
         sources += [p for folder in ('frontend/src','frontend/e2e') for p in (ROOT/folder).rglob('*') if p.is_file()]
     return {str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
 before=source_hashes()
@@ -112,14 +121,14 @@ try:
     for key in env:args+=['--env',key]
     args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider','--junitxml=/evidence/junit.xml']
     with (out/'pytest.log').open('xb') as log:
-        if claims_browser or finance_browser or costing_browser:
+        if claims_browser or finance_browser or costing_browser or refund_browser:
             process=sp.Popen(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT)
             try:
                 deadline=time.monotonic()+60
                 while not (out/'browser-ready.json').exists():
                     if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real TEST browser fixture not ready')
                     time.sleep(.2)
-                browser=sp.run(['node',str(ROOT/('frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
+                browser=sp.run(['node',str(ROOT/('frontend/e2e/external-refund-real.mjs' if refund_browser else 'frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
                 (out/'browser-command.log').write_bytes(browser.stdout+browser.stderr)
                 (out/'browser-result.json').write_text(json.dumps(dict(exit_code=browser.returncode)),encoding='utf-8')
                 result=sp.CompletedProcess(process.args,process.wait(timeout=30))

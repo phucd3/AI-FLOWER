@@ -123,7 +123,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             or not delivery.job or delivery.job.status != "DELIVERED" or not delivery.job.delivered_at):
         raise HTTPException(409, "Chưa có bằng chứng giao hàng hoàn tất")
     hardening = reconciliation.enabled()
-    if (not payment or payment.status not in ({"PAID", "PARTIALLY_REFUNDED"} if hardening else {"PAID"})
+    if (not payment or payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if carrier else {"PAID", "PARTIALLY_REFUNDED"} if hardening else {"PAID"})
             or order.payment_status != payment.status
             or not payment.paid_at or not payment.transaction_code or payment.method not in {"COD", "WALLET", "PAYOS"}):
         raise HTTPException(409, "Đơn chưa có thanh toán đủ đã xác minh hoặc cần đối soát hoàn tiền")

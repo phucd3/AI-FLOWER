@@ -79,11 +79,16 @@ BEGIN
      AND c.details->>'external_resolution_id'=resolution.id::text) THEN RETURN false; END IF;
  IF EXISTS(SELECT FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED'
      AND c.details->>'external_resolution_id'=resolution.id::text AND (c.details->>'channel' IS DISTINCT FROM 'PAYOS'
-       OR c.details->>'funded_by' IS DISTINCT FROM 'PLATFORM' OR c.movement_ref IS NULL OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL')) THEN RETURN false; END IF;
+       OR c.details->>'funded_by' IS DISTINCT FROM 'PLATFORM' OR ((c.details->>'goods')::numeric+(c.details->>'freight')::numeric>0 AND c.movement_ref IS NULL) OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL')) THEN RETURN false; END IF;
  IF EXISTS(SELECT FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='PENDING'
      AND c.details->>'external_resolution_id'=resolution.id::text) THEN RETURN false; END IF;
  IF (SELECT coalesce(sum((c.details->>'goods')::numeric),0) FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND c.details->>'external_resolution_id'=resolution.id::text) IS DISTINCT FROM (resolution.details->>'goods_vnd')::numeric
  OR (SELECT coalesce(sum((c.details->>'freight')::numeric),0) FROM public.financial_cases c WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND c.details->>'external_resolution_id'=resolution.id::text) IS DISTINCT FROM (resolution.details->>'freight_vnd')::numeric THEN RETURN false; END IF;
+ FOR line IN SELECT value FROM json_array_elements(coalesce(resolution.details->'refund_units','[]')) LOOP
+  SELECT coalesce(sum((u->>'quantity')::numeric),0) INTO n FROM public.financial_cases c CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.details::jsonb->'unit_allocation','[]')) u
+   WHERE c.parcel_id=resolution.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND c.details->>'external_resolution_id'=resolution.id::text AND u->>'item_id'=line->>'order_item_id';
+  IF n IS DISTINCT FROM (line->>'quantity')::numeric THEN RETURN false; END IF;
+ END LOOP;
  SELECT * INTO authorized_return FROM public.external_claim_events WHERE root_id=rid AND action='AUTHORIZE_RETURN';
  IF authorized_return.id IS NULL THEN RETURN true; END IF;
  IF to_regclass('public.inventory_movements') IS NULL THEN RETURN false; END IF;
@@ -143,7 +148,7 @@ BEGIN
  allowed:=CASE NEW.action WHEN 'OPEN' THEN ARRAY['claim_type','lines','document_ids'] WHEN 'EVIDENCE' THEN ARRAY['document_ids']
    WHEN 'AUTHORIZE_RETURN' THEN ARRAY['lines','document_ids'] WHEN 'REPORT_RETURN' THEN ARRAY['return_lines','document_ids']
    WHEN 'VERIFY_RETURN' THEN ARRAY['report_event_id','return_lines','document_ids']
-   WHEN 'RESOLVE' THEN ARRAY['outcome','responsibility','goods_vnd','freight_vnd','document_ids'] END;
+   WHEN 'RESOLVE' THEN ARRAY['outcome','responsibility','goods_vnd','freight_vnd','document_ids','refund_units'] END;
  IF EXISTS(SELECT FROM json_object_keys(NEW.details) k WHERE NOT k=ANY(allowed)) THEN RAISE EXCEPTION 'Unexpected claim field'; END IF;
  IF json_typeof(NEW.details->'document_ids') IS DISTINCT FROM 'array' OR json_array_length(NEW.details->'document_ids')>5
     OR NEW.action<>'OPEN' AND json_array_length(NEW.details->'document_ids')=0
@@ -199,6 +204,16 @@ BEGIN
   THEN RAISE EXCEPTION 'Verification must match latest reported physical return'; END IF;
  END IF;
  IF NEW.action='RESOLVE' THEN
+  IF NEW.details::jsonb ? 'refund_units' THEN
+   IF jsonb_typeof(NEW.details::jsonb->'refund_units') IS DISTINCT FROM 'array' OR (SELECT count(*) FROM jsonb_array_elements(NEW.details::jsonb->'refund_units'))<>(SELECT count(DISTINCT value->>'order_item_id') FROM jsonb_array_elements(NEW.details::jsonb->'refund_units')) THEN RAISE EXCEPTION 'Unique approved refund quantities required'; END IF;
+   FOR line IN SELECT value::json FROM jsonb_array_elements(NEW.details::jsonb->'refund_units') LOOP
+    IF line->>'quantity' !~ '^[1-9][0-9]*$' OR line->>'order_item_id' !~ '^[1-9][0-9]*$' OR NOT EXISTS(SELECT FROM json_array_elements(root.details->'lines') q WHERE q->>'order_item_id'=line->>'order_item_id' AND (q->>'quantity')::numeric>=(line->>'quantity')::numeric) THEN RAISE EXCEPTION 'Approved refund units must stay within original claim'; END IF;
+   END LOOP;
+  END IF;
+  IF NEW.details->>'outcome'='REFUND_AUTHORIZED' AND (NEW.details->>'responsibility'='SELLER' OR root.details->>'claim_type'='NOT_RECEIVED')
+   AND NOT EXISTS(SELECT FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id WHERE s.id=NEW.parcel_id AND i.quantity>coalesce((SELECT (q->>'quantity')::numeric FROM json_array_elements(coalesce(NEW.details->'refund_units','[]')) q WHERE q->>'order_item_id'=i.id::text),0)+coalesce((SELECT sum((u->>'quantity')::numeric) FROM public.financial_cases c CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.details::jsonb->'unit_allocation','[]')) u WHERE c.parcel_id=NEW.parcel_id AND c.kind='REFUND' AND c.status='APPLIED' AND u->>'item_id'=i.id::text),0))
+   AND (NEW.details->>'freight_vnd')::numeric IS DISTINCT FROM (SELECT x.freight_vnd-coalesce((SELECT sum((c.details->>'freight')::numeric) FROM public.financial_cases c WHERE c.parcel_id=NEW.parcel_id AND c.kind='REFUND' AND c.status='APPLIED'),0) FROM public.external_shipments x WHERE x.parcel_id=NEW.parcel_id)
+  THEN RAISE EXCEPTION 'Full parcel Seller fault or loss requires all remaining collected freight'; END IF;
   IF NEW.details->>'responsibility' IS NULL OR NEW.details->>'responsibility' NOT IN ('SELLER','CARRIER','CUSTOMER') OR NEW.details->>'outcome' IS NULL
       OR NEW.details->>'outcome' NOT IN ('RELEASE','REFUND_AUTHORIZED') THEN RAISE EXCEPTION 'Evidence-based resolution required'; END IF;
   IF NEW.details->>'outcome'='RELEASE' AND NOT EXISTS(SELECT FROM public.external_shipment_events WHERE parcel_id=NEW.parcel_id AND action IN ('RECEIVE','RECEIVE_DISPUTED') AND actor_id=buyer)
@@ -209,7 +224,7 @@ BEGIN
       OR json_typeof(NEW.details->'freight_vnd') IS DISTINCT FROM 'number' OR (NEW.details->>'goods_vnd') !~ '^[0-9]+$' OR (NEW.details->>'freight_vnd') !~ '^[0-9]+$'
       OR NOT EXISTS(SELECT FROM public.external_shipments x JOIN public.seller_orders s ON s.id=x.parcel_id WHERE s.id=NEW.parcel_id
         AND (NEW.details->>'goods_vnd')::numeric<=s.subtotal AND (NEW.details->>'freight_vnd')::numeric<=x.freight_vnd
-        AND (NEW.details->>'goods_vnd')::numeric+(NEW.details->>'freight_vnd')::numeric>0))
+        AND ((NEW.details->>'goods_vnd')::numeric+(NEW.details->>'freight_vnd')::numeric>0 OR jsonb_array_length(coalesce(NEW.details::jsonb->'refund_units','[]'))>0)))
   THEN RAISE EXCEPTION 'Refund authorization exceeds paid goods/freight'; END IF;
  END IF;
  NEW.created_at:=clock_timestamp();RETURN NEW;

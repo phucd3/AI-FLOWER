@@ -1,0 +1,9 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {refundSelection,validRefundPreview} from '../src/services/refundPreview.js'
+const lines=[{item_id:2,quantity:1}]
+const valid=()=>({goods_vnd:400000,seller_share_vnd:380000,refund_lines:[{item_id:2,quantity:1,goods_vnd:400000}],unit_allocation:[{item_id:2,quantity:1,cash_vnd:400000,cash_commission_vnd:20000,funding_commission_vnd:0,commission_vnd:20000,seller_recovery_vnd:380000,seller_discount_vnd:0,platform_voucher_vnd:0,loyalty_vnd:0,budget_seller_vnd:0,budget_platform_vnd:0}]})
+test('selection keeps exact quantities without deriving money',()=>{assert.deepEqual(refundSelection({2:'1',3:'0',4:''}),lines);assert(validRefundPreview(valid(),lines))})
+test('stale quantity, foreign item and duplicate response fail closed',()=>{for(const alter of [v=>v.refund_lines[0].quantity=2,v=>v.refund_lines[0].item_id=3,v=>v.refund_lines.push({...v.refund_lines[0]}),v=>v.unit_allocation[0]={},v=>v.unit_allocation[0].cash_vnd=399999]){const value=valid();alter(value);assert.equal(validRefundPreview(value,lines),false)}})
+test('noninteger, null, invalid totals and missing allocation are refused',()=>{for(const alter of [v=>v.goods_vnd=null,v=>v.goods_vnd=true,v=>v.seller_share_vnd=400001,v=>v.goods_vnd=1.5,v=>v.unit_allocation=null,v=>v.unit_allocation[0].loyalty_vnd=NaN]){const value=valid();alter(value);assert.equal(validRefundPreview(value,lines),false)}})
+test('zero cash economic reversal is allowed without fabricated transfer amount',()=>{const value=valid();value.goods_vnd=value.seller_share_vnd=0;value.refund_lines[0].goods_vnd=0;Object.assign(value.unit_allocation[0],{cash_vnd:0,cash_commission_vnd:0,commission_vnd:0,platform_voucher_vnd:400000,seller_recovery_vnd:400000});assert(validRefundPreview(value,lines))})

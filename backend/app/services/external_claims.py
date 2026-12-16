@@ -1,3 +1,4 @@
+from decimal import Decimal
 """TEST claims/evidence/inspection. FinancialCase remains the only refund writer."""
 import base64
 from hashlib import sha256
@@ -306,6 +307,28 @@ def event(db,user,parcel_id,payload,*,admin=False):
         received=next((row for row in lifecycle.events(db,parcel_id) if row.action in {'RECEIVE','RECEIVE_DISPUTED'}),None)
         if not received or case['return_authorization']:raise HTTPException(409,'Cần xác nhận nhận đủ hàng và không còn nghĩa vụ hoàn hàng/hoàn tiền trước khi giải phóng tiền.')
     if payload.action=='RESOLVE':
+        shipment=db.get(ExternalShipment,parcel_id)
+        units=details.get('refund_units',[])
+        if not units:details.pop('refund_units',None)
+        if details['outcome']=='REFUND_AUTHORIZED' and (details['goods_vnd'] or units):
+            from app.services import external_refund_workflow as workflow
+            original,commission=workflow.facts(db,parcel)
+            approved={row['order_item_id']:row['quantity'] for row in units}
+            approved_scope={row['order_item_id']:row['quantity'] for row in case['root'].details['lines']}
+            if not approved or any(count>approved_scope.get(item,0) for item,count in approved.items()):raise HTTPException(409,'Cần duyệt rõ từng dòng và số lượng trong phạm vi hồ sơ gốc.')
+            from app.services.external_refund_allocation import allocate
+            try:allocation=allocate(original,commission,workflow.quantities(workflow.cases(db,parcel)),approved)
+            except ValueError:raise HTTPException(409,'Số lượng duyệt vượt phần đã mua còn được hoàn.') from None
+            if sum(row['cash_vnd'] for row in allocation)!=details['goods_vnd']:raise HTTPException(409,'Khoản duyệt phải bằng tiền thực trả của số lượng được hoàn.')
+            # Entire parcel loss or Seller-fault full reversal includes all freight.
+        if details['outcome']=='REFUND_AUTHORIZED':
+            from app.services import external_refund_workflow as workflow
+            original,_=workflow.facts(db,parcel)
+            approved={row['order_item_id']:row['quantity'] for row in units}
+            already=workflow.quantities(workflow.cases(db,parcel))
+            whole=all(approved.get(line.item_id,0)+already.get(line.item_id,0)>=line.quantity for line in original)
+            retained_freight=shipment.freight_vnd-sum((int(Decimal(row.details['freight'])) for row in workflow.cases(db,parcel,statuses=('APPLIED',))),0)
+            if whole and (details['responsibility']=='SELLER' or case['root'].details['claim_type']=='NOT_RECEIVED') and details['freight_vnd']!=retained_freight:raise HTTPException(409,'Hoàn toàn bộ kiện do mất hàng hoặc lỗi Shop phải hoàn đủ cước thực thu.')
         if details['responsibility']=='UNDETERMINED':raise HTTPException(409,'Chưa đủ căn cứ trách nhiệm; giữ hồ sơ mở và bổ sung chứng từ.')
         shipment=db.get(ExternalShipment,parcel_id)
         if details['outcome']=='REFUND_AUTHORIZED' and (details['goods_vnd']>parcel.subtotal or details['freight_vnd']>shipment.freight_vnd):

@@ -408,7 +408,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             stage = "RECONCILIATION"
         else:
             stage = "ELIGIBLE"
-        if carrier and stage not in {"SETTLED","EXCLUDED","NOT_DELIVERED","NOT_PAID"}:
+        if carrier and stage not in {"SETTLED","NOT_DELIVERED","NOT_PAID"} and parcel.status not in {"CANCELLED","FAILED"}:
             from app.services import external_finance
             try:external_finance.settlement_proof(db,parcel);stage="ELIGIBLE"
             except HTTPException:stage="RECONCILIATION"
@@ -753,7 +753,7 @@ def _finance_csv(rows, response, filename, date_basis):
         ("Hoa hồng VND", "commission_vnd"), ("Phí giao dự kiến VND", "shipping_estimated_vnd"),
         ("Phí giao ghi nhận VND", "shipping_charge_vnd"), ("Chi phí giao xác minh VND", "shipping_cost_vnd"),
         ("Giảm giá chưa trừ VND", "discount_vnd"), ("Hoàn tiền VND", "refund_vnd"),
-        ("Doanh thu nhà bán VND", "seller_revenue_vnd"), ("Thanh toán ghi nhận VND", "collected_allocated_vnd"),
+        ("Doanh thu nhà bán VND", "seller_revenue_vnd"), ("Doanh thu nhà bán sau hoàn VND", "seller_revenue_after_refunds_vnd"), ("Lãi gộp sau hoàn VND", "gross_profit_after_refunds_vnd"), ("Thanh toán ghi nhận VND", "collected_allocated_vnd"),
         ("Thu ngoài ví VND", "external_receipts_vnd"), ("COD chưa xác nhận VND", "cod_unconfirmed_vnd"),
         ("COD báo thu chờ đối soát VND", "cod_pending_vnd"), ("Lãi gộp VND", "gross_platform_profit_vnd"),
         ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),

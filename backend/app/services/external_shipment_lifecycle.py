@@ -61,13 +61,15 @@ def view(db,user,parcel_id):
     order,parcel,shipment,_=scope(db,user,parcel_id)
     history=events(db,parcel_id);last=history[-1] if history else None
     lines=list(db.scalars(select(OrderItem).where(OrderItem.order_id==order.id,OrderItem.shop_id==parcel.shop_id).order_by(OrderItem.id)))
+    receipt_lines=[dict(row) for row in db.execute(text('SELECT * FROM public.external_receipt_units(:pid)'),dict(pid=parcel_id)).mappings()]
+    returned_units=sum(line.quantity for line in lines)-sum(line['quantity'] for line in receipt_lines)
     state=last.state if last else 'AWAITING_CONFIRMATION' if order.payment_status in {'PAID','PARTIALLY_REFUNDED'} else 'AWAITING_PAYMENT'
     if parcel.status=='CANCELLED' or order.status=='CANCELLED':state='CANCELLED'
     pending_case=db.scalar(select(FinancialCase.id).where(FinancialCase.parcel_id==parcel_id,FinancialCase.status=='PENDING').limit(1))
     writable=not (settings.recovery_mode or settings.demo_read_only or settings.commercial_operational_guard_enabled)
     from app.services import external_finance
     funding_ready=False;payment_blocked_reason=None
-    if order.payment_status in {'PAID','PARTIALLY_REFUNDED'}:
+    if order.payment_status in {'PAID','PARTIALLY_REFUNDED','REFUNDED'}:
         try:funding_ready=external_finance.fulfillment_allowed(db,parcel)
         except HTTPException as error:payment_blocked_reason=error.detail
     if not funding_ready and order.payment_status=='PARTIALLY_REFUNDED' and payment_blocked_reason is None:
@@ -80,6 +82,7 @@ def view(db,user,parcel_id):
             if state in TRANSIT|{'RETURN_REPORTED','RECEIVED'}:actions.append('DISPUTE')
     if writable and not pending_case and funding_ready and state=='DISPUTED' and user.role=='CUSTOMER' and not any(row.action in {'RECEIVE','RECEIVE_DISPUTED'} for row in history):
         actions.append('RECEIVE_DISPUTED')
+    if not receipt_lines:actions[:]=[name for name in actions if name not in {'RECEIVE','RECEIVE_DISPUTED'}]
     tracking=next((row for row in history if row.action=='HANDOFF'),None)
     handoff_blocked_reason=None
     if 'HANDOFF' in actions and any(isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source')=='BATCH' for line in lines):
@@ -97,7 +100,7 @@ def view(db,user,parcel_id):
         carrier=shipment.snapshot['tariff']['carrier'],service=shipment.snapshot['tariff']['service'],
         tracking_code=tracking.tracking_code if tracking else None,carrier_api_integrated=False,
         handoff_event_id=tracking.id if tracking else None,
-        receipt_lines=[dict(order_item_id=line.id,quantity=line.quantity) for line in lines],
+        receipt_lines=receipt_lines,physical_returned_units=returned_units,receipt_scope='REMAINING_AFTER_VERIFIED_PHYSICAL_RETURN',
         handoff_blocked_reason=handoff_blocked_reason,
         receipt_blocked_reason=receipt_blocked_reason,
         tracking_source='SELLER_REPORTED',freight_vnd=shipment.freight_vnd,dispatch_date=shipment.dispatch_date,

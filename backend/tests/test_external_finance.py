@@ -30,10 +30,8 @@ def carrier_finance(claims,tmp_path,monkeypatch):
     raw=['commercial_voucher_funding_refunds','commercial_parcel_subsidy_commission',
          'commercial_voucher_item_funding','commercial_voucher_funding_drafts']
     with sessions.begin() as db:
-        script(db,'20261204_commercial_voucher_funding.up.sql')
-        source=(migrations/'20261205_commercial_voucher_approvals.up.sql').read_text()
-        for name in raw[:2]:
-            db.execute(text('CREATE TABLE public.'+name+' ('+source.split('CREATE TABLE public.'+name+' (',1)[1].split(');',1)[0]+');'))
+        # Claims owns genuine checkout-funding prerequisites for unit decisions.
+        for table in raw:assert db.scalar(text('SELECT to_regclass(:table)'),dict(table='public.'+table))
         # Install real pre-existing ledger/history guards, not weaker ORM substitutes.
         source=(migrations/'20261124_seller_finance_delivery_calendar.up.sql').read_text()
         ledger=source[source.index('CREATE FUNCTION reject_seller_finance_ledger_mutation()'):].replace('COMMIT;','').replace('CREATE FUNCTION','CREATE OR REPLACE FUNCTION')
@@ -59,6 +57,7 @@ def carrier_finance(claims,tmp_path,monkeypatch):
     finally:
         client.app.dependency_overrides[get_db]=original
         with sessions.begin() as db:
+            db.execute(text('DROP TABLE external_refund_verifications'))
             for name in raw:db.execute(text('DROP TABLE '+name))
 
 def confirmed(target,url,payload):
@@ -234,10 +233,10 @@ def test_multi_shop_filtered_mis_keeps_complete_payment_allocation(carrier_finan
         assert Decimal(a[0]['collected_allocated_vnd'])==actual[1]
         assert Decimal(b[0]['collected_allocated_vnd'])==actual[2]
 
-def test_goods_refund_after_handoff_stays_closed_until_recovery_policy_approved(carrier_finance):
+def test_goods_refund_after_handoff_requires_exact_authorized_unit_allocation(carrier_finance):
     target,_=carrier_finance;_,sessions,_,_,_=target;_,pid,rid,_=freight_resolution(target)
     result,_,_=submit(target,pid,goods=100000,freight=0,cancel_unfulfilled=False,external_resolution_id=rid)
-    assert result.status_code==503,result.text
+    assert result.status_code==409,result.text
     with sessions() as db:assert db.scalar(select(func.count()).select_from(FinancialCase))==0
 
 def test_partial_authorization_stays_held_until_all_applied_then_customer_can_claim_remaining_goods(carrier_finance):

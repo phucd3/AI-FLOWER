@@ -18,6 +18,16 @@ def schema_ready(db):
     structural=bool(db.scalar(text("""SELECT
         coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.protect_external_finance()'),'EXECUTE'),false)
         AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.external_claim_root_closed(integer)'),'EXECUTE'),false)
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_shipments') AND tgname='external_refund_pricing_proof' AND tgfoid=to_regprocedure('public.guard_external_refund_pricing()') AND tgtype=5 AND tgqual IS NULL AND tgnargs=0 AND tgdeferrable AND tginitdeferred AND tgenabled IN ('O','A'))
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_refund_verifications') AND tgname='external_refund_verification_guard' AND tgfoid=to_regprocedure('public.protect_external_refund_verification()') AND tgtype=31 AND tgqual IS NULL AND tgnargs=0 AND tgenabled IN ('O','A'))
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_refund_verifications') AND tgname='external_refund_verification_truncate' AND tgfoid=to_regprocedure('public.protect_external_refund_verification()') AND tgtype=34 AND tgqual IS NULL AND tgnargs=0 AND tgenabled IN ('O','A'))
+        AND NOT coalesce(has_table_privilege('flower_commercial_api',to_regclass('public.external_refund_verifications'),'UPDATE,DELETE,TRUNCATE'),true)
+        AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.seller_finance_events') AND tgname='external_refund_execution_guard' AND tgfoid=to_regprocedure('public.guard_external_refund_execution_event()') AND tgtype=7 AND tgqual IS NULL AND tgnargs=0 AND tgenabled IN ('O','A'))
+        AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.guard_external_refund_pricing()'),'EXECUTE'),false)
+        AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.external_receipt_units(integer)'),'EXECUTE'),false)
+        AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.check_external_refund_units(integer,character varying,jsonb)'),'EXECUTE'),false)
+        AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.guard_external_refund_execution_event()'),'EXECUTE'),false)
+        AND coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.protect_external_refund_verification()'),'EXECUTE'),false)
         AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.financial_cases') AND tgname='protect_external_financial_case' AND tgfoid=to_regprocedure('public.protect_external_finance()') AND tgenabled IN ('O','A'))
         AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.seller_settlements') AND tgname='protect_external_settlement' AND tgfoid=to_regprocedure('public.protect_external_finance()') AND tgenabled IN ('O','A'))
         AND (SELECT count(*)=4 FROM pg_trigger WHERE tgenabled IN ('O','A') AND (
@@ -34,7 +44,7 @@ def schema_ready(db):
         AND NOT has_table_privilege('flower_commercial_api','public.seller_settlements','UPDATE,DELETE,TRUNCATE')
     """)))
     if not structural:return False
-    permissions={'wallets':('SELECT','INSERT','UPDATE'),'wallet_transactions':('SELECT','INSERT'),
+    permissions={'external_refund_verifications':('SELECT','INSERT'),'wallets':('SELECT','INSERT','UPDATE'),'wallet_transactions':('SELECT','INSERT'),
         'seller_finance_events':('SELECT','INSERT'),'seller_obligation_entries':('SELECT','INSERT'),
         'commercial_voucher_funding_refunds':('SELECT','INSERT'),'commercial_voucher_item_funding':('SELECT',),
         'commercial_loyalty_item_discount':('SELECT',),'commercial_parcel_subsidy_commission':('SELECT',)}
@@ -86,7 +96,7 @@ def capture(db,order):
         raise HTTPException(409,'Khoản payOS của đơn chưa được xác minh hoặc trạng thái cần đối soát.')
     validate_payos_receipt(db,order)
     applied=list(db.scalars(select(FinancialCase).join(SellerOrder).where(SellerOrder.order_id==order.id,FinancialCase.kind=='REFUND',FinancialCase.status=='APPLIED')))
-    if any(row.details.get('channel')!='PAYOS' or row.details.get('funded_by')!='PLATFORM' or not row.movement_ref
+    if any(row.details.get('channel')!='PAYOS' or row.details.get('funded_by')!='PLATFORM' or (Decimal(row.details['goods'])+Decimal(row.details['freight'])>0 and not row.movement_ref)
         or (row.outcome or {}).get('refund_destination')!='ORIGINAL' for row in applied):
         raise HTTPException(409,'Hồ sơ hoàn trước đó chưa khớp kênh gốc; giữ nguyên để đối soát.')
     refunded=value(applied,'goods')+value(applied,'freight')
@@ -103,7 +113,10 @@ def remaining(db,parcel):
 
 def fulfillment_allowed(db,parcel):
     goods,freight=remaining(db,parcel)
-    return parcel.status!='CANCELLED' and goods+freight>0 and not refunds(db,parcel.id,('PENDING',))
+    if parcel.status=='CANCELLED' or refunds(db,parcel.id,('PENDING',)):return False
+    if goods+freight>0:return True
+    from app.services import external_refund_workflow as workflow
+    return any(row['remaining_quantity']>0 for row in workflow.availability(db,parcel))
 
 def handoff(db,parcel):
     return db.scalar(select(ExternalShipmentEvent).where(ExternalShipmentEvent.parcel_id==parcel.id,ExternalShipmentEvent.action=='HANDOFF'))
@@ -121,7 +134,10 @@ def settlement_proof(db,parcel):
         raise HTTPException(409,'Kiện còn hồ sơ tài chính chờ xử lý.')
     # Customer receipt was accepted only with the original exact handoff/stock proof.
     goods,freight=remaining(db,parcel)
-    if goods+freight<=0:raise HTTPException(409,'Kiện đã hoàn hết tiền, không còn khoản để quyết toán.')
+    if goods+freight<=0:
+        from app.services import commercial_subsidies
+        entitlement=parcel.seller_payout-sum((Decimal(case.details['seller_share'])+commercial_subsidies.recovered(case)-commercial_subsidies.commission_relief(case) for case in refunds(db,parcel.id,('APPLIED',))),ZERO)
+        if entitlement<=0:raise HTTPException(409,'Kiện đã hoàn hết quyền lợi, không còn khoản để quyết toán.')
 
 def validate_refund_evidence(db,order,parcel,details,excluding=None):
     shipment=manifest(db,parcel);capture(db,order)
@@ -137,14 +153,19 @@ def validate_refund_evidence(db,order,parcel,details,excluding=None):
         if amount!={'goods':parcel.subtotal,'freight':Decimal(shipment.freight_vnd),'seller_share':ZERO,'seller_freight_share':ZERO} or details.get('external_resolution_id'):
             raise HTTPException(409,'Hủy trước bàn giao phải hoàn đủ tiền hàng và toàn bộ cước, không ghi thu hồi Seller đã quyết toán.')
         return
-    if amount['goods']:
-        raise HTTPException(503,'Hoàn tiền hàng theo từng sản phẩm đang chờ đủ chứng từ phân bổ và xác minh giao dịch; chưa được thực hiện.')
+    from app.services import external_refund_workflow as workflow
+    allocation=workflow.validate(db,parcel,details,excluding)
+    if amount['goods'] and not allocation:raise HTTPException(409,'Cần phân bổ số lượng hàng hoàn đã được duyệt.')
     if not handoff(db,parcel):raise HTTPException(409,'Kiện chưa bàn giao phải dùng hồ sơ hủy hoàn toàn bộ.')
     resolution=db.get(ExternalClaimEvent,details.get('external_resolution_id')) if details.get('external_resolution_id') else None
     if not resolution or resolution.parcel_id!=parcel.id or resolution.action!='RESOLVE' or resolution.details.get('outcome')!='REFUND_AUTHORIZED':
         raise HTTPException(409,'Sau bàn giao cần kết luận hồ sơ có chứng từ của Admin cho đúng kiện.')
     if amount['seller_freight_share']!=amount['freight']:raise HTTPException(409,'Cước đã hoàn phải giảm tương ứng khoản phải trả Seller; chi phí hãng không chuyển cho nền tảng.')
     validate_lines(db,parcel,resolution,details,authorizations=[row for row in same if row.details.get('external_resolution_id')==resolution.id])
+    if allocation:
+        allowed={row['order_item_id']:row['quantity'] for row in resolution.details.get('refund_units',[])}
+        prior=workflow.quantities([case for case in same if case.details.get('external_resolution_id')==resolution.id])
+        if any(row['quantity']+prior.get(row['item_id'],0)>allowed.get(row['item_id'],0) for row in allocation):raise HTTPException(409,'Số lượng vượt phần Admin đã duyệt của hồ sơ.')
     for doc in resolution.details['document_ids']:
         owner=db.get(User,resolution.actor_id);external_claims.document(db,owner,parcel.id,doc)
     authorizations=[row for row in same if row.details.get('external_resolution_id')==resolution.id]
@@ -166,7 +187,7 @@ def validate_lines(db,parcel,resolution,details,authorizations):
         raise HTTPException(409,'Phân bổ từng dòng phải khớp đúng tiền hàng hoàn, không lặp SKU.')
     for row in lines:
         item=db.get(OrderItem,row['item_id']);prior=sum((value['goods_vnd'] for case in authorizations for value in case.details.get('refund_lines',[]) if value['item_id']==row['item_id']),0)
-        cap=item.line_total*scope.get(item.id,0)//item.quantity if item and item.quantity else -1
+        cap=item.line_total if details.get('unit_allocation') and item else item.line_total*scope.get(item.id,0)//item.quantity if item and item.quantity else -1
         if not item or item.id not in scope or item.order_id!=parcel.order_id or item.shop_id!=parcel.shop_id or row['goods_vnd']+prior>cap:
             raise HTTPException(409,'Tiền hàng hoàn vượt dòng hoặc số lượng được khai trong hồ sơ gốc.')
 

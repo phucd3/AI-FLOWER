@@ -25,31 +25,53 @@ CREATE INDEX IF NOT EXISTS ix_external_shipment_events_parcel_id ON public.exter
 CREATE UNIQUE INDEX IF NOT EXISTS uq_external_tracking ON public.external_shipment_events(carrier,tracking_code) WHERE action='HANDOFF';
 -- Applicable original capture with per-parcel remaining entitlement; another Shop's refund cannot freeze this parcel.
 CREATE OR REPLACE FUNCTION public.external_verified_funds(oid integer,pid integer) RETURNS boolean
-LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public AS $$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog,public AS $$
 DECLARE paid numeric; payment_state text; total_refund numeric; parcel_refund numeric; parcel_paid numeric;
 BEGIN
  SELECT p.amount,p.status,s.subtotal+x.freight_vnd INTO paid,payment_state,parcel_paid
  FROM public.orders o JOIN public.payments p ON p.order_id=o.id JOIN public.seller_orders s ON s.order_id=o.id
  JOIN public.external_shipments x ON x.parcel_id=s.id
  WHERE o.id=oid AND s.id=pid AND p.method='PAYOS' AND p.amount=o.total_amount AND p.paid_at IS NOT NULL
-   AND o.payment_status=p.status AND p.status IN ('PAID','PARTIALLY_REFUNDED') AND s.status<>'CANCELLED';
+   AND o.payment_status=p.status AND p.status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED') AND s.status<>'CANCELLED';
  IF paid IS NULL THEN RETURN false; END IF;
  IF EXISTS(SELECT FROM public.financial_cases c JOIN public.seller_orders s ON s.id=c.parcel_id
     WHERE s.order_id=oid AND c.kind='REFUND' AND c.status='APPLIED'
       AND (c.details->>'channel' IS DISTINCT FROM 'PAYOS' OR c.details->>'funded_by' IS DISTINCT FROM 'PLATFORM'
-        OR c.movement_ref IS NULL OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL'
+        OR ((c.details->>'goods')::numeric+(c.details->>'freight')::numeric>0 AND c.movement_ref IS NULL) OR c.outcome->>'refund_destination' IS DISTINCT FROM 'ORIGINAL'
         OR coalesce(c.details->>'goods','') !~ '^[0-9]+([.]0+)?$' OR coalesce(c.details->>'freight','') !~ '^[0-9]+([.]0+)?$'))
  THEN RETURN false; END IF;
  SELECT coalesce(sum((c.details->>'goods')::numeric+(c.details->>'freight')::numeric),0),
    coalesce(sum((c.details->>'goods')::numeric+(c.details->>'freight')::numeric) FILTER(WHERE c.parcel_id=pid),0)
  INTO total_refund,parcel_refund FROM public.financial_cases c JOIN public.seller_orders s ON s.id=c.parcel_id
  WHERE s.order_id=oid AND c.kind='REFUND' AND c.status='APPLIED';
- RETURN total_refund<paid AND payment_state=(CASE WHEN total_refund=0 THEN 'PAID' ELSE 'PARTIALLY_REFUNDED' END)
-   AND parcel_refund<parcel_paid AND NOT EXISTS(SELECT FROM public.financial_cases WHERE parcel_id=pid AND kind='REFUND' AND status='PENDING');
+ RETURN total_refund<=paid AND payment_state=(CASE WHEN total_refund=0 THEN 'PAID' WHEN total_refund=paid THEN 'REFUNDED' ELSE 'PARTIALLY_REFUNDED' END)
+   AND (parcel_refund<parcel_paid OR EXISTS(SELECT FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id WHERE s.id=pid AND i.quantity>coalesce((SELECT sum((u->>'quantity')::numeric) FROM public.financial_cases c CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.details::jsonb->'unit_allocation','[]')) u WHERE c.parcel_id=pid AND c.kind='REFUND' AND c.status='APPLIED' AND u->>'item_id'=i.id::text),0))) AND NOT EXISTS(SELECT FROM public.financial_cases WHERE parcel_id=pid AND kind='REFUND' AND status='PENDING');
 EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN false;
 END $$;
 REVOKE ALL ON FUNCTION public.external_verified_funds(integer,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.external_verified_funds(integer,integer) TO flower_commercial_api;
+-- Physical receipt means the remaining original handoff units, excluding
+-- only genuine recorded/verified returns. A cash refund is never stock proof.
+CREATE OR REPLACE FUNCTION public.external_receipt_units(pid integer)
+RETURNS TABLE(order_item_id integer,quantity bigint) LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $$
+BEGIN
+ IF to_regclass('public.inventory_movements') IS NOT NULL AND to_regclass('public.external_claim_events') IS NOT NULL
+   AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.inventory_movements') AND attname='external_inspection_event_id' AND NOT attisdropped) THEN
+  RETURN QUERY EXECUTE $q$
+   SELECT i.id,(i.quantity-coalesce(r.quantity,0))::bigint FROM public.order_items i
+   JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id AND s.seller_id=i.seller_id
+   LEFT JOIN LATERAL(SELECT sum(m.quantity) quantity FROM public.inventory_movements m
+     JOIN public.external_claim_events v ON v.id=m.external_inspection_event_id AND v.parcel_id=s.id AND v.action='VERIFY_RETURN'
+     JOIN public.inventory_issues x ON x.order_item_id=m.order_item_id AND x.batch_id=m.batch_id AND x.parcel_id=s.id
+     WHERE m.order_item_id=i.id AND m.action IN ('RETURN','RETURN_WASTE')) r ON true
+   WHERE s.id=$1 AND i.quantity>coalesce(r.quantity,0) ORDER BY i.id$q$ USING pid;
+ ELSE
+  RETURN QUERY SELECT i.id,i.quantity::bigint FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id AND s.seller_id=i.seller_id WHERE s.id=pid ORDER BY i.id;
+ END IF;
+END $$;
+REVOKE ALL ON FUNCTION public.external_receipt_units(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.external_receipt_units(integer) TO flower_commercial_api;
+
 CREATE OR REPLACE FUNCTION public.protect_external_lifecycle() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE oid integer; buyer integer; seller_user integer; current_state text; prev integer; target text; snapshot_carrier text; handoff integer;
@@ -102,7 +124,7 @@ BEGIN
   SELECT id INTO handoff FROM public.external_shipment_events WHERE parcel_id=NEW.parcel_id AND action='HANDOFF';
   IF json_typeof(NEW.receipt_json->'handoff_event_id') IS DISTINCT FROM 'number'
       OR (NEW.receipt_json->>'handoff_event_id')::numeric IS DISTINCT FROM handoff
-      OR json_typeof(NEW.receipt_json->'lines') IS DISTINCT FROM 'array'
+      OR json_typeof(NEW.receipt_json->'lines') IS DISTINCT FROM 'array' OR json_array_length(NEW.receipt_json->'lines')=0
   THEN RAISE EXCEPTION 'Exact external handoff receipt required'; END IF;
   IF EXISTS(SELECT 1 FROM json_array_elements(NEW.receipt_json->'lines') line
       WHERE json_typeof(line->'order_item_id') IS DISTINCT FROM 'number' OR json_typeof(line->'quantity') IS DISTINCT FROM 'number'
@@ -110,11 +132,11 @@ BEGIN
      OR (SELECT count(*) FROM json_array_elements(NEW.receipt_json->'lines'))<>
         (SELECT count(DISTINCT line->>'order_item_id') FROM json_array_elements(NEW.receipt_json->'lines') line)
      OR EXISTS(SELECT 1 FROM (
-       (SELECT i.id::numeric,i.quantity::numeric FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id WHERE s.id=NEW.parcel_id
+       (SELECT r.order_item_id::numeric,r.quantity::numeric FROM public.external_receipt_units(NEW.parcel_id) r
         EXCEPT SELECT (line->>'order_item_id')::numeric,(line->>'quantity')::numeric FROM json_array_elements(NEW.receipt_json->'lines') line)
        UNION ALL
        (SELECT (line->>'order_item_id')::numeric,(line->>'quantity')::numeric FROM json_array_elements(NEW.receipt_json->'lines') line
-        EXCEPT SELECT i.id::numeric,i.quantity::numeric FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id WHERE s.id=NEW.parcel_id)
+        EXCEPT SELECT r.order_item_id::numeric,r.quantity::numeric FROM public.external_receipt_units(NEW.parcel_id) r)
       ) different)
   THEN RAISE EXCEPTION 'Receipt quantities differ from purchased lines'; END IF;
  END IF;

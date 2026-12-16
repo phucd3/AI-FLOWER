@@ -33,6 +33,10 @@ def claims(stock,monkeypatch):
     for key,value in dict(seller_finance_enabled=True,financial_reconciliation_enabled=True,financial_admin_user_ids={1},
             commercial_finance_approval_mode='SINGLE_ADMIN',seller_bank_encryption_key=SecretStr(Fernet.generate_key().decode())).items():monkeypatch.setattr(settings,key,value)
     with sessions.begin() as db:
+        script(db,'20261204_commercial_voucher_funding.up.sql')
+        funding_sql=(__import__('pathlib').Path(__file__).resolve().parents[1]/'migrations/20261205_commercial_voucher_approvals.up.sql').read_text(encoding='utf-8')
+        for table in ('commercial_voucher_funding_refunds','commercial_parcel_subsidy_commission'):
+            db.execute(text('CREATE TABLE public.'+table+' ('+funding_sql.split('CREATE TABLE public.'+table+' (',1)[1].split(');',1)[0]+');'))
         script(db,'20261130_cod_failed_advance.up.sql')
         script(db,'20261215_external_claims.up.sql');script(db,'20261215_external_claims.up.sql')
         script(db,'20261215_external_return_cost_basis.up.sql');script(db,'20261215_external_return_cost_basis.up.sql')
@@ -46,6 +50,7 @@ def claims(stock,monkeypatch):
             for function in ('capture_external_return_cost_basis','guard_external_return_cost_basis','reject_external_return_cost_truncate'):db.execute(text('DROP FUNCTION public.'+function+'()'))
             db.execute(text('DROP TABLE academic_rate_buckets'))
             db.execute(text('DROP TABLE cod_failed_advance_events'))
+            for table in ('commercial_voucher_funding_refunds','commercial_parcel_subsidy_commission','commercial_voucher_item_funding','commercial_voucher_funding_drafts'):db.execute(text('DROP TABLE IF EXISTS '+table))
 
 def claim_path(pid,admin=False):return f'/api/v1/admin/external-parcels/{pid}/claims' if admin else f'/api/v1/orders/external/parcels/{pid}/claims'
 
@@ -119,7 +124,7 @@ def test_seller_evidence_admin_return_authorization_report_verification_is_not_r
     actor[0]=1
     verified=append(target,pid,'VERIFY_RETURN',dict(document_ids=[doc['id']],return_lines=return_lines,report_event_id=report.json()['event_id']),root=root,admin=True)[0]
     assert verified.status_code==200,verified.text
-    resolution=append(target,pid,'RESOLVE',dict(document_ids=[doc['id']],outcome='REFUND_AUTHORIZED',responsibility='SELLER',goods_vnd=400000,freight_vnd=60000),root=root,admin=True)[0]
+    resolution=append(target,pid,'RESOLVE',dict(document_ids=[doc['id']],outcome='REFUND_AUTHORIZED',responsibility='SELLER',goods_vnd=400000,freight_vnd=60000,refund_units=lines),root=root,admin=True)[0]
     assert resolution.status_code==200,resolution.text
     with sessions() as db:
         assert claims_service.holds(db,pid)

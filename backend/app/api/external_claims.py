@@ -40,11 +40,12 @@ class Resolution(EvidenceDetails):
     responsibility: Literal['SELLER','CARRIER','CUSTOMER','UNDETERMINED']
     goods_vnd: Annotated[int,Field(strict=True,ge=0,le=100000000)]|None=None
     freight_vnd: Annotated[int,Field(strict=True,ge=0,le=100000000)]|None=None
+    refund_units: Annotated[list[ReceiptLine],Field(max_length=100)] = Field(default_factory=list)
     @model_validator(mode='after')
     def money(self):
         if self.outcome=='REFUND_AUTHORIZED':
-            if self.goods_vnd is None or self.freight_vnd is None or self.goods_vnd+self.freight_vnd<=0:raise ValueError('Kết luận hoàn cần ghi rõ tiền hàng và cước được đề nghị hoàn.')
-        elif self.goods_vnd is not None or self.freight_vnd is not None:raise ValueError('Kết luận giải phóng tiền không ghi khoản hoàn.')
+            if self.goods_vnd is None or self.freight_vnd is None or self.goods_vnd+self.freight_vnd<=0 and not self.refund_units:raise ValueError('Kết luận hoàn cần ghi rõ tiền hàng và cước được đề nghị hoàn.')
+        elif self.goods_vnd is not None or self.freight_vnd is not None or self.refund_units:raise ValueError('Kết luận giải phóng tiền không ghi khoản hoàn.')
         return self
 
 class ClaimEventIn(RequestBase):
@@ -59,7 +60,7 @@ class ClaimEventIn(RequestBase):
         expected={'OPEN':OpenDetails,'EVIDENCE':EvidenceDetails,'AUTHORIZE_RETURN':ReturnAuthorization,
             'REPORT_RETURN':ReturnReport,'VERIFY_RETURN':ReturnVerification,'RESOLVE':Resolution}[self.action]
         if type(self.details) is not expected or (self.action=='OPEN')!=(self.root_id is None):raise ValueError('Nội dung hoặc mã hồ sơ không đúng thao tác.')
-        for name,keys in [('lines',('order_item_id',)),('return_lines',('order_item_id','batch_id'))]:
+        for name,keys in [('lines',('order_item_id',)),('refund_units',('order_item_id',)),('return_lines',('order_item_id','batch_id'))]:
             lines=getattr(self.details,name,[])
             if len({tuple(getattr(line,key) for key in keys) for line in lines})!=len(lines):raise ValueError('Không lặp dòng hàng hoặc lô trong một biên bản.')
         ids=getattr(self.details,'document_ids',[])

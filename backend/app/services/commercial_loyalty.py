@@ -327,6 +327,10 @@ def sync_spent_refunds(db, order, *, now=None):
                 ledger.finish_hold(order, capture=False, parcel_id=parcel.id)
         target = reward["points"] if full else _refund_share(
             reward["points"], _refunded_goods(db, parcel.id), parcel.subtotal, whole_points=True)
+        if getattr(parcel,'fulfillment_method','INTERNAL')=='EXTERNAL' and parcel.status!='CANCELLED':
+            executed=list(db.scalars(select(FinancialCase).where(FinancialCase.parcel_id==parcel.id,FinancialCase.kind=='REFUND',FinancialCase.status=='APPLIED')))
+            item_discount=sum((Decimal((case.outcome or {}).get('points_subsidy_reversed_vnd',0)) for case in executed),Decimal(0))
+            target=int(Decimal(reward['points'])*item_discount/Decimal(reward['discount_vnd']))
         if target:
             if ledger is None:
                 ledger = Ledger(db, order.customer_id, now)
