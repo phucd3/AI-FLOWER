@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public pinned SigLIP tokenizer.json SHA-256; a vocabulary-file digest, not an authentication token"
+regexTarget = "secret"
+regexes = ['''^cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322$''']

@@ -2,6 +2,8 @@ import * as ort from 'onnxruntime-web/wasm'
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url'
 import { imagePixels, normalizedImageVector, MODEL_BYTES, MODEL_URL, LOCAL_IMAGE_MODEL } from '../utils/localImageModel'
 
+import { imageQuality, validateLocalImageBytes } from '../utils/localImageQuality'
+
 let session
 const hex = bytes => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
 const status = text => self.postMessage({ status: text })
@@ -44,12 +46,16 @@ self.onmessage = async ({ data }) => {
   try {
     const file = data.file
     if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size <= 0 || file.size > 8 * 1024 * 1024) throw new Error('Chọn ảnh JPG, PNG hoặc WebP tối đa 8 MB.')
+    validateLocalImageBytes(new Uint8Array(await file.arrayBuffer()),file.type)
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
     if (bitmap.width * bitmap.height > 20000000) throw new Error('Ảnh có độ phân giải quá lớn.')
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
     const context = canvas.getContext('2d', { willReadFrequently: true })
     context.drawImage(bitmap, 0, 0)
-    const pixels = imagePixels(context.getImageData(0, 0, bitmap.width, bitmap.height).data, bitmap.width, bitmap.height)
+    const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data
+    const quality = imageQuality(rgba, bitmap.width, bitmap.height)
+    if (quality) { self.postMessage(quality); return }
+    const pixels = imagePixels(rgba, bitmap.width, bitmap.height)
     bitmap.close(); bitmap = null
     canvas.width = canvas.height = 1
     if (!session) {

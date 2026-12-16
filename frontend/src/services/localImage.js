@@ -12,6 +12,7 @@ export function embedLocalImage(file, { signal, onStatus = () => {}, model } = {
     worker.onerror = () => finish(new Error('Thiết bị chưa hỗ trợ mô hình tìm ảnh.'))
     worker.onmessage = ({ data }) => {
       if (data.status) { onStatus(data.status); return }
+      if (data.image_status === 'LOW_QUALITY_IMAGE') { finish(null, data); return }
       if (data.error) { finish(new Error(data.error)); return }
       if (!matchesLocalImageModel(data.model) || !Array.isArray(data.vector) || data.vector.length !== 768) { finish(new Error('Phản hồi mô hình không hợp lệ.')); return }
       finish(null, data)

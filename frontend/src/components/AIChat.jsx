@@ -1,6 +1,7 @@
+import { clearPreviousImageCards } from '../utils/imageSearchResult'
 import { useEffect, useLayoutEffect, useRef, useState, useId } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
-import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2, PanelLeftClose, PanelLeftOpen, Maximize2, Square } from 'lucide-react'
+import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2, PanelLeftClose, PanelLeftOpen, Maximize2, Square, Flower2, ArrowUpRight, Heart, Gift, ShieldCheck, ArrowUp } from 'lucide-react'
 import { sendAIMessage, sendAIImage, formatMoney, localImageCapability, imageSearchError } from '../services/aiService'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { useStore } from '../context/StoreContext'
@@ -125,7 +126,8 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
   useEffect(() => {
     if (open) {
       const body = chatBodyRef.current
-      if (body && followLatest.current) body.scrollTop = body.scrollHeight
+      if (body && messages.length === 1 && messages[0].role === 'ai') body.scrollTop = 0
+      else if (body && followLatest.current) body.scrollTop = body.scrollHeight
       else if (body) setNewMessages(true)
     }
   }, [messages, loading, open, standalone])
@@ -217,6 +219,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
       setAttachmentError('Chọn ảnh JPG, PNG hoặc WebP tối đa 8 MB.')
       return
     }
+    cancelRequest()
     removePreview()
     const url = URL.createObjectURL(file)
     objectURLs.current.add(url)
@@ -231,7 +234,8 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     }
     followLatest.current = true; setNewMessages(false)
     const caption = text.trim() || 'Tìm hoa tương tự ảnh này'
-    const before = [...messages, { role: 'user', image: preview.url, text: caption }]
+    const before = [...clearPreviousImageCards(messages), { role: 'user', image: preview.url, text: caption }]
+    setMessages(before)
     setRequestError(null)
     const controller = startRequest()
     try {
@@ -239,7 +243,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
         { localModel, onStatus: setImageProgress })
       if (pending.current !== controller) return
       const finalConversation = [...conversation, { role: 'user', content: caption }, { role: 'assistant', content: result.text, product_ids: (result.products || []).map(p => p.id) }]
-      const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode }]
+      const finalMessages = [...before, { role: 'ai', text: result.text, products: result.products, intent: result.intent, suggestions: result.suggestions, comparison: result.comparison, shops: result.shops, retrievalMode: result.retrievalMode, imageStatus: result.imageStatus }]
       setConversation(finalConversation); setMessages(finalMessages); saveSession(finalMessages, finalConversation); setPreview(null); setText('')
     } catch (error) {
       if (pending.current !== controller) return
@@ -249,19 +253,35 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     finally { if (pending.current === controller) setImageProgress(''); finishRequest(controller) }
   }
 
+  const showIntro = messages.length === 1 && messages[0].role === 'ai' && (messages[0].text === WELCOME || messages[0].text?.startsWith('Cuộc trò chuyện mới'))
   const renderChatBody = () => (
     <div className="chatBody" ref={chatBodyRef} role="region" tabIndex={0} aria-label="Tin nhắn hội thoại" onScroll={event => {
       const body = event.currentTarget
       followLatest.current = body.scrollHeight - body.scrollTop - body.clientHeight < 64
       if (followLatest.current) setNewMessages(false)
     }}>
-      {messages.map((m, i) => (
+      {showIntro && <section className="assistantWelcome" aria-label="Bắt đầu cùng AI FLOWER">
+        <div className="assistantWelcomeMark"><Flower2 size={38} strokeWidth={1.25}/><span><Sparkles size={13}/></span></div>
+        <span className="assistantEyebrow">MỘT CHÚT CẢM HỨNG, MỘT BÓ HOA ĐÚNG Ý</span>
+        <h2>Hoa đẹp cho<br/><span className="assistantWelcomeAccent">điều bạn muốn nói.</span></h2>
+        <p>Kể mình nghe về người nhận, dịp tặng hay ngân sách.<br className="assistantDesktopBreak"/> Cùng tìm một mẫu hoa phù hợp nhé.</p>
+        <div className="assistantPromptGrid" aria-label="Câu hỏi gợi ý">
+          {QUICK_QUESTIONS.map((question, index) => <button type="button" key={question} aria-label={question} disabled={loading} onClick={() => send(question)}>
+            <span className={`assistantPromptIcon tone${index}`}>{index === 0 ? <Heart size={18}/> : index === 1 ? <Gift size={18}/> : <Sparkles size={18}/>}</span>
+            <span className="assistantPromptCopy"><b>{['Hoa tặng mẹ','Mừng sinh nhật','Lời chúc gửi trao'][index]}</b><small>{['Dưới 500.000 ₫','Nhẹ nhàng, tông hồng','Viết điều bạn muốn nói'][index]}</small></span><ArrowUpRight size={15}/>
+          </button>)}
+          <button type="button" className="assistantImagePrompt" disabled={loading} onClick={() => fileRef.current?.click()}><span className="assistantPromptIcon tone3"><Image size={18}/></span><span className="assistantPromptCopy"><b>Tìm bằng hình ảnh</b><small>Chọn ảnh mẫu bạn thích</small></span><ArrowUpRight size={15}/></button>
+        </div>
+        <div className="assistantWelcomeNote"><ShieldCheck size={13}/><span>Gợi ý từ các sản phẩm đang có trên AI FLOWER</span></div>
+      </section>}
+      {messages.map((m, i) => showIntro ? null : (
         <div key={i} className={`msg ${m.role} ${m.products?.length > 0 ? 'hasProducts' : ''}`}>
           <div>
             {m.image && <img className="chatImage" src={m.image} alt="Ảnh hoa mẫu"/>}
-            {m.text && <div className="msgText">{m.text}</div>}
+            {m.text && <div className="msgText" role={m.imageStatus ? 'status' : undefined}>{m.text}</div>}
             {m.retrievalMode && <small className="retrievalMode">
-              {m.retrievalMode === 'local_image_similarity' ? 'Ảnh tương đồng trên thiết bị · chưa xác nhận loại hoa' :
+              {m.retrievalMode === 'image_domain_rejection' ? 'Kết quả kiểm tra ảnh' :
+              m.retrievalMode === 'local_image_similarity' ? 'Ảnh tương đồng trên thiết bị · chưa xác nhận loại hoa' :
                 m.retrievalMode === 'openrouter_vision_attributes' ? 'Nhận diện thuộc tính ảnh từ provider đã kiểm tra' :
                 m.retrievalMode === 'vision_unavailable' ? 'Nhận diện ảnh chưa sẵn sàng' :
                 m.retrievalMode === 'gemini_vision_attributes' ? 'Gemini nhận diện thuộc tính ảnh mẫu' :
@@ -310,9 +330,6 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
 
           {imageProgress && <div className="assistantModelProgress" role="status" aria-live="polite"><span>{typeof imageProgress==='string'?imageProgress:imageProgress.text}</span>{typeof imageProgress==='object'&&imageProgress.total>0&&<><progress max={imageProgress.total} value={imageProgress.loaded}/><small>{(imageProgress.loaded/1000000).toFixed(1)} / {(imageProgress.total/1000000).toFixed(1)} MB · {Math.floor(imageProgress.loaded/imageProgress.total*100)}%</small></>}</div>}
         </div>}
-        {!preview && messages.length === 1 && <div className="assistantQuickQuestions" aria-label="Câu hỏi gợi ý">
-          {QUICK_QUESTIONS.map(question => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>{question}</button>)}
-        </div>}
         {newMessages && <button type="button" className="assistantNewMessages" onClick={() => { followLatest.current = true; setNewMessages(false); const body = chatBodyRef.current; if (body) body.scrollTop = body.scrollHeight }}>Xem tin nhắn mới</button>}
         <div className="assistantComposer" role="group" aria-label="Gửi yêu cầu trợ lý"><div className="chatInput">
           <button type="button" className="assistantPickImage" aria-label="Chọn ảnh hoa mẫu" title="Tìm hoa bằng hình ảnh"
@@ -324,10 +341,10 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
             }} placeholder="Mô tả bó hoa bạn đang tìm..." aria-label="Mô tả hoa muốn tìm" disabled={loading}/>
           {loading&&<button type="button" className="assistantCancel" aria-label={preview ? "Dừng xử lý ảnh" : "Dừng phản hồi"} onClick={cancelRequest}><Square size={16}/></button>}
           <button type="button" className={`send ${preview ? 'imageSend' : ''}`} aria-label={preview ? (COMMERCIAL_LIVE ? 'Tìm ảnh tương đồng' : 'Phân tích ảnh') : 'Gửi câu hỏi'}
-            onClick={() => preview ? sendImage() : send()} disabled={loading || (!text.trim() && !preview) || (Boolean(preview) && COMMERCIAL_LIVE && (!modelConsent || !localModel))}>{preview ? <><Sparkles size={17}/><span>Tìm ảnh</span></> : <Send size={18}/>}</button>
+            onClick={() => preview ? sendImage() : send()} disabled={loading || (!text.trim() && !preview) || (Boolean(preview) && COMMERCIAL_LIVE && (!modelConsent || !localModel))}>{preview ? <><Sparkles size={17}/><span>Tìm ảnh</span></> : <ArrowUp size={19}/>}</button>
         </div>
         </div>
-        <div className="hint assistantFooter"><ShoppingBag size={12}/> {compact ? 'Giá · đánh giá · ngày giao. Nhấn tiêu đề để mở AI Assistant đầy đủ.' : 'AI lấy dữ liệu trực tiếp từ marketplace. Bạn có thể hỏi tiếp, so sánh, xem chi tiết và thêm vào giỏ.'}</div>
+        <div className="hint assistantFooter"><ShoppingBag size={12}/> Kiểm tra thông tin sản phẩm và ngày giao trước khi đặt.</div>
   </>
 
   if (hidden) return null
@@ -338,13 +355,13 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
       role={compact?'dialog':undefined} aria-label={compact?'Trợ lý AI nhanh':undefined}>
       <div className="chatPanel">
         <div className="chatHead">
-          <div className="aiAvatar"><Sparkles size={19}/></div>
+          <div className="aiAvatar"><Flower2 size={23} strokeWidth={1.5}/></div>
           {standalone && full
-            ? <div className="chatHeadTitle"><b>AI FLOWER Assistant</b><span>Tìm kiếm · So sánh · Tư vấn · Đặt hoa</span></div>
-            : <button className="chatHeadTitle" onClick={() => compact && expand()}><b>AI FLOWER Assistant</b><span>{compact ? 'Nhấn để mở trợ lý đầy đủ' : 'Tìm kiếm · So sánh · Tư vấn · Đặt hoa'}</span></button>}
+            ? <div className="chatHeadTitle"><b>AI FLOWER <span className="assistantBrandSuffix">Assistant</span></b><span className="assistantAvailability"><i/> Cùng bạn chọn hoa</span></div>
+            : <button className="chatHeadTitle" onClick={() => compact && expand()}><b>AI FLOWER <span className="assistantBrandSuffix">Assistant</span></b><span className="assistantAvailability"><i/> Cùng bạn chọn hoa</span></button>}
           {full&&<button type="button" className="iconButton" aria-label="Ẩn hoặc hiện lịch sử hội thoại" aria-expanded={historyOpen} aria-controls={historyId} onClick={()=>setHistoryOpen(value=>!value)}>{historyOpen?<PanelLeftClose size={18}/>:<PanelLeftOpen size={18}/>}</button>}
           <button className="iconButton" title="Cuộc trò chuyện mới" onClick={() => reset(true)}><RotateCcw size={16}/></button>
-          {compact && <button className="continueChat" aria-label="Mở trang AI đầy đủ" disabled={loading} onClick={expand}><Maximize2 size={14}/> Trò chuyện thêm</button>}
+          {compact && <button className="continueChat" aria-label="Mở trang AI đầy đủ" disabled={loading} onClick={expand}><Maximize2 size={16}/><span>Mở rộng</span></button>}
           {compact && <button className="close" aria-label="Đóng trợ lý AI" onClick={() => setOpen(false)}><X size={18}/></button>}
         </div>
         {full ? <div className="fullChatLayout">
@@ -359,7 +376,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     </div>}
   </>
   return standalone && full ? <main className="aiPage">
-    <div className="assistantPageIntro"><h1 ref={headingRef} tabIndex={-1}>Trợ lý chọn hoa</h1><p>Mô tả dịp tặng, ngân sách hoặc chọn ảnh mẫu để tìm hoa trong catalog.</p></div>
+    <div className="assistantPageIntro"><div><span className="assistantPageEyebrow">AI FLOWER / KHÔNG GIAN CẢM HỨNG</span><h1 ref={headingRef} tabIndex={-1}>Trợ lý chọn hoa</h1></div><p><Flower2 size={16}/> Một lời nhắn, ngàn cách trao yêu thương.</p></div>
     {assistant}
   </main> : assistant
 }

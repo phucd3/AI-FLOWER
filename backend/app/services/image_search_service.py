@@ -165,3 +165,32 @@ def analyze_flower_palette(raw: bytes, content_type: str | None) -> dict:
 def analyze_flower_image(raw: bytes, content_type: str | None) -> str | None:
     """Backward-compatible helper returning only the dominant colour."""
     return analyze_flower_palette(raw, content_type)["primary"]
+
+
+def validate_search_image(raw: bytes, content_type: str | None) -> dict:
+    """Strict decoding/quality only; never infer flower presence from colors."""
+    prepare_model_image(raw, content_type)
+    with Image.open(BytesIO(raw)) as source:
+        image=ImageOps.exif_transpose(source).convert('RGBA')
+        width,height=image.size
+        if min(width,height)<48:
+            return {'status':'LOW_QUALITY_IMAGE','reason':'resolution_too_low'}
+        stride=max(1,max(width,height)//128)
+        pixels=image.load();grid=[]
+        for y in range(0,height,stride):
+            row=[]
+            for x in range(0,width,stride):
+                r,g,b,a=pixels[x,y];alpha=a/255
+                row.append((.2126*r+.7152*g+.0722*b)*alpha+255*(1-alpha))
+            grid.append(row)
+        if len(grid)<3 or any(len(row)<3 for row in grid):
+            return {'status':'LOW_QUALITY_IMAGE','reason':'insufficient_image_area'}
+        values=[x for row in grid for x in row];mean=sum(values)/len(values)
+        if sum((x-mean)**2 for x in values)/len(values)<1:
+            return {'status':'LOW_QUALITY_IMAGE','reason':'insufficient_visual_detail'}
+        lap=[grid[y][x-1]+grid[y][x+1]+grid[y-1][x]+grid[y+1][x]-4*grid[y][x]
+             for y in range(1,len(grid)-1) for x in range(1,len(grid[y])-1)]
+        mean=sum(lap)/len(lap)
+        if sum((x-mean)**2 for x in lap)/len(lap)<=1.1:
+            return {'status':'LOW_QUALITY_IMAGE','reason':'insufficient_sharpness'}
+    return {'status':None,'reason':None}

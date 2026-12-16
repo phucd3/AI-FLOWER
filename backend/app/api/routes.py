@@ -5633,6 +5633,12 @@ def _local_visual_snapshot(rows,ctx,db):
 
 
 def _local_visual_search(vector,ctx,db,image_sha256=None):
+    from app.services.image_domain_service import classify_image_domain
+    domain=classify_image_domain(vector)
+    if domain.status!='IN_DOMAIN':
+        return AIChatOut(intent='NO_MATCH',retrieval_mode='local_image_domain',vision_status=domain.status,
+            vision_reason=domain.reason,reply=('Ảnh này không thuộc nhóm hoa hoặc sản phẩm liên quan. Hãy chọn ảnh hoa rõ hơn.'
+                if domain.status=='OUT_OF_DOMAIN' else 'Chưa đủ bằng chứng xác nhận ảnh thuộc nhóm hoa. Hãy gửi ảnh rõ hơn hoặc tìm bằng mô tả.'))
     from app.services.image_vector_store import match_image_candidates
     # Fold sales into the catalog read rather than issuing extra queries per
     # response/card. Schema discovery plus all existing eligibility reads retain
@@ -5734,6 +5740,11 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
         insight = {"colors": []}
     else:
         try:
+            from app.services.image_search_service import validate_search_image
+            quality=validate_search_image(raw,file.content_type if file is not None else None)
+            if quality['status']:
+                return AIChatOut(intent='NO_MATCH',retrieval_mode='image_quality',vision_status=quality['status'],
+                    vision_reason=quality['reason'],reply='Ảnh quá nhỏ hoặc chưa có đủ chi tiết. Hãy gửi ảnh rõ hơn.')
             insight = analyze_flower_palette(raw, file.content_type if file is not None else None)
         except ImageSearchError as exc:
             status_code = 413 if exc.code == "IMAGE_TOO_LARGE" else 400
@@ -5796,6 +5807,7 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
                 "invalid_media_type": "Hãy chọn ảnh JPEG, PNG hoặc WebP tĩnh và hợp lệ.",
                 "empty_image": "Ảnh đang trống. Hãy chọn một ảnh khác.",
             }.get(analysis.reason, "Dịch vụ nhận diện hiện chưa sẵn sàng. Bạn có thể tìm hoa bằng mô tả.")
+            vision_meta['vision_status']=('OUT_OF_DOMAIN' if analysis.reason=='no_flowers' else 'LOW_QUALITY_IMAGE' if analysis.reason=='image_unclear' else analysis.status)
             return AIChatOut(intent="NO_MATCH" if analysis.status == "rejected" else "VISION_UNAVAILABLE",
                              reply=message, retrieval_mode="vision_unavailable", **vision_meta)
         vision = analysis.attributes
@@ -5814,6 +5826,9 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
     if vision is not None and vision.flowers_present != "yes":
         return AIChatOut(intent="NO_MATCH", retrieval_mode="gemini_vision_attributes",
                          reply="Gemini chưa xác nhận được hoa từ ảnh mẫu này. Bạn có thể tìm theo mô tả.")
+    if vision is None:
+        return AIChatOut(intent='NO_MATCH',retrieval_mode='image_domain_unavailable',vision_status='AMBIGUOUS',
+            vision_reason='domain_classifier_unavailable',reply='Chưa đủ bằng chứng xác nhận ảnh thuộc nhóm hoa. Hãy dùng tìm kiếm ảnh cục bộ đã xác minh hoặc mô tả loại hoa.')
     palette = insight["colors"]
     tone = " / ".join(color.lower() for color in palette)
     if vision is None and not palette:

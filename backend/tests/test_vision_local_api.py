@@ -1,6 +1,7 @@
 import asyncio
 from datetime import timedelta
 import json
+from pathlib import Path
 
 from fastapi import FastAPI
 import httpx2
@@ -29,11 +30,12 @@ def local_api(demo_db,monkeypatch):
     db=demo_db['db']
     def session():yield db
     app.dependency_overrides[get_db]=session
+    flower_vector=json.loads((Path(__file__).with_name('fixtures')/'local_image_flower_vector.json').read_text(encoding='utf8'))['vector']
     async def post(user=None,vector=None,descriptor=None,history=None):
         async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),base_url='http://fixture') as client:
             if user is not None:client.cookies.set(ACADEMIC_SESSION,create_token(user))
             return await client.post('/api/v1/ai/image-search',data={
-                'local_embedding':json.dumps(vector if vector is not None else [1.0]+[0.0]*767),
+                'local_embedding':json.dumps(vector if vector is not None else flower_vector),
                 'local_model':json.dumps(descriptor if descriptor is not None else routes._local_visual_descriptor()),
                 'conversation':json.dumps(history or [])})
     return demo_db,post,app

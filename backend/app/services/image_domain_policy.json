@@ -1,0 +1,34 @@
+{
+  "minimum_positive_similarity": 0.03,
+  "minimum_positive_gap": 0.005,
+  "minimum_negative_gap": 0.02,
+  "version": "siglip2-domain-v1",
+  "qualified": true,
+  "prototype_sha256": "3e820738c8dd3ea59a3d40fad8ceef504422ad762e333d40f6acce9909651f8e",
+  "validation": {
+    "queries": 153,
+    "positive_images": 83,
+    "negative_images": 51,
+    "accepted_positive": 60,
+    "false_acceptances": 0,
+    "positive_acceptance": 0.7228915662650602,
+    "false_rejection_rate": 0.27710843373493976,
+    "out_of_domain_rejection_rate": 0.8431372549019608,
+    "false_acceptance_rate": 0.0,
+    "ambiguous": 43
+  },
+  "holdout": {
+    "queries": 167,
+    "positive_images": 62,
+    "negative_images": 78,
+    "accepted_positive": 51,
+    "false_acceptances": 0,
+    "positive_acceptance": 0.8225806451612904,
+    "false_rejection_rate": 0.1774193548387097,
+    "out_of_domain_rejection_rate": 0.8589743589743589,
+    "false_acceptance_rate": 0.0,
+    "ambiguous": 41
+  },
+  "manifest_sha256": "4804ff0e2e073b9f58a6215184b7bbc1822812049e1ca8f009400f099be37e47",
+  "evaluation_sha256": "ddc256dcc27bca8b9448562f0e4772ac3fbd63ae37bcc1acaa8082cf6089ace6"
+}

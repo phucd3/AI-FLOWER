@@ -151,3 +151,183 @@
  .assistant-ui .assistantAttachment .localImageConsent,.assistant-ui .assistantAttachment .localImageConsent small { font-size:9px; line-height:1.25; }
  .assistant-ui .assistantModelProgress small { display:none; }
 }
+
+
+/* AI FLOWER studio: scoped typography, hierarchy and contained composition. */
+.assistant-ui { --assistant-ink:#302d32; --assistant-muted:#81727d; --assistant-accent:#73475e; --assistant-line:#e9e3e5; font-family:'Segoe UI',system-ui,-apple-system,sans-serif; font-size:14px; font-weight:400; -webkit-font-smoothing:antialiased; }
+.assistant-ui :is(button,input,textarea,summary),.assistant-ui .msg>div { font-family:inherit; }
+.assistant-ui button { cursor:pointer; transition:background .16s,border-color .16s,box-shadow .16s; }
+.assistant-ui button:disabled { cursor:not-allowed; }
+.assistant-ui .chatPanel { border-color:#e7dfe3; border-radius:24px; box-shadow:0 20px 70px #35232d18,0 2px 10px #35232d06; }
+.assistant-ui:not(.fullChat) { width:min(460px,calc(100vw - 24px)); }
+.assistant-ui .chatHead { gap:10px; min-height:76px; padding:15px 18px; }
+.assistant-ui .chatHead .aiAvatar { width:42px; height:42px; border:1px solid #ecdee4; border-radius:15px; background:#f7eef2; color:#87566d; }
+.assistant-ui .chatHeadTitle b { font-family:inherit; font-size:13px; font-weight:750; letter-spacing:.065em; line-height:1.5; }
+.assistant-ui .chatHeadTitle b .assistantBrandSuffix { display:inline; margin-left:3px; color:#867783; font-size:12px; font-weight:450; letter-spacing:0; }
+.assistant-ui .chatHeadTitle .assistantAvailability { display:flex; align-items:center; gap:5px; font-size:11px; color:#827983; }
+.assistantAvailability i { width:5px; height:5px; border-radius:50%; background:#7c9b82; }
+.assistant-ui .chatHead :is(.iconButton,.close,.continueChat) { width:34px; min-width:34px; min-height:36px; height:36px; padding:8px; border-color:transparent; border-radius:10px; background:transparent; color:#8b7d86; }
+.assistant-ui .chatHead :is(.iconButton,.close,.continueChat):hover { background:#f5eff2; color:#73475e; }
+.assistant-ui .chatHead .continueChat span { display:none; }
+.assistant-ui .chatBody,.assistant-ui .chatMain .chatBody { padding:24px 20px; background:#fdfcfb; scrollbar-color:#ddd1d8 transparent; }
+.assistant-ui .assistantWelcome { display:flex; flex-direction:column; align-items:center; width:100%; max-width:630px; margin:10px auto; padding:10px 0 8px; text-align:center; }
+.assistantWelcomeMark { position:relative; display:grid; place-items:center; width:78px; height:78px; margin-bottom:23px; color:#986c82; border:1px solid #eadde3; border-radius:26px; background:#faf2f5; transform:rotate(-7deg); }
+.assistantWelcomeMark>svg { transform:rotate(7deg); }
+.assistantWelcomeMark>span { position:absolute; right:-7px; top:-6px; display:grid; place-items:center; width:24px; height:24px; border:3px solid #fdfcfb; border-radius:50%; color:#748c77; background:#eaf0e9; }
+.assistant-ui .assistantEyebrow { font-size:8px; font-weight:650; letter-spacing:.14em; color:#9a818e; }
+.assistant-ui .assistantWelcome h2 { margin:13px 0 14px; font-family:'Segoe UI',Arial,system-ui,sans-serif; font-size:34px; font-weight:500; line-height:1.35; letter-spacing:normal; color:#3e3039; }
+.assistant-ui .assistantWelcome .assistantWelcomeAccent { font-weight:400; color:#936a7e; }
+.assistant-ui .assistantWelcome>p { margin:0; color:#827580; font-size:12px; line-height:1.8; }
+.assistant-ui .assistantPromptGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; width:100%; margin-top:26px; text-align:left; }
+.assistant-ui .assistantPromptGrid button { display:grid; grid-template-columns:28px minmax(0,1fr) 12px; align-items:center; gap:7px; min-width:0; min-height:76px; padding:12px 10px; border:1px solid #eae4e6; border-radius:13px; background:#fff; color:#5c4c57; font-size:11px; line-height:1.55; text-align:left; }
+.assistant-ui .assistantPromptGrid button:hover { border-color:#c7aab9; background:#fbf6f8; box-shadow:0 3px 12px #69415308; }
+.assistant-ui .assistantPromptGrid button>svg { color:#b4a3ae; }
+.assistantPromptIcon { display:grid; place-items:center; width:28px; height:32px; border-radius:9px; color:#a17287; background:#faf0f4; }
+.assistantPromptIcon.tone1 { color:#a58b5f; background:#faf5e9; }
+.assistantPromptIcon.tone2 { color:#7a7a9c; background:#f1f0f9; }
+.assistantPromptIcon.tone3 { color:#73917e; background:#edf4ef; }
+.assistant-ui .assistantWelcomeNote { display:flex; align-items:center; gap:6px; margin-top:19px; color:#a598a1; font-size:9px; line-height:1.5; }
+.assistant-ui .msg { margin-bottom:20px; }
+.assistant-ui .msg>div { font-size:13px; line-height:1.8; }
+.assistant-ui .msg.ai>div { border-color:#eee6eb; border-radius:4px 18px 18px; padding:14px 16px; box-shadow:0 2px 5px #362b3203; }
+.assistant-ui .msg.user { display:flex; justify-content:flex-end; }
+.assistant-ui .msg.user>div { max-width:86%; border-radius:18px 5px 18px 18px; color:#5b3d4e; background:#f1e7ed; padding:11px 16px; }
+.assistant-ui .retrievalMode { font-size:9px; line-height:1.5; color:#9b8996; }
+.assistant-ui .assistantComposer { padding:9px 14px 5px; border-top:0; background:#fff; }
+.commercial-ui .assistant-ui .assistantComposer .chatInput,.assistant-ui .assistantComposer .chatInput { min-height:54px; gap:5px; padding:6px; border:1px solid #e4d9df; border-radius:17px; background:#fff; box-shadow:0 3px 12px #49323d05; }
+.assistant-ui .assistantComposer .chatInput:focus-within { border-color:#ba98aa; box-shadow:0 0 0 3px #94617b0b; }
+.assistant-ui .chatInput textarea { min-height:38px; padding:9px 3px; font-size:13px; line-height:1.5; color:#4d3d47; }
+.assistant-ui .chatInput textarea::placeholder { color:#b0a3ab; }
+.assistant-ui .chatInput :is(.send,.assistantPickImage,.assistantCancel) { width:38px; min-width:38px; min-height:39px; border-radius:12px; }
+.assistant-ui .chatInput .send { background:#73475e; box-shadow:0 2px 5px #73475e18; }
+.assistant-ui .chatInput .send:disabled { opacity:.38; }
+.assistant-ui .chatInput .assistantPickImage,.assistant-ui .chatInput .assistantCancel { background:transparent; color:#9d8392; }
+.assistant-ui .chatInput .assistantPickImage:hover { background:#f7f0f4; }
+.assistant-ui .hint.assistantFooter { justify-content:center; padding:7px 10px 12px; font-size:9px; line-height:1.5; color:#a4949e; }
+.assistant-ui .assistantAttachment { margin-inline:14px; width:calc(100% - 28px); border-radius:15px; background:#fbf6f8; }
+.assistant-ui .assistantFeedbackRegion { padding-inline:14px; }
+.assistant-ui .assistantFeedback { border:1px solid #e8dce2; color:#785565; background:#faf3f6; }
+.assistant-ui .chatProducts { gap:12px; }
+.assistant-ui .chatProduct { gap:9px; padding:12px; border-radius:15px; border-color:#eae3e7; box-shadow:0 2px 8px #48333e04; }
+.assistant-ui .chatProductMain { gap:11px; text-decoration:none; }
+.assistant-ui .chatProductThumbWrap,.assistant-ui .chatProductThumb { width:68px; height:78px; border-radius:10px; }
+.assistant-ui .chatProductInfo b { font-size:12px; line-height:1.55; color:#4d3c47; }
+.assistant-ui .chatProductInfo small { display:block; margin-top:4px; font-size:10px; }
+.assistant-ui .chatMetaGrid strong { font-size:12px; color:#72465e; }
+.assistant-ui .chatMetaGrid small { font-size:9px; line-height:1.5; }
+.assistant-ui .chatProductActions { padding-top:4px; border-top:1px solid #f1ebee; }
+.assistant-ui .chatProductActions :is(a,button) { min-height:35px; padding:7px 9px; border-radius:9px; font-size:10px; }
+.assistant-ui .chatProductActions .chatDetail { color:#765369; background:#f6f0f4; border-color:#f0e4ec; }
+.assistant-ui .chatProductActions .chatCompare { background:#fff; color:#9a8593; border-color:#ece4e9; }
+.assistant-ui .fullChatLayout { grid-template-columns:238px minmax(0,1fr); }
+.assistant-ui .recentChats { padding:22px 14px; background:#faf8f9; border-color:#eee7eb; }
+.assistant-ui .recentHeader { padding-bottom:23px; }
+.assistant-ui .recentHeader b { font-size:12px; font-weight:650; }
+.assistant-ui .recentHeader small { margin-top:3px; font-size:10px; color:#a2929d; }
+.assistant-ui .recentHeader button { min-height:35px; color:#875c74; border-color:#e4d5df; border-radius:10px; }
+.assistant-ui .recentItem { margin-bottom:6px; border:1px solid transparent; }
+.assistant-ui .recentItem.active { background:#f0e6ec; border-color:#ebdde5; }
+.assistant-ui .recentOpen { padding:12px 7px; color:#7c6473; }
+.assistant-ui .recentOpen b { font-size:11px; font-weight:550; }
+.assistant-ui .recentOpen small { margin-top:4px; font-size:9px; color:#ad98a5; }
+.assistant-ui .recentEmpty { padding:12px 6px; font-size:11px; line-height:1.75; color:#9c8d96; }
+.commercial-ui main.aiPage { max-width:1600px; padding:22px 30px 26px; background:#f6f3f5; }
+.commercial-ui main.aiPage>.assistantPageIntro { justify-content:space-between; align-items:center; margin-bottom:19px; }
+.assistantPageEyebrow { font-family:'Segoe UI',system-ui,sans-serif; font-size:9px; letter-spacing:.13em; color:#a58a9b; }
+.commercial-ui main.aiPage>.assistantPageIntro h1 { margin-top:6px; font-family:'Segoe UI',system-ui,sans-serif; font-size:23px; font-weight:550; letter-spacing:-.5px; color:#523c4a; }
+.commercial-ui main.aiPage>.assistantPageIntro p { display:flex; align-items:center; gap:7px; font-family:'Segoe UI',system-ui,sans-serif; color:#a08a98; font-size:11px; }
+.assistant-ui.fullChat .chatHead { min-height:76px; }
+.assistant-ui.fullChat .chatBody { padding:35px clamp(20px,5vw,82px); }
+.assistant-ui.fullChat .assistantWelcome { margin:18px auto; }
+.assistant-ui.fullChat .assistantWelcome h2 { font-size:46px; }
+.assistant-ui.fullChat .assistantWelcome>p { font-size:13px; }
+.assistant-ui.fullChat .assistantPromptGrid { max-width:590px; gap:12px; margin-top:30px; }
+.assistant-ui.fullChat .assistantPromptGrid button { min-height:76px; padding:14px 16px; font-size:12px; }
+.assistant-ui.fullChat .assistantEyebrow { font-size:9px; }
+.assistant-ui.fullChat .chatBody>.msg { max-width:900px; margin-inline:auto; }
+.assistant-ui.fullChat .assistantComposer { padding:10px clamp(16px,4vw,60px) 5px; }
+.assistant-ui.fullChat .assistantAttachment { max-width:900px; justify-self:center; }
+.assistant-ui.fullChat .chatProducts { grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); }
+.aiFab { gap:9px; min-height:50px; padding:12px 19px; border-color:#875d74; background:#73475e; font-family:'Segoe UI',system-ui,sans-serif; font-size:13px; font-weight:600; box-shadow:0 6px 25px #73475e30; }
+@media(max-width:900px) { .assistant-ui.hasHistory .fullChatLayout { grid-template-columns:200px minmax(0,1fr); } .assistant-ui.fullChat .chatBody { padding:22px; } .assistant-ui.fullChat .assistantWelcome h2 { font-size:37px; } }
+@media(max-width:600px) {
+ .assistant-ui:not(.fullChat) { width:calc(100vw - 20px); }
+ .assistant-ui .chatHead { min-height:68px; padding:12px; gap:7px; }
+ .assistant-ui .chatHead .aiAvatar { width:37px; height:37px; border-radius:12px; }
+ .assistant-ui .chatHeadTitle b { font-size:11px; letter-spacing:.04em; }
+ .assistant-ui .chatHeadTitle b .assistantBrandSuffix { font-size:10px; }
+ .assistant-ui .chatHeadTitle .assistantAvailability { display:flex; font-size:10px; }
+ .assistant-ui .chatHead :is(.iconButton,.close,.continueChat) { width:30px; min-width:30px; }
+ .assistant-ui .chatBody,.assistant-ui .chatMain .chatBody { padding:18px 14px; }
+ .assistant-ui .assistantWelcome { margin-top:8px; padding-top:2px; }
+ .assistantWelcomeMark { width:64px; height:64px; margin-bottom:20px; border-radius:23px; }
+ .assistant-ui .assistantWelcome h2 { font-size:32px; }
+ .assistant-ui .assistantEyebrow { font-size:7px; }
+ .assistant-ui .assistantWelcome>p { font-size:11px; }
+ .assistant-ui .assistantPromptGrid { gap:8px; margin-top:22px; }
+ .assistant-ui .assistantPromptGrid button { min-height:76px; padding:9px 8px; grid-template-columns:24px minmax(0,1fr); gap:6px; font-size:10px; }
+ .assistant-ui .assistantPromptGrid button>svg { display:none; }
+ .assistantPromptIcon { width:24px; height:29px; }
+ .assistant-ui .assistantComposer { padding:7px 10px 4px; }
+ .assistant-ui .fullChatLayout,.assistant-ui.hasHistory .fullChatLayout { grid-template-columns:minmax(0,1fr); }
+ .assistant-ui .recentChats:not([hidden]) { inset:70px auto 10px 10px; }
+ .commercial-ui main.aiPage { padding:12px 10px; }
+ .commercial-ui main.aiPage>.assistantPageIntro { margin-bottom:12px; }
+ .commercial-ui main.aiPage>.assistantPageIntro h1 { font-size:19px; }
+ .commercial-ui main.aiPage>.assistantPageIntro p { display:none; }
+ .assistant-ui.fullChat .chatBody { padding:20px 16px; }
+ .assistant-ui.fullChat .assistantWelcome h2 { font-size:34px; }
+ .assistant-ui.fullChat .assistantPromptGrid button { font-size:10px; padding:10px; }
+ .assistant-ui.fullChat .assistantWelcome { margin-top:8px; }
+ .assistant-ui.fullChat .assistantComposer { padding:7px 10px 4px; }
+ .assistant-ui .chatProducts { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-height:600px) {
+ .assistant-ui .chatHead,.assistant-ui.fullChat .chatHead { min-height:49px; padding-block:5px; }
+ .assistant-ui .chatHead .aiAvatar { width:31px; height:31px; }
+ .assistant-ui .chatHeadTitle .assistantAvailability { display:none; }
+ .assistant-ui .hint.assistantFooter { display:none; }
+ .assistant-ui .chatInput textarea { min-height:32px; max-height:72px; padding-block:6px; }
+ .commercial-ui .assistant-ui .assistantComposer .chatInput,.assistant-ui .assistantComposer .chatInput { min-height:46px; }
+ .assistant-ui .assistantComposer,.assistant-ui.fullChat .assistantComposer { padding-block:5px; }
+ .assistant-ui .chatBody,.assistant-ui .chatMain .chatBody { padding-block:10px; }
+ .assistant-ui .assistantWelcome { margin-top:3px; }
+ .assistantWelcomeMark { margin-bottom:13px; }
+}
+@media(prefers-reduced-motion:reduce) { .assistant-ui button { transition:none; } }
+
+/* The storefront's legacy universal Times !important rule must not override
+   this component's explicit, self-contained typography. */
+.app .assistant-ui,.app .assistant-ui *,.app .assistant-ui .chatHead :is(b,span),.app .assistant-ui .hint { font-family:'Segoe UI',system-ui,-apple-system,sans-serif !important; }
+.app .assistant-ui .assistantWelcome h2,.app .assistant-ui .assistantWelcome .assistantWelcomeAccent { font-family:'Segoe UI',Arial,system-ui,sans-serif !important; }
+.app .aiPage .assistantPageIntro,.app .aiPage .assistantPageIntro * { font-family:'Segoe UI',system-ui,-apple-system,sans-serif !important; }
+
+.assistant-ui .assistantWelcome>p { color:#756974; }
+.assistant-ui .assistantWelcomeNote { color:#887985; font-size:10px; }
+.assistant-ui .assistantPromptCopy b { display:block; font-size:12px; font-weight:550; color:#5c4656; line-height:1.5; }
+.assistant-ui .assistantPromptCopy small { display:block; margin-top:3px; color:#93808e; font-size:10px; line-height:1.5; }
+.assistant-ui .chatInput textarea:focus-visible { outline:none; }
+.commercial-ui .assistantPageIntro h1:focus { outline:none; }
+.app .assistant-ui .assistantWelcome h2,.app .assistant-ui .assistantWelcome .assistantWelcomeAccent { font-family:'Segoe UI',system-ui,sans-serif !important; font-weight:500; font-style:normal; font-synthesis:none; letter-spacing:normal; }
+.assistant-ui .assistantWelcome .assistantWelcomeAccent { font-style:normal; }
+.assistant-ui.fullChat .assistantWelcome { margin:0 auto; }
+.assistant-ui.fullChat .assistantWelcomeMark { width:60px; height:60px; margin-bottom:16px; border-radius:21px; }
+.assistant-ui.fullChat .assistantWelcome h2 { margin:10px 0 12px; font-size:40px; line-height:1.35; }
+.assistant-ui.fullChat .assistantPromptGrid { margin-top:24px; }
+.assistant-ui.fullChat .assistantPromptGrid button { min-height:68px; }
+.assistant-ui.fullChat .assistantWelcomeNote { margin-top:15px; }
+@media(max-width:600px) {
+ .assistant-ui .assistantEyebrow { font-size:8px; letter-spacing:.09em; }
+ .assistant-ui .assistantPromptCopy b { font-size:11px; }
+ .assistant-ui .assistantPromptCopy small { font-size:9px; }
+ .assistant-ui.fullChat .assistantWelcome h2 { font-size:31px; }
+}
+
+.assistant-ui .chatMetaGrid>div:first-child strong { font-size:15px; font-weight:650; }
+.assistant-ui .chatProduct .productSold { color:#8c7e88; }
+.assistant-ui .chatProduct .compactEligibility { border-color:#e8e2e6; background:#faf7f9; color:#8b7483; border-radius:8px; }
+
+/* Secondary copy remains readable without flattening the visual hierarchy. */
+.assistant-ui .assistantEyebrow,.assistant-ui .assistantPromptCopy small,.assistant-ui .assistantWelcomeNote,.assistant-ui .retrievalMode,.assistant-ui .hint.assistantFooter,.assistant-ui .chatHeadTitle .assistantAvailability { color:#786674; }
+.assistant-ui .hint.assistantFooter,.assistant-ui .retrievalMode { font-size:10px; }
+.assistant-ui .recentHeader small,.assistant-ui .recentOpen small,.assistant-ui .recentEmpty,.assistant-ui .chatMetaGrid small { color:#80707c; }

@@ -22,6 +22,8 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
     unit: p.requested_unit ?? '',
   }
   const eligibility = getAIEligibility(p, selection)
+  const customerCopy = value => String(value || '').replace(/\bAPI\b/g, 'hệ thống').replace(/\bvariant\b/gi, 'biến thể')
+  const eligibilityLabel = eligibility.label === 'Chưa đủ điều kiện theo API' ? 'Cần kiểm tra mẫu và ngày giao' : customerCopy(eligibility.label)
   const selectedVariant = p.variants?.find(v => String(v.id) === String(p.selected_variant_id))
   const orderQuantity = p.selected_variant_order_quantity
   const canAdd = eligibility.canAddToCart && Boolean(selectedVariant) && Number.isInteger(Number(orderQuantity)) && Number(orderQuantity) > 0
@@ -44,7 +46,11 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
   const matchedVariantId = p.selected_variant_id || p.displayVariantId || null
   const detailPath = matchedVariantId ? `/product/${p.id}?variant=${encodeURIComponent(matchedVariantId)}` : `/product/${p.id}`
   const hasMadeToOrder = (p.variants || []).some(v => v.availability_type === 'MADE_TO_ORDER')
-  const stockLabel = p.stock > 0 ? `${p.stock} sản phẩm` : hasMadeToOrder ? 'Làm theo đơn' : 'Hết hàng'
+  const hasPreorder = (p.variants || []).some(v => v.availability_type === 'PRE_ORDER')
+  const hasKnownStock = Boolean(p.variants?.length) && p.variants.every(v => v.stock_quantity != null && Number.isFinite(Number(v.stock_quantity)) && Number(v.stock_quantity) >= 0)
+  const stockLabel = hasKnownStock && Number.isFinite(p.stock) && p.stock > 0 ? `${p.stock} sản phẩm`
+    : hasMadeToOrder ? 'Làm theo đơn' : hasPreorder ? 'Có lựa chọn đặt trước'
+      : hasKnownStock && p.stock === 0 ? 'Hết hàng có sẵn' : 'Chưa xác minh tồn kho'
   const priceLabel = p.displayPrice != null
     ? formatMoney(p.displayPrice)
     : (p.minPrice === p.maxPrice ? formatMoney(p.minPrice) : `${formatMoney(p.minPrice)} – ${formatMoney(p.maxPrice)}`)
@@ -73,18 +79,18 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
     {!compact && p.recommendationReason && <div className="reason"><Sparkles size={11}/> {p.recommendationReason}</div>}
     {eligibility.canAddToCart ? (
       <div className="aiEligibility confirmed" role="status" aria-live="polite">
-        <b>{eligibility.label}</b>
-        <small>{eligibility.message}</small>
+        <b>{eligibilityLabel}</b>
+        <small>{customerCopy(eligibility.message)}</small>
         {p.selected_variant_name && <small>{`${p.selected_variant_name} · Số lượng đặt ${orderQuantity ?? '—'} · ${unitLabel(p.requested_unit)}`}</small>}
       </div>
     ) : compact ? (
       <div className="aiEligibility compactEligibility" role="status" aria-live="polite">
-        <small>{eligibility.label === 'Chưa xác minh' || eligibility.label === 'Chưa xác minh khả năng đặt hàng' ? 'Chọn mẫu & ngày giao tại trang chi tiết' : eligibility.label}</small>
+        <small>{eligibility.label === 'Chưa xác minh' || eligibility.label === 'Chưa xác minh khả năng đặt hàng' ? 'Chọn mẫu & ngày giao tại trang chi tiết' : eligibilityLabel}</small>
       </div>
     ) : (
       <details className="aiEligibility">
-        <summary>{eligibility.label}</summary>
-        <small>{eligibility.message}</small>
+        <summary>{eligibilityLabel}</summary>
+        <small>{customerCopy(eligibility.message)}</small>
         {p.selected_variant_name && <small>{`${p.selected_variant_name} · Số lượng đặt ${orderQuantity ?? '—'} · ${unitLabel(p.requested_unit)}`}</small>}
       </details>
     )}

@@ -87,9 +87,13 @@ def test_only_reviewed_jpeg_can_reach_gemini_vision(demo_db, monkeypatch):
             file, json.dumps(history or []), db, request if authenticated else None,
         ))
 
-    assert run(raw, authenticated=False).retrieval_mode == "color_fallback"
+    unauthenticated = run(raw, authenticated=False)
+    assert unauthenticated.retrieval_mode == "image_domain_unavailable"
+    assert unauthenticated.vision_status == "AMBIGUOUS" and unauthenticated.products == []
     assert payloads == []
-    assert run(raw + b"private metadata").retrieval_mode == "color_fallback"
+    unreviewed = run(raw + b"private metadata")
+    assert unreviewed.retrieval_mode == "image_domain_unavailable"
+    assert unreviewed.vision_status == "AMBIGUOUS" and unreviewed.products == []
     assert payloads == []
     response = run(raw)
     assert response.retrieval_mode == "gemini_vision_attributes"

@@ -1,3 +1,4 @@
+import { normalizeImageSearchResult } from '../utils/imageSearchResult'
 import { reviewRating } from './reviewRating'
 import { ACADEMIC_DEMO, COMMERCIAL_LIVE, api } from './api'
 import { embedLocalImage } from './localImage'
@@ -165,15 +166,21 @@ export async function sendAIImage(file, conversation = [], signal, { localModel,
     if (!matchesLocalImageModel(localModel)) throw new Error('Chưa xác minh được mô hình tìm ảnh.')
     const result = await embedLocalImage(file, { signal, onStatus, model: localModel })
     signal?.throwIfAborted()
+    if (result.image_status === 'LOW_QUALITY_IMAGE') {
+      const rejected = normalizeImageSearchResult({ reply: '', image_status: result.image_status })
+      return { text: rejected.reply, products: [], suggestions: [], comparison: null,
+        intent: rejected.intent, imageStatus: rejected.image_status, visionStatus: rejected.image_status,
+        retrievalMode: 'image_domain_rejection' }
+    }
     local = { local_embedding: result.vector, local_model: result.model, local_image_sha256: result.image_sha256 }
     onStatus?.('Đang đối chiếu với sản phẩm trong catalog…')
   }
-  const result = await api.aiImageSearch(COMMERCIAL_LIVE ? null : file, conversation, signal, local)
+  const result = normalizeImageSearchResult(await api.aiImageSearch(COMMERCIAL_LIVE ? null : file, conversation, signal, local))
   if (typeof result.reply !== "string") throw new Error("Phản hồi phân tích ảnh không hợp lệ.")
   const products = enrichProducts(result.products)
   return {text: result.reply, products, intent: result.intent, suggestions: result.suggestions || [],
     comparison: result.comparison || null, retrievalMode: result.retrieval_mode || (COMMERCIAL_LIVE ? 'local_image_similarity' : 'color_fallback'),
-    visionStatus: result.vision_status, visionProvider: result.vision_provider, visionModel: result.vision_model,
+    imageStatus: result.image_status, visionStatus: result.vision_status, visionProvider: result.vision_provider, visionModel: result.vision_model,
     visionAttributes: result.vision_status === 'recognized' && result.vision_provider && result.retrieval_mode !== 'local_image_similarity'
       ? result.vision_attributes : null }
 }

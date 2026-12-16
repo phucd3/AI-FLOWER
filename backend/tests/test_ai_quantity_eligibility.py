@@ -418,7 +418,7 @@ def test_fallback_applies_all_constraints_to_the_same_variant(demo_db, monkeypat
     assert [variant["price"] for variant in response.products[0].variants] == [150000]
 
 
-def test_image_palette_fallback_returns_only_matching_eligible_products(demo_db, monkeypatch):
+def test_approved_image_attributes_return_only_matching_eligible_products(demo_db, monkeypatch):
     import json
 
     db = demo_db["db"]
@@ -430,18 +430,35 @@ def test_image_palette_fallback_returns_only_matching_eligible_products(demo_db,
     variant.stock_quantity = 5
     db.commit()
 
-    async def read(size):
-        return b"offline fixture"
+    from pathlib import Path
+    from app.config import settings
+    from app.auth import ACADEMIC_SESSION, create_token
+    from app.services import commercial_vision
+    from test_vision_customer_core import attributes
 
-    upload = SimpleNamespace(read=read, content_type="image/png")
-    monkeypatch.setattr(routes, "analyze_flower_palette", lambda *args: {"colors": ["Đỏ"]})
+    # The Owner prohibits authorizing product cards from color alone. Keep all
+    # budget/species/delivery/stock expectations through approved attributes.
+    # Provider observation is synthetic; this test never calls an AI service.
+    for name,value in dict(app_env="commercial_live", recovery_mode=False,
+                           commercial_vision_customer_uploads_enabled=True,
+                           ai_gemini_vision_enabled=True).items():
+        monkeypatch.setattr(settings,name,value)
+    raw=(Path(__file__).resolve().parents[2]/"frontend/public/academic/vision/roses-09.jpg").read_bytes()
+    async def read(size):
+        return raw[:size]
+    upload = SimpleNamespace(read=read, content_type="image/jpeg")
+    request = SimpleNamespace(cookies={ACADEMIC_SESSION:create_token(demo_db["users"]["customer"])})
+    monkeypatch.setattr(routes,"analyze_flower_palette",lambda *args:pytest.fail("Approved vision must not fall back to color"))
+    monkeypatch.setattr(commercial_vision,"analyze_customer_image",lambda *args,**kwargs:
+        commercial_vision.CommercialVisionResult("recognized","recognized",attributes(tones=["red"],palette="vivid"),
+                                                 provider="gemini",model="synthetic-approved-test"))
 
     def search(query):
         history = json.dumps([{"role": "user", "content": query}], ensure_ascii=False)
-        return asyncio.run(routes.ai_image_search(upload, history, db))
+        return asyncio.run(routes.ai_image_search(upload, history, db, request=request, consent=True))
 
     found = search("Hoa hồng dưới 150k")
-    assert found.retrieval_mode == "color_fallback"
+    assert found.retrieval_mode == "gemini_vision_attributes"
     assert [card.id for card in found.products] == [product.id]
     assert not search("Hoa hồng dưới 90k").products
     assert not search("Tulip đỏ").products
@@ -449,3 +466,20 @@ def test_image_palette_fallback_returns_only_matching_eligible_products(demo_db,
     variant.stock_quantity = 0
     db.commit()
     assert search("Hoa hồng dưới 150k").intent == "NO_MATCH"
+
+
+def test_color_without_approved_domain_evidence_never_authorizes_product_cards(demo_db, monkeypatch):
+    from pathlib import Path
+    from app.config import settings
+    from app.services import commercial_vision, academic_gemini
+    for name,value in dict(app_env="test",ai_gemini_vision_enabled=False,
+                           commercial_vision_customer_uploads_enabled=False).items():
+        monkeypatch.setattr(settings,name,value)
+    raw=(Path(__file__).resolve().parents[2]/"frontend/public/academic/vision/roses-09.jpg").read_bytes()
+    async def read(size):return raw[:size]
+    monkeypatch.setattr(commercial_vision,"analyze_customer_image",lambda *args,**kwargs:pytest.fail("No approved provider call"))
+    monkeypatch.setattr(academic_gemini,"_generate",lambda *args,**kwargs:pytest.fail("No approved provider call"))
+    monkeypatch.setattr(routes,"analyze_flower_palette",lambda *args:{"colors":["Đỏ"]})
+    result=asyncio.run(routes.ai_image_search(SimpleNamespace(read=read,content_type="image/jpeg"),None,demo_db["db"]))
+    assert result.intent=="NO_MATCH" and result.vision_status=="AMBIGUOUS"
+    assert result.retrieval_mode=="image_domain_unavailable" and result.products==[]
