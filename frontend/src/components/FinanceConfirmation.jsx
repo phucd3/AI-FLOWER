@@ -74,7 +74,7 @@ export default function FinanceConfirmation() {
         {entry.body?.details?.responsibility&&<p>Trách nhiệm: {({SELLER:'Shop',CARRIER:'Hãng vận chuyển',CUSTOMER:'Customer'})[entry.body.details.responsibility]||'Chưa xác định'}</p>}
         {entry.body?.details?.goods_vnd!=null&&<p>Tiền hàng đề nghị hoàn: <b>{money(entry.body.details.goods_vnd)}</b> · Cước đề nghị hoàn: <b>{money(entry.body.details.freight_vnd)}</b></p>}
         {!!entry.body?.details?.lines?.length&&<p>Số dòng yêu cầu hoàn: {entry.body.details.lines.length} · Tổng số lượng: {entry.body.details.lines.reduce((sum,line)=>sum+line.quantity,0)}</p>}
-        {!!entry.body?.details?.return_lines?.length&&<ul>{entry.body.details.return_lines.map(line=><li key={`${line.order_item_id}:${line.batch_id}`}>Dòng #{line.order_item_id} · lô #{line.batch_id} · {line.quantity} · {({GOOD:'Có thể nhập lại kho',DAMAGED:'Hàng hỏng',EXPIRED:'Hết hạn',UNSALEABLE:'Không thể tái bán'})[line.condition]||'Chưa xác định'}</li>)}</ul>}
+        {!!entry.body?.details?.return_lines?.length&&<ul>{entry.body.details.return_lines.map(line=><li key={`${line.order_item_id}:${line.batch_id}`}>Dòng #{line.order_item_id} · {line.batch_id == null ? 'không theo lô' : `lô #${line.batch_id}`} · {line.quantity} · {({GOOD:'Có thể nhập lại kho',DAMAGED:'Hàng hỏng',EXPIRED:'Hết hạn',UNSALEABLE:'Không thể tái bán'})[line.condition]||'Chưa xác định'}</li>)}</ul>}
         <p>Chứng từ được dẫn: {entry.body?.details?.document_ids?.length||0}. Quyết định này không xác nhận đã chuyển tiền.</p>
       </section>}
       {Math.max(Number(entry.context?.amount || 0), ...[...amounts].map(key => Number(entry.body?.[key] || 0))) >= entry.limit * 0.8 &&

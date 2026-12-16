@@ -73,12 +73,18 @@ try{
  await page.locator('.externalClaimDocuments input[type=checkbox]').check();await page.getByLabel('Số lượng kiểm',{exact:true}).fill('1');await page.getByLabel('Phân loại',{exact:true}).selectOption('DAMAGED')
  await page.getByRole('button',{name:'Báo kiểm hàng hoàn',exact:true}).click();await page.getByText('Đã ghi nhận. Kết luận hoàn tiền chưa phải xác nhận đã chuyển tiền.',{exact:true}).waitFor()
  page=await pageFor('ADMIN');await page.getByLabel('Hồ sơ cần thao tác',{exact:true}).selectOption({index:1});await choose(page,'VERIFY_RETURN')
- await page.getByRole('button',{name:'Xác minh kiểm hàng hoàn',exact:true}).click();await page.getByRole('dialog').waitFor();await screenshotWidths(page,'admin-inspection-confirmation');await confirm(page)
+ await page.getByRole('button',{name:'Xác minh kiểm hàng hoàn',exact:true}).click();await page.getByRole('dialog').waitFor();if(meta.nonbatch){await page.getByRole('dialog').getByText(/không theo lô/).waitFor();assert.equal(await page.getByRole('dialog').getByText(/lô #/).count(),0)}await screenshotWidths(page,'admin-inspection-confirmation');await confirm(page)
  await page.getByText('Đã ghi nhận. Kết luận hoàn tiền chưa phải xác nhận đã chuyển tiền.',{exact:true}).waitFor()
- cases.push('Real batch issue bound to Seller report and exact Admin verified damaged inspection')
+ cases.push(meta.nonbatch?'Real original nonbatch handoff bound to Seller report and exact Admin verified damaged inspection':'Real batch issue bound to Seller report and exact Admin verified damaged inspection')
  page=await pageFor('SELLER')
- await page.getByRole('button',{name:'Ghi nhận 1 hàng hoàn · Hàng hỏng',exact:true}).click();await page.getByText('Đã ghi nhận hàng hoàn theo biên bản; chưa thực hiện hoàn tiền.',{exact:true}).waitFor();
-cases.push('Actual existing inventory return API creates one RETURN_WASTE; SQL oracle checks no money/settlement writes')
+ if(meta.nonbatch){
+  await page.getByText(/Còn 0 chưa ghi nhận/).waitFor()
+  assert.equal(await page.getByRole('button',{name:'Ghi nhận 1 hàng hoàn · Hàng hỏng',exact:true}).count(),0)
+  cases.push('Verified nonbatch damaged return captures immutable proof once with zero saleable-stock increment and no money/settlement')
+ }else{
+  await page.getByRole('button',{name:'Ghi nhận 1 hàng hoàn · Hàng hỏng',exact:true}).click();await page.getByText('Đã ghi nhận hàng hoàn theo biên bản; chưa thực hiện hoàn tiền.',{exact:true}).waitFor();
+  cases.push('Actual existing inventory return API creates one RETURN_WASTE; SQL oracle checks no money/settlement writes')
+ }
  assert.deepEqual(errors,[]);assert(calls.every(call=>call.status<400),JSON.stringify(calls.filter(call=>call.status>=400)));assert.equal(consoleErrors.length,1);assert(/503/.test(consoleErrors[0]))
  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({recorded_at:new Date().toISOString(),status:'PASS',scope:'Real shared UI + actual FastAPI HTTP + isolated PostgreSQL through Docker loopback relay. Synthetic JWT auth adapter and mocked payOS provider observation; no Railway/provider/LIVE certification.',browser:browser.version(),cases,calls,errors,expectedTransportConsole:consoleErrors,simulated_ack_loss_after_real_commit:true},null,2))
  console.log(JSON.stringify({status:'PASS',groups:cases.length,calls:calls.length}))

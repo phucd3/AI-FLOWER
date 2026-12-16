@@ -40,11 +40,15 @@ def claims(stock,monkeypatch):
         script(db,'20261130_cod_failed_advance.up.sql')
         script(db,'20261215_external_claims.up.sql');script(db,'20261215_external_claims.up.sql')
         script(db,'20261215_external_return_cost_basis.up.sql');script(db,'20261215_external_return_cost_basis.up.sql')
+        script(db,'20261216_external_nonbatch_returns.up.sql');script(db,'20261216_external_nonbatch_returns.up.sql')
         db.get(User,1).password_hash=hash_password('Synthetic-stepup-test-only')
         db.execute(text('CREATE TABLE academic_rate_buckets(scope varchar(100) NOT NULL,subject char(64) NOT NULL,window_end bigint NOT NULL,hits integer NOT NULL CHECK(hits>0),PRIMARY KEY(scope,subject,window_end))'))
     try:yield target,bid
     finally:
         with sessions.begin() as db:
+            db.execute(text('DROP TRIGGER capture_external_nonbatch_return ON external_claim_events'))
+            db.execute(text('DROP TABLE external_nonbatch_returns'))
+            for function in ('capture_external_nonbatch_return','protect_external_nonbatch_return','reject_external_nonbatch_truncate'):db.execute(text('DROP FUNCTION public.'+function+'()'))
             db.execute(text('DROP TRIGGER capture_external_return_cost_basis ON inventory_movements'))
             db.execute(text('DROP TABLE external_return_cost_basis'))
             for function in ('capture_external_return_cost_basis','guard_external_return_cost_basis','reject_external_return_cost_truncate'):db.execute(text('DROP FUNCTION public.'+function+'()'))
@@ -439,7 +443,7 @@ def test_browser_real_api_fixture(claims):
             if server.started:break
             time.sleep(.05)
         assert server.started
-        (root/'browser-ready.json').write_text(json.dumps(dict(order_id=oid,parcel_id=pid,batch_id=bid)),encoding='utf-8')
+        (root/'browser-ready.json').write_text(json.dumps(dict(order_id=oid,parcel_id=pid,batch_id=bid,nonbatch=bid is None)),encoding='utf-8')
         deadline=time.monotonic()+200
         while not (root/'browser-result.json').exists():
             assert time.monotonic()<deadline,'Browser bridge timed out';time.sleep(.2)
@@ -447,7 +451,11 @@ def test_browser_real_api_fixture(claims):
         with sessions() as db:
             verified=db.scalar(select(ExternalClaimEvent).where(ExternalClaimEvent.action=='VERIFY_RETURN'))
             assert verified and verified.details['return_lines'][0]['condition']=='DAMAGED'
-            assert db.scalar(text("SELECT count(*) FROM inventory_movements WHERE action='RETURN_WASTE'"))==1
-            assert db.get(InventoryBatch,bid).wasted_quantity==1
+            if bid is None:
+                assert db.execute(text('SELECT quantity,condition,stock_delta FROM external_nonbatch_returns')).one()==(1,'DAMAGED',0)
+                assert db.scalar(text('SELECT count(*) FROM inventory_movements'))==0
+            else:
+                assert db.scalar(text("SELECT count(*) FROM inventory_movements WHERE action='RETURN_WASTE'"))==1
+                assert db.get(InventoryBatch,bid).wasted_quantity==1
             assert db.scalar(select(func.count()).select_from(WalletTransaction))==db.scalar(select(func.count()).select_from(SellerSettlement))==0
     finally:server.should_exit=True;thread.join(timeout=5)

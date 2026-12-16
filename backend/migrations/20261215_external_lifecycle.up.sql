@@ -55,7 +55,18 @@ GRANT EXECUTE ON FUNCTION public.external_verified_funds(integer,integer) TO flo
 CREATE OR REPLACE FUNCTION public.external_receipt_units(pid integer)
 RETURNS TABLE(order_item_id integer,quantity bigint) LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $$
 BEGIN
- IF to_regclass('public.inventory_movements') IS NOT NULL AND to_regclass('public.external_claim_events') IS NOT NULL
+ IF to_regclass('public.external_nonbatch_returns') IS NOT NULL THEN
+  RETURN QUERY EXECUTE $q$
+   SELECT i.id,(i.quantity-coalesce(r.quantity,0)-coalesce(n.quantity,0))::bigint FROM public.order_items i
+   JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id AND s.seller_id=i.seller_id
+   LEFT JOIN LATERAL(SELECT sum(m.quantity) quantity FROM public.inventory_movements m
+     JOIN public.external_claim_events v ON v.id=m.external_inspection_event_id AND v.parcel_id=s.id AND v.action='VERIFY_RETURN'
+     JOIN public.inventory_issues x ON x.order_item_id=m.order_item_id AND x.batch_id=m.batch_id AND x.parcel_id=s.id
+     WHERE m.order_item_id=i.id AND m.action IN ('RETURN','RETURN_WASTE')) r ON true
+   LEFT JOIN LATERAL(SELECT sum(p.quantity) quantity FROM public.external_nonbatch_returns p
+     JOIN public.external_claim_events v ON v.id=p.inspection_event_id AND v.parcel_id=s.id AND v.action='VERIFY_RETURN' WHERE p.order_item_id=i.id) n ON true
+   WHERE s.id=$1 AND i.quantity>coalesce(r.quantity,0)+coalesce(n.quantity,0) ORDER BY i.id$q$ USING pid;
+ ELSIF to_regclass('public.inventory_movements') IS NOT NULL AND to_regclass('public.external_claim_events') IS NOT NULL
    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.inventory_movements') AND attname='external_inspection_event_id' AND NOT attisdropped) THEN
   RETURN QUERY EXECUTE $q$
    SELECT i.id,(i.quantity-coalesce(r.quantity,0))::bigint FROM public.order_items i

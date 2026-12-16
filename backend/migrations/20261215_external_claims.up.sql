@@ -99,8 +99,13 @@ BEGIN
  END LOOP;
  FOR verification IN SELECT * FROM public.external_claim_events WHERE root_id=rid AND action='VERIFY_RETURN' LOOP
   FOR item IN SELECT value FROM json_array_elements(verification.details->'return_lines') LOOP
+   IF item->>'batch_id' IS NULL THEN
+    IF to_regclass('public.external_nonbatch_returns') IS NULL THEN RETURN false; END IF;
+    EXECUTE 'SELECT quantity FROM public.external_nonbatch_returns WHERE inspection_event_id=$1 AND order_item_id=$2' INTO n USING verification.id,(item->>'order_item_id')::integer;
+   ELSE
    SELECT coalesce(sum(quantity),0) INTO n FROM public.inventory_movements WHERE external_inspection_event_id=verification.id
      AND order_item_id=(item->>'order_item_id')::integer AND batch_id=(item->>'batch_id')::integer AND action IN ('RETURN','RETURN_WASTE');
+   END IF;
    IF n IS DISTINCT FROM (item->>'quantity')::numeric THEN RETURN false; END IF;
   END LOOP;
  END LOOP;
@@ -178,6 +183,20 @@ BEGIN
      OR (SELECT count(*) FROM json_array_elements(NEW.details->'return_lines'))<>(SELECT count(DISTINCT (value->>'order_item_id',value->>'batch_id')) FROM json_array_elements(NEW.details->'return_lines'))
   THEN RAISE EXCEPTION 'Authorized physical return scope required'; END IF;
   FOR line IN SELECT value FROM json_array_elements(NEW.details->'return_lines') LOOP
+   IF line->>'batch_id' IS NULL THEN
+    IF NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='public.external_claim_events'::regclass AND tgname='capture_external_nonbatch_return' AND tgtype=5 AND tgqual IS NULL AND tgnargs=0 AND tgenabled IN ('O','A') AND tgfoid=to_regprocedure('public.capture_external_nonbatch_return()'))
+      OR to_regclass('public.external_nonbatch_returns') IS NULL
+      OR json_typeof(line->'order_item_id') IS DISTINCT FROM 'number' OR (line->>'order_item_id') !~ '^[1-9][0-9]*$'
+      OR json_typeof(line->'quantity') IS DISTINCT FROM 'number' OR (line->>'quantity') !~ '^[1-9][0-9]*$'
+      OR line->>'condition' IS NULL OR line->>'condition' NOT IN ('GOOD','DAMAGED','EXPIRED','UNSALEABLE')
+      OR NOT EXISTS(SELECT FROM public.order_items i JOIN public.seller_orders s ON s.order_id=i.order_id AND s.shop_id=i.shop_id AND s.seller_id=i.seller_id
+        WHERE s.id=NEW.parcel_id AND i.id::numeric=(line->>'order_item_id')::numeric AND i.inventory_reservation->>'source' IN ('VARIANT','PRE_ORDER')
+          AND i.inventory_reservation->>'stock_quantity'=CASE WHEN i.inventory_reservation->>'source'='VARIANT' THEN i.quantity::text ELSE '0' END
+          AND i.quantity>=(line->>'quantity')::numeric+coalesce((SELECT sum((v->>'quantity')::numeric) FROM public.external_claim_events e,json_array_elements(e.details->'return_lines') v
+           WHERE e.parcel_id=NEW.parcel_id AND e.action='VERIFY_RETURN' AND v->>'order_item_id'=line->>'order_item_id' AND v->>'batch_id' IS NULL),0)
+          AND EXISTS(SELECT FROM public.external_shipment_events WHERE parcel_id=s.id AND action='HANDOFF'))
+    THEN RAISE EXCEPTION 'Nonbatch return exceeds actual handoff or proof unavailable'; END IF;
+   ELSE
    IF json_typeof(line->'order_item_id') IS DISTINCT FROM 'number' OR json_typeof(line->'batch_id') IS DISTINCT FROM 'number' OR json_typeof(line->'quantity') IS DISTINCT FROM 'number'
       OR (line->>'order_item_id') !~ '^[1-9][0-9]*$' OR (line->>'batch_id') !~ '^[1-9][0-9]*$' OR (line->>'quantity') !~ '^[1-9][0-9]*$'
       OR line->>'condition' IS NULL OR line->>'condition' NOT IN ('GOOD','DAMAGED','EXPIRED','UNSALEABLE') OR NOT EXISTS(
@@ -187,6 +206,7 @@ BEGIN
           WHERE e.parcel_id=NEW.parcel_id AND e.action='VERIFY_RETURN' AND v->>'order_item_id'=line->>'order_item_id' AND v->>'batch_id'=line->>'batch_id'),0)
           AND external_handoff_event_id IS NOT NULL)
    THEN RAISE EXCEPTION 'Return exceeds actual external issue'; END IF;
+   END IF;
   END LOOP;
   IF EXISTS(SELECT FROM (SELECT (value->>'order_item_id')::numeric iid,sum((value->>'quantity')::numeric) qty FROM json_array_elements(NEW.details->'return_lines') GROUP BY 1) actual
     WHERE NOT EXISTS(SELECT FROM public.external_claim_events a,json_array_elements(a.details->'lines') l

@@ -235,6 +235,22 @@ def build(db, shop_id, start, end):
                 waste += value * count
                 sku_row["waste_cost"] += value * count
 
+    # Non-BATCH physical facts are known even while original acquisition cost is
+    # absent. Project quantities without manufacturing a batch, supplier or COGS.
+    if db.scalar(text("SELECT to_regclass('public.external_nonbatch_returns') IS NOT NULL")):
+        physical=db.execute(text("""SELECT r.quantity,r.condition,r.created_at,i.product_name,i.variant_id,v.sku
+          FROM public.external_nonbatch_returns r JOIN public.external_claim_events e ON e.id=r.inspection_event_id AND e.action='VERIFY_RETURN'
+          JOIN public.order_items i ON i.id=r.order_item_id JOIN public.product_variants v ON v.id=i.variant_id
+          JOIN public.seller_orders p ON p.id=e.parcel_id AND p.order_id=i.order_id AND p.shop_id=i.shop_id
+          WHERE p.shop_id=:shop AND r.created_at>=:start AND r.created_at<:end"""),values).mappings()
+        for row in physical:
+            sku_row=sku.setdefault(row['variant_id'],dict(variant_id=row['variant_id'],sku=row['sku'],product=row['product_name'],
+              sold_units=0,returned_units=0,costed_units=0,waste_units=0,cogs=ZERO,gross_sales=ZERO,known=False,waste_cost=ZERO,waste_known=True))
+            sku_row['returned_units']+=row['quantity'];sku_row['known']=False
+            day_unknown.add(_business_day(row['created_at']))
+            if row['condition']!='GOOD':
+                sku_row['waste_units']+=row['quantity'];sku_row['waste_known']=False;unknown_waste+=1
+
     stock = db.execute(text("""
         SELECT COALESCE(SUM(b.available_quantity),0),
            COALESCE(SUM(b.available_quantity) FILTER (WHERE d.unit_cost IS NOT NULL),0),

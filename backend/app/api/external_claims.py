@@ -26,7 +26,7 @@ class ReturnAuthorization(EvidenceDetails):
     lines: Annotated[list[ReceiptLine],Field(min_length=1,max_length=100)]
 
 class ReturnLine(ReceiptLine):
-    batch_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]
+    batch_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]|None=None
     condition: Literal['GOOD','DAMAGED','EXPIRED','UNSALEABLE']
 
 class ReturnReport(EvidenceDetails):

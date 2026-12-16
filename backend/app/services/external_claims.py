@@ -123,14 +123,21 @@ def view(db,user,parcel_id,*,admin=False):
             if not case['resolution']:result.append('RESOLVE')
         return result
     lots=[]
+    nonbatch=nonbatch_ready(db)
     if user.role in {'SELLER','ADMIN'} and db.scalar(text("SELECT to_regclass('public.inventory_issues') IS NOT NULL")):
         lots=[dict(row) for row in db.execute(text('SELECT i.order_item_id,i.batch_id,i.quantity,b.batch_code FROM inventory_issues i JOIN inventory_batches b ON b.id=i.batch_id WHERE i.parcel_id=:parcel ORDER BY i.order_item_id,i.batch_id'),dict(parcel=parcel_id)).mappings()]
+    if user.role in {'SELLER','ADMIN'} and nonbatch and any(row.action=='HANDOFF' for row in lifecycle.events(db,parcel_id)):
+        lots.extend(dict(order_item_id=line.id,batch_id=None,quantity=line.quantity,batch_code='Không theo lô') for line in lines if isinstance(line.inventory_reservation,dict) and line.inventory_reservation.get('source') in {'VARIANT','PRE_ORDER'})
     physical=[]
     return_ready=external_return_ready(db)
     if user.role in {'SELLER','ADMIN'} and return_ready:
         for event in rows:
             if event.action!='VERIFY_RETURN':continue
             for line in event.details['return_lines']:
+                if line.get('batch_id') is None:
+                    proof=db.execute(text('SELECT quantity FROM external_nonbatch_returns WHERE inspection_event_id=:event AND order_item_id=:item'),dict(event=event.id,item=line['order_item_id'])).scalar_one_or_none() if nonbatch else None
+                    physical.append(dict(line,batch_id=None,record_condition=line['condition'],inspection_event_id=event.id,remaining=line['quantity']-(proof or 0)))
+                    continue
                 recorded=db.scalar(text("SELECT coalesce(sum(quantity),0) FROM inventory_movements WHERE external_inspection_event_id=:event AND order_item_id=:item AND batch_id=:batch AND action IN ('RETURN','RETURN_WASTE')"),dict(event=event.id,item=line['order_item_id'],batch=line['batch_id']))
                 from app.models import InventoryBatch
                 from app.services.inventory_service import business_date
@@ -220,7 +227,7 @@ def return_cost_basis_ready(db):
         WHERE c.conrelid=to_regclass('public.external_return_cost_basis') AND c.contype='p' AND c.convalidated AND c.conkey=ARRAY[a.attnum]::smallint[])
       AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.external_return_cost_basis') AND conname='ck_external_return_cost_parcel' AND convalidated)
       AND EXISTS(SELECT FROM pg_proc WHERE oid=to_regprocedure('public.capture_external_return_cost_basis()')
-         AND prosecdef AND provolatile='v' AND proowner<>(SELECT oid FROM pg_roles WHERE rolname='flower_commercial_api') AND proconfig=ARRAY['search_path=pg_catalog'])
+         AND proowner<>(SELECT oid FROM pg_roles WHERE rolname='flower_commercial_api') AND prosecdef AND provolatile='v' AND proowner<>(SELECT oid FROM pg_roles WHERE rolname='flower_commercial_api') AND proconfig=ARRAY['search_path=pg_catalog'])
       AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.inventory_movements') AND tgname='capture_external_return_cost_basis' AND tgtype=5 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.capture_external_return_cost_basis()') AND tgenabled IN ('O','A'))
       AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_return_cost_basis') AND tgname='guard_external_return_cost_basis' AND tgtype=31 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.guard_external_return_cost_basis()') AND tgenabled IN ('O','A'))
       AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_return_cost_basis') AND tgname='external_return_cost_truncate' AND tgtype=34 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND tgfoid=to_regprocedure('public.reject_external_return_cost_truncate()') AND tgenabled IN ('O','A'))
@@ -283,10 +290,18 @@ def event(db,user,parcel_id,payload,*,admin=False):
     verified_global=[event for event in rows if event.action=='VERIFY_RETURN']
     for line in details.get('return_lines',[]):
         if line['order_item_id'] not in line_map:raise HTTPException(409,'Hàng hoàn không thuộc kiện.')
-        issued=db.scalar(text('SELECT quantity FROM inventory_issues WHERE order_item_id=:item AND batch_id=:batch AND parcel_id=:parcel'),
-            dict(item=line['order_item_id'],batch=line['batch_id'],parcel=parcel_id))
+        batch=line.get('batch_id')
+        if batch is None:
+            if not nonbatch_ready(db):raise HTTPException(503,'Chứng từ hàng hoàn không theo lô chưa sẵn sàng.')
+            item=line_map[line['order_item_id']];allocation=item.inventory_reservation or {}
+            if allocation.get('source') not in {'VARIANT','PRE_ORDER'} or not any(row.action=='HANDOFF' for row in lifecycle.events(db,parcel_id)):
+                raise HTTPException(409,'Chưa có chứng từ bàn giao hàng không theo lô.')
+            issued=item.quantity
+        else:
+            issued=db.scalar(text('SELECT quantity FROM inventory_issues WHERE order_item_id=:item AND batch_id=:batch AND parcel_id=:parcel'),
+                dict(item=line['order_item_id'],batch=batch,parcel=parcel_id))
         prior=sum(value['quantity'] for event in verified_global for value in event.details['return_lines']
-            if value['order_item_id']==line['order_item_id'] and value['batch_id']==line['batch_id'])
+            if value['order_item_id']==line['order_item_id'] and value.get('batch_id')==batch)
         if issued is None or line['quantity']+prior>issued:raise HTTPException(409,'Hàng hoàn vượt phần lô thực xuất còn có thể xác minh của kiện.')
     if payload.action in {'REPORT_RETURN','VERIFY_RETURN'}:
         authorization=case['return_authorization']
@@ -344,3 +359,25 @@ def event(db,user,parcel_id,payload,*,admin=False):
     for recipient in recipients:
         db.add(OperationNotification(external_claim_event_id=row.id,recipient_id=recipient,title=f'Hồ sơ kiện #{parcel_id}',body=f'{LABELS[row.action]}. Mở hồ sơ để xem chứng từ và kết luận.'))
     db.flush();result=dict(event_id=row.id,replayed=False,case=view(db,user,parcel_id,admin=admin));db.commit();return result
+
+
+def nonbatch_ready(db):
+    return bool(db.scalar(text("""SELECT to_regclass('public.external_nonbatch_returns') IS NOT NULL
+      AND EXISTS(SELECT FROM pg_proc WHERE oid=to_regprocedure('public.capture_external_nonbatch_return()') AND proowner<>(SELECT oid FROM pg_roles WHERE rolname='flower_commercial_api') AND prosecdef AND provolatile='v' AND proconfig=ARRAY['search_path=pg_catalog'])
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_claim_events') AND tgname='protect_external_claim' AND tgtype=31 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND NOT tgdeferrable AND NOT tginitdeferred AND tgfoid=to_regprocedure('public.protect_external_claim()') AND tgenabled IN ('O','A'))
+      AND EXISTS(SELECT FROM pg_constraint c WHERE conrelid=to_regclass('public.external_nonbatch_returns') AND contype='p' AND convalidated AND (SELECT array_agg(a.attname::text ORDER BY ord) FROM unnest(c.conkey) WITH ORDINALITY x(attnum,ord) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=x.attnum)=ARRAY['inspection_event_id','order_item_id'])
+      AND (SELECT count(*)=3 FROM pg_constraint c WHERE conrelid=to_regclass('public.external_nonbatch_returns') AND contype='f' AND convalidated AND cardinality(conkey)=1 AND cardinality(confkey)=1
+        AND (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.confrelid AND a.attnum=c.confkey[1])='id'
+        AND ((confrelid=to_regclass('public.external_claim_events') AND (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attnum=c.conkey[1])='inspection_event_id')
+          OR (confrelid=to_regclass('public.order_items') AND (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attnum=c.conkey[1])='order_item_id')
+          OR (confrelid=to_regclass('public.product_variants') AND (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attnum=c.conkey[1])='variant_id')))
+
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_claim_events') AND tgname='capture_external_nonbatch_return' AND tgtype=5 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND NOT tgdeferrable AND NOT tginitdeferred AND tgfoid=to_regprocedure('public.capture_external_nonbatch_return()') AND tgenabled IN ('O','A'))
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_nonbatch_returns') AND tgname='protect_external_nonbatch_return' AND tgtype=31 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND NOT tgdeferrable AND NOT tginitdeferred AND tgfoid=to_regprocedure('public.protect_external_nonbatch_return()') AND tgenabled IN ('O','A'))
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.external_nonbatch_returns') AND tgname='nonbatch_return_truncate' AND tgtype=34 AND tgqual IS NULL AND tgnargs=0 AND NOT tgisinternal AND NOT tgdeferrable AND NOT tginitdeferred AND tgfoid=to_regprocedure('public.reject_external_nonbatch_truncate()') AND tgenabled IN ('O','A'))
+      AND coalesce(has_table_privilege('flower_commercial_api',to_regclass('public.external_nonbatch_returns'),'SELECT'),false)
+      AND NOT coalesce(has_table_privilege('flower_commercial_api',to_regclass('public.external_nonbatch_returns'),'INSERT,UPDATE,DELETE,TRUNCATE'),true)
+      AND NOT coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.capture_external_nonbatch_return()'),'EXECUTE'),true)
+      AND NOT coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.protect_external_nonbatch_return()'),'EXECUTE'),true)
+      AND NOT coalesce(has_function_privilege('flower_commercial_api',to_regprocedure('public.reject_external_nonbatch_truncate()'),'EXECUTE'),true)
+      AND NOT has_schema_privilege('flower_commercial_api','public','CREATE')""")))
