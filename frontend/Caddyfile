@@ -38,7 +38,7 @@
 	handle @branding {
 		file_server
 	}
-	@registered path_regexp app_routes ^/(|search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
+	@registered path_regexp app_routes ^/(|search|image-search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
 	handle @registered {
 		rewrite * /index.html
 		file_server
@@ -64,6 +64,14 @@ http://:{$PORT:8080} {
 
 	@commercial expression `"{$COMMERCIAL_BUILD:false}" == "true"`
 	header @commercial Permissions-Policy "geolocation=(self), camera=(), microphone=()"
+	# A document keeps its policy across React navigation. Enable camera only on
+	# the explicitly opted-in loopback TEST origin, including the entry document.
+	@loopback_visual_camera_test {
+		host 127.0.0.1 localhost
+		remote_ip 127.0.0.1 ::1
+		expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$VISUAL_SEARCH_LOOPBACK_CAMERA_TEST:false}" == "true"`
+	}
+	header @loopback_visual_camera_test >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
 	@noindex expression `"{$COMMERCIAL_BUILD:false}" == "true" && !("{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/")`
 	header @noindex X-Robots-Tag "noindex, nofollow"
 	@canonical_home expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/"`

@@ -97,17 +97,25 @@ try {
   await page.addInitScript(() => {
     const media = navigator.mediaDevices
     window.cameraRequests = 0
-    media.getUserMedia = async () => {
+    window.cameraTracks = []
+    media.enumerateDevices = async () => [
+      { kind: 'videoinput', deviceId: 'fixture-rear' },
+      { kind: 'videoinput', deviceId: 'fixture-front' },
+    ]
+    media.getUserMedia = async options => {
       window.cameraRequests += 1
       if (window.cameraError) throw new DOMException('', window.cameraError)
+      window.cameraConstraints = options
       const canvas = document.createElement('canvas')
       canvas.width = 640
       canvas.height = 480
       const context = canvas.getContext('2d')
       const stream = canvas.captureStream(10)
-      window.testCameraTrack = stream.getVideoTracks()[0]
+      const track = stream.getVideoTracks()[0]
+      track.getSettings = () => ({ deviceId: options.video.deviceId?.exact ?? 'fixture-rear' })
+      window.cameraTracks.push(track)
       const paint = setInterval(() => {
-        if (stream.getVideoTracks()[0].readyState !== 'live') { clearInterval(paint); return }
+        if (track.readyState !== 'live') { clearInterval(paint); return }
         context.fillStyle = 'darkgreen'
         context.fillRect(0, 0, 640, 480)
         context.fillStyle = 'lightpink'
@@ -126,12 +134,20 @@ try {
   await page.getByRole('button', { name: 'Mở camera', exact: true }).click()
   await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.vsVideo')?.videoWidth > 0)
+  assert.equal(await page.evaluate(() => window.cameraConstraints.video.facingMode.ideal), 'environment')
+  await page.getByRole('button', { name: 'Đổi camera', exact: true }).click()
+  await page.waitForFunction(() => window.cameraTracks.length === 2 &&
+    document.querySelector('.vsVideo')?.srcObject?.getVideoTracks()[0] === window.cameraTracks[1])
+  assert.deepEqual(await page.evaluate(() => [
+    window.cameraConstraints.video.deviceId.exact, window.cameraTracks[0].readyState,
+  ]), ['fixture-front', 'ended'])
+  await page.waitForFunction(() => document.querySelector('.vsVideo')?.videoWidth > 0)
   await page.getByRole('button', { name: 'Chụp ảnh', exact: true }).click()
   await page.locator('canvas.vsPreview').waitFor()
   const preview = page.locator('canvas.vsPreview')
   await page.waitForFunction(() => document.querySelector('canvas.vsPreview')?.width !== 300)
   const capturedPreview = await preview.evaluate(canvas => canvas.toDataURL())
-  assert.equal(await page.evaluate(() => window.testCameraTrack.readyState), 'ended')
+  assert.equal(await page.evaluate(() => window.cameraTracks[1].readyState), 'ended')
   for (const errorName of ['NotAllowedError', 'NotFoundError']) {
     await page.evaluate(value => { window.cameraError = value }, errorName)
     await page.getByRole('button', { name: 'Chụp lại', exact: true }).click()
@@ -142,6 +158,17 @@ try {
     await page.waitForFunction(expected => document.querySelector('canvas.vsPreview')?.toDataURL() === expected, capturedPreview)
   }
   cases.push('Simulated camera capture stops its tracks, denied and missing camera expose file fallback')
+  await page.evaluate(() => { window.cameraError = null })
+  await page.getByRole('button', { name: 'Chụp lại', exact: true }).click()
+  await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('.vsVideo')?.videoWidth > 0)
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/', { waitUntil: 'commit' })
+  assert.equal(await page.evaluate(() => window.cameraTracks.at(-1).readyState), 'ended')
+  await page.goForward()
+  await page.waitForURL(url => url.pathname === '/image-search', { waitUntil: 'commit' })
+  await page.getByRole('button', { name: 'Mở camera', exact: true }).waitFor()
+  cases.push('Rear preference and selected camera switch release the prior track, browser Back stops remaining stream')
   await loadFile(sample)
   await search()
   assert.equal(last().result, 'EXACT_MATCH')

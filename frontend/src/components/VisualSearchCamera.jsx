@@ -8,9 +8,9 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
   const video = useRef(null)
   const stream = useRef(null)
   const request = useRef(0)
+  const activeDevice = useRef('')
   const [status, setStatus] = useState('ready')
-  const [facing, setFacing] = useState('environment')
-  const [cameraCount, setCameraCount] = useState(0)
+  const [devices, setDevices] = useState([])
   const [torch, setTorch] = useState(null)
   const [message, setMessage] = useState('')
   const [capturing, setCapturing] = useState(false)
@@ -26,6 +26,7 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     stop()
     setStatus('ready')
     setCapturing(false)
+    setMessage('')
   }
 
   useEffect(() => {
@@ -33,7 +34,7 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     return () => { window.removeEventListener('pagehide', pause); stop() }
   }, [])
 
-  async function start(mode) {
+  async function start(deviceId) {
     stop()
     const id = request.current
     setStatus('starting')
@@ -41,14 +42,15 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     setMessage('')
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('', 'NotSupportedError')
+      const camera = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }
       const opened = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: mode }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false,
+        video: { ...camera, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false,
       })
       if (id !== request.current) { stopTracks(opened); return }
       stream.current = opened
       video.current.srcObject = opened
       const [track] = opened.getVideoTracks()
-      setFacing(track.getSettings?.().facingMode || mode)
+      activeDevice.current = track.getSettings?.().deviceId || deviceId || ''
       setTorch(track.getCapabilities?.().torch === true ? false : null)
       setStatus('active')
       track.addEventListener('ended', () => {
@@ -58,8 +60,9 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
         setMessage('Camera đã ngắt kết nối. Bạn có thể chọn ảnh.')
       }, { once: true })
       try {
-        const devices = await navigator.mediaDevices.enumerateDevices()
-        if (id === request.current) setCameraCount(devices.filter(device => device.kind === 'videoinput').length)
+        const available = await navigator.mediaDevices.enumerateDevices()
+        if (id === request.current) setDevices([...new Set(available.filter(device =>
+          device.kind === 'videoinput' && device.deviceId).map(device => device.deviceId))])
       } catch { /* Camera preview is still usable. */ }
     } catch (error) {
       if (id !== request.current) return
@@ -69,6 +72,12 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
         ? 'Trình duyệt chưa cho phép dùng camera. Hãy chọn ảnh từ thiết bị.'
         : 'Không mở được camera. Hãy chọn ảnh từ thiết bị.')
     }
+  }
+
+  function switchCamera() {
+    if (devices.length < 2) return
+    const next = (devices.indexOf(activeDevice.current) + 1) % devices.length
+    start(devices[next])
   }
 
   async function toggleTorch() {
@@ -115,9 +124,9 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     <div className="vsRow">
       {status === 'active' ? <>
         <button type="button" className="vsPrimary" onClick={capture} disabled={capturing}><Camera size={17}/> Chụp ảnh</button>
-        {cameraCount > 1 && <button type="button" disabled={capturing} onClick={() => start(facing === 'environment' ? 'user' : 'environment')}><Repeat2 size={17}/> Đổi camera</button>}
+        {devices.length > 1 && <button type="button" disabled={capturing} onClick={switchCamera}><Repeat2 size={17}/> Đổi camera</button>}
         {torch !== null && <button type="button" onClick={toggleTorch} aria-pressed={torch}><Zap size={17}/> Đèn camera</button>}
-      </> : status === 'ready' && <button type="button" className="vsPrimary" onClick={() => start('environment')}><Camera size={17}/> Cho phép camera</button>}
+      </> : status !== 'starting' && <button type="button" className="vsPrimary" onClick={() => start()}><Camera size={17}/> {status === 'error' ? 'Thử mở lại camera' : 'Cho phép camera'}</button>}
       {status !== 'active' && <button type="button" onClick={() => { pause(); onNativeCapture() }}>Dùng camera của thiết bị</button>}
       <button type="button" onClick={() => { pause(); onFile() }}>Chọn ảnh</button>
     </div>
