@@ -2,6 +2,7 @@
 // text, cookies, storage, query strings, or the fixture credentials.
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 async function bounded(operation) {
   let timer
@@ -64,6 +65,107 @@ export function observeBrowserStartup(page, secrets = []) {
         path: ['[inline]', '[non-HTTP URL]'].includes(script.path) ? script.path : path(new URL(script.path, page.url()).href) }))
       await bounded(writeFile(join(directory, filename), JSON.stringify({ at: new Date().toISOString(),
         path: path(page.url()), events, dom }, null, 2)))
+    },
+  }
+}
+
+const loginRoutes = new Set([
+  '/login', '/api/v1/auth/me', '/api/v1/auth/social/providers',
+  '/api/v1/products', '/api/v1/storefront-mode',
+])
+
+export function loginResource(raw, origin) {
+  const url = new URL(raw)
+  if (url.origin !== origin) return { kind: 'external' }
+  if (loginRoutes.has(url.pathname)) return { kind: 'known', path: url.pathname }
+  if (url.pathname.startsWith('/api/v1/')) return { kind: 'api' }
+  const extension = /\.(css|js|mjs|json|woff2?|png|webp|svg|jpg|ico)$/i.exec(url.pathname)?.[1].toLowerCase()
+  if (extension) return {
+    kind: 'asset',
+    extension,
+    pathFingerprint: createHash('sha256').update(url.pathname).digest('hex').slice(0, 16),
+  }
+  return { kind: 'other' }
+}
+
+function consoleSignal(type, text) {
+  if (/chunkloaderror|dynamically imported module|importing a module script/i.test(text)) return 'chunk_load'
+  if (/content security policy|mixed content|cors policy/i.test(text)) return 'browser_policy'
+  if (/syntaxerror|unexpected token/i.test(text)) return 'syntax'
+  if (/typeerror/i.test(text)) return 'type'
+  if (/referenceerror/i.test(text)) return 'reference'
+  if (/failed to load resource|net::err_/i.test(text)) return 'resource_load'
+  return type === 'error' || type === 'pageerror' ? 'other_error' : 'other_warning'
+}
+
+function finiteTiming(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
+}
+
+export function observeLoginStartup(page, origin) {
+  const start = performance.now()
+  const requested = new WeakMap()
+  const events = []
+  let truncated = 0
+  const elapsed = () => finiteTiming(performance.now() - start)
+  const add = event => {
+    if (events.length === 200) { truncated++; return }
+    events.push({ atMs: elapsed(), ...event })
+  }
+  page.on('request', request => {
+    const identity = { ...loginResource(request.url(), origin), resource: request.resourceType() }
+    requested.set(request, { identity, startMs: elapsed(), status: null })
+    add({ type: 'request', ...identity })
+  })
+  page.on('response', response => {
+    const lookup = requested.get(response.request())
+    if (!lookup) return
+    lookup.status = response.status()
+    const [contentType] = (response.headers()['content-type'] ?? '').toLowerCase().split(';')
+    const mediaType = /^(?:text|application|font|image)\/(?:html|plain|css|javascript|x-javascript|json|woff2?|png|webp|svg\+xml|jpeg|x-icon)$/.test(contentType)
+      ? contentType : null
+    add({ type: 'response', ...lookup.identity, status: lookup.status, mediaType,
+      timeToHeadersMs: elapsed() - lookup.startMs })
+  })
+  page.on('requestfinished', request => {
+    const lookup = requested.get(request)
+    if (!lookup) return
+    add({ type: 'requestfinished', ...lookup.identity, status: lookup.status,
+      elapsedFromRequestMs: elapsed() - lookup.startMs })
+  })
+  page.on('requestfailed', request => {
+    const lookup = requested.get(request)
+    if (!lookup) return
+    const reason = /net::ERR_[A-Z0-9_]+/.exec(request.failure()?.errorText ?? '')?.[0]
+    add({ type: 'requestfailed', ...lookup.identity, status: lookup.status,
+      error: reason ?? 'REQUEST_FAILED', elapsedFromRequestMs: elapsed() - lookup.startMs })
+  })
+  page.on('console', message => {
+    const type = message.type()
+    if (type !== 'error' && type !== 'warning') return
+    add({ type: 'console', level: type, signal: consoleSignal(type, message.text()) })
+  })
+  page.on('pageerror', error => add({ type: 'pageerror', signal: consoleSignal('pageerror', error.toString()) }))
+  page.on('crash', () => add({ type: 'crash' }))
+  return {
+    events,
+    denied(resource, method, reason) {
+      add({ type: 'request_denied', ...loginResource(resource, origin), method, reason })
+    },
+    async read() {
+      let dom
+      try {
+        dom = await bounded(page.evaluate(() => ({
+          readyState: document.readyState,
+          rootChildren: document.getElementById('root')?.childElementCount ?? null,
+          reactManagedRoot: Boolean(Array.from(document.getElementById('root')?.children ?? [])
+            .some(node => Object.keys(node).some(key => key.startsWith('__reactFiber$')))),
+          form: { emails: document.querySelectorAll('input[type=email]').length,
+            passwords: document.querySelectorAll('input[type=password]').length },
+          entryScripts: Array.from(document.scripts).filter(script => Boolean(script.src)).length,
+        })))
+      } catch { dom = { unavailable: true } }
+      return { observationMs: elapsed(), events, truncated, dom }
     },
   }
 }

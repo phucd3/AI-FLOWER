@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { execFile, spawnSync } from 'node:child_process'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { request as httpsRequest } from 'node:https'
-import { tmpdir } from 'node:os'
+import { isIPv4 } from 'node:net'
+import { networkInterfaces, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -14,24 +15,42 @@ const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const output = path.resolve(process.argv[2])
 const evidenceRoot = path.resolve(frontend, '../output/marketplace-upgrade')
 assert(output.startsWith(evidenceRoot + path.sep), 'Use a new evidence directory under output/marketplace-upgrade')
-const manual = process.argv[3] === '--serve'
-assert(process.argv.length === (manual ? 4 : 3), 'Usage: node standalone-camera-https.mjs <evidence-dir> [--serve]')
+const mode = process.argv[3]
+const lan = ['--serve-lan', '--check-lan'].includes(mode)
+const manual = ['--serve', '--serve-lan'].includes(mode)
+const authOnly = ['--check-auth', '--check-lan'].includes(mode)
+assert(process.argv.length === (lan ? 5 : mode ? 4 : 3) && (!mode || manual || authOnly),
+'Usage: node standalone-camera-https.mjs <evidence-dir> [--serve | --check-auth | --serve-lan PRIVATE_IPV4 | --check-lan PRIVATE_IPV4]')
+const bindAddress = lan ? process.argv[4] : '127.0.0.1'
+if (lan) {
+  assert(isIPv4(bindAddress) && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/u.test(bindAddress),
+    'Provide an explicit RFC 1918 address of this computer.')
+  assert(Object.values(networkInterfaces()).flat().some(row => row.address === bindAddress && !row.internal),
+    'This address is not assigned to a local network interface.')
+}
+const protectedOrigin = lan || authOnly
+const siteHost = lan ? bindAddress : 'localhost'
 await mkdir(output, { recursive: false })
 const work = await mkdtemp(path.join(tmpdir(), 'aiflower-camera-https-'))
 const id = randomUUID().replaceAll('-', '')
 const name = `aiflower-https-camera-test-${id}`
 const image = 'ghcr.io/phucd3/ai-flower-demo-frontend@sha256:c8f02d38244edac97a57a0e2e8ef6569de226bc404b572e630b45467d8fcebaf'
 const receipt = {
-  status: 'FAIL', image, scope: 'Isolated loopback HTTPS, Commercial TEST frontend build, synthetic camera, read-only API stubs.',
+  status: 'FAIL', image, scope: 'Isolated HTTPS camera fixture with a Commercial TEST frontend build and read-only API stubs.',
+  listen: lan ? 'authenticated_private_interface' : 'loopback',
   source: {}, browser: null, checks: {},
 }
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 let containerStarted = false
+let containerAttempted = false
 let browser
+let password
+let authorization
 
-function getFromTest(origin, pathname, ca, method = 'GET') {
+function getFromTest(origin, pathname, ca, method = 'GET', credentials = authorization) {
   return new Promise((resolve, reject) => {
-    const request = httpsRequest(origin + pathname, { ca, family: 4, agent: false, timeout: 4000, method }, (response) => {
+    const headers = credentials ? { Authorization: credentials } : undefined
+    const request = httpsRequest(origin + pathname, { ca, family: 4, agent: false, timeout: 4000, method, headers }, (response) => {
       try {
         const cert = response.socket.getPeerX509Certificate()
         assert(cert, 'Fresh HTTPS connection must present a peer certificate')
@@ -60,16 +79,34 @@ async function provision() {
   const baseline = 'http://:{$PORT:8080} {'
   assert(source.startsWith('{\n') || source.startsWith('{\r\n'))
   assert(source.includes(baseline) && source.includes('remote_ip 127.0.0.1 ::1'))
-  // Keep the app's camera matcher intact on the inner listener. Only the test
-  // TLS proxy can connect to it. The outer socket independently binds host loopback.
+  let authentication = ''
+  if (protectedOrigin) {
+    password = randomBytes(24).toString('base64url')
+    authorization = 'Basic ' + Buffer.from('camera-test:' + password).toString('base64')
+    const hashed = spawnSync('docker', ['run', '--rm', '-i', '--network', 'none', '--pull=never',
+      '--entrypoint', 'caddy', image, 'hash-password', '--algorithm', 'bcrypt'], {
+      input: password + '\n', timeout: 20000, encoding: 'utf8',
+    })
+    assert.equal(hashed.status, 0, 'Could not prepare isolated TEST authentication.')
+    const hash = hashed.stdout.trim()
+    assert.match(hash, /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/u)
+    authentication = `basic_auth {
+      camera-test ${hash}
+    }`
+  }
+  // The inner listener and its camera policy remain available only to the
+  // TEST proxy. The outer endpoint cannot reach any application Backend.
   const config = source.replace('auto_https off', 'auto_https disable_redirects')
+    .replace(/^\{\r?\n/u, `{\n\tdefault_sni ${siteHost}\n`)
     .replace(baseline, 'http://:18080 {\n\tbind 127.0.0.1') + `
 
-https://localhost:18443 {
+https://${siteHost}:18443 {
   tls internal
   @notRead not method GET HEAD
   route {
     respond @notRead 405
+    ${authentication}
+    header >Content-Security-Policy "connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'"
     handle /api/v1/auth/me {
       header Content-Type application/json
       respond "{}" 401
@@ -79,7 +116,11 @@ https://localhost:18443 {
       respond "[]" 200
     }
     handle {
-      reverse_proxy 127.0.0.1:18080
+      reverse_proxy 127.0.0.1:18080 {
+        header_up Host localhost
+        header_up -Authorization
+        header_up -Cookie
+      }
     }
   }
 }
@@ -98,17 +139,19 @@ https://localhost:18443 {
   })
   await writeFile(path.join(output, 'build.log'), build.stdout + build.stderr)
   receipt.source.builtIndexSha256 = sha256(await readFile(path.join(dist, 'index.html')))
+  containerAttempted = true
   await exec('docker', ['run', '-d', '--pull=never', '--network', 'bridge', '--name', name,
-    '--label', `ai-flower.camera-https=${id}`, '--publish', '127.0.0.1::18443/tcp',
+    '--label', `ai-flower.camera-https=${id}`, '--publish', `${bindAddress}::18443/tcp`,
     '--env', 'BACKEND_UPSTREAM=127.0.0.1:18188',
     '--env', 'COMMERCIAL_BUILD=true', '--env', 'VISUAL_SEARCH_LOOPBACK_CAMERA_TEST=true',
     '--mount', `type=bind,source=${fixtureCaddyfile},target=/etc/caddy/Caddyfile,readonly`,
     '--mount', `type=bind,source=${dist},target=/srv,readonly`,
-    image, 'caddy', 'run', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
+    image, 'timeout', '-s', 'TERM', '1860', 'caddy', 'run', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
   containerStarted = true
   const binding = (await exec('docker', ['port', name, '18443/tcp'])).stdout.trim()
-  assert.match(binding, /^127\.0\.0\.1:\d+$/u)
-  const origin = `https://localhost:${binding.split(':')[1]}`
+  const [host, port, ...rest] = binding.split(':')
+  assert(host === bindAddress && /^\d+$/u.test(port) && !rest.length)
+  const origin = `https://${siteHost}:${port}`
   receipt.target = origin
   for (let attempt = 0; attempt < 15; attempt++) {
     try {
@@ -125,6 +168,15 @@ https://localhost:18443 {
 }
 
 async function checkTLS({ origin, ca }) {
+  if (protectedOrigin) {
+    const denied = await getFromTest(origin, '/image-search', ca, 'GET', null)
+    assert.equal(denied.status, 401)
+    assert.match(denied.headers['www-authenticate'], /^Basic /u)
+    const wrong = 'Basic ' + Buffer.from('camera-test:wrong-test-password').toString('base64')
+    assert.equal((await getFromTest(origin, '/image-search', ca, 'GET', wrong)).status, 401)
+    assert.equal((await getFromTest(origin, '/api/v1/ai/capabilities', ca, 'GET', null)).status, 401)
+    receipt.checks.authentication = { missingCredentials: 401, incorrectCredentials: 401, guestApiMissingCredentials: 401 }
+  }
   const results = await Promise.all(['/image-search', '/image-search/', '/image-search/unregistered'].map(async (route) => {
     const response = await getFromTest(origin, route, ca)
     assert.equal(response.authorized, true)
@@ -136,6 +188,7 @@ async function checkTLS({ origin, ca }) {
     return { route, status: response.status, protocol: response.tlsVersion, verifiedTestCA: true }
   }))
   receipt.checks.network = results
+  if (protectedOrigin) receipt.checks.authentication.acceptedCredentialsCameraPageStatus = results[0].status
   const posts = await Promise.all(['/api/v1/auth/me', '/api/v1/catalog/image-search', '/image-search'].map(async route => {
     const response = await getFromTest(origin, route, ca, 'POST')
     assert.equal(response.authorized, true)
@@ -234,11 +287,14 @@ try {
     receipt.status = 'HTTPS_READY_HARDWARE_PENDING'
     await writeFile(path.join(output, 'test-ca-public.crt'), test.ca)
     console.log(JSON.stringify({ url: test.origin + '/image-search', chromeLeafSPKI: test.keyPin,
-      sessionDurationMinutes: 30, scope: 'Loopback only, synthetic data and read-only stubs' }))
+      sessionDurationMinutes: 30, scope: lan ? 'Private interface, authenticated, read-only' : 'Loopback, read-only',
+      ...(lan ? { user: 'camera-test', password } : {}) }))
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 30 * 60 * 1000)
       for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { clearTimeout(timer); resolve() })
     })
+  } else if (authOnly) {
+    receipt.status = 'PASS'
   } else {
     await verifyBrowser(test)
     receipt.status = 'PASS'
@@ -251,15 +307,29 @@ try {
   }
   throw error
 } finally {
-  await browser?.close()
-  if (containerStarted) {
-    const { stdout } = await exec('docker', ['inspect', name, '--format', '{{index .Config.Labels "ai-flower.camera-https"}}'])
-    assert.equal(stdout.trim(), id)
-    await exec('docker', ['rm', '-f', name])
+  const failures = []
+  async function clean(resource, operation) {
+    try { await operation() } catch { failures.push(resource) }
   }
-  // Work was created by mkdtemp directly under tmpdir and never reassigned.
-  assert.equal(path.dirname(work), tmpdir())
-  await rm(work, { recursive: true, force: true })
-  receipt.cleanedUp = true
+  await clean('browser', async () => browser?.close())
+  if (containerAttempted) await clean('container', async () => {
+    const { stdout } = await exec('docker', ['ps', '-aq', '--filter', `name=^/${name}$`,
+      '--filter', `label=ai-flower.camera-https=${id}`], { timeout: 10000 })
+    const container = stdout.trim()
+    if (container) {
+      assert.match(container, /^[a-f0-9]{12,64}$/u)
+      await exec('docker', ['rm', '-f', container], { timeout: 10000 })
+    }
+  })
+  await clean('temporary_workspace', async () => {
+    assert.equal(path.dirname(work), tmpdir())
+    await rm(work, { recursive: true, force: true })
+  })
+  receipt.cleanedUp = failures.length === 0
+  if (!receipt.cleanedUp) {
+    receipt.cleanupFailures = failures
+    receipt.status = 'FAIL'
+    process.exitCode = 1
+  }
   await writeFile(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n')
 }

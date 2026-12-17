@@ -377,3 +377,85 @@ def test_mixed_cart_external_settlement_survives_uncollected_internal_failure(fu
         'platform_shipping_settled_vnd':0, 'refunds_vnd':0, 'gross_profit_after_refunds_vnd':39999,
     }.items():
         assert Decimal(summary[field]) == expected, (field, summary[field])
+
+
+def test_mixed_checkout_recovers_committed_external_and_retries_only_out_of_stock_internal_group(checkout, monkeypatch):
+    from app.api import routes
+    from app.config import settings
+    from app.models import CartItem, CheckoutRequest, CustomerAddress, DeliverySlot, DeliveryZone, Payment, Product, ProductVariant, Shop
+
+    client, sessions, _, actor, external_payload = checkout
+    actor[0] = 2
+    with sessions.begin() as db:
+        external_item = db.scalar(select(CartItem).where(CartItem.variant_id == 1))
+        external_item_id = external_item.id
+        internal_item = CartItem(cart_id=external_item.cart_id, product_id=3, variant_id=4, quantity=1)
+        db.add(internal_item)
+        db.get(ProductVariant, 4).stock_quantity = 0
+        shop = db.get(Shop, 2)
+        db.get(Product, 3).shop_id = shop.id
+        shop.latitude, shop.longitude = Decimal('10.77'), Decimal('106.69')
+        address = db.get(CustomerAddress, 1)
+        address.latitude, address.longitude = Decimal('10.78'), Decimal('106.70')
+        db.add_all([
+            DeliveryZone(shop_id=shop.id, zone_name='TEST', radius_km=10, is_active=True),
+            DeliverySlot(shop_id=shop.id, time_slot='17:00-18:00', capacity=5, is_active=True),
+        ])
+        db.flush()
+        internal_item_id = internal_item.id
+    monkeypatch.setattr(settings, 'road_distance_provider', 'disabled')
+    monkeypatch.setattr(settings, 'delivery_calendar_enabled', False)
+    monkeypatch.setattr(routes, '_shop_road_estimate', lambda *args: (Decimal(2), 15))
+
+    def recovery(headers):
+        response = client.get('/orders/checkout/recovery', headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    external_request = external_payload | {'cart_item_ids': [external_item_id]}
+    external_quote = client.post('/orders/external/quote', json=external_request)
+    assert external_quote.status_code == 200, external_quote.text
+    quote = external_quote.json()
+    external_request |= {'delivery_quote_token': quote['delivery_quote_token'], 'expected_total': quote['total_amount']}
+    external_key = {'Idempotency-Key': uuid4().hex}
+    # Simulate an ACK discarded after commit. Recover with the original key rather
+    # than submit another group or read the first checkout result.
+    assert client.post('/orders/checkout', json=external_request, headers=external_key).status_code == 201
+    recovered = recovery(external_key)
+    external_order_id = recovered['order_id']
+    assert external_order_id and recovered['payment_method'] == 'PAYOS'
+
+    internal_request = {key: value for key, value in external_payload.items() if not key.startswith('external_')}
+    internal_request.update(
+        cart_item_ids=[internal_item_id], delivery_type='STANDARD',
+        payment_method='COD', requested_time_slot='17:00-18:00',
+    )
+    internal_key = {'Idempotency-Key': uuid4().hex}
+    rejected = client.post('/orders/checkout', json=internal_request, headers=internal_key)
+    assert rejected.status_code == 400, rejected.text
+    assert 'only has 0 item(s) left' in rejected.json()['detail']
+    assert recovery(internal_key) == {'order_id': None}
+    assert recovery(external_key) == recovered
+    with sessions.begin() as db:
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        assert db.scalar(select(func.count()).select_from(Payment)) == 1
+        assert db.get(Order, external_order_id).status == 'PENDING_PAYMENT'
+        assert db.get(ProductVariant, 1).stock_quantity == 19
+        assert db.get(CartItem, internal_item_id).quantity == 1
+        db.get(ProductVariant, 4).stock_quantity = 1
+
+    retry = client.post('/orders/checkout', json=internal_request, headers=internal_key)
+    assert retry.status_code == 201, retry.text
+    internal_order = retry.json()
+    assert internal_order['id'] != external_order_id
+    assert recovery(internal_key) == {'order_id': internal_order['id'], 'payment_method': 'COD'}
+    duplicate = client.post('/orders/checkout', json=internal_request, headers=internal_key)
+    assert duplicate.status_code == 200 and duplicate.json()['id'] == internal_order['id']
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(CheckoutRequest)) == 2
+        assert db.scalar(select(func.count()).select_from(Payment)) == 2
+        assert db.scalar(select(func.count()).select_from(CartItem)) == 0
+        assert db.get(ProductVariant, 1).stock_quantity == 19
+        assert db.get(ProductVariant, 4).stock_quantity == 0
+        assert db.get(Order, external_order_id).status == 'PENDING_PAYMENT'
+    assert recovery(external_key) == recovered

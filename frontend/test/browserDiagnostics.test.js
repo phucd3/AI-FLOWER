@@ -4,7 +4,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve,sep} from 'node:path'
 import {runInNewContext} from 'node:vm'
-import {observeBrowserStartup} from '../e2e/browser-diagnostics.mjs'
+import {loginResource,observeBrowserStartup,observeLoginStartup} from '../e2e/browser-diagnostics.mjs'
 
 const fakePage=()=>{
  const events=new Map()
@@ -81,4 +81,28 @@ test('a hung renderer cannot prevent the original harness failure from being ret
   assert(resolve(directory).startsWith(resolve(tmpdir())+sep+'flower-browser-diagnostics-'))
   await rm(directory,{recursive:true,force:true})
  }
+})
+
+test('login trace retains timing and status but ignores raw console and private request fields', async () => {
+  const page = fakePage(), origin = 'http://127.0.0.1:4188'
+  const trace = observeLoginStartup(page, origin)
+  const request = { url: () => origin + '/assets/ASSET-SECRET.js?key=QUERY-SECRET', resourceType: () => 'script' }
+  page.emit('request', request)
+  page.emit('response', { request: () => request, status: () => 404,
+    headers: () => ({ 'content-type': 'text/javascript; note=HEADER-SECRET', 'set-cookie': 'COOKIE-SECRET' }) })
+  page.emit('requestfinished', request)
+  page.emit('console', { type: () => 'error', text: () => 'Failed to load resource CONSOLE-SECRET' })
+  page.emit('pageerror', new TypeError('PAGE-ERROR-SECRET'))
+  trace.denied(origin + '/api/v1/ID-SECRET', 'OTHER', 'outside_read_only_trace')
+  assert.deepEqual(loginResource(origin + '/api/v1/auth/me?token=PRIVATE', origin), { kind: 'known', path: '/api/v1/auth/me' })
+  const report = await trace.read()
+  assert.doesNotMatch(JSON.stringify(report), /SECRET/)
+  const response = report.events.find(event => event.type === 'response')
+  assert.equal(response.status, 404)
+  assert.equal(response.mediaType, 'text/javascript')
+  assert.equal(typeof response.timeToHeadersMs, 'number')
+  assert.match(response.pathFingerprint, /^[a-f\d]{16}$/)
+  assert.equal(report.events.find(event => event.type === 'console').signal, 'resource_load')
+  assert.equal(report.events.find(event => event.type === 'pageerror').signal, 'type')
+  assert.equal(report.events.find(event => event.type === 'request_denied').kind, 'api')
 })
