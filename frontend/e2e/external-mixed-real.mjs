@@ -15,12 +15,14 @@ const origin=`http://127.0.0.1:${vite.httpServer.address().port}`
 const tokenCode="import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['CATALOG_UPGRADE_POSTGRES_URL']);u,r,s=c.execute('SELECT id,role,session_version FROM users WHERE id=2').fetchone();print(create_token(SimpleNamespace(id=u,role=r,session_version=s)))"
 const token=(await run('docker',['exec',container,'python','-c',tokenCode])).stdout.trim()
 const bridge="import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=http.client.HTTPConnection('127.0.0.1',8188,timeout=30);c.request(r['method'],r['path'],body=base64.b64decode(r['body']),headers=r['headers']);s=c.getresponse();print(json.dumps({'status':s.status,'headers':dict(s.getheaders()),'body':base64.b64encode(s.read()).decode()}))"
-const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'})
+const executablePath=meta.shipping_preview==='edge'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+ : 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const browser=await chromium.launch({executablePath})
 const page=await browser.newPage({viewport:{width:390,height:900},timezoneId:'Asia/Bangkok'})
 const calls=[],errors=[],external=[],cases=[]
 const voucherPlanPath='/orders/mixed/voucher-reservations'
 const redacted=value=>JSON.parse(JSON.stringify(value,(key,item)=>
- ['delivery_quote_token','mixed_voucher_proof','quote_proofs'].includes(key)?'[REDACTED]':item))
+ ['delivery_quote_token','mixed_voucher_proof','shipping_voucher_proof','quote_proofs','proofs'].includes(key)?'[REDACTED]':item))
 page.on('pageerror',error=>errors.push(error.message))
 try{
  await page.route('**/*',async route=>{
@@ -30,7 +32,9 @@ try{
   const endpoint=url.pathname.slice('/api/v1'.length)+url.search
   const voucherPost=meta.shared_voucher&&(endpoint==='/orders/mixed/voucher-preview'||endpoint===voucherPlanPath||
     /^\/orders\/mixed\/voucher-reservations\/[0-9a-f-]{36}\/cancel$/u.test(endpoint))
-  assert(req.method()==='GET'||['/orders/external/quote','/orders/checkout'].includes(endpoint)||voucherPost,'Only explicit TEST checkout writes allowed')
+  const allowed=meta.shipping_preview?['/orders/external/quote','/orders/mixed/shipping-voucher-preview']:
+    ['/orders/external/quote','/orders/checkout']
+  assert(req.method()==='GET'||allowed.includes(endpoint)||voucherPost,'Only explicit TEST checkout writes allowed')
   const response=JSON.parse((await run('docker',['exec',container,'python','-c',bridge,JSON.stringify({method:req.method(),path:endpoint,
     headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
   const body=Buffer.from(response.body,'base64'),data=JSON.parse(body.toString('utf8'))
@@ -55,7 +59,12 @@ try{
  assert(await externalButton.isDisabled(),'Mixed selection must not silently choose one fulfillment method')
  assert(await page.getByRole('button',{name:/Tiến hành thanh toán/u}).isDisabled())
  cases.push('Mixed cart keeps both checkout methods blocked until Customer selects a compatible group')
- if(meta.shared_voucher){
+ if(meta.shipping_preview){
+  await checkShippingVoucherPreview()
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
+   scope:'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
+ }else if(meta.shared_voucher){
   await checkSharedVoucher()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
   await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
@@ -205,4 +214,29 @@ async function checkSharedVoucher(){
  cases.push('Preview allocates 3 VND once. Reload recovers reservation via one GET without repeat POST.')
  cases.push('First group creates one unpaid 899998 VND order. Second payOS order is rejected while the first is pending.')
  cases.push('Cancelling the unplaced group leaves the first order and its voucher entitlement intact.')
+}
+
+async function checkShippingVoucherPreview(){
+ await page.getByRole('button',{name:'Thanh toán theo nhóm giao hàng',exact:true}).click()
+ await page.getByRole('button',{name:'Xác nhận nhóm giao',exact:true}).click()
+ const shop=meta.shops[0]
+ const group=page.locator('article.mixedGroup').filter({has:page.getByRole('heading',{name:shop.name,exact:true})})
+  .filter({hasText:'Giao qua hãng'})
+ await group.getByRole('button',{name:'Mở báo giá và đặt nhóm',exact:true}).click()
+ await group.getByLabel('Ngày Seller bàn giao dự kiến',{exact:true}).fill(meta.dispatch)
+ await group.getByLabel('Ngày nhận mong muốn',{exact:true}).fill(meta.arrival)
+ await group.getByLabel('Hãng và dịch vụ cho '+shop.name,{exact:true}).selectOption(shop.tariff)
+ await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+ const preview=page.getByRole('region',{name:'Xem trước voucher giảm cước'})
+ await preview.getByLabel('Mã voucher giảm cước',{exact:true}).fill('SHIP-TEST')
+ await preview.getByRole('button',{name:'Xem mức giảm cước',exact:true}).click()
+ await preview.getByText(/Cước gốc 100\.000 ₫ · Giảm 20\.000 ₫ · Cước dự kiến 80\.000 ₫/u).waitFor()
+ assert.equal(calls.filter(call=>call.path==='/orders/checkout').length,0)
+ const result=calls.find(call=>call.path==='/orders/mixed/shipping-voucher-preview')
+ assert.equal(result.status,200)
+ assert.equal(result.response.status,'PREVIEW_ONLY')
+ assert.equal(result.response.groups[0].seller_freight_entitlement_vnd,100000)
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+ await page.screenshot({path:path.join(out,`shipping-preview-${meta.shipping_preview}.png`),fullPage:true})
+ cases.push('Applied TEST tariff quote shows 100000 gross, 20000 discount, and 80000 projected cash shipping. No checkout POST.')
 }

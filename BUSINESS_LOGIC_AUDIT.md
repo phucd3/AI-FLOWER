@@ -1994,3 +1994,11 @@ Hai ca native xác nhận kiểm tra nhóm đọc `mixed_shop_id` trước khi t
 ### BL-275 P1 — Thứ tự khóa và thời hạn giữ voucher chung có thể tạo trạng thái không nhất quán
 
 Review độc lập phát hiện vòng chờ Shop/Voucher trong bản phát triển và nguy cơ xác thực cũ còn hiệu lực khi chờ khóa. Bản TEST khóa Customer và tái kiểm danh tính, rồi khóa Shop/Product/SKU trước Voucher. PostgreSQL dùng khóa Voucher chung tại điểm ghi Order/hủy, tự đóng dấu giờ và kiểm so khớp phần giảm, tiền, Shop và tập dòng. POST dừng yêu cầu không có phản hồi ghi dấu kết thúc dưới cùng khóa Customer. Ca 11 PASS xác nhận tranh lượt cuối, giữ/trả lượt, chặn hủy khi chưa rõ payOS, replay, refund, settlement và MIS trên dữ liệu tổng hợp. [JUnit PostgreSQL](output/marketplace-upgrade/postgres-20261217T123823Z-5d681cbf28ca/junit.xml)
+
+### BL-276 P2 — Storefront thêm cờ cộng đồng khi tính năng chưa được bật
+
+Lượt PostgreSQL trên `ed62635` tái hiện lỗi hợp đồng `/storefront-mode` trong Commercial demo. Backend chỉ công bố cờ khi bật cấu hình cộng đồng và môi trường không ở chế độ chỉ đọc. Kỳ vọng của test được giữ nguyên. [Lượt tái hiện](output/marketplace-upgrade/refund-prerequisites-dispatch-20261217T141746Z-ecc313db2828/junit.xml) · [Lượt xác minh](output/marketplace-upgrade/refund-prerequisites-dispatch-20261217T145527Z-cce40e817a02/junit.xml)
+
+### BL-277 P2 — Giữ chỗ voucher cước cần kiểm lại proof sau khi chờ khóa
+
+Review độc lập tìm thấy khả năng proof hết hạn trong khi chờ khóa Shop/Product/SKU. Backend kiểm lại chữ ký trước khi tạo lease. PostgreSQL yêu cầu `READ COMMITTED` để phép đếm quota sau khi chờ khóa đọc được hold vừa commit. Các điều kiện này bảo vệ giữ chỗ trước tạo đơn trên TEST. Checkout đã trừ cước và đối soát tài chính vẫn chờ triển khai.

@@ -5,6 +5,7 @@ import { api, COMMERCIAL_LIVE } from '../services/api'
 import { checkoutSelection, readCheckoutAttempt, VOUCHER_LENGTH } from '../utils/cartCheckout'
 import { groupCheckoutLines, mixedCheckoutAvailable, mixedMoney, mixedTotals } from '../utils/mixedCheckout'
 import MixedVoucherReservation from './MixedVoucherReservation'
+import ShippingVoucherPreview from './ShippingVoucherPreview'
 import './mixed-checkout.css'
 
 const methods = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
@@ -150,6 +151,7 @@ function MixedPlan({ ids, accountId, Internal, External }) {
     </> : <>
       <MixedVoucherReservation groups={groups} quotes={quotes} now={now} anyCheckout={anyCheckout} anyOrder={committedCount > 0}
         reservation={plan.reservation} pendingId={plan.voucherRequestId} onUpdate={updateReservation}/>
+      <ShippingVoucherPreview groups={groups} quotes={quotes} now={now}/>
       <aside className="mixedTotals" aria-label="Tổng checkout theo phương thức">
         <dl><div><dt>Thanh toán trước</dt><dd>{format(totals.prepaid)}</dd></div>
           <div><dt>Thanh toán khi nhận hàng</dt><dd>{format(totals.cod)}</dd></div></dl>

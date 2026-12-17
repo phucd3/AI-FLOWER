@@ -282,12 +282,15 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     mixed_voucher_proof = (routes._mixed_quote_proof(db,user.id,payload.mixed_shop_id,'EXTERNAL',
         payload.external_dispatch_date,((item,amounts[item.id]) for item in items),expires_at)
         if not voucher and not payload.loyalty_points else None)
+    shipping_voucher_proof = routes.shipping_voucher_preview.quote_proof(db,user.id,payload.mixed_shop_id,'EXTERNAL',
+        payload.shipping_city,(item.id for item in items),payload.external_dispatch_date,subtotal,sum(fees.values(),Decimal(0)),expires_at)
     return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value(),expires_at=expires_at),
         quote_expires_at=expires_at,
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
-        **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}))
+        **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
+        **({'shipping_voucher_proof': shipping_voucher_proof} if shipping_voucher_proof else {}))
 
 class ReceiptLine(RequestBase):
     order_item_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]

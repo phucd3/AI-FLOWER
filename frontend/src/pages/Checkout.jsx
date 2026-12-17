@@ -516,10 +516,11 @@ function InternalCheckout({ group } = {}) {
     || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
   const onGroupQuote = group?.onQuote
   const voucherProof = quote?.mixed_voucher_proof
+  const shippingVoucherProof = quote?.shipping_voucher_proof
   useEffect(() => {
     onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
-      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof } : null)
-  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof])
+      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof, shippingVoucherProof } : null)
+  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof])
 
   const placeOrder = async () => {
     if (submitting.current || recoveringRef.current || orderActionDisabled || group?.voucherBlocked) return

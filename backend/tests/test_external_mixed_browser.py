@@ -41,7 +41,16 @@ def test_customer_real_mixed_voucher_browser(funded_checkout, monkeypatch):
     run_customer_mixed_browser(funded_checkout, grouped=True, shared_voucher=True)
 
 
-def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher=False):
+@pytest.mark.skipif(os.getenv('FLOWER_SHIP_PREVIEW_BROWSER') not in {'chrome', 'edge'},
+                    reason='Requires actual Chrome or Edge and admitted PostgreSQL')
+def test_customer_real_shipping_preview_browser(funded_checkout, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
+    monkeypatch.setattr(settings, 'shipping_voucher_preview_enabled', True)
+    run_customer_mixed_browser(funded_checkout, grouped=True, shipping_preview=os.environ['FLOWER_SHIP_PREVIEW_BROWSER'])
+
+
+def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher=False, shipping_preview=None):
     import uvicorn
     from app.main import storefront_mode
     target=funded_checkout;client,sessions,_,actor,base=target
@@ -52,21 +61,30 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
         db.get(Shop,2).seller_id=2;db.get(ProductVariant,3).shipping_method='EXTERNAL'
         cart=db.scalar(select(Cart));db.add_all([CartItem(cart_id=cart.id,product_id=2,variant_id=3,quantity=1),
                                                CartItem(cart_id=cart.id,product_id=3,variant_id=4,quantity=1)])
-        if shared_voucher:
+        if shared_voucher or shipping_preview:
             from test_marketplace_postgres_migrations import script
             db.execute(text('CREATE TABLE public.commercial_provenance (data_mode text NOT NULL)'))
             db.execute(text("INSERT INTO public.commercial_provenance VALUES ('TEST')"))
+        if shared_voucher:
             script(db, '20261217_mixed_voucher_checkout_test.up.sql')
             voucher = db.scalar(select(Voucher).where(Voucher.code=='TEST-M2-FUND'))
             voucher.scope, voucher.shop_id, voucher.discount_value, voucher.usage_limit = 'PLATFORM', None, 3, 1
             db.execute(text("UPDATE commercial_voucher_terms SET product_ids='[1,2]'"))
+        if shipping_preview:
+            script(db, '20261217_shipping_voucher_preview_test.up.sql')
+            db.execute(text("""
+                INSERT INTO shipping_voucher_preview_policies
+                  (code,version,funding_source,fulfillment,starts_at,ends_at,fixed_vnd)
+                VALUES ('SHIP-TEST','shipping-test-v1','PLATFORM_FUNDED','{EXTERNAL}',
+                    now()-interval '1 day',now()+interval '1 day',20000)
+            """))
     actor[0]=4
     result=client.post('/seller/shops/2/external-tariffs',json=body(origin_code='79',destination_code='79',carrier='GHN',divisor=5000))
     assert result.status_code==200,result.text
     actor[0]=2
     client.app.get('/storefront-mode')(storefront_mode)
     with sessions() as db:
-        meta={'customer':2,'grouped':grouped,'shared_voucher':shared_voucher,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
+        meta={'customer':2,'grouped':grouped,'shared_voucher':shared_voucher,'shipping_preview':shipping_preview,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
               'dispatch':base['external_dispatch_date'],'arrival':base['requested_delivery_date'],'internal_name':'Cúc Hồng Dịu Dàng','subtotal':1600000,'freight':170000,'discount':1,'total':1769999}
     evidence=Path('/evidence')
     server=uvicorn.Server(uvicorn.Config(client.app,host='127.0.0.1',port=8188,log_level='warning'))
@@ -81,6 +99,11 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
             assert time.monotonic()<deadline;time.sleep(.1)
         assert json.loads((evidence/'browser-result.json').read_text())['exit_code']==0
         with sessions() as db:
+            if shipping_preview:
+                assert db.scalar(select(Order.id)) is None
+                assert db.scalar(select(Payment.id)) is None
+                assert db.scalar(select(WalletTransaction.id)) is None
+                return
             orders=list(db.scalars(select(Order)));assert len(orders)==1
             order=orders[0]
             assert order.delivery_type=='EXTERNAL' and order.status=='PENDING_PAYMENT' and order.payment_status=='UNPAID'
@@ -114,6 +137,11 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
             assert len(funding)==1 and funding[0].platform_vnd==1
     finally:
         server.should_exit=True;thread.join(5)
+        if shipping_preview:
+            with sessions.begin() as db:
+                db.execute(text('DROP TABLE public.shipping_voucher_holds, public.shipping_voucher_closed_requests, '
+                                'public.shipping_voucher_preview_policies, public.commercial_provenance'))
+                db.execute(text('DROP FUNCTION public.protect_shipping_voucher_preview_policy(), public.verify_shipping_voucher_hold()'))
         if shared_voucher:
             with sessions.begin() as db:
                 db.execute(text('DROP TABLE public.mixed_voucher_cancellations, public.mixed_voucher_orders, '

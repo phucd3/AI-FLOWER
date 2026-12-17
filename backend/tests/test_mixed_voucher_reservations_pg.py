@@ -246,6 +246,196 @@ def test_unknown_plan_can_be_closed_without_allowing_a_late_create(mixed_voucher
         assert db.scalar(text('SELECT count(*) FROM mixed_voucher_closed_requests')) == 1
 
 
+@pytest.fixture
+def shipping_voucher_target(mixed_voucher_target):
+    _, sessions, _, _, _, _ = mixed_voucher_target
+    with sessions.begin() as db:
+        script(db, '20261217_shipping_voucher_preview_test.up.sql')
+    try:
+        yield mixed_voucher_target
+    finally:
+        with sessions.begin() as db:
+            db.execute(text('DROP TABLE public.shipping_voucher_holds, public.shipping_voucher_closed_requests, '
+                            'public.shipping_voucher_preview_policies'))
+            db.execute(text('DROP FUNCTION public.protect_shipping_voucher_preview_policy(), public.verify_shipping_voucher_hold()'))
+
+
+def test_shipping_voucher_preview_uses_actual_quotes_and_rejects_other_customer(shipping_voucher_target, monkeypatch):
+    client, sessions, actor, internal, external, _ = shipping_voucher_target
+    try:
+        with sessions.begin() as db:
+            db.add_all([User(id=4, role='DRIVER', full_name='Driver TEST', email='driver-shipping@example.invalid',
+                             password_hash='TEST no login'),
+                        User(id=5, role='CUSTOMER', full_name='Customer TEST hai', email='buyer-shipping@example.invalid',
+                             password_hash='TEST no login')])
+            db.execute(text("""
+                INSERT INTO public.shipping_voucher_preview_policies
+                (code, version, funding_source, fulfillment, shop_id, destination_codes, starts_at, ends_at,
+                 fixed_vnd, percentage_bps)
+                VALUES ('SHIP-PLATFORM', 'shipping-test-v1', 'PLATFORM_FUNDED', '{EXTERNAL,INTERNAL}', NULL,
+                        '{01,79}', now()-interval '1 day', now()+interval '1 day', NULL, 10000),
+                       ('SHIP-SELLER', 'shipping-test-v1', 'SELLER_FUNDED', '{EXTERNAL}', 1,
+                        '{79}', now()-interval '1 day', now()+interval '1 day', 20000, NULL),
+                       ('SHIP-EXPIRED', 'shipping-test-v1', 'PLATFORM_FUNDED', '{EXTERNAL}', NULL,
+                        '{79}', now()-interval '2 days', now()-interval '1 day', 20000, NULL)
+            """))
+        path = '/orders/mixed/shipping-voucher-preview'
+        old = client.post('/orders/external/quote', json=external)
+        assert old.status_code == 200 and 'shipping_voucher_proof' not in old.json()
+        monkeypatch.setattr(settings, 'shipping_voucher_preview_enabled', True)
+        monkeypatch.setattr(settings, 'commercial_pilot_customer_ids', {2, 5})
+        inside = client.get('/delivery-quote', params=internal_params(internal))
+        outside = client.post('/orders/external/quote', json=external)
+        assert inside.status_code == outside.status_code == 200, [inside.text, outside.text]
+        proofs = [inside.json()['shipping_voucher_proof'], outside.json()['shipping_voucher_proof']]
+        payload = {'voucher_code': 'ship-platform', 'proofs': proofs}
+        quote = client.post(path, json=payload)
+        assert quote.status_code == 200, quote.text
+        assert quote.headers['Cache-Control'] == 'no-store'
+        data = quote.json()
+        assert data['status'] == 'PREVIEW_ONLY'
+        in_fee = int(Decimal(inside.json()['total_fee']))
+        assert data['total_shipping_discount_vnd'] == in_fee + 60_000
+        by_method = {row['fulfillment']: row for row in data['groups']}
+        assert by_method['EXTERNAL']['seller_freight_entitlement_vnd'] == 60_000
+        assert by_method['INTERNAL']['seller_freight_entitlement_vnd'] == 0
+        assert by_method['INTERNAL']['driver_entitlement_vnd'] == in_fee * 8 // 10
+        assert all(row['customer_shipping_vnd'] == 0 for row in by_method.values())
+        seller_preview = client.post(path, json=payload | {'voucher_code': 'SHIP-SELLER'})
+        assert seller_preview.status_code == 200, seller_preview.text
+        row, = seller_preview.json()['groups']
+        assert (row['fulfillment'], row['customer_shipping_vnd'], row['seller_freight_entitlement_vnd']) == ('EXTERNAL', 40000, 40000)
+        assert client.post(path, json=payload | {'voucher_code': 'SHIP-EXPIRED'}).status_code == 409
+        changed = proofs[1] | {'group': proofs[1]['group'] | {'original_shipping_vnd': 1}}
+        assert client.post(path, json=payload | {'proofs': [proofs[0], changed]}).status_code == 409
+        assert client.post(path, json=payload | {'proofs': [proofs[0], proofs[0]]}).status_code == 409
+        with sessions.begin() as db:
+            db.get(ProductVariant, 1).shipping_method = 'BOTH'
+        overlapping = internal_params(internal) | {'cart_item_ids': str(external['cart_item_ids'][0])}
+        local_duplicate = client.get('/delivery-quote', params=overlapping)
+        assert local_duplicate.status_code == 200 and local_duplicate.json()['eligible'], local_duplicate.text
+        rejected = client.post(path, json=payload | {'proofs': [proofs[1], local_duplicate.json()['shipping_voucher_proof']]})
+        assert rejected.status_code == 409 and 'Một dòng giỏ hàng' in rejected.json()['detail']
+        raw_address = {name:value for name,value in overlapping.items() if name != 'address_id'}
+        raw_address |= dict(latitude='21.04', longitude='105.86', shipping_city='Hà Nội')
+        attempted = client.get('/delivery-quote', params=raw_address)
+        assert attempted.status_code == 200 and 'shipping_voucher_proof' not in attempted.json()
+        for actor_id, expected_status in [(1, 403), (3, 403), (4, 403), (5, 409)]:
+            actor[0] = actor_id
+            assert client.post(path, json=payload).status_code == expected_status
+        with sessions() as db:
+            assert db.scalar(select(Order.id)) is None and db.scalar(select(Payment.id)) is None
+            assert db.scalar(text('SELECT count(*) FROM mixed_voucher_plans')) == 0
+            assert db.execute(text("""
+                SELECT has_table_privilege('flower_commercial_api', 'public.shipping_voucher_preview_policies', 'SELECT'),
+                       has_table_privilege('flower_commercial_api', 'public.shipping_voucher_preview_policies', 'INSERT')
+            """)).one() == (True, False)
+    finally:
+        actor[0] = 2
+
+
+def test_shipping_voucher_holds_one_last_use_and_releases_expired_or_cancelled(shipping_voucher_target, monkeypatch):
+    from app.services import shipping_voucher_preview
+
+    client, sessions, _, internal, external, _ = shipping_voucher_target
+    with sessions.begin() as db:
+        db.execute(text("""
+            INSERT INTO shipping_voucher_preview_policies
+                (code, version, funding_source, fulfillment, starts_at, ends_at, fixed_vnd, usage_limit)
+            VALUES ('SHIP-HOLD','shipping-test-v1','PLATFORM_FUNDED','{EXTERNAL,INTERNAL}',
+                    now()-interval '1 hour',now()+interval '1 hour',10001,1)
+        """))
+        db.add(User(id=4, role='CUSTOMER', full_name='Khách TEST thứ hai', email='shipping-race@example.invalid',
+                    password_hash='TEST no login'))
+        db.flush()
+        cart = Cart(user_id=4)
+        db.add(cart)
+        db.flush()
+        lines = [CartItem(cart_id=cart.id, product_id=1, variant_id=variant, quantity=1) for variant in (1, 2)]
+        db.add_all(lines)
+        db.flush()
+        second_ids = [line.id for line in lines]
+        for i in (1, 2):
+            a = db.get(CustomerAddress, i)
+            db.add(CustomerAddress(id=i+2, customer_id=4, recipient_name=a.recipient_name,
+                recipient_phone=a.recipient_phone, address=a.address, city=a.city, district=a.district,
+                latitude=a.latitude, longitude=a.longitude))
+    monkeypatch.setattr(settings, 'shipping_voucher_preview_enabled', True)
+    monkeypatch.setattr(settings, 'commercial_pilot_customer_ids', {2, 4})
+    monkeypatch.setattr(routes, 'payos_checkout_available', lambda db, customer_id: customer_id in {2, 4})
+
+    def header_actor(x_test_actor: int = Header()):
+        with sessions() as db:
+            return db.get(User, x_test_actor)
+
+    client.app.dependency_overrides[current_user] = header_actor
+    def headers(i):
+        return {'X-Test-Actor': str(i)}
+
+    def payload(i, local, carrier):
+        inside = client.get('/delivery-quote', params=internal_params(local), headers=headers(i))
+        outside = client.post('/orders/external/quote', json=carrier, headers=headers(i))
+        assert inside.status_code == outside.status_code == 200, [inside.text, outside.text]
+        proofs = [r.json()['shipping_voucher_proof'] for r in (inside, outside)]
+        result = client.post('/orders/mixed/shipping-voucher-preview', json={'voucher_code': 'SHIP-HOLD', 'proofs': proofs},
+                             headers=headers(i)).json()
+        return dict(hold_id=str(uuid4()), voucher_code='SHIP-HOLD', proofs=proofs,
+                    expected_discounts_vnd={f"{r['shop_id']}:{r['fulfillment']}":r['shipping_discount_vnd'] for r in result['groups']})
+
+    path = '/orders/mixed/shipping-voucher-holds'
+    first = payload(2, internal, external)
+    second = payload(4, internal | {'address_id': 4, 'cart_item_ids': [second_ids[1]]},
+        external | {'address_id': 3, 'cart_item_ids': [second_ids[0]]})
+    assert client.post(path, json=first, headers=headers(2)).status_code == 503
+    monkeypatch.setattr(settings, 'shipping_voucher_hold_enabled', True)
+    barrier = Barrier(2, timeout=10)
+    def reserve(actor, plan):
+        barrier.wait()
+        return client.post(path, json=plan, headers=headers(actor))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(reserve, i, data) for i,data in ((2,first),(4,second))]
+        results = [future.result(timeout=20) for future in calls]
+    assert sorted(r.status_code for r in results) == [201, 409], [r.text for r in results]
+    winner, loser = ((2, first), (4, second)) if results[0].status_code == 201 else ((4, second), (2, first))
+    actor, plan = winner
+    location = f"{path}/{plan['hold_id']}"
+    assert client.get(location, headers=headers(loser[0])).status_code == 404
+    state = client.get(location, headers=headers(actor))
+    assert state.status_code == 200 and state.json()['total_shipping_discount_vnd'] == 10001
+    assert len(state.json()['groups']) == 2 and state.json()['status'] == 'HELD'
+    replay = client.post(path, json=plan | {'proofs': plan['proofs'][::-1]}, headers=headers(actor))
+    assert replay.status_code == 200 and replay.json() == state.json()
+    assert client.post(f'{location}/cancel', headers=headers(actor)).json()['status'] == 'RELEASED'
+    assert client.post(path, json=plan, headers=headers(actor)).status_code == 409
+    with pytest.raises(DBAPIError, match='requires READ COMMITTED'), sessions.begin() as db:
+        db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+        db.execute(text("""
+            INSERT INTO public.shipping_voucher_holds (id,customer_id,code,request_hash,allocation,
+                 discount_vnd,created_at,expires_at)
+            SELECT :new_id,customer_id,code,request_hash,allocation,discount_vnd,clock_timestamp(),clock_timestamp()+interval '1 minute'
+            FROM public.shipping_voucher_holds WHERE id=:source_id
+        """), {'new_id': str(uuid4()), 'source_id': plan['hold_id']})
+    with pytest.raises(DBAPIError, match='allocation does not reconcile'), sessions.begin() as db:
+        db.execute(text("""
+            INSERT INTO public.shipping_voucher_holds (id,customer_id,code,request_hash,allocation,
+                 discount_vnd,created_at,expires_at)
+            SELECT :new_id,customer_id,code,request_hash,allocation,1,clock_timestamp(),clock_timestamp()+interval '1 minute'
+            FROM public.shipping_voucher_holds WHERE id=:source_id
+        """), {'new_id': str(uuid4()), 'source_id': plan['hold_id']})
+    with monkeypatch.context() as short:
+        short.setattr(shipping_voucher_preview, 'HOLD_TTL', timedelta(milliseconds=100))
+        expired_actor, expired_plan = loser
+        assert client.post(path, json=expired_plan, headers=headers(expired_actor)).status_code == 201
+    with sessions.begin() as db:
+        db.execute(text('SELECT pg_sleep(0.14)'))
+    assert client.get(f"{path}/{expired_plan['hold_id']}", headers=headers(expired_actor)).json()['status'] == 'EXPIRED'
+    assert client.post(path, json=plan | {'hold_id': str(uuid4())}, headers=headers(actor)).status_code == 201
+    with sessions() as db:
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_holds')) == 3
+        assert db.scalar(select(Order.id)) is None and db.scalar(select(Payment.id)) is None
+
+
 @pytest.mark.parametrize('outcome', ['settlement', 'refund'])
 def test_shared_voucher_reconciles_with_verified_payment_and_finance(mixed_voucher_target, funded_checkout, outcome):
     from app.crm_models import CRMCampaign

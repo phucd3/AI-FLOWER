@@ -254,6 +254,7 @@ export const api = {
   externalOrderQuote:body=>request('/orders/external/quote',{method:'POST',body:JSON.stringify(body)}),
   mixedVoucherSupport:signal=>request('/orders/mixed/voucher-support',{signal}),
   mixedVoucherPreview:body=>request('/orders/mixed/voucher-preview',{method:'POST',body:JSON.stringify(body)}),
+  shippingVoucherPreview:(body,signal)=>request('/orders/mixed/shipping-voucher-preview',{method:'POST',body:JSON.stringify(body),signal}),
   reserveMixedVoucher:body=>request('/orders/mixed/voucher-reservations',{method:'POST',body:JSON.stringify(body)}),
   readMixedVoucher:id=>request(`/orders/mixed/voucher-reservations/${encodeURIComponent(id)}`),
   cancelMixedVoucher:id=>request(`/orders/mixed/voucher-reservations/${encodeURIComponent(id)}/cancel`,{method:'POST'}),

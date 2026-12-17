@@ -52,7 +52,7 @@ function Content({group}){
  useEffect(()=>{
   const expiresAt=Date.parse(quote?.quote_expires_at)
   reportQuote?.(ready&&quote&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt,
-    voucherProof:quote.mixed_voucher_proof}:null)
+    voucherProof:quote.mixed_voucher_proof,shippingVoucherProof:quote.shipping_voucher_proof}:null)
  },[quote,reportQuote,ready])
  const fetchQuote=async event=>{
   event.preventDefault();if(inFlight.current||!ready)return

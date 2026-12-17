@@ -25,7 +25,8 @@ _REFUND = re.compile(r"/api/v1/admin/finance/reconciliation/[^/]+/decision")
 
 def upload_limit(path):
     if path in {"/api/v1/catalog/image-search", "/api/v1/orders/mixed/voucher-preview",
-                "/api/v1/orders/mixed/voucher-reservations"}:
+                "/api/v1/orders/mixed/voucher-reservations", "/api/v1/orders/mixed/shipping-voucher-preview",
+                "/api/v1/orders/mixed/shipping-voucher-holds"}:
         return 40 * 1024, False
     if _REFUND.fullmatch(path):
         return 3 * _MIB, False  # JSON base64 evidence, schema limit 2,800,000 chars.

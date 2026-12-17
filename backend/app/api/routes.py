@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations
+from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations, shipping_voucher_preview
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -6642,6 +6642,115 @@ class MixedVoucherQuoteProof(BaseModel):
     service_date: date
 
 
+class ShippingVoucherQuoteGroupIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    shop_id: CartPositiveInteger
+    fulfillment: Literal['INTERNAL', 'EXTERNAL']
+    destination: Annotated[str, Field(pattern=r'^[0-9]{2}$')]
+    gross_goods_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)]
+    original_shipping_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)]
+    driver_entitlement_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)]
+
+
+class ShippingVoucherPreviewProofIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    group: ShippingVoucherQuoteGroupIn
+    cart_item_ids: list[CartPositiveInteger] = Field(min_length=1, max_length=100)
+    service_date: date
+    token: Annotated[str, Field(min_length=1, max_length=1024)]
+
+
+class ShippingVoucherPreviewIn(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_to_upper=True, str_strip_whitespace=True)
+    voucher_code: Annotated[str, Field(pattern=r'^[A-Z0-9a-z][A-Z0-9a-z_-]{2,39}$')]
+    proofs: list[ShippingVoucherPreviewProofIn] = Field(min_length=1, max_length=20)
+
+
+class ShippingVoucherHoldIn(ShippingVoucherPreviewIn):
+    hold_id: UUID
+    expected_discounts_vnd: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}:(INTERNAL|EXTERNAL)$')],
+                                 Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)]] = Field(min_length=1, max_length=20)
+
+
+def _require_shipping_voucher_hold(db, user, response):
+    _require_customer_role(user)
+    if not settings.commercial_checkout_available_for(user.id):
+        raise HTTPException(403, 'Tài khoản chưa được mở checkout trên TEST.')
+    shipping_voucher_preview.require_hold_schema(db)
+    response.headers['Cache-Control'] = 'no-store'
+
+
+def _verify_shipping_hold_cart(db, user, proofs):
+    ids = {line_id for proof in proofs for line_id in proof.cart_item_ids}
+    cart, shops = _quote_cart(db, user.id, ids)
+    db.scalars(select(Shop).where(Shop.id.in_(shops)).order_by(Shop.id)
+               .with_for_update(read=True).execution_options(populate_existing=True)).all()
+    db.scalars(select(Product).where(Product.id.in_({line.product_id for line in cart})).order_by(Product.id)
+               .with_for_update(read=True).execution_options(populate_existing=True)).all()
+    db.scalars(select(ProductVariant).where(ProductVariant.id.in_({line.variant_id for line in cart}))
+               .order_by(ProductVariant.id).with_for_update(read=True).execution_options(populate_existing=True)).all()
+    by_id = {line.id: line for line in cart}
+    for proof in proofs:
+        if proof.service_date < _business_today():
+            raise HTTPException(409, 'Ngày giao của nhóm đã qua. Vui lòng lấy lại báo giá.')
+        goods = Decimal(0)
+        for line_id in proof.cart_item_ids:
+            line = by_id[line_id]
+            if (not line.product or not line.product.shop or not line.variant
+                    or line.product.shop_id != proof.group.shop_id
+                    or line.variant.shipping_method not in {proof.group.fulfillment, 'BOTH'}):
+                raise HTTPException(409, 'Dòng hàng không còn thuộc nhóm đã báo giá.')
+            try:
+                validate_commerce_status(line.product.shop, line.product, line.variant)
+            except DeliveryValidationError as error:
+                raise HTTPException(409, error.message) from error
+            if not availability_for_variant(line.variant, proof.service_date, db, line.quantity)[0]:
+                raise HTTPException(409, 'Tồn kho hoặc công suất của nhóm đã đổi. Vui lòng lấy lại báo giá.')
+            goods += _checkout_line(db, line)[2]
+        if goods != proof.group.gross_goods_vnd:
+            raise HTTPException(409, 'Tiền hàng đã đổi. Vui lòng lấy lại báo giá.')
+
+
+@router.post('/orders/mixed/shipping-voucher-preview')
+def preview_mixed_shipping_voucher(payload: ShippingVoucherPreviewIn, response: Response,
+                                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    if not settings.commercial_checkout_available_for(user.id):
+        raise HTTPException(403, 'Tài khoản chưa được mở checkout trên TEST.')
+    response.headers['Cache-Control'] = 'no-store'
+    return shipping_voucher_preview.preview(db, user.id, payload.voucher_code, payload.proofs)
+
+
+@router.post('/orders/mixed/shipping-voucher-holds')
+def hold_mixed_shipping_voucher(payload: ShippingVoucherHoldIn, response: Response,
+                                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_shipping_voucher_hold(db, user, response)
+    _lock_mixed_voucher_customer(db, user)
+    data, created = shipping_voucher_preview.create_hold(db, user.id, payload,
+        verify_cart=lambda proofs: _verify_shipping_hold_cart(db, user, proofs))
+    db.commit()
+    if created:
+        response.status_code = 201
+    return data
+
+
+@router.get('/orders/mixed/shipping-voucher-holds/{hold_id}')
+def read_mixed_shipping_voucher_hold(hold_id: UUID, response: Response,
+                                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_shipping_voucher_hold(db, user, response)
+    return shipping_voucher_preview.read_hold(db, user.id, str(hold_id))
+
+
+@router.post('/orders/mixed/shipping-voucher-holds/{hold_id}/cancel')
+def cancel_mixed_shipping_voucher_hold(hold_id: UUID, response: Response,
+                                       user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_shipping_voucher_hold(db, user, response)
+    _lock_mixed_voucher_customer(db, user)
+    data = shipping_voucher_preview.close_hold(db, user.id, str(hold_id))
+    db.commit()
+    return data
+
+
 class MixedVoucherReservationIn(MixedVoucherPreviewIn):
     plan_id: UUID
     expected_discount_vnd: Annotated[int, Field(strict=True, gt=0, le=999_999_999_999)]
@@ -7581,7 +7690,7 @@ def delivery_quote(
         _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, line_amounts,
                                            voucher_line_ids, discount, mixed_voucher=mixed_voucher)
         total = _checkout_total(subtotal, total_fee, discount + redemption.discount)
-    quote_token = quote_id = quote_expires_at = mixed_voucher_proof = None
+    quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
         voucher_policy = commercial_vouchers.funding_policy(db, voucher)
         loyalty_policy = redemption.policy
@@ -7607,6 +7716,9 @@ def delivery_quote(
         if not voucher and not loyalty_points:
             mixed_voucher_proof = _mixed_quote_proof(db, customer_id, mixed_shop_id, 'INTERNAL', delivery_date,
                 ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at)
+        if saved_address is not None:
+            shipping_voucher_proof = shipping_voucher_preview.quote_proof(db, customer_id, mixed_shop_id,
+                'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, total_fee, quote_expires_at)
     return {"delivery_type": requested_type,
             "tariff_type": tariff_type,
             "delivery_date": delivery_date,
@@ -7638,6 +7750,7 @@ def delivery_quote(
             "quote_id": quote_id,
             "quote_expires_at": quote_expires_at,
             **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
+            **({'shipping_voucher_proof': shipping_voucher_proof} if shipping_voucher_proof else {}),
             "eta_min": min(known_etas) if known_etas and eligible else None,
             "eta_max": max(known_etas) if known_etas and eligible else None,
             "shops": details}

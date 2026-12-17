@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     # Opt-in qualification only; never available on LIVE or Academic.
     marketplace_community_enabled: bool = False
     mixed_checkout_enabled: bool = False
+    shipping_voucher_preview_enabled: bool = False
+    shipping_voucher_hold_enabled: bool = False
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
@@ -398,6 +400,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.shipping_voucher_hold_enabled and not self.shipping_voucher_preview_enabled:
+            raise ValueError("Shipping voucher holds require the TEST shipping voucher preview")
+        if self.shipping_voucher_preview_enabled and not self.mixed_checkout_available:
+            raise ValueError("Shipping voucher preview requires isolated Commercial TEST checkout")
         if self.mixed_checkout_enabled and not self.mixed_checkout_available:
             raise ValueError("Mixed checkout requires isolated Commercial TEST checkout")
         if self.marketplace_community_enabled and (

@@ -62,12 +62,34 @@ Một mã dùng độc lập trên từng Order sẽ áp lại mức giảm, ghi
 
 ### Voucher vận chuyển
 
-Nếu được duyệt, giảm cước cần một loại quyền lợi riêng với đồng tiền, nhóm giao hợp lệ, phần giảm/nguồn tài trợ trên từng kiện, cước gộp, cước khách trả và chính sách hoàn cước tách khỏi tiền hàng. Ưu đãi của nhóm không vượt cước gộp được xác minh, không làm giảm tiền hàng hoặc hoa hồng tính trên hàng hóa. Với kiện ngoài, hiện phí khách trả được phân loại là phải trả Seller. Cần xác nhận bên bù phần giảm cước, số Seller được ghi có, hoàn phí giao thực thu khi hủy và cách MIS thể hiện khoản tài trợ cước. Khoản hãng thu của Seller vẫn đối soát riêng. Giữ mục này chờ phê duyệt và hợp đồng dữ liệu.
+Owner xác nhận `PLATFORM_FUNDED` và `SELLER_FUNDED`, áp dụng theo cấu hình cho nhóm nội thành và nhóm giao qua hãng. Một mã trong phiên dùng một lượt và chỉ trả lượt đã dùng khi mọi nhóm hưởng ưu đãi hủy đủ điều kiện. Hết hạn khi chưa có đơn giải phóng giữ chỗ. Refund sau bàn giao không mặc nhiên trả lượt. Voucher tiền hàng và điểm thưởng tiếp tục dùng cơ sở tính hiện hành.
+
+| Khoản mục VND | `PLATFORM_FUNDED` | `SELLER_FUNDED` |
+| --- | --- | --- |
+| Cước khách trả | Cước gốc trừ phần giảm | Cước gốc trừ phần giảm |
+| Nền tảng tài trợ | Phần giảm | 0 |
+| Seller tài trợ | 0 | Phần giảm |
+| Cước Seller có quyền nhận khi đủ điều kiện quyết toán | Cước gốc | Cước khách trả |
+| Trần hoàn cước Customer trước bàn giao | Cước thực thu trên kênh thanh toán gốc | Cước thực thu trên kênh thanh toán gốc |
+
+Rà source `ed62635` xác định ba điểm nối bắt buộc trước khi triển khai:
+
+1. `external_fulfillment.parcels` tính cước gốc từ biểu phí của Shop và tỉnh đi–đến thực tế. `external_fulfillment.payment_deadline` dùng `ExternalShipment.freight_vnd` để kiểm tổng cước và tiền thu. Cần phân biệt cước gốc trên manifest của hãng với cước Customer thực trả, lưu snapshot bất biến gắn với Shop/kiện và ký cả phạm vi, số tiền, nguồn tài trợ cùng revision chính sách vào báo giá. Các đơn cũ tiếp tục dùng đúng nghĩa cước như lúc tạo.
+2. `seller_finance_service.reconcile_parcel` và `protect_external_finance` hiện dùng chung số cước cho chứng từ thu, tiền chuyển hộ và quyền lợi Seller. Tách cước khách thực trả để xác minh tiền thu, cước Seller có quyền nhận để quyết toán và chi phí hãng do Seller chịu để đối soát. Chỉ ghi bút toán sau điều kiện giao nhận, chứng từ và khóa giao dịch hiện hành. W03 hiện ghi nguồn cho cả khoản có Seller theo một dòng `ORDER_CLEARING`; phải chứng minh đủ nguồn bù cước khi áp dụng chế độ đó. Review độc lập phải bao phủ cùng hợp đồng trong Python và PostgreSQL.
+3. `external_finance.validate_refund_evidence` và `financial_reconciliation.validate_refund` lấy trần hoàn từ manifest. Cần kiểm trần thực thu theo từng kiện và từng `FinancialCase`, giữ phần còn phải trả Seller và phần tài trợ có thể đảo thành các số liệu riêng. `funded_by` trong hồ sơ refund kiện hãng xác định kênh/nguồn thực thi hoàn theo hợp đồng hiện hành; nguồn tài trợ ưu đãi cước cần snapshot và trường riêng. Sau bàn giao, căn cứ vào chứng từ và quyết định đã xác minh. Cần chốt cách xử lý phần bù khi hoàn cước một phần hoặc cước khách trả bằng 0. Khoản điều chỉnh sau quyết toán đi cùng hồ sơ và bút toán mới. `commercial_mis` cần phân biệt cước chuyển hộ, tiền thu, tài trợ và hoa hồng qua JSON, CSV và giao diện.
+
+Ví dụ đối soát dự kiến cho ca cước gốc 60.000 VND, giảm cước 20.000 VND, hàng khách trả 400.000 VND và hoa hồng 20.000 VND. Customer trả tổng 440.000 VND ở cả hai nguồn. Khi đủ điều kiện, Seller nhận 440.000 VND nếu sàn bù cước hoặc 420.000 VND nếu Seller tài trợ. Hủy trước bàn giao sau khi thu đủ hoàn 440.000 VND, trong đó 40.000 VND là cước thực thu. Với ưu đãi phủ đủ 60.000 VND cước, tiền hoàn cước là 0 VND. Các số này là kỳ vọng để dựng test.
+
+Với giao nội thành, quyền lợi Driver dùng cước gốc theo cơ chế hiện hành. Phần Seller tài trợ là nghĩa vụ của Seller. Cước Seller được hưởng chỉ áp dụng cho kiện hãng ngoài. Khi cước khách thực trả bằng 0, FinancialCase có thể xác minh đảo nguồn tài trợ riêng mà không phát sinh yêu cầu chuyển tiền 0 VND.
+
+**Xem trước và giữ chỗ cước trên TEST.** Preview kiểm chữ ký ràng buộc Customer, Shop, cách giao, ngày dịch vụ, vùng từ địa chỉ đã lưu, ID dòng, tiền hàng và cước. Backend từ chối dòng xuất hiện trong nhiều proof. Giữ chỗ dùng định danh riêng, xác nhận từng phần giảm, khóa theo Customer và mã voucher, kiểm tiền hàng/tồn kho và chặn dòng có giữ chỗ còn hiệu lực. PostgreSQL lưu phép tính bất biến, thời hạn và quota, mặc định tắt tính năng. Hủy giữ chỗ chỉ áp dụng khi hồ sơ chưa gắn Order. API giữ chỗ của checkpoint này chưa nối vào tạo Order; UI đang hiển thị xem trước.
+
+Điều kiện chưa đạt gồm gắn giữ chỗ với Order/Payment trong transaction checkout, ghi cước Seller/Driver và nghĩa vụ tài trợ đúng nguồn, bút toán refund sau settlement và MIS. Với nội thành, các điểm tính COD, ứng tiền, thu nhập Driver và tiền giao nội bộ cần dùng đúng trường giá theo vai trò. Cần nghiệm thu Seller/Admin trên Chrome và Edge sau khi các nguồn số tài chính được nối.
 
 ### Quyết định và nghiệm thu còn chờ
 
 - Owner chốt giữ một lượt nếu bất kỳ nhóm nào đã sử dụng. Chỉ hoàn lượt khi toàn bộ nhóm bị hủy và đều đủ điều kiện hoàn lượt theo chính sách hiện hành. Nhóm đã hoàn tiền không mặc nhiên thỏa điều kiện hủy. Phần ngân sách chưa tiêu thụ có thể giải phóng khi từng phần hết hạn hoặc hủy chắc chắn, theo điều khoản tài trợ. Chính sách này cần được thực thi từ bản ghi chung thay vì gọi logic hủy Order riêng lẻ nhiều lần.
-- COD được bảo vệ giữ nguyên chính sách, voucher nền tảng theo nhóm chỉ chạy trên Commercial TEST. Voucher vận chuyển còn chờ quyết định nguồn tài trợ, phí đủ điều kiện và cách ghi phần bù cho Seller.
+- COD được bảo vệ giữ chính sách hiện hành. Quy tắc voucher cước đã được chốt. Phần gắn đơn và trả lượt đã sử dụng qua hủy/đối soát vẫn mở.
 - Kiểm thật các ca một Shop hai phương thức, nhiều Shop, trả trước và COD, lọc Shop/SKU/Follow, loại nhóm không đủ quyền theo nguồn tài trợ, tiền dư 1 VND, tranh lượt và ngân sách cuối. Kiểm retry cùng/khác payload, đổi kho sau quote, thiếu ACK sau commit, payment trùng hoặc muộn, nhiều nhóm đã ghi xen lẫn thất bại. Đối chiếu quota duy nhất, dấu phân bổ bất biến, ngân sách còn giữ, hoàn từng phần, hủy trước/sau bàn giao, settlement từng Seller và JSON/CSV MIS theo từng Order. Các ca tính toán cục bộ chưa phải bằng chứng đã có reservation đa Order hay chạy provider thật.
 
 Hàm phân bổ dùng chung đã đạt 13 kiểm tra phép tính và validation cục bộ. Ba kiểm tra trước đó của thuật toán tiền và cấu trúc voucher cũng PASS. [Biên nhận hàm phân bổ](../output/marketplace-upgrade/mixed-voucher-allocation-20261217T110646Z/receipt.json) · [Ca tính đối chiếu](../output/marketplace-upgrade/mixed-voucher-design-20261217T105907Z/oracle.json)
