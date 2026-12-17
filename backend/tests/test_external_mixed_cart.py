@@ -83,3 +83,90 @@ def test_mixed_cart_explicit_external_group_finance_then_internal_checkout(carri
         assert db.scalar(select(func.count()).select_from(CartItem))==0
         assert db.scalar(select(func.count()).select_from(DeliveryJob).join(Delivery,Delivery.id==DeliveryJob.delivery_id).join(SellerOrder,SellerOrder.id==Delivery.seller_order_id).where(SellerOrder.order_id==oid))==0
         assert db.get(SellerSettlement,other).credit==830000
+
+
+from test_external_refund_postgres import funded_checkout
+
+
+def test_two_shop_funded_mixed_cart_cancel_refund_sibling_settlement_and_mis(funded_checkout):
+    from datetime import date,timedelta
+    import csv,io
+    from app.models import Shop,Cart,CartItem,ProductVariant,DeliveryJob,Payment,FinancialCase
+    from test_external_shipping_tariffs import body
+    from test_external_checkout import quote_and_checkout
+    from app.services import payos_orders
+    from app.services.payment_providers import PaymentObservation,PaymentStatus
+    from app.services import financial_reconciliation
+    target=funded_checkout;client,sessions,_,actor,base=target
+    base['loyalty_points']=0
+    with sessions.begin() as db:
+        db.add(User(id=4,full_name='Funded second Seller',email='funded-second@example.com',password_hash='unused',role='SELLER'));db.flush()
+        db.add(Seller(id=2,user_id=4,business_name='Funded second Shop'));db.flush()
+        db.get(Shop,2).seller_id=2;db.get(ProductVariant,3).shipping_method='EXTERNAL'
+        cart=db.scalar(select(Cart));db.add_all([CartItem(cart_id=cart.id,product_id=2,variant_id=3,quantity=1),
+                                               CartItem(cart_id=cart.id,product_id=3,variant_id=4,quantity=1)])
+    actor[0]=4
+    tariff=client.post('/seller/shops/2/external-tariffs',json=body(origin_code='79',destination_code='79',carrier='GHN',divisor=5000))
+    assert tariff.status_code==200,tariff.text
+    base['external_tariffs']['2']=tariff.json()['id']
+    with sessions() as db:ids=list(db.scalars(select(CartItem.id).where(CartItem.variant_id.in_([1,2,3]))))
+    actor[0]=2
+    # The mixed cart itself is refused; only the selected external group checks out.
+    assert client.post('/orders/external/quote',json=base).status_code==409
+    data,_,_,_=quote_and_checkout(target,cart_item_ids=ids)
+    oid=data['id']
+    with sessions() as db:
+        order=payos_orders.lock_order(db,oid);attempt=payos_orders.reserve_attempt(db,order)
+        assert order.total_amount==1769999
+        payos_orders.apply_observation(db,order,attempt,PaymentObservation(PaymentStatus.PAID,'TEST-FUNDED-MIXED'));db.commit()
+        parcels={p.shop_id:p.id for p in order.seller_orders}
+        assert len(parcels)==2
+    first,second=parcels[1],parcels[2]
+    # Full pre-handoff cancellation refunds net goods and ALL original freight.
+    submitted,body_,key=submit(target,first,goods=799999,freight=100000)
+    assert submitted.status_code==201,submitted.text
+    cid=submitted.json()['id']
+    assert client.post(f'/api/v1/admin/finance/parcels/{first}/reconciliation',json=body_,headers={'Idempotency-Key':key}).json()['id']==cid
+    applied,raw,headers=apply(target,cid,899999)
+    assert client.post(f'/api/v1/admin/finance/reconciliation/{cid}/decision',content=raw,headers=headers).status_code==200
+    actor[0]=4
+    for event in ('CONFIRM','PREPARE','PACK'):assert action(client,second,event)[0].status_code==200
+    assert action(client,second,'HANDOFF',carrier='GHN',tracking_code='TEST-FUNDED-'+uuid4().hex[:10].upper())[0].status_code==200
+    actor[0]=2;view=client.get(path(second)).json()
+    assert action(client,second,'RECEIVE',handoff_event_id=view['handoff_event_id'],receipt_lines=view['receipt_lines'])[0].status_code==200
+    actor[0]=4;doc,_=upload(target,second);actor[0]=1
+    settled,raw,headers=confirmed(target,f'/api/v1/admin/finance/settlements/{second}',dict(custody='PLATFORM',evidence_ref='external-doc:'+doc['id'],shipping_cost=65000,confirmed_amount=870000))
+    assert settled.status_code==200,settled.text
+    assert client.post(f'/api/v1/admin/finance/settlements/{second}',content=raw,headers=headers).status_code==200
+    with sessions() as db:
+        assert db.get(Order,oid).payment_status=='PARTIALLY_REFUNDED'
+        assert db.get(FinancialCase,cid).outcome['amount']=='899999.00'
+        assert db.get(SellerOrder,first).status=='CANCELLED'
+        assert db.get(SellerSettlement,first) is None
+        row=db.get(SellerSettlement,second)
+        assert (row.goods,row.commission,row.shipping_charge,row.shipping_cost,row.credit)==(800000,40000,70000,65000,830000)
+        assert db.scalar(select(func.count()).select_from(WalletTransaction))==1
+        assert db.scalar(select(func.sum(WalletTransaction.amount)))==830000
+        assert db.scalar(text('SELECT count(*) FROM external_refund_verifications'))==1
+        assert db.scalar(text('SELECT sum(platform_vnd) FROM commercial_voucher_funding_refunds'))==1
+        assert db.scalar(select(func.count()).select_from(DeliveryJob))==0
+        cart=db.scalar(select(CartItem));assert cart.variant_id==4 and cart.quantity==1
+        assert db.get(ProductVariant,4).stock_quantity==20
+        assert financial_reconciliation.audit_seller_ledger(db,db.get(Seller,2))['verified']
+    today=date.today();query=dict(start=(today-timedelta(days=1)).isoformat(),end=(today+timedelta(days=2)).isoformat())
+    actor[0]=1;response=client.get('/api/v1/admin/mis/finance',params=query)
+    assert response.status_code==200,response.text
+    report=response.json();summary=report['summary']
+    assert Decimal(summary['refunds_vnd'])==899999
+    assert Decimal(summary['shipping_revenue_vnd'])==0
+    assert Decimal(summary['platform_revenue_vnd'])==40000
+    assert Decimal(summary['seller_revenue_settled_vnd'])==830000
+    assert Decimal(summary['gross_profit_after_refunds_vnd'])==40000
+    assert sum(Decimal(r['shipping_revenue_vnd']) for r in report['trends'])==0
+    assert sum(Decimal(r['platform_revenue_vnd']) for r in report['trends'])==40000
+    exported=client.get('/api/v1/admin/mis/finance',params=query|dict(format='csv'))
+    assert exported.status_code==200,exported.text
+    rows=list(csv.DictReader(io.StringIO(exported.text.lstrip('\ufeff'))))
+    assert sum(Decimal(r['Doanh thu phí giao nền tảng VND']) for r in rows)==0
+    assert sum(Decimal(r['Hoàn tiền VND']) for r in rows)==899999
+    assert sum(Decimal(r['Doanh thu nhà bán sau hoàn VND'] or 0) for r in rows)==830000

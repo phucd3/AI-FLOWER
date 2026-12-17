@@ -14,8 +14,13 @@ export function normalizeImageSearchResult(result) {
   if (status === 'recognized' && result.vision_provider && result.intent === 'VISUAL_SEARCH') status = 'HIGH_CONFIDENCE_SIMILAR'
   if (!accepted.has(status) && !Object.hasOwn(messages, status)) status = 'AMBIGUOUS'
   if (accepted.has(status) && (!Array.isArray(result.products) || !result.products.length)) status = 'NO_MATCH'
+  const reply = status === 'AMBIGUOUS' && typeof result.vision_reason === 'string' && result.vision_reason.startsWith('conflicting_declared_')
+    ? 'Ảnh này khớp với các sản phẩm có thông tin chưa thống nhất. Mình tạm không gợi ý để tránh chọn sai mẫu; bạn có thể tìm bằng mô tả.'
+    : status === 'AMBIGUOUS' && result.vision_reason === 'insufficient_declared_flower_or_color'
+      ? 'Thông tin loại hoa hoặc màu của mẫu này chưa đủ để đối chiếu đáng tin cậy. Mình tạm không gợi ý; bạn có thể gửi ảnh khác hoặc tìm bằng mô tả.'
+      : messages[status]
   if (!accepted.has(status)) return { ...result, image_status: status, vision_status: status,
-    intent: status, reply: messages[status], products: [], shops: [], suggestions: [], comparison: null }
+    intent: status, reply, products: [], shops: [], suggestions: [], comparison: null }
   return { ...result, image_status: status, vision_status: status }
 }
 

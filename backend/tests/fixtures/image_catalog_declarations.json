@@ -1,0 +1,42 @@
+{
+  "scope": "Public descriptive input for self-photo UI fixture only; not botanical ground truth or holdout labels",
+  "read_at": "2026-12-16T13:11:13.871532+00:00",
+  "public_response_sha256": "4c7c9d900967533353a577b7cf44435cfc047c7cd055c0cd0af92ccf731cded9",
+  "declarations_by_photo": {
+    "b0463cf4fa04534d709f9e7ddf8735e71d59c3dc5b108fd500138dc5cae392df": {
+      "flower_type": "Cành thông, quả đỏ trang trí, cam sấy, nơ đỏ",
+      "color": "Đỏ, Xanh Lá, Vàng",
+      "material_type": null
+    },
+    "2f7017571035655d2ba996e912c07e84821c7d7c5e272816432b8b2e6dfa389f": {
+      "flower_type": "Hoa hồng kiểu Nhật, lily hồng, đồng tiền, cẩm chướng và hoa phụ",
+      "color": "Hồng, trắng kem, xanh dương",
+      "material_type": null
+    },
+    "04287b86dfc11c819029e692a0d28b200bb2bc3e1ec35e0c3ddf8fba1f9cab2f": {
+      "flower_type": "Hoa hồng kiểu Sofia, hoa sao xanh",
+      "color": "Hồng, xanh dương",
+      "material_type": null
+    },
+    "b677dd05d721deac142f37c8e20ecafb1f1f0c0ea20382fce01ed2e51ad51562": {
+      "flower_type": "\tLily kép hồng, hoa hồng kem, cẩm chướng hồng và hoa phụ",
+      "color": "Hồng pastel, kem, trắng",
+      "material_type": null
+    },
+    "02a836bbe83d004b110b4b113e81e8f30d89e3284c95f731715d397f7bcfdcf1": {
+      "flower_type": "Hoa hồng, hồng chùm, đồng tiền, cẩm chướng, Scabiosa, hoa phụ trắng",
+      "color": "Hồng pastel, hồng phấn, trắng kem",
+      "material_type": null
+    },
+    "fb59146b7985133633db6f8cb30c458b3c61f2c4266fa14cfb9999c194dd4392": {
+      "flower_type": "Ly kép, hoa hồng, cát tường, cẩm chướng, hoa phụ xanh",
+      "color": "Hồng pastel, trắng kem, xanh dương nhạt",
+      "material_type": null
+    },
+    "956ee7a912587f515b44fd2047867cd49134ac322a63aa4a81a921909bcb3be1": {
+      "flower_type": "Hoa hồng",
+      "color": "Đỏ",
+      "material_type": null
+    }
+  }
+}

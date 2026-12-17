@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {chromium} from 'playwright'
+const run=promisify(execFile),[container,out]=process.argv.slice(2)
+assert(/^flower-marketplace-pg-[a-f0-9]+-tests$/u.test(container))
+const meta=JSON.parse(await fs.readFile(path.join(out,'browser-ready.json'),'utf8'))
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
+process.env.VITE_COMMERCIAL_LIVE='true';process.env.VITE_ACADEMIC_DEMO='false'
+const {createServer}=await import('vite'),vite=await createServer({root,server:{host:'127.0.0.1',port:0},logLevel:'error'});await vite.listen()
+const origin=`http://127.0.0.1:${vite.httpServer.address().port}`
+const tokenCode="import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['CATALOG_UPGRADE_POSTGRES_URL']);u,r,s=c.execute('SELECT id,role,session_version FROM users WHERE id=2').fetchone();print(create_token(SimpleNamespace(id=u,role=r,session_version=s)))"
+const token=(await run('docker',['exec',container,'python','-c',tokenCode])).stdout.trim()
+const bridge="import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=http.client.HTTPConnection('127.0.0.1',8188,timeout=30);c.request(r['method'],r['path'],body=base64.b64decode(r['body']),headers=r['headers']);s=c.getresponse();print(json.dumps({'status':s.status,'headers':dict(s.getheaders()),'body':base64.b64encode(s.read()).decode()}))"
+const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'})
+const page=await browser.newPage({viewport:{width:390,height:900},timezoneId:'Asia/Bangkok'})
+const calls=[],errors=[],external=[],cases=[]
+page.on('pageerror',error=>errors.push(error.message))
+try{
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url())
+  if(url.origin!==origin){if(!['fonts.googleapis.com','fonts.gstatic.com'].includes(url.hostname))external.push(url.origin);return route.abort()}
+  if(!url.pathname.startsWith('/api/'))return route.continue()
+  const endpoint=url.pathname.slice('/api/v1'.length)+url.search
+  assert(req.method()==='GET'||['/orders/external/quote','/orders/checkout'].includes(endpoint),'Only explicit TEST checkout writes allowed')
+  const response=JSON.parse((await run('docker',['exec',container,'python','-c',bridge,JSON.stringify({method:req.method(),path:endpoint,
+    headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
+  const body=Buffer.from(response.body,'base64'),data=JSON.parse(body.toString('utf8'))
+  calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'?{request:req.postDataJSON(),response:data}:{})})
+  const headers={...response.headers};delete headers['content-length'];delete headers['transfer-encoding'];delete headers.connection
+  await route.fulfill({status:response.status,headers,body})
+ })
+ const auth=page.waitForResponse(r=>r.url().endsWith('/auth/me')&&r.status()===200)
+ await page.goto(origin+'/e2e/external-mixed-real.html');await auth
+ await page.waitForFunction(()=>Boolean(localStorage.getItem('flowerai_browser_session')))
+ await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).waitFor()
+ const externalButton=page.getByRole('button',{name:'Giao qua hãng vận chuyển · thanh toán trước',exact:true})
+ await externalButton.waitFor()
+ assert(await externalButton.isDisabled(),'Mixed selection must not silently choose one fulfillment method')
+ assert(await page.getByRole('button',{name:/Tiến hành thanh toán/u}).isDisabled())
+ cases.push('Mixed cart keeps both checkout methods blocked until Customer selects a compatible group')
+ await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).uncheck()
+ await externalButton.click()
+ await page.getByLabel('Địa chỉ nhận hàng',{exact:true}).waitFor()
+ await page.getByLabel('Ngày Seller bàn giao dự kiến',{exact:true}).fill(meta.dispatch)
+ await page.getByLabel('Ngày nhận mong muốn',{exact:true}).fill(meta.arrival)
+ for(const shop of meta.shops)await page.getByLabel('Hãng và dịch vụ cho '+shop.name,{exact:true}).selectOption(shop.tariff)
+ await page.getByLabel('Mã voucher',{exact:true}).fill(meta.voucher)
+ await page.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+ const quote=page.getByRole('region',{name:'Báo giá kiện ngoài'})
+ // Existing semantic section has an accessible name; do not infer values from
+ // formatted text alone: verify the actual response and then rendered totals.
+ await page.getByRole('heading',{name:'Kiểm tra báo giá',exact:true}).waitFor()
+ const actual=calls.findLast(x=>x.path==='/orders/external/quote')
+ assert.equal(actual.status,200)
+ for(const [key,expected] of Object.entries({subtotal:meta.subtotal,delivery_fee:meta.freight,discount_amount:meta.discount,total_amount:meta.total}))assert.equal(Number(actual.response[key]),expected)
+ assert.equal(actual.request.cart_item_ids.length,3)
+ assert.equal(actual.request.payment_method,'PAYOS')
+ await page.getByText(meta.total.toLocaleString('vi-VN')+'đ',{exact:true}).waitFor()
+ cases.push('Three external SKUs / two Shops use authoritative geometry freight and scoped voucher allocation')
+ for(const width of [390,1366]){await page.setViewportSize({width,height:900});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(out,`mixed-real-quote-${width}.png`),fullPage:true})}
+ await page.getByRole('button',{name:'Tạo đơn và sang thanh toán payOS',exact:true}).click()
+ await page.getByRole('heading',{name:'Đơn TEST chờ thanh toán',exact:true}).waitFor()
+ const checkout=calls.filter(x=>x.path==='/orders/checkout')
+ assert.equal(checkout.length,1,'No automatic POST retry')
+ assert.equal(Number(checkout[0].response.total_amount),meta.total)
+ cases.push('One explicit checkout creates pending prepaid order without invoking a provider or recording payment')
+ await page.getByRole('link',{name:'Về giỏ hàng',exact:true}).click()
+ await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).waitFor()
+ assert.equal(await page.locator('.cartLine').count(),1,'Unselected internal line must remain in the cart')
+ await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).check()
+ await page.getByRole('button',{name:/Tiến hành thanh toán/u}).click()
+ await page.waitForURL(url=>url.pathname==='/checkout'&&!url.searchParams.has('fulfillment'))
+ assert.equal(new URL(page.url()).searchParams.get('items').split(',').length,1)
+ cases.push('Remaining internal SKU is explicitly handed to a separate internal checkout; no atomic mixed-order claim')
+ assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+ await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',scope:'Actual shared Customer UI, FastAPI HTTP and disposable PostgreSQL. Synthetic authenticated user/provider-availability only. No provider API/payment/automatic POST retry.',cases,calls,errors},null,2))
+}catch(error){await page.screenshot({path:path.join(out,'mixed-real-failure.png'),fullPage:true});await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'FAIL',error:error.message,cases,calls,errors,external},null,2));throw error}
+finally{await browser.close();await vite.close()}

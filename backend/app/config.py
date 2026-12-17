@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     commercial_vision_customer_rpd: int = Field(default=8, ge=1, le=30)
     commercial_vision_timeout_seconds: float = Field(default=20, ge=5, le=20)
     ai_local_visual_search_enabled: bool = False
+    # Opt-in qualification only; never available on LIVE or Academic.
+    marketplace_community_enabled: bool = False
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
@@ -388,6 +390,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.marketplace_community_enabled and (
+            not self.commercial_live or self.commercial_data_mode != "TEST"
+            or self.commercial_operational_guard_enabled or self.recovery_mode
+        ):
+            raise ValueError("Marketplace community requires isolated Commercial TEST")
         if self.commercial_vision_customer_uploads_enabled and (
             not self.commercial_live or not self.ai_gemini_vision_enabled
         ):

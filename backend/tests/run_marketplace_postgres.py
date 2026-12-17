@@ -26,7 +26,8 @@ external_orders=sys.argv[1:]==['external-orders']
 lifecycle_only=sys.argv[1:]==['external-lifecycle']
 external_stock=sys.argv[1:]==['external-stock']
 external_claims=sys.argv[1:]==['external-claims']
-nonbatch_browser=sys.argv[1:]==['external-nonbatch-browser']
+preorder_browser=sys.argv[1:]==['external-preorder-browser']
+nonbatch_browser=sys.argv[1:]==['external-nonbatch-browser'] or preorder_browser
 claims_browser=sys.argv[1:]==['external-claims-browser'] or nonbatch_browser
 external_finance=sys.argv[1:]==['external-finance']
 finance_browser=sys.argv[1:]==['external-finance-browser']
@@ -37,12 +38,20 @@ refund_return=sys.argv[1:]==['external-refund-return']
 refund_temporal=sys.argv[1:]==['external-refund-temporal']
 nonbatch_returns=sys.argv[1:]==['external-nonbatch-returns']
 mixed_cart=sys.argv[1:]==['external-mixed-cart']
+reverse_finance=sys.argv[1:]==['external-reverse-finance']
+mixed_browser=sys.argv[1:]==['external-mixed-browser']
+external_inbox_browser=sys.argv[1:]==['external-admin-inbox-browser']
+external_admin_inbox=sys.argv[1:]==['external-admin-inbox'] or external_inbox_browser
+community_browser=sys.argv[1:]==['community-browser']
+community_runtime=sys.argv[1:]==['community-runtime']
+community_publication_browser=sys.argv[1:]==['community-publication-browser']
+community_only=sys.argv[1:]==['community'] or community_browser
 refund_browser=sys.argv[1:]==['external-refund-browser']
 refund_workflow=sys.argv[1:]==['external-refund-workflow']
 refund_allocation=sys.argv[1:]==['external-refund-allocation']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal or nonbatch_returns or mixed_cart or image_domain_browser
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal or nonbatch_returns or mixed_cart or image_domain_browser or mixed_browser or external_admin_inbox or community_only or reverse_finance or community_runtime or community_publication_browser
 if image_domain_browser:tests=['tests/test_image_domain_browser.py::test_actual_image_domain_browser']
-if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py']
+if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py','tests/test_image_family_metadata.py','tests/test_image_multiseller_api.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
 if freight_only:tests=['tests/test_external_shipping_tariffs.py']
@@ -55,6 +64,12 @@ if finance_browser:tests=['tests/test_external_finance.py::test_browser_real_fin
 if external_costing:tests=['tests/test_external_costing.py','tests/test_external_costing_temporal.py']
 if refund_return:tests=['tests/test_external_refund_workflow.py::test_verified_partial_return_before_first_receipt_uses_only_remaining_physical_units']
 if mixed_cart:tests=['tests/test_external_mixed_cart.py']
+if reverse_finance:tests=['tests/test_external_reverse_finance.py']
+if external_admin_inbox:tests=['tests/test_external_admin_inbox.py::test_browser_external_inbox'] if external_inbox_browser else ['tests/test_external_admin_inbox.py']
+if community_only:tests=['tests/test_marketplace_community.py::test_actual_community_browser'] if community_browser else ['tests/test_marketplace_community.py']
+if community_runtime:tests=['tests/test_marketplace_community_runtime.py']
+if community_publication_browser:tests=['tests/test_marketplace_community_runtime.py::test_actual_admin_seller_publication_browser']
+if mixed_browser:tests=['tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
 if nonbatch_returns:tests=['tests/test_external_nonbatch_returns.py']
 if refund_temporal:tests=['tests/test_external_refund_temporal.py']
 if refund_browser:tests=['tests/test_external_refund_workflow.py::test_browser_real_refund_fixture']
@@ -62,7 +77,7 @@ if refund_workflow:tests=['tests/test_external_refund_workflow.py']
 if refund_allocation:tests=['tests/test_external_refund_allocation.py','tests/test_external_refund_postgres.py']
 if costing_drift:tests=['tests/test_external_costing_temporal.py::test_trigger_shape_drift_fails_closed_before_stock_movement']
 if costing_browser:tests=['tests/test_external_costing.py::test_browser_real_costing_fixture']
-if claims_browser:tests=['tests/test_external_nonbatch_returns.py::test_browser_nonbatch_fixture[VARIANT]' if nonbatch_browser else 'tests/test_external_claims.py::test_browser_real_api_fixture']
+if claims_browser:tests=['tests/test_external_nonbatch_returns.py::test_browser_nonbatch_fixture[PRE_ORDER]' if preorder_browser else 'tests/test_external_nonbatch_returns.py::test_browser_nonbatch_fixture[VARIANT]' if nonbatch_browser else 'tests/test_external_claims.py::test_browser_real_api_fixture']
 
 env=dict(APP_ENV='test',DATABASE_URL='sqlite:///:memory:',MEDIA_ROOT='/tmp/media',PYTHONDONTWRITEBYTECODE='1',
          CATALOG_UPGRADE_POSTGRES_URL=f'postgresql://catalog_fixture:{password}@127.0.0.1:5432/catalog_upgrade_test',
@@ -72,18 +87,22 @@ if claims_browser:env['FLOWER_CLAIMS_BROWSER']='1'
 if finance_browser:env['FLOWER_FINANCE_BROWSER']='1'
 if costing_browser:env['FLOWER_COSTING_BROWSER']='1'
 if refund_browser:env['FLOWER_REFUND_BROWSER']='1'
+if mixed_browser:env['FLOWER_MIXED_BROWSER']='1'
+if external_inbox_browser:env['FLOWER_EXTERNAL_INBOX_BROWSER']='1'
+if community_browser:env['FLOWER_COMMUNITY_BROWSER']='1'
+if community_publication_browser:env['FLOWER_COMMUNITY_PUBLICATION_BROWSER']='1'
 if image_domain_browser:env['FLOWER_IMAGE_DOMAIN_BROWSER']='1'
 if image_only or image_domain_browser:
     env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
                IMAGE_VECTOR_NETWORK_NONE='1')
 def source_hashes():
     sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.parts]
-    sources += list((ROOT/'backend/migrations').glob('2026121[56]*sql'))
+    sources += list((ROOT/'backend/migrations').glob('2026121[567]*sql'))
     sources += list((ROOT/'backend/app/services').glob('image_*policy.json'))
     sources += list((ROOT/'backend/app/services').glob('image_domain_prototypes.json'))
-    sources += list((ROOT/'backend/tests/fixtures').glob('image_match_calibration.json'))
+    sources += list((ROOT/'backend/tests/fixtures').glob('*.json'))
     sources += list((ROOT/'backend/tests/fixtures').glob('*.sql'))
-    if claims_browser or finance_browser or costing_browser or refund_browser or image_domain_browser:
+    if claims_browser or finance_browser or costing_browser or refund_browser or image_domain_browser or mixed_browser or external_inbox_browser or community_browser or community_publication_browser:
         sources += [p for folder in ('frontend/src','frontend/e2e') for p in (ROOT/folder).rglob('*') if p.is_file()]
     return {str(p.relative_to(ROOT)):sha256(p.read_bytes()).hexdigest() for p in sources}
 before=source_hashes()
@@ -136,14 +155,14 @@ try:
     for key in env:args+=['--env',key]
     args+=['--entrypoint','python',tools,'-B','-m','pytest',*tests,'-q','-p','no:cacheprovider','--junitxml=/evidence/junit.xml']
     with (out/'pytest.log').open('xb') as log:
-        if claims_browser or finance_browser or costing_browser or refund_browser or image_domain_browser:
+        if claims_browser or finance_browser or costing_browser or refund_browser or image_domain_browser or mixed_browser or external_inbox_browser or community_browser or community_publication_browser:
             process=sp.Popen(['docker',*args],env={**os.environ,**env},stdout=log,stderr=sp.STDOUT)
             try:
                 deadline=time.monotonic()+60
                 while not (out/'browser-ready.json').exists():
                     if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real TEST browser fixture not ready')
                     time.sleep(.2)
-                browser=sp.run(['node',str(ROOT/('frontend/e2e/image-domain-real.mjs' if image_domain_browser else 'frontend/e2e/external-refund-real.mjs' if refund_browser else 'frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
+                browser=sp.run(['node',str(ROOT/('frontend/e2e/community-publication-real.mjs' if community_publication_browser else 'frontend/e2e/community-real.mjs' if community_browser else 'frontend/e2e/admin-external-inbox-real.mjs' if external_inbox_browser else 'frontend/e2e/external-mixed-real.mjs' if mixed_browser else 'frontend/e2e/image-domain-real.mjs' if image_domain_browser else 'frontend/e2e/external-refund-real.mjs' if refund_browser else 'frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
                 (out/'browser-command.log').write_bytes(browser.stdout+browser.stderr)
                 (out/'browser-result.json').write_text(json.dumps(dict(exit_code=browser.returncode)),encoding='utf-8')
                 result=sp.CompletedProcess(process.args,process.wait(timeout=30))

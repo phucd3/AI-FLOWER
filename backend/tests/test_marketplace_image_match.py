@@ -39,3 +39,10 @@ def test_calibration_policy_is_bound_to_holdout_receipt_and_disjoint_source_fami
         if row['relevant']:
             assert row['relevant'] in value[row['split']+'_groups']
     assert value['validation']['false_positives']==value['holdout']['false_positives']==0
+
+
+def test_result_limit_keeps_distinct_merchant_product_ids_in_same_photo_family():
+    rows=[(pid,1.,'a'*64) for pid in range(1,9)]
+    result=accept_candidates(rows,image_sha256='a'*64,limit=6)
+    assert result.status=='EXACT_MATCH'
+    assert [pid for pid,_ in result.matches]==[1,2,3,4,5,6]

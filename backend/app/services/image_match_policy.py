@@ -58,3 +58,67 @@ def accept_candidates(rows, *, image_sha256=None, limit=6):
     status='EXACT_MATCH' if image_sha256==top else 'HIGH_CONFIDENCE_SIMILAR'
     return ImageMatchDecision(status,matches,'matching_public_image_fingerprint' if status=='EXACT_MATCH'
                               else 'calibrated_image_family_similarity')
+
+
+def _declared_tones(value):
+    from app.services.catalog_search import normalize,COLOR_ALIASES,_whole
+    color=normalize(value)
+    aliases={**COLOR_ALIASES,'blue':'xanh duong','green':'xanh la'}
+    for alias,canonical in aliases.items():
+        color=re.sub(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',canonical,color)
+    declared={x for x in ('do','hong','trang','kem','vang','tim','cam') if _whole(color,x)}
+    if _whole(color,'xanh la'):declared.add('green')
+    if _whole(color,'xanh duong') or _whole(color,'xanh bien'):declared.add('blue')
+    if _whole(color,'xanh') and not declared.intersection({'green','blue'}):declared.update({'green','blue'})
+    return declared
+
+
+def image_family_metadata_conflict(rows):
+    """Reject contradictory current declarations for identical public pixels.
+
+    This is a consistency boundary, not visual species/color recognition.
+    Unknown metadata stays unknown; it must never establish flower purity.
+    """
+    from app.services.catalog_search import product_taxonomy,normalize,_whole
+    species=set();tones=[];shapes=set();materials=set()
+    if not isinstance(rows,list) or not rows:raise ValueError('Missing image family metadata')
+    for row in rows:
+        if not isinstance(row,dict) or any(value is not None and not isinstance(value,str)
+            for key,value in row.items() if key in {'flower_type','color','category','material_type'}):
+            raise ValueError('Invalid image family metadata')
+        taxonomy=product_taxonomy('',row.get('flower_type'),row.get('color') or '')
+        if taxonomy['species']:species.add(tuple(taxonomy['species']))
+        declared=_declared_tones(row.get('color'))
+        if declared:tones.append(declared)
+        category=normalize(row.get('category'))
+        shape={canonical for canonical,aliases in {
+            'bouquet':('bo hoa','hoa bo','bouquet'),'basket':('gio hoa','hoa gio','basket'),
+            'box':('hop hoa','hoa hop','flower box'),'vase':('binh hoa','hoa binh','vase'),
+            'plant':('chau hoa','hoa chau','potted plant'),
+            'stand':('ke hoa','hoa ke','lang hoa','flower stand')}.items()
+            if any(_whole(category,alias) for alias in aliases)}
+        if shape:shapes.add(tuple(sorted(shape)))
+        material=row.get('material_type')
+        if material in {'FRESH','WAX','DRIED','ARTIFICIAL','GIFT'}:materials.add(material)
+    if len(species)>1:return 'conflicting_declared_flower_composition'
+    if any(a.isdisjoint(b) for i,a in enumerate(tones) for b in tones[i+1:]):
+        return 'conflicting_declared_color'
+    if len(shapes)>1:return 'conflicting_declared_arrangement'
+    if len(materials)>1:return 'conflicting_declared_material'
+    return None
+
+
+def image_family_metadata_reason(rows):
+    """Require minimal declared flower/color evidence, without visual inference.
+
+    Compatible duplicates remain separate offers. Optional material/category is
+    not inferred. Unknown evidence withholds a family rather than making its
+    otherwise eligible rows look verified merely because the photo matches.
+    """
+    from app.services.catalog_search import product_taxonomy
+    conflict=image_family_metadata_conflict(rows)
+    if conflict:return conflict
+    if any(not product_taxonomy('',row.get('flower_type'),'')['species']
+           or not _declared_tones(row.get('color')) for row in rows):
+        return 'insufficient_declared_flower_or_color'
+    return None

@@ -74,14 +74,43 @@ try {
       if (!await consent.isChecked()) await consent.check()
       await page.getByRole('button', { name: 'Tìm ảnh tương đồng', exact: true }).click()
       await page.getByRole('button', { name: 'Dừng xử lý ảnh' }).waitFor({ state: 'hidden', timeout: 120000 })
-      if (expected === 'match') assert(await page.locator('.chatProducts .chatProduct').count() > 0, 'Valid flower must not be rejected wholesale')
+      if (expected === 'match') {
+        assert.equal(await page.locator('.chatProducts .chatProduct').count(), 2, 'Both independent same-model Shop offers must remain visible')
+        const links = await page.locator('.chatProducts .chatProductMain').evaluateAll(nodes => nodes.map(node => node.getAttribute('href')))
+        assert.deepEqual(links.sort(), ['/product/1', '/product/5'])
+        const actual = calls.filter(row => row.path.endsWith('/ai/image-search')).at(-1).response
+        assert.deepEqual(actual.products.map(p => p.shop_id), [1, 2])
+        assert.deepEqual(actual.products.map(p => Number(p.min_price)), [100000, 120000])
+        assert.deepEqual(actual.products.map(p => p.stock_quantity), [2, 7])
+      }
       else {
         assert.equal(await page.locator('.chatProducts .chatProduct').count(), 0, 'Rejected new image cannot retain old product cards')
         await page.locator('.msgText[role=status]').last().waitFor()
       }
+      if (expected === 'metadata-ambiguous') {
+        assert.equal(calls.filter(row => row.path.endsWith('/ai/image-search')).at(-1).response.vision_status, 'AMBIGUOUS')
+        assert.match(await page.locator('.msgText[role=status]').last().innerText(), /chưa đủ để đối chiếu/u)
+      }
+      if (expected === 'no-eligible-match') {
+        assert.equal(calls.filter(row => row.path.endsWith('/ai/image-search')).at(-1).response.vision_status, 'NO_MATCH')
+        assert.match(await page.locator('.msgText[role=status]').last().innerText(), /Chưa tìm thấy sản phẩm đủ tương đồng/u)
+      }
       cases.push({ mode, file: path.basename(file), expected, image_calls: calls.filter(x => x.path.endsWith('/ai/image-search')).length })
     }
     await submit(path.join(source, 'catalog-images', input.catalog[0].file), 'match')
+    // Direct fixture writes are confined to the already admitted disposable PG.
+    // Responses still come from the real API/model; no response interception.
+    const fixtureWrite = async command => {
+      const script = "import os,psycopg;from sqlalchemy.engine import make_url;u=make_url(os.environ['IMAGE_VECTOR_POSTGRES_URL']);assert (u.database,u.username,u.host)==('image_vector_test','image_vector_fixture','127.0.0.1');c=psycopg.connect(u.render_as_string(hide_password=False));assert c.execute('select current_database(),current_user').fetchone()==('image_vector_test','image_vector_fixture');c.execute(" + JSON.stringify(command) + ");c.commit()"
+      await run('docker', ['exec', container, 'python', '-c', script])
+    }
+    await fixtureWrite('UPDATE products SET color=NULL WHERE id=5')
+    await submit(path.join(source, 'catalog-images', input.catalog[0].file), 'metadata-ambiguous')
+    await fixtureWrite('UPDATE products SET color=(SELECT color FROM products WHERE id=1) WHERE id=5')
+    await fixtureWrite("UPDATE products SET status='HIDDEN'")
+    await submit(path.join(source, 'catalog-images', input.catalog[0].file), 'no-eligible-match')
+    await fixtureWrite("UPDATE products SET status='ACTIVE'")
+
     for (const row of negatives) {
       const file = row.path || row.file
       assert(file, 'Dataset path required')

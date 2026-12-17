@@ -5,6 +5,7 @@ import { Clock3, Loader2, MessageCircle, Pin, Sparkles, Star, Store, Truck } fro
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { catalogPageNumber } from '../utils/storefrontSearch'
 import ProductCard from '../components/ProductCard'
+import ShopFollowButton from '../components/ShopFollowButton'
 import { useStore } from '../context/StoreContext'
 
 /* Public shop storefront — guests, customers and the owner (preview) all see
@@ -31,7 +32,7 @@ export default function ShopPage() {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const page = COMMERCIAL_LIVE ? catalogPageNumber(params.get('page')) : 1
-  const { user } = useStore()
+  const { user, storefrontMode, storefrontModeStatus } = useStore()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -89,6 +90,7 @@ export default function ShopPage() {
           </div>
         </div>
         <div className="shopHeroActions">
+          <ShopFollowButton shopId={shop.id} enabled={storefrontModeStatus === 'ready' && storefrontMode?.community_enabled === true}/>
           {canChat && <Link className="shopHeroChat" to={chatTarget}><MessageCircle size={15} /> Nhắn shop</Link>}
           <a className="shopHeroBrowse" href="#shop-products">Xem tất cả sản phẩm</a>
         </div>

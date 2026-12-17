@@ -11,7 +11,7 @@ const FeatureHeading = COMMERCIAL_LIVE ? 'h2' : 'h3'
 
 export default function Home() {
   const [q, setQ] = useState('')
-  const { products, catalogLoading, error, retryCatalog } = useStore()
+  const { products, catalogLoading, error, retryCatalog, storefrontMode, storefrontModeStatus, user } = useStore()
   const navigate = useNavigate()
 
   const quickSearch = value => {
@@ -42,6 +42,7 @@ export default function Home() {
 
   return (
     <main>
+      {user?.role === 'CUSTOMER' && storefrontModeStatus === 'ready' && storefrontMode?.community_enabled === true && <section className="container"><Link to="/vouchers">Săn voucher · Kho voucher · Shop đang theo dõi</Link></section>}
       {/* ── HERO ─────────────────────────────────────────────── */}
       <section className="hero">
         <div className="heroText">

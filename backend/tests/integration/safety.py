@@ -284,6 +284,23 @@ def prepare_schema() -> None:
         """))
         connection.execute(text("""CREATE INDEX IF NOT EXISTS ix_academic_rate_buckets_expiry
                                    ON public.academic_rate_buckets(window_end)"""))
+    # Latest ORM notification columns belong to release migrations, not
+    # upgrade_schema bootstrap. Apply the real dependency chain only after the
+    # exact disposable-target guard above; never fabricate readiness tables.
+    migrations = Path(__file__).resolve().parents[2] / 'migrations'
+    with engine.begin() as connection:
+        connection.exec_driver_sql("DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='flower_commercial_api') THEN CREATE ROLE flower_commercial_api NOLOGIN; END IF; END $$")
+        for name in (
+            '20261215_marketplace_admin.up.sql',
+            '20261215_inventory_calendar.up.sql',
+            '20261215_external_shipping_tariffs.up.sql',
+            '20261215_external_fulfillment.up.sql',
+            '20261215_external_lifecycle.up.sql',
+            '20261215_external_claims.up.sql',
+        ):
+            sql = '\n'.join(line for line in (migrations / name).read_text(encoding='utf8').splitlines()
+                            if line.strip() not in {'BEGIN;', 'COMMIT;'})
+            connection.exec_driver_sql(sql)
     verify_schema_ready()
 
 

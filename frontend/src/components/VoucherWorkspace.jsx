@@ -19,7 +19,27 @@ function PageControls({ page, next, onChange, label }) {
   </nav>
 }
 
-function VoucherList({ rows, shops, productNames, variantNames }) {
+function VoucherPublicationAction({ voucher }) {
+  const [followers, setFollowers] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+  const [error, setError] = useState('')
+  const publish = async () => {
+    if (busy || done) return
+    setBusy(true); setError('')
+    try { await api.communityPublishVoucher(voucher.id, followers); setDone(true) }
+    catch { setError('Chưa phát hành được voucher. Không thể đổi đối tượng của voucher đã phát hành.') }
+    finally { setBusy(false) }
+  }
+  return <div className="voucherPublication">
+    {voucher.scope === 'SHOP' && <label><input type="checkbox" checked={followers} disabled={busy || done} onChange={e => setFollowers(e.target.checked)}/>Chỉ dành cho người đang theo dõi Shop</label>}
+    <button type="button" disabled={busy || done} onClick={publish}>{done ? 'Đã phát hành tại Săn voucher' : busy ? 'Đang phát hành…' : 'Phát hành tại Săn voucher'}</button>
+    <small>Không tự duyệt ngân sách; điều kiện và lượt dùng vẫn được kiểm tra tại checkout.</small>
+    {error && <p role="alert">{error}</p>}
+  </div>
+}
+
+function VoucherList({ rows, shops, productNames, variantNames, communityEnabled }) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
@@ -55,6 +75,7 @@ function VoucherList({ rows, shops, productNames, variantNames }) {
             <div><dt>Lượt dùng</dt><dd>{row.used_count}/{row.usage_limit ?? 'không giới hạn'}</dd></div>
             {row.funded_by && <div><dt>Ngân sách</dt><dd>{money(row.budget_vnd)} · {fundingLabels[row.funded_by] ?? row.funded_by}</dd></div>}
           </dl>
+          {communityEnabled && <VoucherPublicationAction voucher={row}/>}
         </li>
       })}
     </ul>
@@ -344,6 +365,6 @@ export default function VoucherWorkspace({ role, sellerShop, sellerProducts = []
     {creating && <CreateVoucherForm role={role} shops={ownedShops} sellerProducts={sellerProducts}
       sellerCatalogReady={sellerCatalogReady} writable={writable} onCreated={createdVoucher} onCancel={() => setCreating(false)}/>}
     {failure && <p role="alert">{failure}{rows && ' Danh sách bên dưới là kết quả lần tải trước.'}</p>}
-    {rows ? <VoucherList {...{ rows, productNames, variantNames }} shops={ownedShops}/> : !failure && <p role="status">Đang tải voucher…</p>}
+    {rows ? <VoucherList {...{ rows, productNames, variantNames }} shops={ownedShops} communityEnabled={writable && storefrontMode?.community_enabled === true}/> : !failure && <p role="status">Đang tải voucher…</p>}
   </section>
 }

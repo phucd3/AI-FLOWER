@@ -159,7 +159,7 @@ def image_index_status(db):
 
 def _image_candidate_rows(db, vector, eligible_ids, *, model_id=MODEL_ID,
                           model_revision=MODEL_REVISION, weights_sha256=WEIGHTS_SHA256,
-                          preprocessing_version=PREPROCESSING_VERSION, limit=6):
+                          preprocessing_version=PREPROCESSING_VERSION, limit=6, include_metadata=False):
     descriptor = _namespace(model_id, model_revision, weights_sha256, preprocessing_version)
     literal = _vector(vector)
     ids = _ids(eligible_ids)
@@ -167,38 +167,52 @@ def _image_candidate_rows(db, vector, eligible_ids, *, model_id=MODEL_ID,
         raise ValueError('Image ranking limit must be between 1 and 20')
     if not ids:
         return []
-    rows = db.execute(text(f"""WITH scored AS (SELECT e.product_id, e.image_sha256,
-         max(1-(e.embedding <=> CAST(:embedding AS vector))) AS similarity
+    rows = db.execute(text(f"""WITH universe AS (SELECT e.product_id,e.image_sha256,e.embedding,p.flower_type,p.color,p.material_type,c.name AS category
         FROM public.product_image_embeddings e
         JOIN public.products p ON p.id=e.product_id JOIN public.shops s ON s.id=p.shop_id
-        WHERE e.product_id IN :ids AND {_PUBLIC_SCOPE}
+        LEFT JOIN public.categories c ON c.id=p.category_id
+        WHERE {_PUBLIC_SCOPE}
           AND e.model_id=:model_id AND e.model_revision=:model_revision AND e.weights_sha256=:weights_sha256
-          AND e.preprocessing_version=:preprocessing_version AND e.catalog_fingerprint={_FINGERPRINT}
+          AND e.preprocessing_version=:preprocessing_version AND e.catalog_fingerprint={_FINGERPRINT}),
+        scored AS (SELECT e.product_id, e.image_sha256,
+         max(1-(e.embedding <=> CAST(:embedding AS vector))) AS similarity
+        FROM universe e WHERE e.product_id IN :ids
         GROUP BY e.product_id,e.image_sha256),
         families AS (SELECT image_sha256, row_number() OVER
             (ORDER BY max(similarity) DESC,image_sha256) AS family_rank
             FROM scored GROUP BY image_sha256),
+        metadata AS (SELECT image_sha256,jsonb_agg(DISTINCT jsonb_build_object(
+            'flower_type',flower_type,'color',color,'category',category,'material_type',material_type)) AS declarations
+            FROM universe WHERE image_sha256 IN (SELECT image_sha256 FROM families WHERE family_rank<=2) GROUP BY image_sha256),
         numbered AS (SELECT scored.*,row_number() OVER
             (PARTITION BY image_sha256 ORDER BY similarity DESC,product_id) AS within_family
             FROM scored)
-        SELECT n.product_id,n.image_sha256,n.similarity FROM numbered n
+        SELECT n.product_id,n.image_sha256,n.similarity,CASE WHEN n.within_family=1 THEN m.declarations ELSE NULL END AS declarations FROM numbered n
+        JOIN metadata m ON m.image_sha256=n.image_sha256
         JOIN families f ON f.image_sha256=n.image_sha256
         WHERE f.family_rank<=2 AND n.within_family<=:limit
         ORDER BY f.family_rank,n.similarity DESC,n.product_id
         """).bindparams(bindparam('ids', expanding=True)), {
             **descriptor, 'embedding': literal, 'ids': ids, 'limit': limit,
         })
-    return [(int(row.product_id), max(-1.0, min(1.0, float(row.similarity))),row.image_sha256) for row in rows]
+    return [(int(row.product_id), max(-1.0, min(1.0, float(row.similarity))),row.image_sha256,
+             row.declarations) if include_metadata else
+            (int(row.product_id),max(-1.0,min(1.0,float(row.similarity))),row.image_sha256) for row in rows]
 
 
 def match_image_candidates(db, vector, eligible_ids, *, image_sha256=None, limit=6, **descriptor):
-    from app.services.image_match_policy import accept_candidates
+    from app.services.image_match_policy import accept_candidates,image_family_metadata_reason,ImageMatchDecision
     # Inspect competing image families even when the caller only needs one card.
     # This bounded pool is ranking input, never a promise to return twenty items.
     if type(limit) is not int or not 1<=limit<=20:
         raise ValueError('Image ranking limit must be between 1 and 20')
-    rows=_image_candidate_rows(db,vector,eligible_ids,limit=20,**descriptor)
-    return accept_candidates(rows,image_sha256=image_sha256,limit=limit)
+    rows=_image_candidate_rows(db,vector,eligible_ids,limit=20,include_metadata=True,**descriptor)
+    decision=accept_candidates([row[:3] for row in rows],image_sha256=image_sha256,limit=limit)
+    if decision.matches:
+        winner=min(rows,key=lambda row:(-row[1],row[2]))
+        conflict=image_family_metadata_reason(winner[3])
+        if conflict:return ImageMatchDecision('AMBIGUOUS',(),conflict)
+    return decision
 
 
 def rank_image_candidates(db, vector, eligible_ids, *, limit=6, **descriptor):

@@ -16,6 +16,7 @@ from app.external_shipping_models import EXTERNAL_SHIPPING_TABLE_NAMES
 from app.services.social_oauth import available_providers
 
 SOCIAL_TABLE_NAMES = {table.name for table in SOCIAL_TABLES}
+COMMUNITY_TABLE_NAMES = frozenset({'marketplace_shop_follows', 'marketplace_voucher_publications', 'marketplace_customer_vouchers'})
 
 # main imports the Commercial router's ORM declarations even when that router
 # is not mounted. Academic neither exposes those endpoints nor enables their
@@ -40,7 +41,7 @@ def upgrade_schema(*, target_engine=engine, connection=None):
         release_migration_tables = (
             _models.SELLER_FINANCE_TABLES | _models.FINANCIAL_RECONCILIATION_TABLES
             | _models.DELIVERY_CALENDAR_TABLES | _models.PARCEL_PRICING_TABLES | SOCIAL_TABLE_NAMES | ONBOARDING_TABLE_NAMES
-            | ADMIN_OPERATIONS_TABLE_NAMES | EXTERNAL_SHIPPING_TABLE_NAMES
+            | ADMIN_OPERATIONS_TABLE_NAMES | EXTERNAL_SHIPPING_TABLE_NAMES | COMMUNITY_TABLE_NAMES
         )
         bootstrap_tables = [table for table in Base.metadata.sorted_tables
                             if table.name not in release_migration_tables]
@@ -349,6 +350,8 @@ def verify_schema_ready(*, target_engine=engine):
             missing.append("product_embeddings cosine index")
         social_enabled = bool(available_providers())
         for table in Base.metadata.sorted_tables:
+            if table.name in COMMUNITY_TABLE_NAMES and not settings.marketplace_community_enabled:
+                continue
             if table.name in EXTERNAL_SHIPPING_TABLE_NAMES and not (settings.commercial_live and settings.commercial_data_mode=='TEST'):
                 continue
             if settings.academic_demo and table.name in (ACADEMIC_UNUSED_COMMERCIAL_CRM_TABLES | ACADEMIC_UNUSED_ADMIN_OPERATIONS_TABLES):

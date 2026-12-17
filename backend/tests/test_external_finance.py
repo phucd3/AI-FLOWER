@@ -42,6 +42,10 @@ def carrier_finance(claims,tmp_path,monkeypatch):
         db.execute(text('CREATE TRIGGER seller_obligations_append_only BEFORE UPDATE OR DELETE ON seller_obligation_entries FOR EACH ROW EXECUTE FUNCTION reject_seller_finance_ledger_mutation()'))
         db.execute(text('GRANT SELECT ON ALL TABLES IN SCHEMA public TO flower_commercial_api'))
         db.execute(text('GRANT UPDATE(status) ON users TO flower_commercial_api'))
+        # Existing full-cancel voucher reservation release; no ownership switch
+        # or permission to rewrite financial/ledger history. Disposable TEST only.
+        db.execute(text('GRANT UPDATE(used_count) ON vouchers TO flower_commercial_api'))
+        db.execute(text('GRANT DELETE ON voucher_redemptions TO flower_commercial_api'))
         db.execute(text('GRANT UPDATE(inventory_reservation) ON order_items TO flower_commercial_api'))
         db.execute(text('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO flower_commercial_api'))
         db.execute(text('GRANT INSERT ON financial_cases,seller_finance_events,seller_settlements,wallets,wallet_transactions,seller_obligation_entries,commercial_voucher_funding_refunds TO flower_commercial_api'))

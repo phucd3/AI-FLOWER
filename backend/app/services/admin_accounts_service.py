@@ -307,22 +307,53 @@ def mark_read(db, user, notification_id):
     return dict(id=row.id, read_at=row.read_at)
 
 
+def _external_operation_state(db):
+    """One read-only relation per parcel, using current protected claim closure.
+
+    Old schemas keep their existing internal inbox. An unqualified/missing claim
+    closure never suppresses a lifecycle incident. No event history is loaded per
+    row and no Seller report is treated as customer receipt or financial proof.
+    """
+    if db.get_bind().dialect.name!='postgresql':return None
+    ready=db.execute(text("SELECT to_regclass('public.external_shipment_events') IS NOT NULL, "
+        "to_regclass('public.external_claim_events') IS NOT NULL AND to_regprocedure('public.external_claim_root_closed(integer)') IS NOT NULL")).one()
+    if not ready[0]:return None
+    from sqlalchemy import Integer,String,Boolean
+    unresolved="""EXISTS(SELECT FROM public.external_claim_events r WHERE r.parcel_id=e.parcel_id AND r.action='OPEN'
+        AND NOT public.external_claim_root_closed(r.id)) OR EXISTS(SELECT FROM public.external_shipment_events d
+        WHERE d.parcel_id=e.parcel_id AND d.action='DISPUTE' AND NOT EXISTS(
+            SELECT FROM public.external_claim_events r WHERE r.dispute_event_id=d.id AND r.action='OPEN'))""" if ready[1] else 'true'
+    return text("""WITH ranked AS (SELECT parcel_id,state,row_number() OVER(PARTITION BY parcel_id ORDER BY revision DESC,id DESC) AS n
+        FROM public.external_shipment_events)
+        SELECT e.parcel_id,e.state, (e.state IN ('DELIVERY_FAILED','RETURN_REPORTED') OR
+            (e.state='DISPUTED' AND ("""+unresolved+"""))) AS attention FROM ranked e WHERE n=1""").columns(
+                parcel_id=Integer,state=String,attention=Boolean).subquery('external_operation_state')
+
+
 def operations_inbox(db, actor, *, page=1, page_size=25):
     """Include pre-job parcels; missing historical SLA is explicitly unknown."""
     require_admin(actor)
-    clauses = [or_(SellerOrder.status.in_(('PENDING','CONFIRMED','PREPARING','READY','FAILED')),
+    external_state=_external_operation_state(db)
+    external_attention=and_(SellerOrder.fulfillment_method=='EXTERNAL',external_state.c.attention.is_(True)) if external_state is not None else False
+    clauses = [or_(external_attention,SellerOrder.status.in_(('PENDING','CONFIRMED','PREPARING','READY','FAILED')),
         Payment.id.is_(None), and_(Payment.status == 'PAID', Order.payment_status != 'PAID'),
         DeliveryJob.status.in_(('FAILED','RETURN_PENDING','SEARCHING_DRIVER')))]
     base = select(SellerOrder, Order, Payment, Shop, Delivery, DeliveryJob).join(Order, Order.id == SellerOrder.order_id)
     base = base.join(Shop, Shop.id == SellerOrder.shop_id).outerjoin(Payment, Payment.order_id == Order.id)
     base = base.outerjoin(Delivery, Delivery.seller_order_id == SellerOrder.id).outerjoin(DeliveryJob, DeliveryJob.delivery_id == Delivery.id)
+    if external_state is not None:
+        base=base.outerjoin(external_state,external_state.c.parcel_id==SellerOrder.id).add_columns(external_state.c.state,external_state.c.attention)
     total = db.scalar(select(func.count()).select_from(base.where(*clauses).subquery()))
     rows = db.execute(base.where(*clauses).order_by(Order.created_at, SellerOrder.id).offset((page-1)*page_size).limit(page_size)).all()
     items = []
-    for parcel, order, payment, shop, delivery, job in rows:
+    for row in rows:
+        parcel,order,payment,shop,delivery,job=row[:6]
+        state,attention=row[6:] if external_state is not None else (None,False)
         from app.services.merchant_sla import projection
         deadline_state = projection(parcel,now())
         flags = []
+        if attention and parcel.fulfillment_method=='EXTERNAL':
+            flags.append({'DELIVERY_FAILED':'EXTERNAL_DELIVERY_FAILED','RETURN_REPORTED':'EXTERNAL_RETURN_REPORTED','DISPUTED':'EXTERNAL_DISPUTED'}[state])
         if deadline_state['deadline_kind']=='CONFIRMATION' or (parcel.status == 'PENDING' and deadline_state['due_status']!='AWAITING_PAYMENT'): flags.append('CONFIRMATION_PENDING')
         elif parcel.status in ('CONFIRMED','PREPARING'): flags.append('PREPARATION_PENDING')
         if payment is None or payment.status == 'PAID' and order.payment_status != 'PAID': flags.append('PAYMENT_REVIEW')
@@ -332,6 +363,7 @@ def operations_inbox(db, actor, *, page=1, page_size=25):
             shop=shop.name, customer_id=order.customer_id, parcel_status=parcel.status,
             job_id=job.id if job else None, job_status=job.status if job else None,
             flags=flags, **deadline_state, has_job=bool(job),
-            available_action='EXISTING_INCIDENT_WORKSPACE' if job else 'VIEW_AND_NOTIFY',
+            external_state=state if parcel.fulfillment_method=='EXTERNAL' else None,
+            available_action='EXTERNAL_CLAIM_WORKSPACE' if attention and parcel.fulfillment_method=='EXTERNAL' else 'EXISTING_INCIDENT_WORKSPACE' if job else 'VIEW_AND_NOTIFY',
             operations_policy=parcel.operations_policy))
     return dict(items=items, total=total, page=page, page_size=page_size)

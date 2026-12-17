@@ -37,7 +37,10 @@ def catalog(monkeypatch):
     else:
         engine = create_engine('sqlite:///:memory:', poolclass=StaticPool,
                                connect_args={'check_same_thread': False})
-    Base.metadata.create_all(engine)
+    # Release-owned community schema is installed only by its real migration.
+    # Importing ORM declarations must not create guardless marketing tables.
+    from app.marketplace_community_models import COMMUNITY_TABLE_NAMES
+    Base.metadata.create_all(engine,tables=[table for table in Base.metadata.sorted_tables if table.name not in COMMUNITY_TABLE_NAMES])
     with engine.begin() as conn:
         conn.execute(text('CREATE TABLE commercial_order_origin (order_id INTEGER PRIMARY KEY, data_mode TEXT, source TEXT, money_version INTEGER)'))
     sessions = sessionmaker(engine)

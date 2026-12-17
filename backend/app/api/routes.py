@@ -2800,6 +2800,8 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db, *, active=No
     now = _legacy_utc_now()
     if not voucher or not (voucher.is_active if active is None else active):
         raise HTTPException(400, "Voucher không hợp lệ hoặc đã tắt")
+    from app.services.marketplace_community import require_follower_eligibility
+    require_follower_eligibility(db, voucher, customer_id)
     if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now > voucher.ends_at:
         raise HTTPException(400, "Voucher chưa bắt đầu hoặc đã hết hạn")
     if voucher.usage_limit is not None and voucher.used_count >= voucher.usage_limit:
@@ -5637,6 +5639,7 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
     domain=classify_image_domain(vector)
     if domain.status!='IN_DOMAIN':
         return AIChatOut(intent='NO_MATCH',retrieval_mode='local_image_domain',vision_status=domain.status,
+            image_domain_status=domain.status,image_match_status=None,
             vision_reason=domain.reason,reply=('Ảnh này không thuộc nhóm hoa hoặc sản phẩm liên quan. Hãy chọn ảnh hoa rõ hơn.'
                 if domain.status=='OUT_OF_DOMAIN' else 'Chưa đủ bằng chứng xác nhận ảnh thuộc nhóm hoa. Hãy gửi ảnh rõ hơn hoặc tìm bằng mô tả.'))
     from app.services.image_vector_store import match_image_candidates
@@ -5710,9 +5713,10 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
                'Bạn có thể nêu loại hoa, màu hoặc ngân sách để lọc thêm.' if cards else
                'Chưa tìm thấy ảnh sản phẩm phù hợp với các điều kiện hiện tại. Bạn có thể nêu loại hoa hoặc tìm bằng mô tả.'),
         products=cards,visual_similarity=True,vision_status=visual_decision.status,
+        image_domain_status='IN_DOMAIN',image_match_status=visual_decision.status,
         vision_reason=visual_decision.reason,
         vision_provider='browser_siglip2',vision_model=_local_visual_descriptor()['model_id'],
-        suggestions=['So sánh các mẫu này','Mẫu nào rẻ hơn?','Có mẫu giao ngày mai không?'])
+        suggestions=['So sánh các mẫu này','Mẫu nào rẻ hơn?','Có mẫu giao ngày mai không?'] if cards else [])
 
 
 @router.post("/ai/image-search", response_model=AIChatOut)
@@ -6542,6 +6546,9 @@ def _checkout_line(db, item):
 def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False):
     if code is None:
         return None, Decimal("0"), Decimal("0"), set()
+    if settings.marketplace_community_enabled:
+        # Follow/save and checkout serialize this account before any Voucher lock.
+        db.execute(select(User.id).where(User.id == customer_id).with_for_update())
     query = select(Voucher).where(func.upper(Voucher.code) == code.strip().upper())
     voucher = db.scalar(query.with_for_update() if lock else query)
     terms = commercial_vouchers.get_terms(db, voucher.id) if voucher else None

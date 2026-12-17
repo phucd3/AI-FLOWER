@@ -92,7 +92,7 @@ def image_pg():
         db.add(Shop(id=1, seller_id=1, name='TEST public catalog'))
         db.flush()
         for pid in range(1, 5):
-            db.add(Product(id=pid, shop_id=1, name=f'TEST image {pid}', base_price=100000,
+            db.add(Product(id=pid, shop_id=1, name=f'TEST image {pid}', base_price=100000,flower_type='Hoa hồng',color='Đỏ',
                            image_url='/media/' + str(pid) * 32 + '.jpg'))
             db.flush()
             db.add(ProductVariant(id=pid, product_id=pid, name='TEST variant', price=100000, stock_quantity=2))

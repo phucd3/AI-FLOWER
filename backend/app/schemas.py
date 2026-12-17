@@ -854,6 +854,9 @@ class AIChatOut(BaseModel):
     retrieval_mode: str = "deterministic_fallback"
     semantic_enabled: bool = False
     vision_status: str | None = None
+    # Domain admission and catalog identity are distinct, never probabilities.
+    image_domain_status: Literal["IN_DOMAIN", "OUT_OF_DOMAIN", "AMBIGUOUS"] | None = None
+    image_match_status: Literal["EXACT_MATCH", "HIGH_CONFIDENCE_SIMILAR", "NO_MATCH", "AMBIGUOUS"] | None = None
     vision_reason: str | None = None
     vision_attributes: dict | None = None
     vision_provider: str | None = None

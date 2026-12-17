@@ -29,3 +29,25 @@ test('a new image clears only earlier image cards and preserves text search hist
   const next = clearPreviousImageCards(history)
   assert.deepEqual(next[0].products, []); assert.deepEqual(next[1], history[1]); assert.equal(history[0].products.length, 1)
 })
+
+test('conflicting catalog declarations explain ambiguity without exposing cards or raw reason codes', () => {
+  const result = normalizeImageSearchResult({ reply: 'unsafe suggestion', vision_status: 'AMBIGUOUS',
+    vision_reason: 'conflicting_declared_color', products: [{ id: 1 }], suggestions: ['Mẫu nào rẻ hơn?'] })
+  assert.deepEqual(result.products, []); assert.deepEqual(result.suggestions, [])
+  assert.match(result.reply, /thông tin chưa thống nhất/u)
+  assert(!result.reply.includes('conflicting_declared'))
+})
+
+
+test('insufficient catalog metadata explains ambiguity and preserves no product cards', () => {
+  const result = normalizeImageSearchResult({ reply: 'guess', vision_status: 'AMBIGUOUS',
+    vision_reason: 'insufficient_declared_flower_or_color', products: [{ id: 1 }] })
+  assert.equal(result.vision_status, 'AMBIGUOUS'); assert.deepEqual(result.products, [])
+  assert.match(result.reply, /chưa đủ để đối chiếu/u)
+})
+
+test('identical photos and model names retain separate eligible Shop offers', () => {
+  const products = [{ id: 1, shop_id: 1, name: 'Cùng mẫu', image_url: '/media/same.jpg', price: 100000, stock: 2, sku: 'ONE' },
+    { id: 2, shop_id: 2, name: 'Cùng mẫu', image_url: '/media/same.jpg', price: 120000, stock: 7, sku: 'TWO' }]
+  assert.deepEqual(normalizeImageSearchResult({ reply: 'match', vision_status: 'EXACT_MATCH', products }).products, products)
+})
