@@ -11,7 +11,7 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from math import ceil
 from decimal import Decimal, DecimalException, ROUND_HALF_UP
-from uuid import uuid4
+from uuid import UUID, uuid4
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, File, Form, UploadFile, Request, Response, Header, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.responses import FileResponse
@@ -33,7 +33,7 @@ from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import FinancialCase, SellerFinanceEvent, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
-from app.schemas import CART_INTEGER_MAX, CartPositiveInteger, DirectStockIn
+from app.schemas import CART_INTEGER_MAX, CartPositiveInteger, DirectStockIn, MixedVoucherPlanId
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import commercial_subsidies, loyalty_checkout
+from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -2804,11 +2804,9 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db, *, active=No
     require_follower_eligibility(db, voucher, customer_id)
     if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now > voucher.ends_at:
         raise HTTPException(400, "Voucher chưa bắt đầu hoặc đã hết hạn")
-    if voucher.usage_limit is not None and voucher.used_count >= voucher.usage_limit:
+    global_used, used = commercial_vouchers.effective_usage(db, voucher, customer_id)
+    if voucher.usage_limit is not None and global_used >= voucher.usage_limit:
         raise HTTPException(400, "Voucher đã hết lượt sử dụng")
-    used = db.scalar(select(func.count(VoucherRedemption.id)).where(
-        VoucherRedemption.voucher_id == voucher.id, VoucherRedemption.customer_id == customer_id
-    )) or 0
     if used >= voucher.per_customer_limit:
         raise HTTPException(400, "Bạn đã sử dụng voucher quá số lần cho phép")
     if subtotal < voucher.min_subtotal:
@@ -6638,12 +6636,40 @@ class MixedVoucherPreviewIn(BaseModel):
     groups: list[MixedVoucherGroupIn] = Field(min_length=2, max_length=20)
 
 
-@router.post("/orders/mixed/voucher-preview")
-def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
-                          user: User = Depends(current_user), db: Session = Depends(get_db)):
+class MixedVoucherQuoteProof(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    token: Annotated[str, Field(min_length=1, max_length=1024)]
+    service_date: date
+
+
+class MixedVoucherReservationIn(MixedVoucherPreviewIn):
+    plan_id: UUID
+    expected_discount_vnd: Annotated[int, Field(strict=True, gt=0, le=999_999_999_999)]
+    quote_proofs: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}:(INTERNAL|EXTERNAL)$')],
+                       MixedVoucherQuoteProof] = Field(min_length=2, max_length=20)
+    expected_group_discounts_vnd: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}:(INTERNAL|EXTERNAL)$')],
+                                       Annotated[int, Field(strict=True, ge=0, le=999_999_999_999)]] = Field(min_length=2, max_length=20)
+
+
+def _mixed_quote_proof(db, customer_id, shop_id, fulfillment, service_date, lines, expires_at):
+    if shop_id is None or not mixed_voucher_reservations.schema_present(db):
+        return None
+    digest = mixed_voucher_reservations.eligibility_digest(customer_id, shop_id, fulfillment, service_date, lines)
+    return {'token': issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(), expires_at=expires_at),
+            'service_date': service_date}
+
+
+@router.get('/orders/mixed/voucher-support')
+def mixed_voucher_support(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    response.headers['Cache-Control'] = 'no-store'
+    return {'available': settings.mixed_checkout_available and settings.commercial_checkout_available_for(user.id)
+                         and mixed_voucher_reservations.schema_present(db)}
+
+
+def _mixed_voucher_plan(payload, user, db, *, lock=False):
     from app.services.mixed_voucher_allocation import VoucherAllocationTarget, allocate_mixed_voucher
 
-    _require_customer_role(user)
     line_groups = {}
     group_keys = {(group.shop_id, group.fulfillment) for group in payload.groups}
     selected_count = sum(len(group.cart_item_ids) for group in payload.groups)
@@ -6656,7 +6682,14 @@ def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
                 raise HTTPException(422, "Mỗi dòng giỏ chỉ được thuộc một nhóm.")
             line_groups[line_id] = key
     _require_mixed_checkout(payload.groups[0].shop_id, user.id, line_groups)
-    cart, _ = _quote_cart(db, user.id, line_groups.keys())
+    cart, shops = _quote_cart(db, user.id, line_groups.keys())
+    if lock:
+        db.scalars(select(Shop).where(Shop.id.in_(shops)).order_by(Shop.id)
+                   .with_for_update(read=True).execution_options(populate_existing=True)).all()
+        db.scalars(select(Product).where(Product.id.in_({item.product_id for item in cart})).order_by(Product.id)
+                   .with_for_update(read=True).execution_options(populate_existing=True)).all()
+        db.scalars(select(ProductVariant).where(ProductVariant.id.in_({item.variant_id for item in cart}))
+                   .order_by(ProductVariant.id).with_for_update(read=True).execution_options(populate_existing=True)).all()
     subtotals = defaultdict(Decimal)
     lines = []
     for item in cart:
@@ -6673,9 +6706,25 @@ def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
         subtotals[shop_id] += gross
         lines.append((item, gross))
     voucher, discount, _, eligible = _checkout_voucher(
-        db, user.id, payload.voucher_code, subtotals, lines=lines, platform_preview=True)
+        db, user.id, payload.voucher_code, subtotals, lines=lines, lock=lock, platform_preview=True)
+    if lock:
+        lines_by_group = defaultdict(list)
+        for item, gross in lines:
+            lines_by_group[line_groups[item.id]].append((item, gross))
+        if set(payload.quote_proofs) != {f'{shop}:{method}' for shop, method in group_keys}:
+            raise HTTPException(422, 'Cần báo giá còn hiệu lực cho từng nhóm.')
+        for (shop, method), group_lines in lines_by_group.items():
+            proof = payload.quote_proofs[f'{shop}:{method}']
+            digest = mixed_voucher_reservations.eligibility_digest(user.id, shop, method, proof.service_date, group_lines)
+            if (proof.service_date < _business_today() or
+                    not verified_delivery_quote_id(proof.token, digest, settings.jwt_secret.get_secret_value())):
+                raise HTTPException(409, 'Báo giá gốc của nhóm đã thay đổi. Vui lòng lấy lại báo giá.')
+            if any(not availability_for_variant(item.variant, proof.service_date, db, item.quantity)[0]
+                   for item, _ in group_lines):
+                raise HTTPException(409, 'Một nhóm đã thay đổi tồn kho hoặc công suất. Vui lòng lấy lại báo giá.')
+    terms = commercial_vouchers.get_terms(db, voucher.id)
     funding = commercial_vouchers.funding_policy(db, voucher)
-    if not funding or funding["funded_by"] != "PLATFORM" or funding["platform_bps"] != 10000:
+    if not terms or not funding or funding["funded_by"] != "PLATFORM" or funding["platform_bps"] != 10000:
         raise HTTPException(409, "Voucher toàn sàn cần tài trợ nền tảng đã được duyệt.")
     targets = [VoucherAllocationTarget(item.id, "%s:%s" % line_groups[item.id], int(gross))
                for item, gross in lines if item.id in eligible and gross > 0]
@@ -6683,9 +6732,89 @@ def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
     by_group = {f"{shop}:{method}": 0 for shop, method in sorted(group_keys)}
     for share in shares:
         by_group[share.group_key] += share.discount_vnd
+    return voucher, terms, funding, lines, line_groups, eligible, shares, by_group, int(discount)
+
+
+@router.post("/orders/mixed/voucher-preview")
+def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
+                          user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    _, _, _, _, _, _, shares, by_group, discount = _mixed_voucher_plan(payload, user, db)
     response.headers["Cache-Control"] = "no-store"
-    return {"status": "PREVIEW_ONLY", "discount_vnd": int(discount),
+    return {"status": "PREVIEW_ONLY", "discount_vnd": discount,
             "group_discounts_vnd": by_group, "lines": [vars(share) for share in shares]}
+
+
+@router.post("/orders/mixed/voucher-reservations")
+def reserve_mixed_voucher(payload: MixedVoucherReservationIn, response: Response,
+                          user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    mixed_voucher_reservations.require_test(db)
+    _require_mixed_checkout(payload.groups[0].shop_id, user.id, payload.groups[0].cart_item_ids)
+    plan_id = str(payload.plan_id)
+    groups = sorted((group.shop_id, group.fulfillment, sorted(group.cart_item_ids)) for group in payload.groups)
+    request_hash = mixed_voucher_reservations.stable_hash([payload.voucher_code.strip().upper(),
+        payload.expected_discount_vnd, payload.expected_group_discounts_vnd, groups])
+    _lock_mixed_voucher_customer(db, user)
+    response.headers['Cache-Control'] = 'no-store'
+    if mixed_voucher_reservations.request_closed(db, plan_id, user.id):
+        raise HTTPException(409, 'Yêu cầu giữ lượt đã đóng. Vui lòng bắt đầu lại.')
+    existing = mixed_voucher_reservations.existing_plan(db, plan_id, user.id)
+    if existing:
+        if existing['request_hash'] != request_hash:
+            raise HTTPException(409, 'Phiên voucher đã được dùng với dữ liệu khác.')
+        return mixed_voucher_reservations.plan_view(db, existing)
+    voucher, terms, funding, lines, line_groups, eligible, shares, by_group, discount = _mixed_voucher_plan(
+        payload, user, db, lock=True)
+    if discount != payload.expected_discount_vnd or by_group != payload.expected_group_discounts_vnd:
+        raise HTTPException(409, 'Số tiền giảm đã thay đổi. Vui lòng kiểm tra lại ưu đãi.')
+    mixed_voucher_reservations.require_no_overlap(db, user.id, line_groups)
+    discounts = {share.target_id: share.discount_vnd for share in shares}
+    snapshots = defaultdict(list)
+    for item, amount in sorted(lines, key=lambda row: row[0].id):
+        snapshots[line_groups[item.id]].append(mixed_voucher_reservations.snapshot_line(item, amount) |
+                                               {'discount_vnd': discounts.get(item.id, 0), 'eligible': item.id in eligible})
+    reserved = [{'shop_id': shop, 'fulfillment': method, 'discount_vnd': by_group[f'{shop}:{method}'],
+                 'cart_snapshot': snapshot} for (shop, method), snapshot in sorted(snapshots.items())
+                if by_group[f'{shop}:{method}']]
+    result = mixed_voucher_reservations.create_plan(db, plan_id=plan_id, customer_id=user.id, voucher=voucher,
+        terms=terms, funding=funding, groups=reserved, request_hash=request_hash, discount_vnd=discount)
+    db.commit()
+    response.status_code = 201
+    return result
+
+
+def _lock_mixed_voucher_customer(db, user):
+    identity = db.execute(select(User.role, User.status, User.session_version)
+                          .where(User.id == user.id).with_for_update()).one_or_none()
+    if identity is None or tuple(identity) != ('CUSTOMER', 'ACTIVE', user.session_version):
+        raise HTTPException(401, 'Phiên đăng nhập đã thay đổi. Vui lòng đăng nhập lại.')
+
+
+@router.get("/orders/mixed/voucher-reservations/{plan_id}")
+def read_mixed_voucher(plan_id: UUID, response: Response, user: User = Depends(current_user),
+                       db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    mixed_voucher_reservations.require_test(db)
+    response.headers['Cache-Control'] = 'no-store'
+    plan = mixed_voucher_reservations.existing_plan(db, str(plan_id), user.id)
+    if plan is None:
+        if mixed_voucher_reservations.request_closed(db, str(plan_id), user.id):
+            return {'plan_id': str(plan_id), 'status': 'CANCELLED_UNCOMMITTED'}
+        raise HTTPException(404, 'Không tìm thấy phiên voucher.')
+    return mixed_voucher_reservations.plan_view(db, plan)
+
+
+@router.post("/orders/mixed/voucher-reservations/{plan_id}/cancel")
+def cancel_mixed_voucher(plan_id: UUID, response: Response, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)):
+    _require_customer_role(user)
+    mixed_voucher_reservations.require_test(db)
+    _lock_mixed_voucher_customer(db, user)
+    result = mixed_voucher_reservations.cancel_unordered(db, str(plan_id), user.id)
+    db.commit()
+    response.headers['Cache-Control'] = 'no-store'
+    return result
 
 
 def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False,
@@ -6727,6 +6856,19 @@ def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=F
     return voucher, discount, eligible_subtotal, set(eligible)
 
 
+def _checkout_group_voucher(db, customer_id, code, shop_subtotals, *, lines, mixed_shop_id,
+                            mixed_voucher_plan_id, fulfillment, lock=False):
+    if mixed_voucher_plan_id:
+        if mixed_shop_id is None or code is not None:
+            raise HTTPException(422, 'Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
+        allocation = mixed_voucher_reservations.load_group(db, plan_id=mixed_voucher_plan_id, customer_id=customer_id,
+            shop_id=mixed_shop_id, fulfillment=fulfillment, lines=lines, lock=lock)
+        return allocation.voucher, allocation.discount_vnd, allocation.eligible_line_ids, allocation
+    voucher, discount, _, eligible = _checkout_voucher(
+        db, customer_id, code, shop_subtotals, lines=lines, lock=lock, mixed_shop_id=mixed_shop_id)
+    return voucher, discount, eligible, None
+
+
 def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> Decimal:
     amounts = tuple(Decimal(value) for value in (subtotal, freight, discount))
     if any(not value.is_finite() for value in amounts):
@@ -6742,11 +6884,14 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> D
     return total
 
 
-def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, voucher_discount, *, lock=False):
+def _checkout_discounts(db, customer_id, points, items, amounts, voucher_lines, voucher_discount,
+                        *, lock=False, mixed_voucher=None):
     if commercial_cod.guarded() and points:
         raise HTTPException(403, 'Điểm thưởng chưa được mở sử dụng cho COD đợt này.')
     line_discounts = {}
-    if voucher_discount:
+    if mixed_voucher is not None:
+        line_discounts = mixed_voucher.line_discounts
+    elif voucher_discount:
         eligible = {line: amounts[line] for line in voucher_lines}
         line_discounts = commercial_money.allocate_discount(
             eligible.items(), sum(eligible.values()), voucher_discount, commercial_money.quantum())
@@ -7253,6 +7398,7 @@ def delivery_quote(
     voucher_code: str | None = None,
     loyalty_points: int = 0,
     mixed_shop_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
+    mixed_voucher_plan_id: Annotated[MixedVoucherPlanId | None, Query()] = None,
 ):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
@@ -7277,6 +7423,8 @@ def delivery_quote(
     # Only the shops of the cart lines being checked out matter — a deferred
     # item from another shop must not block or inflate this quote.
     wanted = _parse_cart_item_ids(cart_item_ids)
+    if mixed_voucher_plan_id and (mixed_shop_id is None or voucher_code is not None):
+        raise HTTPException(422, 'Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
     _require_mixed_checkout(mixed_shop_id, customer_id, wanted)
     cart_items, shops = _quote_cart(db, customer_id, wanted)
     _require_mixed_shop(mixed_shop_id, shops)
@@ -7427,13 +7575,13 @@ def delivery_quote(
             line_amounts[item.id] = _checkout_line(db, item)[2]
             shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
-        voucher, discount, _, voucher_line_ids = _checkout_voucher(
+        voucher, discount, voucher_line_ids, mixed_voucher = _checkout_group_voucher(
             db, customer_id, voucher_code, shop_subtotals, lines=((item, line_amounts[item.id]) for item in cart_items),
-            mixed_shop_id=mixed_shop_id)
+            mixed_shop_id=mixed_shop_id, mixed_voucher_plan_id=mixed_voucher_plan_id, fulfillment='INTERNAL')
         _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, line_amounts,
-                                           voucher_line_ids, discount)
+                                           voucher_line_ids, discount, mixed_voucher=mixed_voucher)
         total = _checkout_total(subtotal, total_fee, discount + redemption.discount)
-    quote_token = quote_id = quote_expires_at = None
+    quote_token = quote_id = quote_expires_at = mixed_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
         voucher_policy = commercial_vouchers.funding_policy(db, voucher)
         loyalty_policy = redemption.policy
@@ -7450,11 +7598,15 @@ def delivery_quote(
             loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
             loyalty_points=redemption.points, loyalty_rate=redemption.rate,
             mixed_shop_id=mixed_shop_id,
+            mixed_voucher_plan_id=mixed_voucher_plan_id,
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
         quote_token = issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(),
                                            quote_id=quote_id, expires_at=quote_expires_at)
+        if not voucher and not loyalty_points:
+            mixed_voucher_proof = _mixed_quote_proof(db, customer_id, mixed_shop_id, 'INTERNAL', delivery_date,
+                ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at)
     return {"delivery_type": requested_type,
             "tariff_type": tariff_type,
             "delivery_date": delivery_date,
@@ -7485,6 +7637,7 @@ def delivery_quote(
             "delivery_quote_token": quote_token,
             "quote_id": quote_id,
             "quote_expires_at": quote_expires_at,
+            **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
             "eta_min": min(known_etas) if known_etas and eligible else None,
             "eta_max": max(known_etas) if known_etas and eligible else None,
             "shops": details}
@@ -7547,7 +7700,6 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         raise HTTPException(403, 'Chỉ COD được mở; yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể đặt hàng")
-    _require_mixed_checkout(payload.mixed_shop_id, user.id, payload.cart_item_ids)
     if commercial_cod.guarded():
         commercial_cod.require_activation(db)
         if payload.loyalty_points:
@@ -7567,9 +7719,12 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         idempotency_key = None
     if settings.commercial_live and idempotency_key is None:
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
+    _require_mixed_checkout(payload.mixed_shop_id, user.id, payload.cart_item_ids)
     hash_exclusions = {"delivery_quote_token", "expected_total"}
     if payload.mixed_shop_id is None:
         hash_exclusions.add("mixed_shop_id")
+    if payload.mixed_voucher_plan_id is None:
+        hash_exclusions.add("mixed_voucher_plan_id")
     if not payload.external_tariffs:hash_exclusions.add("external_tariffs")
     if payload.external_dispatch_date is None:hash_exclusions.add("external_dispatch_date")
     if not payload.loyalty_points:
@@ -7825,15 +7980,16 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         except DeliveryTariffError as exc:
             raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
 
-    voucher, discount, eligible_subtotal, voucher_line_ids = _checkout_voucher(
+    voucher, discount, voucher_line_ids, mixed_voucher = _checkout_group_voucher(
         db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
         lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows),
-        mixed_shop_id=payload.mixed_shop_id,
+        mixed_shop_id=payload.mixed_shop_id, mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
+        fulfillment='EXTERNAL' if is_external else 'INTERNAL',
     )
     line_discounts, redemption = _checkout_discounts(
         db, customer_id, payload.loyalty_points, checkout_items,
         {item.id: gross for rows in shop_groups.values() for item, _, gross, _ in rows},
-        voucher_line_ids, discount, lock=True)
+        voucher_line_ids, discount, lock=True, mixed_voucher=mixed_voucher)
     loyalty_discount = redemption.discount
     total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount)
     loyalty_policy = redemption.policy
@@ -7860,6 +8016,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             loyalty_policy_id=loyalty_policy.id if loyalty_policy else None,
             loyalty_points=redemption.points, loyalty_rate=redemption.rate,
             mixed_shop_id=payload.mixed_shop_id,
+            mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -7954,7 +8111,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                    {"id": order.id, "mode": settings.commercial_data_mode, "source": source})
     if loyalty_policy is not None:
         commercial_loyalty.snapshot_order(db, order, loyalty_policy)
-    if voucher:
+    if mixed_voucher:
+        mixed_voucher_reservations.attach_order(db, mixed_voucher, order.id)
+    elif voucher:
         voucher.used_count += 1
         db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))
 
@@ -8212,6 +8371,7 @@ def _cancellation_after_pickup(seller_order: SellerOrder) -> bool:
 def _release_cancelled_voucher(db: Session, order: Order) -> None:
     if not order.voucher_code:
         return
+    mixed_voucher_reservations.release_cancelled_order(db, order.id)
     redemption = db.scalar(select(VoucherRedemption).where(
         VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id
     ))
@@ -8251,9 +8411,12 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
         if _cancellation_after_pickup(so):
             raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
 
-    if (order.payment and order.payment.method == "PAYOS" and loyalty_checkout.has_redemption(db, order.id)
-            and payos_attempt(db, order.id, lock=True)):
-        raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")
+    if order.payment and order.payment.method == "PAYOS":
+        if (order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
+                and payos_attempt(db, order.id, lock=True)):
+            raise HTTPException(409, "Cần xác minh thu tiền payOS trước khi hủy nhóm dùng voucher.")
+        if loyalty_checkout.has_redemption(db, order.id) and payos_attempt(db, order.id, lock=True):
+            raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")
     _cancel_locked_order(db, order, user.id)
     db.commit()
     db.refresh(order)

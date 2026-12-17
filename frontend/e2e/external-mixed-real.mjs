@@ -18,6 +18,9 @@ const bridge="import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=htt
 const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'})
 const page=await browser.newPage({viewport:{width:390,height:900},timezoneId:'Asia/Bangkok'})
 const calls=[],errors=[],external=[],cases=[]
+const voucherPlanPath='/orders/mixed/voucher-reservations'
+const redacted=value=>JSON.parse(JSON.stringify(value,(key,item)=>
+ ['delivery_quote_token','mixed_voucher_proof','quote_proofs'].includes(key)?'[REDACTED]':item))
 page.on('pageerror',error=>errors.push(error.message))
 try{
  await page.route('**/*',async route=>{
@@ -25,12 +28,18 @@ try{
   if(url.origin!==origin){if(!['fonts.googleapis.com','fonts.gstatic.com'].includes(url.hostname))external.push(url.origin);return route.abort()}
   if(!url.pathname.startsWith('/api/'))return route.continue()
   const endpoint=url.pathname.slice('/api/v1'.length)+url.search
-  assert(req.method()==='GET'||['/orders/external/quote','/orders/checkout'].includes(endpoint),'Only explicit TEST checkout writes allowed')
+  const voucherPost=meta.shared_voucher&&(endpoint==='/orders/mixed/voucher-preview'||endpoint===voucherPlanPath||
+    /^\/orders\/mixed\/voucher-reservations\/[0-9a-f-]{36}\/cancel$/u.test(endpoint))
+  assert(req.method()==='GET'||['/orders/external/quote','/orders/checkout'].includes(endpoint)||voucherPost,'Only explicit TEST checkout writes allowed')
   const response=JSON.parse((await run('docker',['exec',container,'python','-c',bridge,JSON.stringify({method:req.method(),path:endpoint,
     headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
   const body=Buffer.from(response.body,'base64'),data=JSON.parse(body.toString('utf8'))
-  calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'?{request:req.postDataJSON(),response:data}:{})})
-  if(meta.grouped&&req.method()==='POST'&&endpoint==='/orders/checkout'&&response.status===201){
+  calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'?{request:redacted(req.postDataJSON()),response:redacted(data)}:{})})
+  if(meta.shared_voucher&&req.method()==='POST'&&endpoint===voucherPlanPath&&response.status===201){
+   cases.push('Voucher reservation committed before deliberately dropping its browser response')
+   return route.abort('connectionreset')
+  }
+  if(meta.grouped&&!meta.shared_voucher&&req.method()==='POST'&&endpoint==='/orders/checkout'&&response.status===201){
    cases.push('Scoped TEST checkout committed before deliberately dropping its browser response')
    return route.abort('connectionreset')
   }
@@ -46,7 +55,12 @@ try{
  assert(await externalButton.isDisabled(),'Mixed selection must not silently choose one fulfillment method')
  assert(await page.getByRole('button',{name:/Tiến hành thanh toán/u}).isDisabled())
  cases.push('Mixed cart keeps both checkout methods blocked until Customer selects a compatible group')
- if(meta.grouped){
+ if(meta.shared_voucher){
+  await checkSharedVoucher()
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
+   scope:'Chrome, actual API and PostgreSQL. Provider eligibility fixture only. No provider payment.',cases,calls,errors},null,2))
+ }else if(meta.grouped){
   await checkGroupedCheckout()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
   await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({
@@ -143,4 +157,52 @@ async function checkGroupedCheckout(){
  assert.equal(await cod.innerText(),'0 ₫')
  assert.equal(await groups.getByText('Chưa tạo đơn',{exact:true}).count(),2)
  cases.push('Refresh restores the per-group attempt, recovers one order with a GET, and keeps two peer groups uncommitted')
+}
+
+async function checkSharedVoucher(){
+ await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).uncheck()
+ await page.getByRole('button',{name:'Thanh toán theo nhóm giao hàng',exact:true}).click()
+ await page.getByRole('button',{name:'Xác nhận nhóm giao',exact:true}).click()
+ const card=page.getByRole('region',{name:'Voucher toàn sàn'})
+ const groupFor=shop=>page.locator('article.mixedGroup').filter({has:page.getByRole('heading',{name:shop.name,exact:true})})
+ async function quote(shop){
+  const group=groupFor(shop)
+  await group.getByRole('button',{name:'Mở báo giá và đặt nhóm',exact:true}).click()
+  await group.getByLabel('Ngày Seller bàn giao dự kiến',{exact:true}).fill(meta.dispatch)
+  await group.getByLabel('Ngày nhận mong muốn',{exact:true}).fill(meta.arrival)
+  await group.getByLabel('Hãng và dịch vụ cho '+shop.name,{exact:true}).selectOption(shop.tariff)
+  await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+  await group.getByRole('heading',{name:'Kiểm tra báo giá',exact:true}).waitFor()
+  return group
+ }
+ for(const shop of meta.shops) await quote(shop)
+ await card.getByLabel('Nhập mã voucher toàn sàn',{exact:true}).fill(meta.voucher)
+ await card.getByRole('button',{name:'Xem phân bổ',exact:true}).click()
+ await card.getByText(/Tổng giảm 3 ₫/u).waitFor()
+ const held=card.getByRole('button',{name:'Giữ một lượt cho các nhóm',exact:true})
+ await held.click()
+ await card.getByRole('alert').waitFor()
+ await page.reload()
+ await card.getByRole('button',{name:'Tra cứu giữ lượt',exact:true}).click()
+ await card.getByRole('button',{name:'Bỏ ưu đãi các nhóm chưa đặt',exact:true}).waitFor()
+ assert.equal(calls.filter(row=>row.path===voucherPlanPath&&row.method==='POST').length,1)
+ assert.equal(calls.filter(row=>row.path.startsWith(voucherPlanPath+'/')&&row.method==='GET'&&row.status===200).length,1)
+ const first=await quote(meta.shops[0])
+ assert.equal(Number(calls.findLast(row=>row.path==='/orders/external/quote').response.total_amount),899998)
+ await first.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
+ await first.getByRole('link',{name:/Xem đơn #/u}).waitFor()
+ const second=await quote(meta.shops[1])
+ await second.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
+ await second.getByRole('alert').first().waitFor()
+ assert.deepEqual(calls.filter(row=>row.path==='/orders/checkout').map(row=>row.status),[201,409])
+ await card.getByRole('button',{name:'Bỏ ưu đãi các nhóm chưa đặt',exact:true}).click()
+ await card.getByText(/Đã bỏ ưu đãi/u).waitFor()
+ for(const width of [390,1366]){
+  await page.setViewportSize({width,height:900})
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  await page.screenshot({path:path.join(out,`shared-voucher-${width}.png`),fullPage:true})
+ }
+ cases.push('Preview allocates 3 VND once. Reload recovers reservation via one GET without repeat POST.')
+ cases.push('First group creates one unpaid 899998 VND order. Second payOS order is rejected while the first is pending.')
+ cases.push('Cancelling the unplaced group leaves the first order and its voucher entitlement intact.')
 }

@@ -112,15 +112,14 @@ def publish(db,user,voucher_id,followers_only):
 
 def availability(db,voucher,publication,user):
     now=datetime.now(timezone.utc).replace(tzinfo=None)
+    global_used, used = commercial_vouchers.effective_usage(db, voucher, user.id)
     if (not voucher.is_active or (voucher.starts_at and voucher.starts_at>now)
             or (voucher.ends_at and voucher.ends_at<now)
-            or (voucher.usage_limit is not None and voucher.used_count>=voucher.usage_limit)):
+            or (voucher.usage_limit is not None and global_used>=voucher.usage_limit)):
         return 'UNAVAILABLE'
     if voucher.scope=='SHOP':
         shop=db.get(Shop,voucher.shop_id)
         if not shop or shop.status!='ACTIVE':return 'UNAVAILABLE'
-    used=db.scalar(select(func.count()).select_from(VoucherRedemption).where(
-        VoucherRedemption.voucher_id==voucher.id,VoucherRedemption.customer_id==user.id))
     if used>=voucher.per_customer_limit:return 'USAGE_LIMIT'
     if publication.followers_only and not following(db,user.id,voucher.shop_id):return 'FOLLOW_REQUIRED'
     terms=commercial_vouchers.get_terms(db,voucher.id)

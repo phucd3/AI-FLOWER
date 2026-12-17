@@ -5,12 +5,12 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.crm_models import CRMPolicyVersion
-from app.models import FinancialCase, Product, ProductVariant, Shop, Voucher
-from app.services import finance_approval
+from app.models import FinancialCase, Product, ProductVariant, Shop, Voucher, VoucherRedemption
+from app.services import finance_approval, mixed_voucher_reservations
 from app.services.commercial_money import VND, allocate_discount, round_amount
 
 
@@ -76,6 +76,15 @@ def require_segment(db, voucher, terms, customer_id):
         raise HTTPException(400, "Voucher không áp dụng cho tài khoản này")
 
 
+def effective_usage(db, voucher, customer_id):
+    used = db.scalar(select(func.count(VoucherRedemption.id)).where(
+        VoucherRedemption.voucher_id == voucher.id, VoucherRedemption.customer_id == customer_id
+    )) or 0
+    reserved, personal = (mixed_voucher_reservations.quota(db, voucher.id, customer_id)
+                          if voucher.scope == 'PLATFORM' and mixed_voucher_reservations.schema_present(db) else (0, 0))
+    return voucher.used_count + reserved, used + personal
+
+
 def validate_budget(db, voucher_id, amount, budget):
     # Checkout holds the Voucher row lock before counting reservations and writes
     # the redemption inside the same transaction. Quotes only preview capacity.
@@ -89,7 +98,8 @@ def validate_budget(db, voucher_id, amount, budget):
         ), 0)), 0)
         FROM public.voucher_redemptions r WHERE r.voucher_id = :id
     """), {"id": voucher_id})
-    if Decimal(reserved) + amount > budget:
+    mixed = mixed_voucher_reservations.exposure(db, voucher_id) if mixed_voucher_reservations.schema_present(db) else 0
+    if Decimal(reserved) + Decimal(mixed) + amount > budget:
         raise HTTPException(409, "Voucher không còn đủ ngân sách cho giỏ hàng này")
 
 

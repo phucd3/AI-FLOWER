@@ -41,7 +41,8 @@ nonbatch_returns=sys.argv[1:]==['external-nonbatch-returns']
 mixed_cart=sys.argv[1:]==['external-mixed-cart']
 reverse_finance=sys.argv[1:]==['external-reverse-finance']
 grouped_browser=sys.argv[1:]==['checkout-groups-browser']
-mixed_browser=sys.argv[1:]==['external-mixed-browser'] or grouped_browser
+mixed_voucher_browser=sys.argv[1:]==['mixed-voucher-browser']
+mixed_browser=sys.argv[1:]==['external-mixed-browser'] or grouped_browser or mixed_voucher_browser
 external_inbox_browser=sys.argv[1:]==['external-admin-inbox-browser']
 external_admin_inbox=sys.argv[1:]==['external-admin-inbox'] or external_inbox_browser
 community_browser=sys.argv[1:]==['community-browser']
@@ -67,7 +68,7 @@ if external_finance:tests=['tests/test_external_finance.py']
 if finance_browser:tests=['tests/test_external_finance.py::test_browser_real_finance_fixture']
 if external_costing:tests=['tests/test_external_costing.py','tests/test_external_costing_temporal.py']
 if refund_return:tests=['tests/test_external_refund_workflow.py::test_verified_partial_return_before_first_receipt_uses_only_remaining_physical_units']
-if mixed_cart:tests=['tests/test_external_mixed_cart.py']
+if mixed_cart:tests=['tests/test_external_mixed_cart.py','tests/test_mixed_voucher_reservations_pg.py']
 if reverse_finance:tests=['tests/test_external_reverse_finance.py']
 if external_admin_inbox:tests=['tests/test_external_admin_inbox.py::test_browser_external_inbox'] if external_inbox_browser else ['tests/test_external_admin_inbox.py']
 if community_only:tests=['tests/test_marketplace_community.py::test_actual_community_browser'] if community_browser else ['tests/test_marketplace_community.py']
@@ -77,6 +78,7 @@ if marketplace_operations:tests=['tests/test_marketplace_admin_accounts.py','tes
 if community_publication_browser:tests=['tests/test_marketplace_community_runtime.py::test_actual_admin_seller_publication_browser']
 if mixed_browser:
     tests=['tests/test_external_mixed_browser.py::test_customer_real_checkout_groups_browser' if grouped_browser
+           else 'tests/test_external_mixed_browser.py::test_customer_real_mixed_voucher_browser' if mixed_voucher_browser
            else 'tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
 if nonbatch_returns:tests=['tests/test_external_nonbatch_returns.py']
 if refund_temporal:tests=['tests/test_external_refund_temporal.py']
@@ -106,6 +108,8 @@ if image_only or image_domain_browser:
                IMAGE_VECTOR_NETWORK_NONE='1')
 def source_hashes():
     sources=[p for p in (ROOT/'backend').rglob('*.py') if '__pycache__' not in p.parts]
+    if mixed_cart or mixed_voucher_browser:
+        sources += list((ROOT/'backend/migrations').glob('*.sql'))
     sources += list((ROOT/'backend/migrations').glob('2026121[567]*sql'))
     sources += list((ROOT/'backend/app/services').glob('image_*policy.json'))
     sources += list((ROOT/'backend/app/services').glob('image_domain_prototypes.json'))

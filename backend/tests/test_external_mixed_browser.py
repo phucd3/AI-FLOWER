@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select,func,text
-from app.models import User,Seller,Shop,Cart,CartItem,ProductVariant,Order,Payment,DeliveryJob,WalletTransaction
+from app.models import User,Seller,Shop,Cart,CartItem,ProductVariant,Order,Payment,DeliveryJob,WalletTransaction,Voucher
 from test_external_refund_postgres import funded_checkout
 from test_external_finance import carrier_finance
 from test_external_claims import claims
@@ -33,7 +33,15 @@ def test_customer_real_checkout_groups_browser(funded_checkout, monkeypatch):
     run_customer_mixed_browser(funded_checkout, grouped=True)
 
 
-def run_customer_mixed_browser(funded_checkout, *, grouped=False):
+@pytest.mark.skipif(os.getenv('FLOWER_MIXED_BROWSER') != '1',
+                    reason='Requires real Customer voucher reservation HTTP/browser bridge on admitted PostgreSQL')
+def test_customer_real_mixed_voucher_browser(funded_checkout, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
+    run_customer_mixed_browser(funded_checkout, grouped=True, shared_voucher=True)
+
+
+def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher=False):
     import uvicorn
     from app.main import storefront_mode
     target=funded_checkout;client,sessions,_,actor,base=target
@@ -44,13 +52,21 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False):
         db.get(Shop,2).seller_id=2;db.get(ProductVariant,3).shipping_method='EXTERNAL'
         cart=db.scalar(select(Cart));db.add_all([CartItem(cart_id=cart.id,product_id=2,variant_id=3,quantity=1),
                                                CartItem(cart_id=cart.id,product_id=3,variant_id=4,quantity=1)])
+        if shared_voucher:
+            from test_marketplace_postgres_migrations import script
+            db.execute(text('CREATE TABLE public.commercial_provenance (data_mode text NOT NULL)'))
+            db.execute(text("INSERT INTO public.commercial_provenance VALUES ('TEST')"))
+            script(db, '20261217_mixed_voucher_checkout_test.up.sql')
+            voucher = db.scalar(select(Voucher).where(Voucher.code=='TEST-M2-FUND'))
+            voucher.scope, voucher.shop_id, voucher.discount_value, voucher.usage_limit = 'PLATFORM', None, 3, 1
+            db.execute(text("UPDATE commercial_voucher_terms SET product_ids='[1,2]'"))
     actor[0]=4
     result=client.post('/seller/shops/2/external-tariffs',json=body(origin_code='79',destination_code='79',carrier='GHN',divisor=5000))
     assert result.status_code==200,result.text
     actor[0]=2
     client.app.get('/storefront-mode')(storefront_mode)
     with sessions() as db:
-        meta={'customer':2,'grouped':grouped,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
+        meta={'customer':2,'grouped':grouped,'shared_voucher':shared_voucher,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
               'dispatch':base['external_dispatch_date'],'arrival':base['requested_delivery_date'],'internal_name':'Cúc Hồng Dịu Dàng','subtotal':1600000,'freight':170000,'discount':1,'total':1769999}
     evidence=Path('/evidence')
     server=uvicorn.Server(uvicorn.Config(client.app,host='127.0.0.1',port=8188,log_level='warning'))
@@ -68,6 +84,14 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False):
             orders=list(db.scalars(select(Order)));assert len(orders)==1
             order=orders[0]
             assert order.delivery_type=='EXTERNAL' and order.status=='PENDING_PAYMENT' and order.payment_status=='UNPAID'
+            if shared_voucher:
+                assert order.total_amount == Decimal('899998') and order.discount_amount == Decimal(2)
+                assert db.scalar(select(Voucher.used_count).where(Voucher.code=='TEST-M2-FUND')) == 1
+                assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_orders')) == 1
+                assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_cancellations')) == 1
+                assert db.scalar(text('SELECT sum(platform_vnd) FROM public.commercial_voucher_item_funding')) == 2
+                assert sorted(db.scalars(select(CartItem.variant_id))) == [3, 4]
+                return
             if grouped:
                 assert order.total_amount == Decimal('899999')
                 assert [p.shop_id for p in order.seller_orders] == [1]
@@ -90,3 +114,11 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False):
             assert len(funding)==1 and funding[0].platform_vnd==1
     finally:
         server.should_exit=True;thread.join(5)
+        if shared_voucher:
+            with sessions.begin() as db:
+                db.execute(text('DROP TABLE public.mixed_voucher_cancellations, public.mixed_voucher_orders, '
+                                'public.mixed_voucher_groups, public.mixed_voucher_plans, public.mixed_voucher_closed_requests, '
+                                'public.commercial_provenance'))
+                db.execute(text('DROP FUNCTION public.protect_mixed_voucher_history(), public.verify_mixed_voucher_totals(), '
+                                'public.verify_mixed_voucher_order(), public.verify_mixed_voucher_cancellation(), '
+                                'public.lock_mixed_voucher_lifecycle()'))

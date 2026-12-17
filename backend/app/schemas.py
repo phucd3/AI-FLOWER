@@ -526,6 +526,9 @@ class CartItemQuantityIn(BaseModel):
     quantity: CartPositiveInteger
 
 
+MixedVoucherPlanId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
+
+
 class CheckoutIn(BaseModel):
     external_tariffs: dict[Annotated[int,Field(gt=0,le=2147483647)],Annotated[str,Field(pattern='^[0-9a-f]{32}$')]] = Field(default_factory=dict,max_length=100)
     external_dispatch_date: InputDate|None = None
@@ -552,6 +555,7 @@ class CheckoutIn(BaseModel):
     # cart so shoppers can save items and buy them later.
     cart_item_ids: list[CartPositiveInteger] | None = None
     mixed_shop_id: RecordId | None = None
+    mixed_voucher_plan_id: MixedVoucherPlanId | None = None
 
     @field_validator("payment_method")
     @classmethod
@@ -579,6 +583,8 @@ class CheckoutIn(BaseModel):
 
     @model_validator(mode='after')
     def fulfillment_fields(self):
+        if self.mixed_voucher_plan_id and (self.mixed_shop_id is None or self.voucher_code is not None):
+            raise ValueError('Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
         if self.delivery_type=='EXTERNAL':
             if not self.external_tariffs or not self.external_dispatch_date:raise ValueError('Kiện ngoài cần chọn biểu phí từng shop và ngày bàn giao dự kiến.')
             if self.external_dispatch_date>date.max-timedelta(days=31):raise ValueError('Ngày bàn giao nằm ngoài khoảng thời gian được hỗ trợ.')

@@ -2025,6 +2025,8 @@ def pause_crm_campaign(campaign_id: int, user: User = Depends(current_user), db:
 
 @router.get("/admin/crm/campaigns/{campaign_id}/report")
 def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.services import mixed_voucher_reservations
+
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
     campaign = db.get(CRMCampaign, campaign_id)
@@ -2059,6 +2061,25 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
         Order.status == "DELIVERED", Payment.status == "PAID", Payment.paid_at.is_not(None),
         completion,
     )).one()
+    if mixed_voucher_reservations.schema_present(db):
+        shared_count, shared_discount, shared_goods = db.execute(text("""
+            SELECT count(DISTINCT p.id), coalesce(sum(g.discount_vnd), 0),
+                   coalesce(sum(CASE WHEN CAST(:shop_id AS integer) IS NULL
+                                    THEN o.subtotal-o.discount_amount ELSE s.subtotal END), 0)
+            FROM public.mixed_voucher_plans p JOIN public.mixed_voucher_groups g ON g.plan_id=p.id
+            JOIN public.mixed_voucher_orders a USING (plan_id, shop_id, fulfillment)
+            JOIN public.orders o ON o.id=a.order_id JOIN public.payments payment ON payment.order_id=o.id
+            JOIN public.seller_orders s ON s.order_id=o.id AND s.shop_id=g.shop_id
+            WHERE p.voucher_id=:voucher_id AND o.status='DELIVERED' AND s.status='DELIVERED'
+                AND payment.status='PAID' AND payment.paid_at IS NOT NULL
+                AND (CAST(:shop_id AS integer) IS NULL OR g.shop_id=:shop_id)
+                AND a.created_at AT TIME ZONE 'UTC'>=:approved_at
+                AND (CAST(:paused_at AS timestamp) IS NULL OR a.created_at AT TIME ZONE 'UTC'<:paused_at)
+        """), {'shop_id': campaign.shop_id, 'voucher_id': campaign.voucher_id,
+               'approved_at': campaign.approved_at, 'paused_at': campaign.paused_at}).one()
+        count += shared_count
+        discount += shared_discount
+        goods += shared_goods
     return {**base, "status": "MEASURED", "redemptions": count, "discount_cost_vnd": str(discount),
         "goods_at_checkout_vnd": str(goods),
         "note": "Chỉ gồm đơn giao đủ và thanh toán đủ. Chi phí ròng sau hoàn và chuyển đổi marketing chưa xác định."}

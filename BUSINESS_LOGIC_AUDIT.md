@@ -1986,3 +1986,11 @@ Camera switching now uses the device identifier obtained after permission and re
 ### BL-273 P2 — Báo giá voucher Shop nội thành thiếu định danh nhóm checkout
 
 Review độc lập trên diff TEST xác nhận `/vouchers/validate` làm mất `mixed_shop_id` trước khi ký báo giá. Nhóm có voucher Shop hợp lệ có thể nhận token khác phạm vi mà checkout yêu cầu. Bản sửa chuyển Shop đến hàm báo giá và giữ kiểm tra quyền sở hữu, phương thức giao và voucher theo nhóm ở backend. PostgreSQL xác minh API từ chối voucher toàn sàn ở cả đường báo giá lẫn kiểm voucher nhóm. Voucher Shop hợp lệ giảm đúng 1.000 VND và token nhận từ API voucher tạo đúng đơn COD. Phát lại cùng khóa trả lại đơn cũ. [JUnit PostgreSQL](output/marketplace-upgrade/postgres-20261217T111858Z-c589384ee1b0/junit.xml)
+
+### BL-274 P2 — Nhánh Mixed Checkout đọc payload trước cổng thanh toán hiện hành
+
+Hai ca native xác nhận kiểm tra nhóm đọc `mixed_shop_id` trước khi trả lỗi tài khoản chưa được mở hoặc thiếu `Idempotency-Key`. Đã khôi phục thứ tự kiểm tra cũ trước khi đọc phạm vi của nhóm. Cả hai test gốc đạt theo kỳ vọng cũ. Bộ runtime/payOS/phân bổ đạt 59 PASS, 12 SKIP có lý do. [JUnit kiểm tra guard](output/marketplace-upgrade/voucher-reservation-runtime-guards-20261217T123823Z/junit.xml)
+
+### BL-275 P1 — Thứ tự khóa và thời hạn giữ voucher chung có thể tạo trạng thái không nhất quán
+
+Review độc lập phát hiện vòng chờ Shop/Voucher trong bản phát triển và nguy cơ xác thực cũ còn hiệu lực khi chờ khóa. Bản TEST khóa Customer và tái kiểm danh tính, rồi khóa Shop/Product/SKU trước Voucher. PostgreSQL dùng khóa Voucher chung tại điểm ghi Order/hủy, tự đóng dấu giờ và kiểm so khớp phần giảm, tiền, Shop và tập dòng. POST dừng yêu cầu không có phản hồi ghi dấu kết thúc dưới cùng khóa Customer. Ca 11 PASS xác nhận tranh lượt cuối, giữ/trả lượt, chặn hủy khi chưa rõ payOS, replay, refund, settlement và MIS trên dữ liệu tổng hợp. [JUnit PostgreSQL](output/marketplace-upgrade/postgres-20261217T123823Z-5d681cbf28ca/junit.xml)

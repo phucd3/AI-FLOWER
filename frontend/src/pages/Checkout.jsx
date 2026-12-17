@@ -256,9 +256,11 @@ function InternalCheckout({ group } = {}) {
     ...(addressId ? { address_id: addressId } : {}),
     ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
       ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}) } : {}),
-    ...(itemsParam ? { cart_item_ids: itemsParam } : {})
-    , ...(group ? { mixed_shop_id: group.shopId } : {})
-  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints, group?.shopId])
+    ...(itemsParam ? { cart_item_ids: itemsParam } : {}),
+    ...(group ? { mixed_shop_id: group.shopId } : {}),
+    ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {})
+  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints,
+    group?.shopId, group?.voucherPlanId])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
   const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
@@ -513,13 +515,14 @@ function InternalCheckout({ group } = {}) {
     || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
     || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
   const onGroupQuote = group?.onQuote
+  const voucherProof = quote?.mixed_voucher_proof
   useEffect(() => {
     onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
-      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset } : null)
-  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset])
+      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof } : null)
+  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof])
 
   const placeOrder = async () => {
-    if (submitting.current || recoveringRef.current || orderActionDisabled) return
+    if (submitting.current || recoveringRef.current || orderActionDisabled || group?.voucherBlocked) return
     if (Number.isFinite(quoteDeadline) && quoteDeadline <= Date.now() + clockOffset) {
       setQuoteNeedsReview(true)
       setQuoteAttempt(value => value + 1)
@@ -579,6 +582,7 @@ function InternalCheckout({ group } = {}) {
       voucher_code: voucher?.code,
       ...(deliveryParams.loyalty_points ? { loyalty_points: deliveryParams.loyalty_points } : {}),
       ...(group ? { mixed_shop_id: group.shopId } : {}),
+      ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {}),
       cart_item_ids: checkoutIds
     }
 
@@ -1159,7 +1163,7 @@ function InternalCheckout({ group } = {}) {
               {slotAvailable && quoteAddressReady && !quote && !quoteError && <p role="status">Đang tính phí giao hàng…</p>}
               {COMMERCIAL_LIVE && selectedSlots?.checkout_allowed === false && <p role="status">Tài khoản này chưa được phép đặt hàng trong đợt thử nghiệm.</p>}
               <button
-                disabled={orderActionDisabled}
+                disabled={orderActionDisabled || group?.voucherBlocked}
                 onClick={placeOrder}
                 style={{
                   width: '100%', padding: '16px', borderRadius: 12, border: 'none',

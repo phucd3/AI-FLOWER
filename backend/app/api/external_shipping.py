@@ -265,10 +265,12 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         row=routes._checkout_line(db,item);groups[item.product.shop_id].append(row);subtotals[item.product.shop_id]+=row[2]
     packing=external.parcels(db,payload,shops,groups,user.id)
     fees={shop:Decimal(value['fee_vnd']) for shop,value in packing.items()}
-    voucher,discount,_,line_ids=routes._checkout_voucher(db,user.id,payload.voucher_code,subtotals,lock=False,
-        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id)
+    voucher,discount,line_ids,mixed_voucher=routes._checkout_group_voucher(db,user.id,payload.voucher_code,subtotals,
+        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id,
+        mixed_voucher_plan_id=payload.mixed_voucher_plan_id,fulfillment='EXTERNAL')
     amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
-    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,lock=False)
+    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,
+        mixed_voucher=mixed_voucher)
     policy=commercial_vouchers.funding_policy(db,voucher);subtotal=sum(subtotals.values(),Decimal(0))
     total=routes._checkout_total(subtotal,sum(fees.values(),Decimal(0)),discount+redemption.discount)
     if not routes.checkout_amount_allowed(total):raise HTTPException(409,'PAYOS_PILOT_AMOUNT_LIMIT')
@@ -277,11 +279,15 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     digest=external.digest(payload,user.id,items,fees,packing,subtotal,voucher,discount,amounts,line_ids,policy,redemption)
     response.headers['Cache-Control']='no-store'
     expires_at=datetime.now(timezone.utc).replace(microsecond=0)+QUOTE_TTL
+    mixed_voucher_proof = (routes._mixed_quote_proof(db,user.id,payload.mixed_shop_id,'EXTERNAL',
+        payload.external_dispatch_date,((item,amounts[item.id]) for item in items),expires_at)
+        if not voucher and not payload.loyalty_points else None)
     return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value(),expires_at=expires_at),
         quote_expires_at=expires_at,
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
-        payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False)
+        payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
+        **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}))
 
 class ReceiptLine(RequestBase):
     order_item_id: Annotated[int,Field(strict=True,gt=0,le=2147483647)]
