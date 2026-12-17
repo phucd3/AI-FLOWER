@@ -12,8 +12,10 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 process.env.VITE_COMMERCIAL_LIVE='true';process.env.VITE_ACADEMIC_DEMO='false'
 const {createServer}=await import('vite'),vite=await createServer({root,server:{host:'127.0.0.1',port:0},logLevel:'error'});await vite.listen()
 const origin=`http://127.0.0.1:${vite.httpServer.address().port}`
-const tokenCode="import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['CATALOG_UPGRADE_POSTGRES_URL']);u,r,s=c.execute('SELECT id,role,session_version FROM users WHERE id=2').fetchone();print(create_token(SimpleNamespace(id=u,role=r,session_version=s)))"
-const token=(await run('docker',['exec',container,'python','-c',tokenCode])).stdout.trim()
+const tokenCode="import os,sys,psycopg;from types import SimpleNamespace;from app.auth import create_token;i=int(sys.argv[1]);assert i in (1,2,3);c=psycopg.connect(os.environ['CATALOG_UPGRADE_POSTGRES_URL']);u,r,s=c.execute('SELECT id,role,session_version FROM users WHERE id=%s',(i,)).fetchone();print(create_token(SimpleNamespace(id=u,role=r,session_version=s)))"
+const tokenFor=async id=>(await run('docker',['exec',container,'python','-c',tokenCode,String(id)])).stdout.trim()
+let identity=2,token=await tokenFor(identity)
+
 const bridge="import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=http.client.HTTPConnection('127.0.0.1',8188,timeout=30);c.request(r['method'],r['path'],body=base64.b64decode(r['body']),headers=r['headers']);s=c.getresponse();print(json.dumps({'status':s.status,'headers':dict(s.getheaders()),'body':base64.b64encode(s.read()).decode()}))"
 const executablePath=meta.shipping_preview==='edge'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
  : 'C:/Program Files/Google/Chrome/Application/chrome.exe'
@@ -29,27 +31,42 @@ try{
   const req=route.request(),url=new URL(req.url())
   if(url.origin!==origin){if(!['fonts.googleapis.com','fonts.gstatic.com'].includes(url.hostname))external.push(url.origin);return route.abort()}
   if(!url.pathname.startsWith('/api/'))return route.continue()
-  const endpoint=url.pathname.slice('/api/v1'.length)+url.search
+  const prefixed=meta.shipping_order&&['/api/v1/admin/shipping-vouchers','/api/v1/admin/finance/confirmation',
+    '/api/v1/admin/finance/approval-policy'].includes(url.pathname)
+  const endpoint=(prefixed?url.pathname:url.pathname.slice('/api/v1'.length))+url.search
   const voucherPost=meta.shared_voucher&&(endpoint==='/orders/mixed/voucher-preview'||endpoint===voucherPlanPath||
     /^\/orders\/mixed\/voucher-reservations\/[0-9a-f-]{36}\/cancel$/u.test(endpoint))
   const allowed=meta.shipping_preview?['/orders/external/quote','/orders/mixed/shipping-voucher-preview']:
     ['/orders/external/quote','/orders/checkout']
-  assert(req.method()==='GET'||allowed.includes(endpoint)||voucherPost,'Only explicit TEST checkout writes allowed')
+  const shippingPost=meta.shipping_order&&['/orders/mixed/shipping-voucher-holds','/orders/checkout'].includes(endpoint)
+  const issuancePost=meta.shipping_order&&((identity===1&&['/api/v1/admin/shipping-vouchers',
+    '/api/v1/admin/finance/confirmation'].includes(endpoint))||(identity===3&&endpoint==='/seller/shipping-vouchers'))
+  assert(req.method()==='GET'||allowed.includes(endpoint)||voucherPost||shippingPost||issuancePost,'Only explicit TEST checkout writes allowed')
   const response=JSON.parse((await run('docker',['exec',container,'python','-c',bridge,JSON.stringify({method:req.method(),path:endpoint,
-    headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
+    headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`,
+      ...(meta.shipping_order?{'x-shipping-test-actor':String(identity)}:{})},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
   const body=Buffer.from(response.body,'base64'),data=JSON.parse(body.toString('utf8'))
-  calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'?{request:redacted(req.postDataJSON()),response:redacted(data)}:{})})
+  calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'&&
+    endpoint!=='/api/v1/admin/finance/confirmation'?{request:redacted(req.postDataJSON()),response:redacted(data)}:{})})
   if(meta.shared_voucher&&req.method()==='POST'&&endpoint===voucherPlanPath&&response.status===201){
    cases.push('Voucher reservation committed before deliberately dropping its browser response')
    return route.abort('connectionreset')
   }
-  if(meta.grouped&&!meta.shared_voucher&&req.method()==='POST'&&endpoint==='/orders/checkout'&&response.status===201){
+  if(meta.grouped&&!meta.shared_voucher&&!meta.shipping_order&&req.method()==='POST'&&endpoint==='/orders/checkout'&&response.status===201){
    cases.push('Scoped TEST checkout committed before deliberately dropping its browser response')
    return route.abort('connectionreset')
   }
   const headers={...response.headers};delete headers['content-length'];delete headers['transfer-encoding'];delete headers.connection
   await route.fulfill({status:response.status,headers,body})
  })
+ if(meta.shipping_order){
+  await issueShippingVoucher(1,'SHIP-TEST')
+  await issueShippingVoucher(3,'SHIP-SELLER')
+  await page.goto(origin+'/e2e/external-mixed-real.html')
+  await page.evaluate(()=>localStorage.clear())
+  identity=2
+  token=await tokenFor(identity)
+ }
  const auth=page.waitForResponse(r=>r.url().endsWith('/auth/me')&&r.status()===200)
  await page.goto(origin+'/e2e/external-mixed-real.html');await auth
  await page.waitForFunction(()=>Boolean(localStorage.getItem('flowerai_browser_session')))
@@ -63,7 +80,7 @@ try{
   await checkShippingVoucherPreview()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
   await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
-   scope:'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
+   scope:meta.shipping_order?'Admin, Seller and Customer shipping voucher issuance, budget, hold and pending order via isolated Backend/PostgreSQL':'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
  }else if(meta.shared_voucher){
   await checkSharedVoucher()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
@@ -216,6 +233,41 @@ async function checkSharedVoucher(){
  cases.push('Cancelling the unplaced group leaves the first order and its voucher entitlement intact.')
 }
 
+async function issueShippingVoucher(account,code){
+ identity=account
+ token=await tokenFor(account)
+ await page.goto(origin+'/e2e/external-mixed-real.html')
+ await page.evaluate(()=>localStorage.clear())
+ await page.goto(origin+'/e2e/external-mixed-real.html?shipping-issuance')
+ const section=page.locator('details.voucherEntry').filter({hasText:'Voucher vận chuyển'})
+ await section.locator('summary').click()
+ await section.getByLabel('Mã voucher',{exact:true}).fill(code)
+ if(account===3)await section.locator('select[name=shop]').selectOption('1')
+ const now=Date.now()+7*60*60*1000
+ await section.getByLabel('Bắt đầu theo giờ thiết bị').fill(new Date(now-60*60*1000).toISOString().slice(0,16))
+ await section.getByLabel('Kết thúc theo giờ thiết bị').fill(new Date(now+60*60*1000).toISOString().slice(0,16))
+ await section.getByLabel('Mức giảm (VND)',{exact:true}).fill('x20000')
+ assert.equal(await section.getByLabel('Mức giảm (VND)',{exact:true}).inputValue(),'20000')
+ await section.getByLabel('Ngân sách (VND)').fill('20000')
+ await section.getByLabel('Tổng lượt dùng').fill('3')
+ await section.getByLabel('Lượt mỗi khách').fill('1')
+ await section.getByRole('button',{name:'Phát hành voucher cước',exact:true}).click()
+ if(account===1){
+  const dialog=page.getByRole('dialog',{name:'Xác nhận nghiệp vụ tài chính'})
+  await dialog.getByLabel('Mật khẩu Admin').fill('Synthetic-stepup-test-only')
+  await dialog.getByRole('button',{name:'Xác nhận thao tác'}).click()
+ }
+ await section.getByText('Đã phát hành voucher cước '+code+'.',{exact:true}).waitFor()
+ if(account===1){
+  await section.getByLabel('Tra ngân sách theo mã voucher').fill(code)
+  await section.getByRole('button',{name:'Tra ngân sách',exact:true}).click()
+  await section.getByText('Tài trợ đã quyết toán',{exact:true}).waitFor()
+ }
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+ cases.push(account===1?'Single Admin re-authenticates to issue platform-funded voucher and reads the budget.':
+  'Seller issues an own-Shop voucher from the existing voucher workspace.')
+}
+
 async function checkShippingVoucherPreview(){
  await page.getByRole('button',{name:'Thanh toán theo nhóm giao hàng',exact:true}).click()
  await page.getByRole('button',{name:'Xác nhận nhóm giao',exact:true}).click()
@@ -238,5 +290,21 @@ async function checkShippingVoucherPreview(){
  assert.equal(result.response.groups[0].seller_freight_entitlement_vnd,100000)
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
  await page.screenshot({path:path.join(out,`shipping-preview-${meta.shipping_preview}.png`),fullPage:true})
- cases.push('Applied TEST tariff quote shows 100000 gross, 20000 discount, and 80000 projected cash shipping. No checkout POST.')
+ cases.push('Applied TEST tariff quote shows 100000 gross, 20000 discount, and 80000 projected cash shipping.')
+ if(!meta.shipping_order)return
+ await preview.getByRole('button',{name:'Giữ voucher cước cho nhóm đã báo giá',exact:true}).click()
+ await preview.getByText(/Đã giữ voucher cước/u).waitFor()
+ await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+ await group.getByText('Cước gốc',{exact:true}).waitFor()
+ const revised=calls.findLast(call=>call.path==='/orders/external/quote')
+ assert.equal(Number(revised.response.delivery_fee),80000)
+ assert.equal(Number(revised.response.total_amount),880000)
+ await group.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
+ await group.getByRole('link',{name:/thanh toán/iu}).waitFor()
+ const checkout=calls.filter(call=>call.path==='/orders/checkout')
+ assert.equal(checkout.length,1)
+ assert.equal(checkout[0].status,201)
+ assert.equal(Number(checkout[0].response.total_amount),880000)
+ cases.push('One confirmed hold and quote create one pending order with discounted cash, without reaching the provider.')
+ await page.screenshot({path:path.join(out,`shipping-order-${meta.shipping_preview}.png`),fullPage:true})
 }

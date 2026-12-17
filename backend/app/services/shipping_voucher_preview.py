@@ -165,9 +165,9 @@ def create_hold(db, customer_id, payload, *, verify_cart):
 
     # Same lock for every Customer contending for a code. A hash collision
     # only serializes two unrelated codes; the quota query still uses the code.
-    db.execute(text('SELECT pg_advisory_xact_lock(414914059, hashtext(:code))'), {'code': code})
     _verified_groups(customer_id, proofs)
     verify_cart(proofs)
+    db.execute(text('SELECT pg_advisory_xact_lock(414914059, hashtext(:code))'), {'code': code})
     groups = _verified_groups(customer_id, proofs)
     policy, limits = _policy(db, code)
     now = db.scalar(text('SELECT clock_timestamp()'))
@@ -188,6 +188,20 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     """), {'code': code, 'customer_id': customer_id, 'now': now}).one()
     if total >= limits[0] or personal >= limits[1]:
         raise HTTPException(409, 'Voucher cước đã hết lượt giữ chỗ.')
+    from app.services import shipping_voucher_orders
+    order_schema = shipping_voucher_orders.installed(db)
+    if order_schema:
+        budget = db.execute(text("""
+            SELECT p.budget_vnd,e.active_uses,e.customer_uses,e.reserved_vnd+e.used_vnd exposure
+            FROM public.shipping_voucher_preview_policies p
+            CROSS JOIN LATERAL public.shipping_voucher_exposure(p.code,:customer_id) e WHERE p.code=:code
+        """), {'code': code, 'customer_id': customer_id}).one()
+        if budget.budget_vnd is not None and any(row['fulfillment'] != 'EXTERNAL' for row in rows):
+            raise HTTPException(409, 'Chỉ giữ voucher cước đã phát hành cho nhóm giao qua hãng trên TEST.')
+        if budget.active_uses >= limits[0] or budget.customer_uses >= limits[1]:
+            raise HTTPException(409, 'Voucher cước đã hết lượt giữ chỗ.')
+        if budget.budget_vnd is not None and budget.exposure + calculated['total_shipping_discount_vnd'] > budget.budget_vnd:
+            raise HTTPException(409, 'Voucher cước không còn đủ ngân sách.')
     held_ids = db.scalars(text("""
         SELECT CAST(item.value AS integer) FROM public.shipping_voucher_holds h
         LEFT JOIN public.shipping_voucher_closed_requests c ON (h.customer_id,h.id)=(c.customer_id,c.hold_id)
@@ -197,13 +211,15 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     """), {'customer_id': customer_id, 'now': now})
     if set(held_ids) & {line for row in rows for line in row['cart_item_ids']}:
         raise HTTPException(409, 'Dòng hàng đã được giữ ưu đãi cước ở một phiên khác.')
-    created = db.scalar(text("""
+    proof_columns, proof_values = (', quote_basis', ', CAST(:basis AS jsonb)') if order_schema else ('', '')
+    created = db.scalar(text(f"""
         INSERT INTO public.shipping_voucher_holds (id, customer_id, code, request_hash, allocation,
-             discount_vnd, created_at, expires_at)
-        VALUES (:id, :customer_id, :code, :hash, CAST(:allocation AS jsonb), :discount, :now, :expires_at)
+             discount_vnd, created_at, expires_at{proof_columns})
+        VALUES (:id, :customer_id, :code, :hash, CAST(:allocation AS jsonb), :discount, :now, :expires_at{proof_values})
         ON CONFLICT DO NOTHING RETURNING id
     """), {'id': hold_id, 'customer_id': customer_id, 'code': code, 'hash': binding, 'allocation': dumps(rows),
-           'discount': calculated['total_shipping_discount_vnd'], 'now': now, 'expires_at': min(now + HOLD_TTL, policy.ends_at)})
+           'discount': calculated['total_shipping_discount_vnd'], 'now': now, 'expires_at': min(now + HOLD_TTL, policy.ends_at),
+           'basis': dumps([asdict(group) for group in groups])})
     if created is None:
         raise HTTPException(409, 'Định danh phiên giữ lượt không khả dụng.')
     return read_hold(db, customer_id, hold_id), True

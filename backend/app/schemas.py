@@ -556,6 +556,7 @@ class CheckoutIn(BaseModel):
     cart_item_ids: list[CartPositiveInteger] | None = None
     mixed_shop_id: RecordId | None = None
     mixed_voucher_plan_id: MixedVoucherPlanId | None = None
+    shipping_voucher_hold_id: MixedVoucherPlanId | None = None
 
     @field_validator("payment_method")
     @classmethod
@@ -583,6 +584,8 @@ class CheckoutIn(BaseModel):
 
     @model_validator(mode='after')
     def fulfillment_fields(self):
+        if self.shipping_voucher_hold_id and self.mixed_shop_id is None:
+            raise ValueError('Chọn nhóm giao cho voucher cước.')
         if self.mixed_voucher_plan_id and (self.mixed_shop_id is None or self.voucher_code is not None):
             raise ValueError('Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
         if self.delivery_type=='EXTERNAL':

@@ -3,6 +3,7 @@ import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { fundingLabels, newVoucher, voucherError, voucherLabels, voucherPayload, voucherStatus } from '../utils/voucherForm'
+import ShippingVoucherIssue from './ShippingVoucherIssue'
 import './voucher-workspace.css'
 
 const pageSize = 20
@@ -360,6 +361,8 @@ export default function VoucherWorkspace({ role, sellerShop, sellerProducts = []
     {!writable && <p>Chỉ tra cứu voucher. {storefrontModeStatus === 'ready'
       ? 'Môi trường hiện tại chưa mở tạo voucher.' : 'Chưa xác nhận được trạng thái vận hành.'}</p>}
     {writable && role === 'SELLER' && ownedShops.length === 0 && <p>Chưa có cửa hàng để tạo voucher.</p>}
+    {writable && storefrontMode?.shipping_voucher_checkout_enabled === true &&
+      (role === 'ADMIN' || ownedShops.length > 0) && <ShippingVoucherIssue role={role} shops={ownedShops}/>}
     {shopFailure && <p role="alert">Chưa tải được cửa hàng. Làm mới danh sách để thử lại.</p>}
     {created && <p role="status">{created}</p>}
     {creating && <CreateVoucherForm role={role} shops={ownedShops} sellerProducts={sellerProducts}

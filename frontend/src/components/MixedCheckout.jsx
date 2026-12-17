@@ -34,7 +34,7 @@ function summaryFromOrder(order) {
 }
 
 function GroupCard({ group, Panel, summary, quote, pending, failure, report, scope, voucher, voucherConflict, onVoucher,
-  cartReady, voucherPlanId, voucherBlocked, sharedDiscount }) {
+  cartReady, voucherPlanId, voucherBlocked, sharedDiscount, shippingHoldId }) {
   const [expanded, setExpanded] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -79,14 +79,14 @@ function GroupCard({ group, Panel, summary, quote, pending, failure, report, sco
             disabled={!cartReady} onChange={event => onVoucher(group.key, event.target.value)} />
         </label>}
         {voucherConflict && <p role="alert">Mã này đang được nhập ở nhiều nhóm. Chỉ giữ mã ở nhóm muốn áp dụng.</p>}
-        <Panel group={{ ids: group.ids, shopId: group.shopId, scope, voucher, voucherConflict, voucherPlanId, voucherBlocked,
+        <Panel group={{ ids: group.ids, shopId: group.shopId, scope, voucher, voucherConflict, voucherPlanId, voucherBlocked, shippingHoldId,
           onQuote: quoteUpdate, onPending: pendingUpdate, onOrder: orderUpdate, onFailure: failureUpdate }} />
       </div>}
     </>}
   </article>
 }
 
-function MixedPlan({ ids, accountId, Internal, External }) {
+function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled }) {
   const { cart, cartStatus } = useStore()
   const [choices,setChoices] = useState({})
   const [vouchers,setVouchers] = useState({})
@@ -124,11 +124,15 @@ function MixedPlan({ ids, accountId, Internal, External }) {
   const quotes = Object.fromEntries(groups.map(group => [group.key, orders[group.key] || summary[group.key]?.quote]))
   const totals = mixedTotals(groups, quotes, now)
   const committedCount = Object.keys(orders).length
+  const shippingHold = plan?.shippingHold
   const anyCheckout = groups.some(group => Boolean(summary[group.key]?.pending || readCheckoutAttempt(accountId, scopeOf(group))))
   function updateReservation(reservation, voucherRequestId) {
     const current = planRef.current
     if (reservation && current.reservation?.plan_id !== reservation.plan_id) setVouchers({})
     persist({ ...current, reservation, voucherRequestId })
+  }
+  function updateShippingHold(shippingHold, shippingRequestId) {
+    persist({ ...planRef.current, shippingHold, shippingRequestId })
   }
   return <main className="page mixedCheckout">
     <Link to="/cart">← Về giỏ hàng</Link>
@@ -151,7 +155,8 @@ function MixedPlan({ ids, accountId, Internal, External }) {
     </> : <>
       <MixedVoucherReservation groups={groups} quotes={quotes} now={now} anyCheckout={anyCheckout} anyOrder={committedCount > 0}
         reservation={plan.reservation} pendingId={plan.voucherRequestId} onUpdate={updateReservation}/>
-      <ShippingVoucherPreview groups={groups} quotes={quotes} now={now}/>
+      <ShippingVoucherPreview groups={groups} quotes={quotes} now={now} enabled={shippingVoucherEnabled}
+        hold={shippingHold} pendingId={plan.shippingRequestId} onHold={updateShippingHold} anyCheckout={anyCheckout} anyOrder={committedCount > 0}/>
       <aside className="mixedTotals" aria-label="Tổng checkout theo phương thức">
         <dl><div><dt>Thanh toán trước</dt><dd>{format(totals.prepaid)}</dd></div>
           <div><dt>Thanh toán khi nhận hàng</dt><dd>{format(totals.cod)}</dd></div></dl>
@@ -163,6 +168,9 @@ function MixedPlan({ ids, accountId, Internal, External }) {
         const entry = summary[group.key] || {}
         const shared = plan.reservation?.groups.find(item => item.shop_id === group.shopId && item.fulfillment === group.method)
         const voucherPlanId = shared && !shared.cancelled ? plan.reservation.plan_id : undefined
+        const shippingHoldId = group.method === 'EXTERNAL' && shippingHold?.status === 'HELD'
+          && shippingHold.groups?.some(share => share.shop_id === group.shopId && share.fulfillment === group.method)
+          ? shippingHold.hold_id : undefined
         const voucher = voucherPlanId ? '' : (vouchers[group.key] || '')
         const code = voucher.trim().toUpperCase()
         const conflict = Boolean(code && Object.entries(vouchers).some(([key, value]) =>
@@ -172,7 +180,8 @@ function MixedPlan({ ids, accountId, Internal, External }) {
           scope={scope} summary={orders[group.key]} quote={quote} report={report}
           pending={entry.pending ?? Boolean(readCheckoutAttempt(accountId, scope))} failure={entry.failure}
           voucher={voucher} voucherConflict={conflict} onVoucher={onVoucher} cartReady={cartReady}
-          voucherPlanId={voucherPlanId} voucherBlocked={Boolean(plan.voucherRequestId)} sharedDiscount={shared?.discount_vnd}/>
+          voucherPlanId={voucherPlanId} voucherBlocked={Boolean(plan.voucherRequestId || plan.shippingRequestId)}
+          sharedDiscount={shared?.discount_vnd} shippingHoldId={shippingHoldId}/>
       })}
     </>}
   </main>
@@ -187,5 +196,6 @@ export default function MixedCheckout({ Internal, External }) {
   if (!ready || error || !sorted?.length) return <main className="page">
     <h1>Thanh toán theo nhóm giao hàng</h1><p>Chưa thể mở các nhóm đã chọn.</p><Link to="/cart">Về giỏ hàng</Link>
   </main>
-  return <MixedPlan key={`${user.id}-${sorted.join('-')}`} ids={sorted} accountId={user.id} Internal={Internal} External={External}/>
+  return <MixedPlan key={`${user.id}-${sorted.join('-')}`} ids={sorted} accountId={user.id} Internal={Internal} External={External}
+    shippingVoucherEnabled={storefrontMode?.shipping_voucher_checkout_enabled === true}/>
 }

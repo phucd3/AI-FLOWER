@@ -56,6 +56,12 @@ export default function SellerFinanceMIS() {
         <article><small>Đơn vị bán đã xác định</small><strong>{number(summary.products_sold)}</strong><span>Kiện đã giao, tiền hàng đã xác nhận</span></article>
         <article><small>Hoa hồng đã quyết toán</small><strong>{money(summary.commission_settled_vnd)}</strong><span>Dự kiến {money(summary.commission_expected_vnd)}</span></article>
         <article><small>Phí giao nền tảng / chi phí nền tảng</small><strong>{money(summary.shipping_revenue_vnd)}</strong><span>Chi phí đã xác minh: {money(summary.shipping_cost_verified_vnd)}</span><span>Cước hãng thuộc Nhà bán: {money(summary.carrier_seller_freight_vnd)} · chi phí hãng: {money(summary.carrier_seller_cost_vnd)}</span></article>
+        {(Number(summary.platform_shipping_voucher_vnd) > 0 || Number(summary.seller_shipping_voucher_vnd) > 0) &&
+          <article><small>Voucher vận chuyển qua hãng</small><strong>{money(summary.carrier_customer_freight_vnd)}</strong>
+            <span>Cước khách trả trên kiện đã quyết toán</span>
+            <span>Sàn tài trợ {money(summary.platform_shipping_voucher_vnd)} · Shop chịu {money(summary.seller_shipping_voucher_vnd)}</span>
+            <span>Cước Shop được hưởng {money(summary.carrier_seller_freight_vnd)} · chi phí hãng {money(summary.carrier_seller_cost_vnd)}</span>
+          </article>}
         <article><small>Giảm giá</small><strong>{money(summary.discounts_vnd)}</strong><span>Phần giảm giá chưa nằm trong tiền hàng</span></article>
         <article><small>Hoàn tiền</small><strong>{money(summary.refunds_vnd)}</strong><span>Tổng hoàn đã áp dụng</span></article>
         <article><small>Doanh thu thuần Seller</small><strong>{money(summary.seller_revenue_settled_vnd)}</strong><span>Đã xác minh quyết toán</span></article>

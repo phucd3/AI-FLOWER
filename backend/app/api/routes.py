@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations, shipping_voucher_preview
+from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -6672,6 +6672,57 @@ class ShippingVoucherHoldIn(ShippingVoucherPreviewIn):
                                  Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)]] = Field(min_length=1, max_length=20)
 
 
+class ShippingVoucherIssueIn(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    code: Annotated[str, Field(pattern=r'^[A-Z0-9][A-Z0-9_-]{2,39}$')]
+    funding_source: Literal['PLATFORM_FUNDED', 'SELLER_FUNDED']
+    fulfillment: list[Literal['INTERNAL', 'EXTERNAL']] = Field(min_length=1, max_length=2)
+    shop_id: CartPositiveInteger | None = None
+    customer_id: CartPositiveInteger | None = None
+    destination_codes: list[Annotated[str, Field(pattern=r'^[0-9]{2}$')]] = Field(default_factory=list, max_length=34)
+    starts_at: datetime
+    ends_at: datetime
+    min_subtotal_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)] = 0
+    max_discount_vnd: Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)] | None = None
+    fixed_vnd: Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)] | None = None
+    percentage_bps: Annotated[int, Field(strict=True, gt=0, le=10_000)] | None = None
+    usage_limit: CartPositiveInteger
+    per_customer_limit: CartPositiveInteger
+    budget_vnd: Annotated[int, Field(strict=True, gt=0, le=999_999_999_999)]
+
+
+def _create_shipping_voucher(db, user, payload, funding_source):
+    if (payload.starts_at.utcoffset() is None or payload.ends_at.utcoffset() is None or
+            payload.starts_at >= payload.ends_at or (payload.fixed_vnd is None) == (payload.percentage_bps is None)
+            or len(set(payload.fulfillment)) != len(payload.fulfillment)
+            or len(set(payload.destination_codes)) != len(payload.destination_codes)
+            or payload.per_customer_limit > payload.usage_limit):
+        raise HTTPException(422, 'Kiểm tra thời hạn, phạm vi, lượt và hình thức giảm cước.')
+    if payload.fulfillment != ['EXTERNAL']:
+        raise HTTPException(409, 'Chỉ phát hành voucher cước cho nhóm giao qua hãng trên TEST.')
+    issued = shipping_voucher_orders.issue(db, user, payload, expected_source=funding_source)
+    db.commit()
+    return issued
+
+
+@router.post('/admin/shipping-vouchers', status_code=201, dependencies=[Depends(finance_approval.confirm_sensitive)])
+def create_platform_shipping_voucher(payload: ShippingVoucherIssueIn, user: User = Depends(current_user),
+                                     db: Session = Depends(get_db)):
+    return _create_shipping_voucher(db, user, payload, 'PLATFORM_FUNDED')
+
+
+@router.post('/seller/shipping-vouchers', status_code=201)
+def create_seller_shipping_voucher(payload: ShippingVoucherIssueIn, user: User = Depends(current_user),
+                                   db: Session = Depends(get_db)):
+    return _create_shipping_voucher(db, user, payload, 'SELLER_FUNDED')
+
+
+@router.get('/admin/shipping-vouchers/{code}/budget')
+def shipping_voucher_budget(code: str, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    response.headers['Cache-Control'] = 'no-store'
+    return shipping_voucher_orders.financial_summary(db, user, code.strip().upper())
+
+
 def _require_shipping_voucher_hold(db, user, response):
     _require_customer_role(user)
     if not settings.commercial_checkout_available_for(user.id):
@@ -7833,11 +7884,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if settings.commercial_live and idempotency_key is None:
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
     _require_mixed_checkout(payload.mixed_shop_id, user.id, payload.cart_item_ids)
+    if payload.shipping_voucher_hold_id is not None and not is_external:
+        raise HTTPException(409, 'Voucher cước nội thành chưa được nghiệm thu đối soát COD và Driver.')
     hash_exclusions = {"delivery_quote_token", "expected_total"}
     if payload.mixed_shop_id is None:
         hash_exclusions.add("mixed_shop_id")
     if payload.mixed_voucher_plan_id is None:
         hash_exclusions.add("mixed_voucher_plan_id")
+    if payload.shipping_voucher_hold_id is None:
+        hash_exclusions.add('shipping_voucher_hold_id')
     if not payload.external_tariffs:hash_exclusions.add("external_tariffs")
     if payload.external_dispatch_date is None:hash_exclusions.add("external_dispatch_date")
     if not payload.loyalty_points:
@@ -8099,6 +8154,14 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         mixed_shop_id=payload.mixed_shop_id, mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
         fulfillment='EXTERNAL' if is_external else 'INTERNAL',
     )
+    shipping_voucher = None
+    if payload.shipping_voucher_hold_id:
+        active_shop = payload.mixed_shop_id
+        shipping_voucher = shipping_voucher_orders.allocation(
+            db, payload, customer_id, checkout_items, subtotal, shop_delivery_fees[active_shop], lock=True)
+        shop_delivery_fees[active_shop] = total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
+        packing_by_shop[active_shop] = packing_by_shop[active_shop] | {
+            'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
     line_discounts, redemption = _checkout_discounts(
         db, customer_id, payload.loyalty_points, checkout_items,
         {item.id: gross for rows in shop_groups.values() for item, _, gross, _ in rows},
@@ -8306,7 +8369,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                     refund_budget=voucher_policy['refund_budget'] if voucher_policy else 'RETAIN'))
             if line_discount:
                 funded_items.append((order_item, line, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
-        if is_external:external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
+        if is_external:
+            external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
+            if shipping_voucher:
+                shipping_voucher_orders.attach(db, shipping_voucher, order, so)
     if voucher:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
@@ -8482,17 +8548,20 @@ def _cancellation_after_pickup(seller_order: SellerOrder) -> bool:
 
 
 def _release_cancelled_voucher(db: Session, order: Order) -> None:
-    if not order.voucher_code:
-        return
-    mixed_voucher_reservations.release_cancelled_order(db, order.id)
-    redemption = db.scalar(select(VoucherRedemption).where(
-        VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id
-    ))
-    if redemption:
-        voucher = db.scalar(select(Voucher).where(Voucher.id == redemption.voucher_id).with_for_update())
-        if voucher and voucher.used_count > 0:
-            voucher.used_count -= 1
-        db.delete(redemption)
+    if order.voucher_code:
+        mixed_voucher_reservations.release_cancelled_order(db, order.id)
+        redemption = db.scalar(select(VoucherRedemption).where(
+            VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id
+        ))
+        if redemption:
+            voucher = db.scalar(select(Voucher).where(Voucher.id == redemption.voucher_id).with_for_update())
+            if voucher and voucher.used_count > 0:
+                voucher.used_count -= 1
+            db.delete(redemption)
+    # Match checkout lock order: goods voucher before the shipping code.
+    if order.delivery_type == 'EXTERNAL' and shipping_voucher_orders.installed(db):
+        db.flush()
+        shipping_voucher_orders.release_pre_handoff(db, order)
 
 
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)
@@ -8525,7 +8594,8 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
             raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
 
     if order.payment and order.payment.method == "PAYOS":
-        if (order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
+        if ((order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
+                or order.delivery_type == 'EXTERNAL' and shipping_voucher_orders.order_snapshot(db, order.id))
                 and payos_attempt(db, order.id, lock=True)):
             raise HTTPException(409, "Cần xác minh thu tiền payOS trước khi hủy nhóm dùng voucher.")
         if loyalty_checkout.has_redemption(db, order.id) and payos_attempt(db, order.id, lock=True):

@@ -42,7 +42,8 @@ mixed_cart=sys.argv[1:]==['external-mixed-cart']
 reverse_finance=sys.argv[1:]==['external-reverse-finance']
 grouped_browser=sys.argv[1:]==['checkout-groups-browser']
 mixed_voucher_browser=sys.argv[1:]==['mixed-voucher-browser']
-shipping_preview_browser=sys.argv[1:] in (['shipping-voucher-browser-chrome'], ['shipping-voucher-browser-edge'])
+shipping_order_browser=sys.argv[1:] in (['shipping-voucher-order-browser-chrome'], ['shipping-voucher-order-browser-edge'])
+shipping_preview_browser=shipping_order_browser or sys.argv[1:] in (['shipping-voucher-browser-chrome'], ['shipping-voucher-browser-edge'])
 mixed_browser=sys.argv[1:]==['external-mixed-browser'] or grouped_browser or mixed_voucher_browser or shipping_preview_browser
 external_inbox_browser=sys.argv[1:]==['external-admin-inbox-browser']
 external_admin_inbox=sys.argv[1:]==['external-admin-inbox'] or external_inbox_browser
@@ -101,6 +102,7 @@ if costing_browser:env['FLOWER_COSTING_BROWSER']='1'
 if refund_browser:env['FLOWER_REFUND_BROWSER']='1'
 if mixed_browser:env['FLOWER_MIXED_BROWSER']='1'
 if shipping_preview_browser:env['FLOWER_SHIP_PREVIEW_BROWSER']=sys.argv[1].rsplit('-',1)[1]
+if shipping_order_browser:env['FLOWER_SHIP_ORDER_BROWSER']='1'
 if external_inbox_browser:env['FLOWER_EXTERNAL_INBOX_BROWSER']='1'
 if community_browser:env['FLOWER_COMMUNITY_BROWSER']='1'
 if community_publication_browser:env['FLOWER_COMMUNITY_PUBLICATION_BROWSER']='1'

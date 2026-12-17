@@ -121,6 +121,8 @@ export default function CommercialMIS({ onIncident, onCOD }) {
         <Metric visible={show("profit")} label="Chi phí giao đã xác minh" value={money(summary.shipping_cost_verified_vnd)} note={`${count(summary.settled_parcels)} kiện đã quyết toán`}/>
         <Metric visible={show("profit")} label="Lãi gộp trước điều chỉnh hoàn" value={money(summary.gross_platform_profit_verified_vnd)} note={summary.gross_platform_profit_scope}/>
         <Metric visible={show("profit")} label="Chi ưu đãi sàn sau hoàn" value={money(summary.platform_marketing_cost_vnd)} note="Voucher và điểm trên kiện đã quyết toán, trừ phần tài trợ đã thu hồi"/>
+        <Metric visible={show("profit") && Number(summary.platform_shipping_voucher_vnd) > 0}
+          label="Voucher cước do sàn tài trợ" value={money(summary.platform_shipping_voucher_vnd)} note="Phần tài trợ trên kiện đã quyết toán"/>
         <Metric visible={show("overview","profit")} label="Lãi gộp sau điều chỉnh hoàn" value={money(summary.gross_profit_after_refunds_vnd)} note="Lãi gộp ban đầu trừ phần hoàn nền tảng chịu trên kiện đã quyết toán"/>
         <Metric visible={show("receivables")} label="Doanh thu Seller chờ quyết toán" value={money(summary.seller_revenue_pending_estimate_vnd)} note="Ước tính từ phân bổ checkout" onClick={() => drill('PENDING')} active={filters.settlement_status === 'PENDING'}/>
       </div>
@@ -128,7 +130,9 @@ export default function CommercialMIS({ onIncident, onCOD }) {
         <section className="financeMISCard" hidden={!show("profit")}><h3>Doanh thu, chi phí và lãi gộp nền tảng</h3><TrendChart rows={report.trends} trimEmpty
           series={[[ 'platform_revenue_vnd', 'Doanh thu quyết toán', 'platform_revenue_vnd'],
             ['delivery_cost_vnd', 'Chi phí giao', 'shipping_cost_verified_vnd'],
-            ['profit_after_refunds_vnd', 'Lãi gộp sau điều chỉnh', 'gross_profit_after_refunds_vnd']]}
+            ['profit_after_refunds_vnd', 'Lãi gộp sau điều chỉnh', 'gross_profit_after_refunds_vnd'],
+            ...(Number(summary.platform_shipping_voucher_vnd) > 0
+              ? [['platform_shipping_voucher_vnd', 'Sàn tài trợ cước', 'platform_shipping_voucher_vnd']] : [])]}
           summary={summary} previous={report.previous_summary}/></section>
         <section className="financeMISCard" hidden={!show("sales","receivables")}><h3>Doanh thu nhà bán theo giai đoạn</h3><RevenueStages summary={summary}/></section>
         <section className="financeMISCard" hidden={!show("sales","reconciliation")}><h3>Cơ cấu thanh toán theo phương thức</h3>

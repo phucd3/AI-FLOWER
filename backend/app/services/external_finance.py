@@ -137,7 +137,7 @@ def settlement_proof(db,parcel):
     if goods+freight<=0:
         from app.services import commercial_subsidies
         entitlement=parcel.seller_payout-sum((Decimal(case.details['seller_share'])+commercial_subsidies.recovered(case)-commercial_subsidies.commission_relief(case) for case in refunds(db,parcel.id,('APPLIED',))),ZERO)
-        if entitlement<=0:raise HTTPException(409,'Kiện đã hoàn hết quyền lợi, không còn khoản để quyết toán.')
+        if entitlement+retained_freight(db,parcel)<=0:raise HTTPException(409,'Kiện đã hoàn hết quyền lợi, không còn khoản để quyết toán.')
 
 def validate_refund_evidence(db,order,parcel,details,excluding=None):
     shipment=manifest(db,parcel);capture(db,order)
@@ -173,8 +173,14 @@ def validate_refund_evidence(db,order,parcel,details,excluding=None):
         raise HTTPException(409,'Khoản hoàn vượt phần tiền hàng hoặc cước được kết luận trong hồ sơ.')
 
 def retained_freight(db,parcel):
+    from app.services import shipping_voucher_orders
+
     shipment=manifest(db,parcel)
-    return Decimal(shipment.freight_vnd)-value(refunds(db,parcel.id,('APPLIED',)),'seller_freight_share')
+    snapshot=shipping_voucher_orders.order_snapshot(db,parcel.order_id)
+    grant=Decimal(snapshot['platform_funded_vnd']) if snapshot else ZERO
+    if grant and settings.financial_ledger_w03_test_enabled:
+        raise HTTPException(409,'Chưa nghiệm thu nguồn tài trợ cước trong W03.')
+    return Decimal(shipment.freight_vnd)+grant-value(refunds(db,parcel.id,('APPLIED',)),'seller_freight_share')
 
 def validate_lines(db,parcel,resolution,details,authorizations):
     """Money cannot move to a different SKU from the Customer's rooted claim."""

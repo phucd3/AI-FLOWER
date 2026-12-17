@@ -254,7 +254,15 @@ export const api = {
   externalOrderQuote:body=>request('/orders/external/quote',{method:'POST',body:JSON.stringify(body)}),
   mixedVoucherSupport:signal=>request('/orders/mixed/voucher-support',{signal}),
   mixedVoucherPreview:body=>request('/orders/mixed/voucher-preview',{method:'POST',body:JSON.stringify(body)}),
+  issueShippingVoucher: (role, body) => role === 'ADMIN'
+    ? financeRequest('/admin/shipping-vouchers', { method: 'POST', body: JSON.stringify(body) },
+      { title: 'Phát hành voucher vận chuyển', reference: body.code, amount: body.budget_vnd })
+    : request('/seller/shipping-vouchers', { method: 'POST', body: JSON.stringify(body) }),
+  shippingVoucherBudget: code => request(`/admin/shipping-vouchers/${encodeURIComponent(code)}/budget`),
   shippingVoucherPreview:(body,signal)=>request('/orders/mixed/shipping-voucher-preview',{method:'POST',body:JSON.stringify(body),signal}),
+  holdShippingVoucher:body=>request('/orders/mixed/shipping-voucher-holds',{method:'POST',body:JSON.stringify(body)}),
+  readShippingVoucherHold:id=>request(`/orders/mixed/shipping-voucher-holds/${encodeURIComponent(id)}`),
+  cancelShippingVoucherHold:id=>request(`/orders/mixed/shipping-voucher-holds/${encodeURIComponent(id)}/cancel`,{method:'POST'}),
   reserveMixedVoucher:body=>request('/orders/mixed/voucher-reservations',{method:'POST',body:JSON.stringify(body)}),
   readMixedVoucher:id=>request(`/orders/mixed/voucher-reservations/${encodeURIComponent(id)}`),
   cancelMixedVoucher:id=>request(`/orders/mixed/voucher-reservations/${encodeURIComponent(id)}/cancel`,{method:'POST'}),

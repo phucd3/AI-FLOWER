@@ -2002,3 +2002,15 @@ Lượt PostgreSQL trên `ed62635` tái hiện lỗi hợp đồng `/storefront-
 ### BL-277 P2 — Giữ chỗ voucher cước cần kiểm lại proof sau khi chờ khóa
 
 Review độc lập tìm thấy khả năng proof hết hạn trong khi chờ khóa Shop/Product/SKU. Backend kiểm lại chữ ký trước khi tạo lease. PostgreSQL yêu cầu `READ COMMITTED` để phép đếm quota sau khi chờ khóa đọc được hold vừa commit. Các điều kiện này bảo vệ giữ chỗ trước tạo đơn trên TEST. Checkout đã trừ cước và đối soát tài chính vẫn chờ triển khai.
+
+### BL-278 P1 — Giữ chỗ voucher cước cần đối chiếu mức giảm theo chính sách
+
+Review độc lập xác định ràng buộc preview chỉ kiểm tổng, trần và số học từng nhóm. Khi gắn giữ chỗ vào Order trên TEST, PostgreSQL tính lại điều kiện tối thiểu, phần trăm, trần và cách chia VND theo nhóm từ dữ liệu báo giá. API kiểm chữ ký và phạm vi dữ liệu báo giá trước khi ghi. Không dùng bằng chứng này để chứng nhận xác thực chữ ký ở tầng SQL. Phát hành và giữ voucher đã phát hành giới hạn ở nhóm giao qua hãng cho tới khi có nghiệm thu COD/Driver.
+
+### BL-279 P1 — Bằng chứng hoàn và thứ tự khóa khi trả lượt voucher cước
+
+Hồi quy PostgreSQL tái hiện lỗi tên cột quyết toán trong guard release, khiến transaction hoàn hợp lệ bị rollback. Review độc lập phát hiện thêm thứ tự khóa đảo giữa voucher tiền hàng và voucher cước. Bản sửa dùng đúng khóa của settlement, yêu cầu chứng từ hoàn đúng số thực thu nếu đã thu, loại payment attempt chưa rõ hoặc có receipt chờ xử lý ở nhánh chưa thu, và khóa voucher tiền hàng trước mã cước ở cả checkout và hủy. Lượt test cạnh tranh trực tiếp giữa checkout và hủy cùng hai loại voucher vẫn cần bằng chứng riêng.
+
+### BL-280 P1 — Đảo tài trợ cước sau bàn giao cần quyết định và bút toán riêng
+
+Review độc lập xác minh FinancialCase hiện giới hạn tiền cước hoàn theo số khách thực trả. Phần tài trợ cước của sàn vẫn được giữ trong phép tính quyết toán và chi phí MIS. Trường hợp cần giữ hoặc đảo tài trợ sau bàn giao, kể cả khi cước khách trả bằng 0, chưa có quyết định tài chính bất biến và bút toán điều chỉnh sau quyết toán. Shipping Voucher Financial Closure còn OPEN. [Hồ sơ TEST](output/marketplace-upgrade/shipping-voucher-order-checkpoint/verification.json)
