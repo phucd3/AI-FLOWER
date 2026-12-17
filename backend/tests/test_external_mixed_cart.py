@@ -170,3 +170,210 @@ def test_two_shop_funded_mixed_cart_cancel_refund_sibling_settlement_and_mis(fun
     assert sum(Decimal(r['Doanh thu phí giao nền tảng VND']) for r in rows)==0
     assert sum(Decimal(r['Hoàn tiền VND']) for r in rows)==899999
     assert sum(Decimal(r['Doanh thu nhà bán sau hoàn VND'] or 0) for r in rows)==830000
+
+
+def test_mixed_cart_external_settlement_survives_uncollected_internal_failure(funded_checkout, monkeypatch, tmp_path):
+    import base64
+    from datetime import datetime, timedelta, timezone
+
+    from app.api import routes
+    from app.config import settings
+    from app.models import (
+        CartItem, CustomerAddress, DeliveryEvent, DeliveryJob, DeliverySlot,
+        DeliveryZone, DriverEarning, DriverProfile, FinancialCase, OrderItem,
+        Product, Shop, VoucherRedemption,
+    )
+    from app.services import financial_reconciliation, payos_orders
+    from app.services.payment_providers import PaymentObservation, PaymentStatus
+    from test_external_claims import image
+    from test_external_checkout import quote_and_checkout
+    from test_external_lifecycle import handoff
+
+    client, sessions, _, actor, base = funded_checkout
+    delivery_media = tmp_path / 'delivery_photos'
+    delivery_media.mkdir()
+    monkeypatch.setattr(settings, 'media_root', tmp_path)
+    monkeypatch.setattr(routes, '_MEDIA_DIR', delivery_media)
+    monkeypatch.setattr(settings, 'road_distance_provider', 'disabled')
+    monkeypatch.setattr(settings, 'delivery_calendar_enabled', False)
+    monkeypatch.setattr(routes, '_shop_road_estimate', lambda *args: (Decimal(2), 15))
+    with sessions.begin() as db:
+        db.add_all([
+            User(id=4, full_name='Internal Seller TEST', email='internal-seller@example.invalid',
+                 password_hash='unused', role='SELLER'),
+            User(id=5, full_name='Internal Driver TEST', email='internal-driver@example.invalid',
+                 password_hash='unused', role='DRIVER'),
+        ])
+        db.flush()
+        local_seller = Seller(id=2, user_id=4, business_name='Internal Seller TEST')
+        driver = DriverProfile(user_id=5, full_name='Internal Driver TEST', phone='0900000045', status='BUSY')
+        db.add_all([local_seller, driver])
+        db.flush()
+        local_shop = db.get(Shop, 2)
+        local_shop.seller_id = local_seller.id
+        local_shop.latitude = Decimal('10.77')
+        local_shop.longitude = Decimal('106.69')
+        address = db.get(CustomerAddress, 1)
+        address.latitude = Decimal('10.78')
+        address.longitude = Decimal('106.70')
+        db.get(Product, 3).shop_id = local_shop.id
+        db.add_all([
+            DeliveryZone(shop_id=local_shop.id, zone_name='TEST', radius_km=10, is_active=True),
+            DeliverySlot(shop_id=local_shop.id, time_slot='17:00-18:00', capacity=5, is_active=True),
+        ])
+        cart_id = db.scalar(select(CartItem.cart_id).where(CartItem.variant_id == 1))
+        local_item = CartItem(cart_id=cart_id, product_id=3, variant_id=4, quantity=1)
+        db.add(local_item)
+        db.flush()
+        driver_id, local_item_id = driver.id, local_item.id
+        carrier_item_ids = list(db.scalars(select(CartItem.id).where(CartItem.variant_id.in_([1, 2]))))
+
+    carrier, request, carrier_key, _ = quote_and_checkout(
+        funded_checkout, cart_item_ids=carrier_item_ids, loyalty_points=0,
+    )
+    carrier_id = carrier['id']
+    carrier_parcel_id = carrier['seller_orders'][0]['id']
+    assert tuple(Decimal(carrier[k]) for k in ('subtotal', 'delivery_fee', 'discount_amount', 'total_amount')) == (
+        800000, 100000, 1, 899999,
+    )
+    actor[0] = 2
+    replay = client.post('/orders/checkout', json=request, headers={'Idempotency-Key':carrier_key})
+    assert replay.status_code in (200, 201) and replay.json()['id'] == carrier_id, replay.text
+    local_request = {key: value for key, value in base.items() if not key.startswith('external_')}
+    local_request.update(delivery_type='STANDARD', payment_method='COD', requested_time_slot='17:00-18:00',
+                         cart_item_ids=[local_item_id], voucher_code=None, loyalty_points=0)
+    local_headers = {'Idempotency-Key': uuid4().hex}
+    local = client.post('/orders/checkout', json=local_request, headers=local_headers)
+    assert local.status_code == 201, local.text
+    local_id = local.json()['id']
+    local_parcel_id = local.json()['seller_orders'][0]['id']
+    assert local_id != carrier_id
+    replay = client.post('/orders/checkout', json=local_request, headers=local_headers)
+    assert replay.status_code in (200, 201) and replay.json()['id'] == local_id, replay.text
+
+    paid = PaymentObservation(PaymentStatus.PAID, 'TEST-MIXED-ISOLATED-CAPTURE')
+    with sessions.begin() as db:
+        order = payos_orders.lock_order(db, carrier_id)
+        original_attempt = payos_orders.reserve_attempt(db, order)
+        payos_orders.apply_observation(db, order, original_attempt, paid)
+        local_order = db.get(Order, local_id)
+        assert local_order.payment.status == 'PENDING'
+        assert local_order.payment.method == 'COD'
+        assert local_order.discount_amount == 0 and local_order.subtotal == 500000
+        assert local_order.payment.amount == 500000 + local_order.delivery_fee
+        assert db.get(SellerOrder, local_parcel_id).fulfillment_method == 'INTERNAL'
+
+    handoff(funded_checkout, carrier_parcel_id)
+    actor[0] = 2
+    view = client.get(path(carrier_parcel_id)).json()
+    received, _ = action(client, carrier_parcel_id, 'RECEIVE',
+                         handoff_event_id=view['handoff_event_id'], receipt_lines=view['receipt_lines'])
+    assert received.status_code == 200, received.text
+    actor[0] = 3
+    invoice, _ = upload(funded_checkout, carrier_parcel_id)
+    actor[0] = 1
+    settlement_path = f'/api/v1/admin/finance/settlements/{carrier_parcel_id}'
+    paid_out, raw, headers = confirmed(funded_checkout, settlement_path, {
+        'custody':'PLATFORM', 'evidence_ref':'external-doc:'+invoice['id'],
+        'shipping_cost':65000, 'confirmed_amount':899999,
+    })
+    assert paid_out.status_code == 200, paid_out.text
+
+    # Seed an already assigned, arrived Driver attempt. Uploads and the two
+    # failure/return transitions are exercised through the real guarded API.
+    with sessions.begin() as db:
+        local_parcel = db.get(SellerOrder, local_parcel_id)
+        job = local_parcel.delivery.job or DeliveryJob(delivery_id=local_parcel.delivery.id)
+        job.driver_id = driver_id
+        job.status = 'ARRIVED_AT_CUSTOMER'
+        job.picked_up_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=10)
+        local_parcel.status = 'DELIVERING'
+        local_parcel.delivery.status = 'IN_PROGRESS'
+        local_parcel.order.status = 'DELIVERING'
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    actor[0] = 5
+    prefix = f'/drivers/jobs/{job_id}'
+    proof = base64.b64decode(image())
+    called = client.post(prefix+'/photos', data={'phase':'FAILED_CALL'}, files={'file':('call.png', proof, 'image/png')})
+    assert called.status_code == 201, called.text
+    failure = {'reason_code':'RECIPIENT_UNAVAILABLE', 'contact_outcome':'NO_ANSWER'}
+    result = client.post(prefix+'/failed-attempt', json=failure)
+    assert result.status_code == 200 and result.json()['status'] == 'RETURN_PENDING', result.text
+    returned = client.post(prefix+'/photos', data={'phase':'RETURN_TO_SHOP'}, files={'file':('return.png', proof, 'image/png')})
+    assert returned.status_code == 201, returned.text
+    result = client.post(prefix+'/complete-return')
+    assert result.status_code == 200 and result.json()['status'] == 'FAILED', result.text
+    assert client.post(prefix+'/complete-return').status_code == 409
+    assert client.post(prefix+'/failed-attempt', json=failure).status_code == 409
+
+    actor[0] = 1
+    denied, _, _ = confirmed(funded_checkout, f'/api/v1/admin/finance/settlements/{local_parcel_id}', {
+        'custody':'PLATFORM', 'evidence_ref':'no-collected-cod-test', 'shipping_cost':0, 'confirmed_amount':500000,
+    })
+    assert denied.status_code == 409, denied.text
+    from app.api.routes import router as storefront_router
+    client.app.include_router(storefront_router, prefix='/api/v1')
+    denied, _, _ = confirmed(funded_checkout, f'/api/v1/admin/delivery-jobs/{job_id}/failed-return/refund', {
+        'reason':'No captured COD or refund proof on this TEST delivery',
+    })
+    assert denied.status_code == 409, denied.text
+    assert client.post(settlement_path, content=raw, headers=headers).status_code == 200
+
+    with sessions.begin() as db:
+        order = payos_orders.lock_order(db, carrier_id)
+        attempt = payos_orders.payos_attempt(db, order.id, lock=True)
+        assert attempt is not None
+        payos_orders.apply_observation(db, order, attempt, paid)
+        assert (order.status, order.payment.status) == ('DELIVERED', 'PAID')
+        local_order = db.get(Order, local_id)
+        assert (local_order.status, local_order.payment.status) == ('FAILED', 'PENDING')
+        assert local_order.payment.paid_at is None
+        assert db.get(SellerSettlement, local_parcel_id) is None
+        assert db.get(SellerOrder, carrier_parcel_id).delivery is None
+        settled = db.get(SellerSettlement, carrier_parcel_id)
+        # The parcel records customer goods net of the 1 VND voucher.
+        # Its platform funding is restored for Seller payout before commission.
+        assert (settled.goods, settled.commission, settled.shipping_charge, settled.shipping_cost, settled.credit) == (
+            799999, 40000, 100000, 65000, 860000,
+        )
+        assert db.scalar(select(func.count()).select_from(Order)) == 2
+        assert db.scalar(select(func.count()).select_from(DeliveryJob)) == 1
+        assert db.scalar(select(func.count()).select_from(DriverEarning)) == 0
+        transitions = db.scalars(select(DeliveryEvent.event_type).where(
+            DeliveryEvent.delivery_job_id == job_id,
+            DeliveryEvent.event_type.in_(['FAILED_DELIVERY_RETURN_STARTED', 'FAILED_DELIVERY_RETURNED']),
+        ).order_by(DeliveryEvent.id)).all()
+        assert transitions == ['FAILED_DELIVERY_RETURN_STARTED', 'FAILED_DELIVERY_RETURNED']
+        assert db.scalar(select(func.count()).select_from(FinancialCase)) == 0
+        assert db.scalar(text('SELECT count(*) FROM external_refund_verifications')) == 0
+        assert db.scalar(text("SELECT count(*) FROM external_payment_receipts WHERE disposition='APPLIED'")) == 1
+        assert db.scalar(select(func.count()).select_from(VoucherRedemption)) == 1
+        assert db.scalar(text('SELECT sum(platform_vnd) FROM commercial_voucher_item_funding')) == 1
+        assert db.scalar(select(func.count()).select_from(WalletTransaction)) == 1
+        assert db.get(WalletTransaction, settled.ledger_id).amount == 860000
+        assert financial_reconciliation.audit_seller_ledger(db, db.get(Seller, 1))['verified']
+        assert db.scalars(select(OrderItem.variant_id).where(OrderItem.order_id == local_id)).all() == [4]
+        assert db.scalar(select(func.count()).select_from(CartItem)) == 0
+
+    now = datetime.now(timezone.utc).date()
+    report = client.get('/api/v1/admin/mis/finance', params={
+        'start':(now-timedelta(days=1)).isoformat(), 'end':(now+timedelta(days=2)).isoformat(),
+    })
+    assert report.status_code == 200, report.text
+    data = report.json()
+    by_order = {row['order_id']:row for row in data['rows']}
+    assert by_order[local_id]['revenue_stage'] == 'EXCLUDED'
+    assert by_order[local_id]['ledger_id'] is None
+    assert Decimal(by_order[local_id]['external_receipts_vnd']) == 0
+    assert by_order[carrier_id]['revenue_stage'] == 'SETTLED'
+    assert by_order[carrier_id]['ledger_status'] == 'MATCHED'
+    assert Decimal(by_order[carrier_id]['platform_marketing_cost_vnd']) == 1
+    summary = data['summary']
+    for field, expected in {
+        'collected_vnd':899999, 'paid_goods_after_refunds_vnd':799999,
+        'seller_revenue_settled_vnd':860000, 'platform_revenue_vnd':40000,
+        'platform_shipping_settled_vnd':0, 'refunds_vnd':0, 'gross_profit_after_refunds_vnd':39999,
+    }.items():
+        assert Decimal(summary[field]) == expected, (field, summary[field])
