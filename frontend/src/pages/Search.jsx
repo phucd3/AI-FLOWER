@@ -110,7 +110,7 @@ export default function SearchPage() {
 
       <CatalogSearch className="searchPageCatalogSearch" value={q} onChange={setQ}
         label="Từ khóa tìm kiếm" placeholder="Tìm hoa, shop, màu sắc…"
-        onSubmit={submitQuery} onClear={clearSearch}/>
+        onSubmit={submitQuery} onClear={clearSearch} imageSearchTo="/image-search"/>
 
       {/* Quick tips */}
       <p className="searchTips">Tìm theo tên hoa, cửa hàng, màu sắc, dịp tặng hoặc khoảng ngân sách.</p>

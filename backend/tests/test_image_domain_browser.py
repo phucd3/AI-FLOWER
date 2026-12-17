@@ -47,6 +47,10 @@ def test_actual_image_domain_browser(image_pg, monkeypatch):
     monkeypatch.setattr(settings, 'app_env', 'commercial_live')
     monkeypatch.setattr(settings, 'ai_local_visual_search_enabled', True)
     monkeypatch.setattr(settings, 'recovery_mode', False)
+    if os.getenv('FLOWER_STANDALONE_VISUAL_BROWSER') == '1':
+        monkeypatch.setattr(settings, 'ai_standalone_image_search_enabled', True)
+        monkeypatch.setattr(settings, 'commercial_operational_guard_enabled', False)
+        monkeypatch.setattr(settings, 'commercial_data_mode', 'TEST')
     # Synthetic configuration selects the exact local production branch only;
     # no remote integration or provider credential is configured or invoked.
     app = FastAPI()

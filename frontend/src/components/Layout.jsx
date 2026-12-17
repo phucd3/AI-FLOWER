@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowUp, LogOut, Menu, MessageCircle, Search, ShieldCheck, ShoppingBag, Sparkles, Store, UserRound, X } from 'lucide-react'
+import { ArrowUp, Camera, LogOut, Menu, MessageCircle, Search, ShieldCheck, ShoppingBag, Sparkles, Store, UserRound, X } from 'lucide-react'
 import { useStore } from '../context/StoreContext'
 import { useNotifications } from '../hooks/useNotifications'
 import { useDropdown } from '../hooks/useDropdown'
@@ -149,6 +149,7 @@ export default function Layout({ children }) {
         {roleLink && <NavLink to={roleLink.to}>{roleLink.icon} {roleLink.label}</NavLink>}
       </nav>
       <div className="actions">
+        <button type="button" className="messageAction" aria-label="Mở tìm kiếm hình ảnh" onClick={() => nav('/image-search')}><Camera size={20}/></button>
         <button
           type="button"
           className="cartAction"
@@ -216,7 +217,7 @@ export default function Layout({ children }) {
       </div>
       <CatalogSearch value={query} onChange={setQuery} onSubmit={submitSearch}
         label="Tìm kiếm sản phẩm" placeholder="Tìm hoa theo dịp, màu, ngân sách…"
-        buttonLabel="Tìm" enabled={menuOpen}/>
+        buttonLabel="Tìm" enabled={menuOpen} imageSearchTo="/image-search"/>
       <div className="drawerLinks">
         {NAV_LINKS.map(link => <NavLink key={link.to} to={link.to} end={link.end} className={({ isActive }) => `drawerLink${isActive ? ' isActive' : ''}`}>{link.label}</NavLink>)}
         {roleLink && <NavLink to={roleLink.to} className={({ isActive }) => `drawerLink${isActive ? ' isActive' : ''}`}>{roleLink.icon} {roleLink.label}</NavLink>}

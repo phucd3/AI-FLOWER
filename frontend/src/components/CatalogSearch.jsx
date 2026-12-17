@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Camera, LoaderCircle, Search, X } from 'lucide-react'
 import { api } from '../services/api'
 import { createSuggestionController, suggestionQuery } from '../utils/catalogSuggestions'
@@ -8,7 +9,7 @@ const labels = { product: 'Sản phẩm', shop: 'Cửa hàng', flower: 'Loại h
 
 export default function CatalogSearch({ value, onChange, onSubmit, label = 'Tìm kiếm sản phẩm',
   placeholder = 'Tìm hoa, cửa hàng, dịp tặng, ngân sách…', buttonLabel = 'Tìm kiếm',
-  className = '', onClear, onImageSearch, enabled = true }) {
+  className = '', onClear, imageSearchTo, enabled = true }) {
   const id = useId()
   const input = useRef(null)
   const [focused, setFocused] = useState(false)
@@ -56,7 +57,7 @@ export default function CatalogSearch({ value, onChange, onSubmit, label = 'Tìm
         onChange={event => { setActive(-1); setDismissed(false); onChange(event.target.value) }} />
       {Boolean(value) && <button type="button" className="catalogSearchIcon" aria-label="Xóa từ khóa"
         onClick={() => { onChange(''); setActive(-1); setDismissed(false); input.current?.focus(); onClear?.() }}><X size={17}/></button>}
-      {onImageSearch && <button type="button" className="catalogSearchIcon" aria-label="Tìm bằng hình ảnh" onClick={onImageSearch}><Camera size={18}/></button>}
+      {imageSearchTo && <Link className="catalogSearchIcon catalogSearchCamera" aria-label="Tìm bằng hình ảnh" to={imageSearchTo}><Camera size={18} aria-hidden="true"/></Link>}
       <button type="button" className="catalogSearchSubmit" onClick={() => choose()}>{buttonLabel}</button>
     </div>
     {expanded && <div className="catalogSearchPanel">

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { formatProductPrice, productPrice, materialLabel } from '../utils/storefrontProduct'
 import SoldQuantity from './SoldQuantity'
 
-export default function ProductCard({ p }) {
+export default function ProductCard({ p, detailLabel = 'Xem chi tiết', detailPath = `/product/${p.id}` }) {
   const [failedImage, setFailedImage] = useState(null)
   const price = productPrice(p)
 
@@ -34,7 +34,7 @@ export default function ProductCard({ p }) {
             <Zap size={9} /> Có hỗ trợ giao nhanh
           </span>
         )}
-        <span className="tag">{p.category}</span>
+        {p.category && <span className="tag">{p.category}</span>}
         {p.image_url && p.image_url !== failedImage
           ? <img className="productImage" src={p.image_url} alt={p.name} loading="lazy" onError={() => setFailedImage(p.image_url)} />
           : <div className="flower">{p.emoji}</div>
@@ -44,7 +44,7 @@ export default function ProductCard({ p }) {
       {/* Body */}
       <div className="cardBody">
         <div className="shop">{p.shop}</div>
-        <h3><Link className="productCardLink" to={`/product/${p.id}`} aria-label={`Xem chi tiết ${p.name}`}>{p.name}</Link></h3>
+        <h3><Link className="productCardLink" to={detailPath} aria-label={`Xem chi tiết ${p.name}`}>{p.name}</Link></h3>
         <p className="marketplaceCardDescription">{p.description}</p>
 
         {/* Rating */}
@@ -62,7 +62,7 @@ export default function ProductCard({ p }) {
           <strong>{price ? (price.min !== price.max ? 'Từ ' : '') + formatProductPrice(price.min) : 'Chưa thể đặt'}</strong>
           <Link
             className="cardHint"
-            to={`/product/${p.id}`}
+            to={detailPath}
             aria-label={`Xem chi tiết và chọn mẫu ${p.name}`}
             style={{
               display: 'inline-flex',
@@ -76,7 +76,7 @@ export default function ProductCard({ p }) {
             }}
           >
             <ShoppingBag size={12} />
-            <span>Xem chi tiết</span>
+            <span>{detailLabel}</span>
           </Link>
         </div>
       </div>

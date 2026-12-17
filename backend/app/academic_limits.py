@@ -107,6 +107,10 @@ def limit_request(request: Request, ip: str) -> None:
     if request.method == "POST" and path in WEBHOOKS:
         _consume(f"webhook:{path}", ip, 120, 60)
         return
+    if request.method == "POST" and path == "/api/v1/catalog/image-search":
+        _consume("ip:catalog-image", ip, 12, 60)
+        _consume("global:catalog-image", "commercial", 60, 60)
+        return
     if request.method == "POST" and path in (
         "/api/v1/locations/address-search", "/api/v1/locations/address-place", "/api/v1/locations/address-reverse",
     ):

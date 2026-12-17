@@ -1,4 +1,4 @@
-"""One genuine reverse HCM->Hanoi TEST fulfillment/settlement oracle.
+"""Genuine interprovincial TEST fulfillment and settlement oracles.
 
 The provider observation is synthetic. Pricing, HTTP, protected receipt/stock
 history, settlement, ledger and MIS are real admitted PostgreSQL execution.
@@ -23,19 +23,27 @@ from test_catalog_verified_sales_search import catalog
 
 
 def test_hcm_to_hanoi_verified_prepaid_delivery_settlement_ledger_and_mis(carrier_finance):
+    assert_verified_prepaid_delivery(carrier_finance, '01', 'Hà Nội', '21.0285', '105.8542')
+
+
+def test_hcm_to_danang_verified_prepaid_delivery_settlement_ledger_and_mis(carrier_finance):
+    assert_verified_prepaid_delivery(carrier_finance, '48', 'Đà Nẵng', '16.0471', '108.2062')
+
+
+def assert_verified_prepaid_delivery(carrier_finance, destination_code, city, latitude, longitude):
     target,batch_id=carrier_finance;client,sessions,_,actor,base=target
     # Use an existing800000VND SKU at the HCM Shop, not an invented price.
     # All edits below are synthetic fixture setup before checkout, never history.
     with sessions.begin() as db:
         shop=db.get(Shop,2);assert shop.city=='Hồ Chí Minh'
         shop.latitude=Decimal('10.7769');shop.longitude=Decimal('106.7009');shop.delivery_radius_km=1
-        address=db.get(CustomerAddress,1);address.city='Hà Nội'
-        address.latitude=Decimal('21.0285');address.longitude=Decimal('105.8542')
+        address=db.get(CustomerAddress,1);address.city=city
+        address.latitude=Decimal(latitude);address.longitude=Decimal(longitude)
         variant=db.get(ProductVariant,3);assert variant.price==800000
         variant.shipping_method='EXTERNAL'
         cart=db.scalar(select(CartItem));cart.product_id=2;cart.variant_id=3
     actor[0]=3
-    tariff=client.post('/seller/shops/2/external-tariffs',json=body(origin_code='79',destination_code='01',carrier='GHN',divisor=5000))
+    tariff=client.post('/seller/shops/2/external-tariffs',json=body(origin_code='79',destination_code=destination_code,carrier='GHN',divisor=5000))
     assert tariff.status_code==200,tariff.text
     base['external_tariffs']={'2':tariff.json()['id']}
     data,payload,key,quote=quote_and_checkout(target)
@@ -46,7 +54,7 @@ def test_hcm_to_hanoi_verified_prepaid_delivery_settlement_ledger_and_mis(carrie
     with sessions() as db:
         shipment=db.get(ExternalShipment,pid)
         assert shipment.snapshot['tariff']['origin_code']=='79'
-        assert shipment.snapshot['tariff']['destination_code']=='01'
+        assert shipment.snapshot['tariff']['destination_code']==destination_code
         assert shipment.snapshot['tariff']['carrier']=='GHN'
         assert shipment.snapshot['geometry']['mass_g']==800 and shipment.snapshot['billable_g']==4800
         assert shipment.freight_vnd==70000

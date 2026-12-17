@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     commercial_vision_customer_rpd: int = Field(default=8, ge=1, le=30)
     commercial_vision_timeout_seconds: float = Field(default=20, ge=5, le=20)
     ai_local_visual_search_enabled: bool = False
+    ai_standalone_image_search_enabled: bool = False
     # Opt-in qualification only; never available on LIVE or Academic.
     marketplace_community_enabled: bool = False
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)

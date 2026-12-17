@@ -1,13 +1,14 @@
 """Lifecycle, ownership and dedup contracts, without finance or provider calls."""
+from pathlib import Path
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 
 from app.api.admin_accounts import ActionIn, NotificationIn
 from app.admin_operations_models import AdminOperationAudit, OperationNotification
-from app.models import User
+from app.models import DriverProfile, Order, Seller, Shop, User
 from app.services import admin_accounts_service as service
 from test_catalog_verified_sales_search import catalog, sale
 
@@ -164,3 +165,61 @@ def test_admin_write_api_requires_request_bound_single_admin_confirmation(catalo
         replay=client.post('/api/v1'+path,content=body,headers=headers)
         assert replay.status_code==200 and replay.json()==result.json()
         assert db.scalar(select(func.count()).select_from(AdminOperationAudit))==1
+
+
+@pytest.mark.parametrize('role,user_id',[('CUSTOMER',2),('SELLER',3),('DRIVER',4)])
+def test_lock_unlock_preserves_completed_order_history_for_operational_roles(catalog, role, user_id, request):
+    _, sessions, engine = catalog
+    if role == 'DRIVER' and engine.dialect.name == 'postgresql':
+        def drop_test_driver_wallet_tables():
+            with engine.begin() as connection:
+                connection.execute(text('DROP TABLE driver_withdrawals, driver_bank_accounts, driver_wallet_credits'))
+
+        migration = Path(__file__).resolve().parents[1] / 'migrations/20261129_driver_wallet.up.sql'
+        ddl = migration.read_text(encoding='utf-8').split('CREATE OR REPLACE VIEW', 1)[0]
+        with engine.begin() as connection:
+            for statement in ddl.split(';'):
+                if statement.strip():
+                    connection.execute(text(statement))
+        request.addfinalizer(drop_test_driver_wallet_tables)
+    with sessions.begin() as db:
+        if role == 'SELLER':
+            db.get(Seller, 1).verification_status = 'VERIFIED'
+        if role == 'DRIVER':
+            db.add(User(id=user_id, full_name='Driver TEST', email='driver-operations@example.invalid',
+                        role='DRIVER', password_hash='unused'))
+            db.flush()
+            profile = DriverProfile(user_id=user_id, full_name='Driver TEST', phone='0900000004')
+            db.add(profile)
+        order, _, parcels = sale(db)
+        if role == 'DRIVER':
+            _, _, job, _ = parcels[0]
+            job.driver_id = profile.id
+        db.flush()
+        order_id = order.id
+        before = {column.key: getattr(order, column.key) for column in Order.__table__.columns}
+    with sessions() as db:
+        admin, target = db.get(User, 1), db.get(User, user_id)
+        assert target.role == role
+        version = target.session_version
+        locked = service.account_action(db, admin, user_id, action(target, 'LOCK'))
+        assert locked['status'] == 'LOCKED'
+        assert target.session_version != version
+        locked_version = target.session_version
+        if role == 'SELLER':
+            assert db.get(Shop, 1).status == 'INACTIVE'
+            assert db.get(Shop, 3).status == 'SUSPENDED'
+        if role == 'DRIVER':
+            assert db.scalar(select(DriverProfile.status).where(DriverProfile.user_id == user_id)) == 'SUSPENDED'
+
+        unlocked = service.account_action(db, admin, user_id, action(target, 'UNLOCK'))
+        assert unlocked['status'] == 'ACTIVE'
+        assert target.role == role and target.session_version != locked_version
+        if role == 'SELLER':
+            assert db.get(Shop, 1).status == 'ACTIVE'
+            assert db.get(Shop, 3).status == 'SUSPENDED'
+        if role == 'DRIVER':
+            assert db.scalar(select(DriverProfile.status).where(DriverProfile.user_id == user_id)) == 'OFFLINE'
+        order = db.get(Order, order_id)
+        assert {column.key: getattr(order, column.key) for column in Order.__table__.columns} == before
+        assert db.scalar(select(func.count()).select_from(AdminOperationAudit)) == 2

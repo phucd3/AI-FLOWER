@@ -210,6 +210,8 @@ async def inventory_conflict(_request, error: InventoryReservationError):
 
 @api_app.exception_handler(RequestValidationError)
 async def validation_error(request, error: RequestValidationError):
+    if request.url.path.rstrip('/') == '/api/v1/catalog/image-search':
+        return JSONResponse(status_code=422, content={'detail': 'Dữ liệu tìm ảnh không hợp lệ.'})
     if request.url.path.startswith('/api/v1/auth/social/'):
         return JSONResponse(status_code=422, content={'detail': 'Yêu cầu đăng nhập không hợp lệ'})
     if request.url.path.startswith(("/api/v1/seller/finance", "/api/v1/admin/finance")):

@@ -18,7 +18,8 @@ tests=['tests/test_catalog_taxonomy.py','tests/test_catalog_verified_sales_searc
        'tests/test_marketplace_location_confirmation.py','tests/test_marketplace_admin_accounts.py',
        'tests/test_marketplace_postgres_migrations.py','tests/test_merchant_sla.py']
 image_only=sys.argv[1:]==['image']
-image_domain_browser=sys.argv[1:]==['image-domain-browser']
+standalone_visual_browser=sys.argv[1:]==['standalone-visual-browser']
+image_domain_browser=sys.argv[1:]==['image-domain-browser'] or standalone_visual_browser
 inventory_only=sys.argv[1:]==['inventory']
 costing_only=sys.argv[1:]==['inventory-costing']
 freight_only=sys.argv[1:]==['freight']
@@ -44,14 +45,16 @@ external_inbox_browser=sys.argv[1:]==['external-admin-inbox-browser']
 external_admin_inbox=sys.argv[1:]==['external-admin-inbox'] or external_inbox_browser
 community_browser=sys.argv[1:]==['community-browser']
 community_runtime=sys.argv[1:]==['community-runtime']
+community_redemption=sys.argv[1:]==['community-redemption']
+marketplace_operations=sys.argv[1:]==['marketplace-operations']
 community_publication_browser=sys.argv[1:]==['community-publication-browser']
 community_only=sys.argv[1:]==['community'] or community_browser
 refund_browser=sys.argv[1:]==['external-refund-browser']
 refund_workflow=sys.argv[1:]==['external-refund-workflow']
 refund_allocation=sys.argv[1:]==['external-refund-allocation']
-assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal or nonbatch_returns or mixed_cart or image_domain_browser or mixed_browser or external_admin_inbox or community_only or reverse_finance or community_runtime or community_publication_browser
+assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal or nonbatch_returns or mixed_cart or image_domain_browser or mixed_browser or external_admin_inbox or community_only or reverse_finance or community_runtime or community_publication_browser or community_redemption or marketplace_operations
 if image_domain_browser:tests=['tests/test_image_domain_browser.py::test_actual_image_domain_browser']
-if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py','tests/test_image_family_metadata.py','tests/test_image_multiseller_api.py']
+if image_only:tests=['tests/test_image_vector_store.py','tests/test_marketplace_image_match.py','tests/test_image_family_metadata.py','tests/test_image_multiseller_api.py','tests/test_standalone_visual_search.py']
 if inventory_only:tests=['tests/test_marketplace_sale_dates.py','tests/test_inventory_calendar.py','tests/test_seller_inventory_qa05.py','tests/test_seller_product_contract.py','tests/test_seller_product_ownership.py']
 if costing_only:tests=['tests/test_marketplace_sale_dates.py::test_pg_costed_receipt_and_good_return_keep_closed_sale_stock_and_financial_history']
 if freight_only:tests=['tests/test_external_shipping_tariffs.py']
@@ -68,6 +71,8 @@ if reverse_finance:tests=['tests/test_external_reverse_finance.py']
 if external_admin_inbox:tests=['tests/test_external_admin_inbox.py::test_browser_external_inbox'] if external_inbox_browser else ['tests/test_external_admin_inbox.py']
 if community_only:tests=['tests/test_marketplace_community.py::test_actual_community_browser'] if community_browser else ['tests/test_marketplace_community.py']
 if community_runtime:tests=['tests/test_marketplace_community_runtime.py']
+if community_redemption:tests=['tests/test_marketplace_community_redemption.py']
+if marketplace_operations:tests=['tests/test_marketplace_admin_accounts.py','tests/test_marketplace_location_confirmation.py','tests/test_merchant_sla.py','tests/test_marketplace_sales_evidence.py']
 if community_publication_browser:tests=['tests/test_marketplace_community_runtime.py::test_actual_admin_seller_publication_browser']
 if mixed_browser:tests=['tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
 if nonbatch_returns:tests=['tests/test_external_nonbatch_returns.py']
@@ -92,6 +97,7 @@ if external_inbox_browser:env['FLOWER_EXTERNAL_INBOX_BROWSER']='1'
 if community_browser:env['FLOWER_COMMUNITY_BROWSER']='1'
 if community_publication_browser:env['FLOWER_COMMUNITY_PUBLICATION_BROWSER']='1'
 if image_domain_browser:env['FLOWER_IMAGE_DOMAIN_BROWSER']='1'
+if standalone_visual_browser:env['FLOWER_STANDALONE_VISUAL_BROWSER']='1'
 if image_only or image_domain_browser:
     env.update(IMAGE_VECTOR_POSTGRES_URL=f'postgresql://image_vector_fixture:{password}@127.0.0.1:5432/image_vector_test',
                IMAGE_VECTOR_NETWORK_NONE='1')
@@ -162,7 +168,7 @@ try:
                 while not (out/'browser-ready.json').exists():
                     if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Real TEST browser fixture not ready')
                     time.sleep(.2)
-                browser=sp.run(['node',str(ROOT/('frontend/e2e/community-publication-real.mjs' if community_publication_browser else 'frontend/e2e/community-real.mjs' if community_browser else 'frontend/e2e/admin-external-inbox-real.mjs' if external_inbox_browser else 'frontend/e2e/external-mixed-real.mjs' if mixed_browser else 'frontend/e2e/image-domain-real.mjs' if image_domain_browser else 'frontend/e2e/external-refund-real.mjs' if refund_browser else 'frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
+                browser=sp.run(['node',str(ROOT/('frontend/e2e/community-publication-real.mjs' if community_publication_browser else 'frontend/e2e/community-real.mjs' if community_browser else 'frontend/e2e/admin-external-inbox-real.mjs' if external_inbox_browser else 'frontend/e2e/external-mixed-real.mjs' if mixed_browser else 'frontend/e2e/standalone-visual-real.mjs' if standalone_visual_browser else 'frontend/e2e/image-domain-real.mjs' if image_domain_browser else 'frontend/e2e/external-refund-real.mjs' if refund_browser else 'frontend/e2e/external-costing-real.mjs' if costing_browser else 'frontend/e2e/external-finance-real.mjs' if finance_browser else 'frontend/e2e/external-claims-real.mjs')),name+'-tests',str(out)],capture_output=True,timeout=180)
                 (out/'browser-command.log').write_bytes(browser.stdout+browser.stderr)
                 (out/'browser-result.json').write_text(json.dumps(dict(exit_code=browser.returncode)),encoding='utf-8')
                 result=sp.CompletedProcess(process.args,process.wait(timeout=30))

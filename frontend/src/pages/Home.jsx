@@ -31,7 +31,7 @@ export default function Home() {
     {
       icon: <Image size={22} />,
       title: 'Tìm bằng hình ảnh',
-      text: 'Gửi ảnh mẫu bạn thích. Kết quả được đưa thẳng vào AI Chat để bạn hỏi tiếp.',
+      text: 'Chụp hoặc chọn ảnh mẫu để xem các sản phẩm tương đồng.',
     },
     {
       icon: <span style={{ fontSize: 22 }}>🏪</span>,
@@ -52,14 +52,13 @@ export default function Home() {
             <em>trao đúng cảm xúc.</em>
           </h1>
           <p>
-            Tìm kiếm bằng văn bản hoặc hình ảnh. AI sẽ tư vấn, so sánh và đưa
-            sản phẩm phù hợp trực tiếp vào cuộc trò chuyện.
+            Tìm hoa bằng mô tả hoặc ảnh mẫu. Bạn có thể nhờ trợ lý tư vấn thêm khi cần.
           </p>
 
           <CatalogSearch className="homeCatalogSearch" value={q} onChange={setQ}
             placeholder="Bạn đang tìm bó hoa cho ai?"
             onSubmit={(value, item) => navigate(suggestionDestination(value, item))}
-            onImageSearch={() => navigate('/ai')}/>
+            imageSearchTo="/image-search"/>
 
           <div className="searchMicrocopy">Tìm theo dịp, màu sắc hoặc ngân sách</div>
 

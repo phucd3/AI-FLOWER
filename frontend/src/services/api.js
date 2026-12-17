@@ -120,15 +120,17 @@ export async function fetchAuthorizedDeliveryPhoto(url, signal) {
 }
 
 async function request(path, { catalogMetadata = false, ...options } = {}, retryRead = true) {
-  const token = getToken()
-  const marker = COMMERCIAL_LIVE ? browserSessionMarker() : null
+  const anonymous = options.credentials === 'omit'
+  const token = anonymous ? null : getToken()
+  const marker = COMMERCIAL_LIVE && !anonymous ? browserSessionMarker() : null
   const read = !options.method || options.method === 'GET'
   const scope = read ? adminReadScope(path) : null
   const cooldownMarker = scope ? browserSessionMarker() : null
   options.signal?.throwIfAborted()
   if (scope) checkAdminCooldown(scope, token, cooldownMarker)
   const probe = COMMERCIAL_LIVE && COOKIE_SESSION && path === '/auth/me' && !options.method
-  const headers = authHeaders(options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers})
+  const defaultHeaders = options.body instanceof FormData ? {...options.headers} : {'Content-Type':'application/json', ...options.headers}
+  const headers = anonymous ? defaultHeaders : authHeaders(defaultHeaders)
   if (probe || path === '/auth/login') delete headers[SESSION_HEADER]
   const res = await fetch(`${API_BASE}${path}`, {...options, headers, ...((token || COOKIE_SESSION) ? { cache: 'no-store' } : {})})
   let data
@@ -143,7 +145,7 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
     // Social linking uses 401 for an incorrect confirmation password. An absent
     // or expired storefront session on these endpoints is returned as 403.
     const passwordConfirmation = /^\/auth\/social\/(google|facebook)\/(start|unlink)$/.test(path)
-    const handled = handleCommercialAuthError(res.status, responseDetail, marker, token)
+    const handled = !anonymous && handleCommercialAuthError(res.status, responseDetail, marker, token)
     if (!handled && (!COMMERCIAL_LIVE || browserSessionMarker() === marker) && res.status === 401 && !passwordConfirmation && !path.startsWith('/auth/login') && path !== '/auth/logout' && token && getToken() === token) {
       clearToken()
       window.dispatchEvent(new Event('flowerai-session-expired'))
@@ -422,6 +424,9 @@ export const api = {
   shop: (id, page) => request(`/shops/${id}${page ? `?page=${page}` : ''}`),
   aiChat: (body, signal) => request('/ai/chat',{method:'POST',body:JSON.stringify(body),signal}),
   aiSearch: (body, signal) => request('/ai/search',{method:'POST',body:JSON.stringify(body),signal}),
+  catalogImageSearch: (payload, signal) => request('/catalog/image-search', {
+    method: 'POST', body: JSON.stringify(payload), credentials: 'omit', signal,
+  }),
   aiCapabilities: signal => request('/ai/capabilities', { signal }),
   aiImageSearch: (file, conversation = [], signal, local) => {
     const form = new FormData()

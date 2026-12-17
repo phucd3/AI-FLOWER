@@ -5601,6 +5601,7 @@ def ai_capabilities():
                                   'descriptor':descriptor,'dimensions':768,'image_sent_to_provider':False,
                                   'download_required':True,'weights_bytes':63267466,
                                   'requires_active_customer':True,'species_recognition':False},
+            'standalone_visual_search': {'enabled': _standalone_visual_search_enabled()},
             'external_vision':{'enabled':bool(settings.commercial_live and settings.commercial_vision_customer_uploads_enabled
                                               and settings.ai_gemini_vision_enabled and not settings.recovery_mode),
                                'requires_explicit_consent':True}}
@@ -5634,7 +5635,7 @@ def _local_visual_snapshot(rows,ctx,db):
     return snapshot
 
 
-def _local_visual_search(vector,ctx,db,image_sha256=None):
+def _local_visual_search(vector,ctx,db,image_sha256=None, *, filters=None):
     from app.services.image_domain_service import classify_image_domain
     domain=classify_image_domain(vector)
     if domain.status!='IN_DOMAIN':
@@ -5661,9 +5662,27 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
     db.info['public_ai_sales_ids']={product.id for product in rows}
     snapshot=_local_visual_snapshot(rows,ctx,db)
     eligible={}
+    if filters:
+        from app.services.catalog_search import matches as matches_text, parse_query
+        terms, lower, upper = parse_query(filters.keyword)
+        flower_terms = parse_query(filters.flower)[0]
+        color_terms = parse_query('màu ' + filters.color)[0] if filters.color else ()
+        upper = min(value for value in (upper, filters.max_price, 10**15) if value is not None)
     day=ctx['requested_date'] or _business_today()
     references=_ai_reference_filter(ctx)
     for product in rows:
+        if filters:
+            if filters.shop_id and product.shop_id != filters.shop_id:
+                continue
+            if not matches_text(terms, (product.name, product.description, product.flower_type, product.occasion,
+                                   product.color, product.shop.name), flower=product.flower_type, color=product.color):
+                continue
+            if flower_terms and not matches_text(flower_terms, (product.flower_type,),
+                                              flower=product.flower_type, color=product.color):
+                continue
+            if color_terms and not matches_text(color_terms, (product.color,),
+                                             flower='', color=product.color):
+                continue
         if not _matches_catalog_intent(product, ctx):
             continue
         if references is not None and product.id not in references:
@@ -5681,6 +5700,10 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
         decision=_quantity_eligibility(product,requirement,db,ctx['requested_date'],availability_snapshot=snapshot)
         variants=_eligible_ai_variants([variant for variant in product.variants if variant.is_active],ctx,decision,db,
                                        availability_snapshot=snapshot)
+        if filters:
+            variants = [v for v in variants if (lower or 0) <= v.price <= upper
+                        and (not filters.shipping_method or v.shipping_method == filters.shipping_method)
+                        and (not ctx['requested_date'] or v.shipping_method == 'INTERNAL')]
         if not variants:
             continue
         if ctx['requested_date'] or ctx['requested_time_slot'] or ctx['delivery_type']:
@@ -5691,7 +5714,7 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
                 continue
         eligible[product.id]=(product,variants,requirement,decision)
     try:
-        visual_decision=match_image_candidates(db,vector,list(eligible),image_sha256=image_sha256,**_local_visual_descriptor(),limit=6)
+        visual_decision=match_image_candidates(db,vector,list(eligible),image_sha256=image_sha256,**_local_visual_descriptor(),limit=20 if filters else 6)
         matches=visual_decision.matches
     except (SQLAlchemyError,ValueError):
         raise HTTPException(503,'Chỉ mục tìm ảnh hiện chưa sẵn sàng. Bạn có thể tìm bằng mô tả.') from None
@@ -5717,6 +5740,56 @@ def _local_visual_search(vector,ctx,db,image_sha256=None):
         vision_reason=visual_decision.reason,
         vision_provider='browser_siglip2',vision_model=_local_visual_descriptor()['model_id'],
         suggestions=['So sánh các mẫu này','Mẫu nào rẻ hơn?','Có mẫu giao ngày mai không?'] if cards else [])
+
+
+def _standalone_visual_search_enabled():
+    return bool(settings.commercial_live and settings.commercial_data_mode == 'TEST'
+                and settings.ai_local_visual_search_enabled and settings.ai_standalone_image_search_enabled
+                and not settings.recovery_mode and not settings.commercial_operational_guard_enabled
+                and not settings.demo_read_only)
+
+
+class CatalogImageSearchIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    local_embedding: list[Annotated[float, Field(strict=True)]] = Field(min_length=768, max_length=768, repr=False)
+    local_model: dict[str, str] = Field(max_length=4)
+    local_image_sha256: str = Field(pattern=r'^[0-9a-f]{64}$', repr=False)
+    keyword: str = Field(default='', max_length=160)
+    flower: str = Field(default='', max_length=60)
+    color: str = Field(default='', max_length=40)
+    shop_id: Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)] | None = None
+    max_price: Annotated[int, Field(strict=True, gt=0, lt=10**15)] | None = None
+    delivery_date: date | None = None
+    shipping_method: Literal['INTERNAL', 'EXTERNAL'] | None = None
+
+
+def _validate_visual_descriptor(vector, descriptor):
+    import math
+    if (not isinstance(vector,list) or len(vector)!=768
+            or any(type(value) not in (float,int) or abs(value)>1.001 or not math.isfinite(value) for value in vector)
+            or abs(math.hypot(*vector)-1)>1e-3 or descriptor!=_local_visual_descriptor()):
+        raise ValueError
+
+
+@router.post('/catalog/image-search', response_model=AIChatOut)
+def catalog_image_search(payload: CatalogImageSearchIn, db: Session = Depends(get_db)):
+    """Public TEST catalog lookup. The request carries a vector, never image pixels."""
+    if not _standalone_visual_search_enabled():
+        raise HTTPException(503, 'Tìm ảnh sản phẩm chưa khả dụng.')
+    try:
+        _validate_visual_descriptor(payload.local_embedding, payload.local_model)
+    except ValueError:
+        raise HTTPException(422, 'Đặc trưng ảnh hoặc mô hình không hợp lệ.') from None
+    if payload.delivery_date:
+        today = _business_today()
+        if not today <= payload.delivery_date <= today + timedelta(days=365):
+            raise HTTPException(422, 'Chọn ngày giao trong vòng 365 ngày tới.')
+        if payload.shipping_method == 'EXTERNAL':
+            raise HTTPException(422, 'Bộ lọc ngày giao chỉ áp dụng cho giao nội thành.')
+    ctx = _parse_ai_context('Tìm hoa tương tự ảnh này', [])
+    ctx['requested_date'] = payload.delivery_date
+    return _local_visual_search(payload.local_embedding, ctx, db, payload.local_image_sha256, filters=payload)
 
 
 @router.post("/ai/image-search", response_model=AIChatOut)
@@ -5768,16 +5841,11 @@ async def ai_image_search(file: UploadFile | None = File(None), conversation: st
         return AIChatOut(intent="DELIVERY_CLARIFICATION",
                          reply="Hãy nhắn ngày và khung giờ giao cụ thể để mình kiểm tra lịch cửa hàng.")
     if local_mode:
-        import math
         if len(local_embedding)>32_768 or not isinstance(local_model,str) or len(local_model)>2048:
             raise HTTPException(422,'Vector hoặc thông tin model không hợp lệ.')
         try:
-            vector=json.loads(local_embedding);descriptor=json.loads(local_model)
-            expected=_local_visual_descriptor()
-            if (not isinstance(vector,list) or len(vector)!=768
-                    or any(type(value) not in (float,int) or abs(value)>1.001 or not math.isfinite(value) for value in vector)
-                    or abs(math.hypot(*vector)-1)>1e-3 or descriptor!=expected):
-                raise ValueError
+            vector=json.loads(local_embedding)
+            _validate_visual_descriptor(vector, json.loads(local_model))
         except (ValueError,TypeError,RecursionError):
             raise HTTPException(422,'Vector phải gồm 768 giá trị hữu hạn đã chuẩn hóa từ đúng model được công bố.') from None
         if local_image_sha256 is not None and not re.fullmatch('[0-9a-f]{64}',local_image_sha256):

@@ -184,3 +184,14 @@ export async function sendAIImage(file, conversation = [], signal, { localModel,
     visionAttributes: result.vision_status === 'recognized' && result.vision_provider && result.retrieval_mode !== 'local_image_similarity'
       ? result.vision_attributes : null }
 }
+
+
+export async function searchCatalogImage(embedding, filters, signal) {
+  const result = normalizeImageSearchResult(await api.catalogImageSearch({
+    local_embedding: embedding.vector,
+    local_model: embedding.model,
+    local_image_sha256: embedding.image_sha256,
+    ...filters,
+  }, signal))
+  return { status: result.image_status, message: result.reply, products: enrichProducts(result.products) }
+}

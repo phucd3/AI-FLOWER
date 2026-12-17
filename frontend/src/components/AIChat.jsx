@@ -7,6 +7,7 @@ import { api, COMMERCIAL_LIVE } from '../services/api'
 import { useStore } from '../context/StoreContext'
 import AIProductCard from './AIProductCard'
 import { activeAssistantThread, readAssistantHistory, persistAssistantThread, deleteAssistantThread, clearActiveAssistantThread } from '../utils/assistantHistory'
+import { takeVisualSearchHandoff } from '../utils/visualSearchHandoff'
 import './ai-assistant-ui.css'
 
 let nextSession = 0
@@ -177,6 +178,17 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
       sessionStorage.removeItem('flowerai_assistant_resume');setOpen(true);setText(String(resume.text||'').slice(0,4000))
     }catch{/* A private browser may disable temporary storage. */}
   }, [user?.id,location.pathname,location.search])
+  useEffect(() => {
+    if (!full || !location.state?.visualSearch || user?.role !== 'CUSTOMER') return
+    const reference = takeVisualSearchHandoff(user.id)
+    if (!reference) return
+    const { products, keyword } = reference
+    const summary = 'Các mẫu đã chọn từ tìm kiếm ảnh' + (keyword ? ' · ' + keyword : '')
+    setSessionId(newSessionId())
+    setMessages([{ role: 'ai', text: summary, products }])
+    setConversation([{ role: 'assistant', content: summary, product_ids: products.map(product => product.id) }])
+    setText(products.length > 1 ? 'So sánh các mẫu này' : 'Tư vấn thêm về mẫu này')
+  }, [full, location.key, location.state, user?.id, user?.role])
   const requireLogin = value => {
     if(user?.role==='CUSTOMER'||!COMMERCIAL_LIVE)return true
     setLoginPrompt(true);if(typeof value==='string')setText(value);return false

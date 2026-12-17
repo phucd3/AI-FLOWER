@@ -3,3 +3,6 @@
 .hero:has(.catalogSearch:focus-within){overflow:visible;z-index:10}
 .heroText:has(.catalogSearch:focus-within){position:relative;z-index:10}
 .hero:has(.catalogSearch:focus-within)::before,.hero:has(.catalogSearch:focus-within)::after{display:none}
+
+.catalogSearchBar .catalogSearchCamera { min-width: 38px; min-height: 44px; text-decoration: none; }
+.catalogSearchCamera:focus-visible { outline: 3px solid #31716b; outline-offset: 2px; }
