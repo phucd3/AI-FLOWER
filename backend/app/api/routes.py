@@ -6633,7 +6633,12 @@ class MixedVoucherGroupIn(BaseModel):
 class MixedVoucherPreviewIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     voucher_code: str = Field(min_length=3, max_length=40)
-    groups: list[MixedVoucherGroupIn] = Field(min_length=2, max_length=20)
+    groups: list[MixedVoucherGroupIn] = Field(min_length=1, max_length=20)
+
+
+class MixedVoucherStackPreviewIn(MixedVoucherPreviewIn):
+    shop_voucher_codes: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}$')],
+                             Annotated[str, Field(min_length=3, max_length=40)]] = Field(default_factory=dict, max_length=20)
 
 
 class MixedVoucherQuoteProof(BaseModel):
@@ -6806,9 +6811,9 @@ class MixedVoucherReservationIn(MixedVoucherPreviewIn):
     plan_id: UUID
     expected_discount_vnd: Annotated[int, Field(strict=True, gt=0, le=999_999_999_999)]
     quote_proofs: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}:(INTERNAL|EXTERNAL)$')],
-                       MixedVoucherQuoteProof] = Field(min_length=2, max_length=20)
+                       MixedVoucherQuoteProof] = Field(min_length=1, max_length=20)
     expected_group_discounts_vnd: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}:(INTERNAL|EXTERNAL)$')],
-                                       Annotated[int, Field(strict=True, ge=0, le=999_999_999_999)]] = Field(min_length=2, max_length=20)
+                                       Annotated[int, Field(strict=True, ge=0, le=999_999_999_999)]] = Field(min_length=1, max_length=20)
 
 
 def _mixed_quote_proof(db, customer_id, shop_id, fulfillment, service_date, lines, expires_at):
@@ -6827,7 +6832,7 @@ def mixed_voucher_support(response: Response, user: User = Depends(current_user)
                          and mixed_voucher_reservations.schema_present(db)}
 
 
-def _mixed_voucher_plan(payload, user, db, *, lock=False):
+def _mixed_voucher_plan(payload, user, db, *, lock=False, shop_codes=None):
     from app.services.mixed_voucher_allocation import VoucherAllocationTarget, allocate_mixed_voucher
 
     line_groups = {}
@@ -6865,8 +6870,31 @@ def _mixed_voucher_plan(payload, user, db, *, lock=False):
         gross = _checkout_line(db, item)[2]
         subtotals[shop_id] += gross
         lines.append((item, gross))
+    shop_discounts = {}
+    if shop_codes:
+        if any(int(key) not in subtotals for key in shop_codes):
+            raise HTTPException(422, 'Voucher Shop cần thuộc cửa hàng có dòng hàng được chọn.')
+        remaining = {item.id: gross for item, gross in lines}
+        for shop_key, code in sorted(shop_codes.items(), key=lambda entry: int(entry[0])):
+            shop_id = int(shop_key)
+            shop_lines = [(item, gross) for item, gross in lines if line_groups[item.id][0] == shop_id]
+            shop_voucher, amount, _, covered = _checkout_voucher(
+                db, user.id, code, {shop_id: subtotals[shop_id]}, lines=shop_lines, mixed_shop_id=shop_id)
+            shop_funding = commercial_vouchers.funding_policy(db, shop_voucher)
+            allocations = allocate_mixed_voucher(
+                (VoucherAllocationTarget(item.id, '%s:%s' % line_groups[item.id], int(gross))
+                 for item, gross in shop_lines if item.id in covered and gross > 0),
+                discount_vnd=int(amount), platform_bps=shop_funding['platform_bps'] if shop_funding else 0)
+            shop_discounts[shop_key] = {'code': shop_voucher.code, 'discount_vnd': int(amount),
+                                        'lines': [vars(share) for share in allocations]}
+            for share in allocations:
+                remaining[share.target_id] -= share.discount_vnd
+            subtotals[shop_id] -= amount
+        platform_lines = [(item, remaining[item.id]) for item, _ in lines]
+    else:
+        platform_lines = lines
     voucher, discount, _, eligible = _checkout_voucher(
-        db, user.id, payload.voucher_code, subtotals, lines=lines, lock=lock, platform_preview=True)
+        db, user.id, payload.voucher_code, subtotals, lines=platform_lines, lock=lock, platform_preview=True)
     if lock:
         lines_by_group = defaultdict(list)
         for item, gross in lines:
@@ -6887,22 +6915,27 @@ def _mixed_voucher_plan(payload, user, db, *, lock=False):
     if not terms or not funding or funding["funded_by"] != "PLATFORM" or funding["platform_bps"] != 10000:
         raise HTTPException(409, "Voucher toàn sàn cần tài trợ nền tảng đã được duyệt.")
     targets = [VoucherAllocationTarget(item.id, "%s:%s" % line_groups[item.id], int(gross))
-               for item, gross in lines if item.id in eligible and gross > 0]
+               for item, gross in platform_lines if item.id in eligible and gross > 0]
     shares = allocate_mixed_voucher(targets, discount_vnd=int(discount), platform_bps=funding["platform_bps"])
     by_group = {f"{shop}:{method}": 0 for shop, method in sorted(group_keys)}
     for share in shares:
         by_group[share.group_key] += share.discount_vnd
-    return voucher, terms, funding, lines, line_groups, eligible, shares, by_group, int(discount)
+    return voucher, terms, funding, lines, line_groups, eligible, shares, by_group, int(discount), shop_discounts
 
 
 @router.post("/orders/mixed/voucher-preview")
-def mixed_voucher_preview(payload: MixedVoucherPreviewIn, response: Response,
+def mixed_voucher_preview(payload: MixedVoucherStackPreviewIn, response: Response,
                           user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer_role(user)
-    _, _, _, _, _, _, shares, by_group, discount = _mixed_voucher_plan(payload, user, db)
+    voucher, _, _, _, _, _, shares, by_group, discount, shop_discounts = _mixed_voucher_plan(
+        payload, user, db, shop_codes=payload.shop_voucher_codes)
     response.headers["Cache-Control"] = "no-store"
     return {"status": "PREVIEW_ONLY", "discount_vnd": discount,
-            "group_discounts_vnd": by_group, "lines": [vars(share) for share in shares]}
+            "group_discounts_vnd": by_group, "lines": [vars(share) for share in shares],
+            **({"shop_vouchers": shop_discounts, "reservation_available": False} if shop_discounts else {}),
+            "voucher": {"code": voucher.code, "name": voucher.name, "discount_type": voucher.discount_type,
+                        "discount_value": voucher.discount_value, "max_discount": voucher.max_discount,
+                        "min_subtotal": voucher.min_subtotal, "ends_at": voucher.ends_at}}
 
 
 @router.post("/orders/mixed/voucher-reservations")
@@ -6924,7 +6957,7 @@ def reserve_mixed_voucher(payload: MixedVoucherReservationIn, response: Response
         if existing['request_hash'] != request_hash:
             raise HTTPException(409, 'Phiên voucher đã được dùng với dữ liệu khác.')
         return mixed_voucher_reservations.plan_view(db, existing)
-    voucher, terms, funding, lines, line_groups, eligible, shares, by_group, discount = _mixed_voucher_plan(
+    voucher, terms, funding, lines, line_groups, eligible, shares, by_group, discount, _ = _mixed_voucher_plan(
         payload, user, db, lock=True)
     if discount != payload.expected_discount_vnd or by_group != payload.expected_group_discounts_vnd:
         raise HTTPException(409, 'Số tiền giảm đã thay đổi. Vui lòng kiểm tra lại ưu đãi.')

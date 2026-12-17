@@ -17,10 +17,11 @@ function Content({group}){
  const [addresses,setAddresses]=useState([]),[address,setAddress]=useState(''),[options,setOptions]=useState(null),[choices,setChoices]=useState({})
  const [dispatch,setDispatch]=useState(()=>plusDays(businessDate(),1)),[arrival,setArrival]=useState(()=>plusDays(businessDate(),3)),[voucher,setVoucher]=useState('')
  const [quote,setQuote]=useState(null),[error,setError]=useState(''),[status,setStatus]=useState('loading'),[busy,setBusy]=useState(false),[reload,setReload]=useState(0)
+ const [eligibility,setEligibility]=useState(null)
  const [attempt,setAttempt]=useState(()=>readCheckoutAttempt(user?.id,scope)),inFlight=useRef(false),generation=useRef(0),attemptRef=useRef(attempt)
  const writable=storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)
  const persist=value=>{attemptRef.current=value;setAttempt(value);saveCheckoutAttempt(value,user.id,scope);group?.onPending(Boolean(value))}
- const invalidate=()=>{generation.current++;setQuote(null);setError('')}
+ const invalidate=(keepEligibility=false)=>{generation.current++;setQuote(null);setError('');if(!keepEligibility)setEligibility(null)}
  useEffect(()=>{
   let active=true
   api.addresses().then(rows=>{if(!active)return;if(!Array.isArray(rows)||rows.some(row=>!Number.isSafeInteger(row.id)||row.id<=0||!['recipient_name','recipient_phone','address'].every(key=>typeof row[key]==='string')||row.city!=null&&typeof row.city!=='string'))throw Error('Không đọc được sổ địa chỉ.');setAddresses(rows);setAddress(previous=>rows.some(row=>String(row.id)===previous)?previous:rows[0]?.id?String(rows[0].id):'');if(!rows.length)setStatus('ready')}).catch(()=>{if(active){setStatus('error');setError('Không tải được địa chỉ nhận hàng.')}})
@@ -39,7 +40,7 @@ function Content({group}){
  const groupVoucher=group?.voucher
  const voucherPlanId=group?.voucherPlanId
  const shippingHoldId=group?.shippingHoldId
- useEffect(()=>{if(groupVoucher!==undefined)invalidate()},[groupVoucher,voucherPlanId,shippingHoldId])
+ useEffect(()=>{if(groupVoucher!==undefined)invalidate(true)},[groupVoucher,voucherPlanId,shippingHoldId])
  const body=()=>{
   const target=addresses.find(row=>row.id===Number(address))
   if(!target)throw Error('Chọn địa chỉ nhận hàng đã lưu.')
@@ -53,9 +54,10 @@ function Content({group}){
  const reportQuote=group?.onQuote
  useEffect(()=>{
   const expiresAt=Date.parse(quote?.quote_expires_at)
-  reportQuote?.(ready&&quote&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt,
-    voucherProof:quote.mixed_voucher_proof,shippingVoucherProof:quote.shipping_voucher_proof}:null)
- },[quote,reportQuote,ready])
+  const priced=quote&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt,
+    goodsVoucher:quote.goods_voucher}:null
+  reportQuote?.(ready&&(priced||eligibility)?{...priced,...eligibility}:null)
+ },[quote,reportQuote,ready,eligibility])
  const fetchQuote=async event=>{
   event.preventDefault();if(inFlight.current||!ready)return
   inFlight.current=true;setBusy(true);setError('');setQuote(null);const request=generation.current
@@ -63,8 +65,16 @@ function Content({group}){
    const result=await api.externalOrderQuote(body())
    if(request!==generation.current)return
    if(!result||result.eligible!==true||typeof result.delivery_quote_token!=='string'||!['total_amount','subtotal','delivery_fee','discount_amount'].every(key=>(typeof result[key]==='number'||typeof result[key]==='string'&&result[key].trim())&&Number.isSafeInteger(Number(result[key]))&&Number(result[key])>=0)||Number(result.total_amount)<=0||Number(result.subtotal)+Number(result.delivery_fee)-Number(result.discount_amount)!==Number(result.total_amount))throw Error('Báo giá chưa đầy đủ. Chưa thể tạo đơn.')
+   if(group){
+    const expiresAt=Date.parse(result.quote_expires_at)
+    setEligibility(prior=>({
+     ...prior,
+     ...(result.mixed_voucher_proof?{voucherProof:result.mixed_voucher_proof,voucherProofExpiresAt:expiresAt}:{}),
+     ...(result.shipping_voucher_proof?{shippingVoucherProof:result.shipping_voucher_proof,shippingProofExpiresAt:expiresAt}:{}),
+    }))
+   }
    setQuote(group?{...result,voucherForGroup:groupVoucher,voucherPlanId,shippingHoldId}:result)
-  }catch(e){setError(checkoutErrorMessage(e))}
+  }catch(e){if(request===generation.current)setError(checkoutErrorMessage(e))}
   finally{inFlight.current=false;setBusy(false)}
  }
  const recover=async()=>{
@@ -113,7 +123,11 @@ function Content({group}){
   </fieldset></form>
   {quote&&<section className="dataCard" aria-label="Báo giá kiện ngoài"><h2>Kiểm tra báo giá</h2><dl><div><dt>Tiền hàng</dt><dd>{money(quote.subtotal)}</dd></div>
    {quote.shipping_voucher&&<><div><dt>Cước gốc</dt><dd>{money(quote.shipping_voucher.original_shipping_vnd)}</dd></div><div><dt>Giảm cước</dt><dd>{money(quote.shipping_voucher.shipping_discount_vnd)}</dd></div></>}
-   <div><dt>Phí giao</dt><dd>{money(quote.delivery_fee)}</dd></div><div><dt>Giảm giá</dt><dd>{money(quote.discount_amount)}</dd></div><div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl><p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
+   <div><dt>{quote.shipping_voucher?'Cước thực trả':'Phí giao'}</dt><dd>{money(quote.delivery_fee)}</dd></div>
+   {quote.goods_voucher&&<div><dt>{quote.goods_voucher.scope==='SHOP'?'Voucher Shop':'Voucher tiền hàng toàn sàn'}</dt>
+     <dd>{money(quote.goods_voucher.discount_vnd)}</dd></div>}
+   {Number(quote.discount_amount)>Number(quote.goods_voucher?.discount_vnd||0)&&
+     <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-Number(quote.goods_voucher?.discount_vnd||0))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl><p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
  </Container>
 }
 export default function ExternalCheckout({group}={}){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id} group={group}/>}

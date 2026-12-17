@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
+import VoucherOfferTerms from './VoucherOfferTerms'
 import { mixedMoney } from '../utils/mixedCheckout'
 
 const vnd = amount => `${amount.toLocaleString('vi-VN')} ₫`
@@ -13,11 +14,11 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
   const request = useRef(null)
   const holdRequest = useRef(false)
   useEffect(() => () => request.current?.abort(), [])
-  const proofs = groups.filter(group => !enabled || group.method === 'EXTERNAL').map(group => quotes[group.key]).filter(quote => quote?.expiresAt > now)
+  const proofs = groups.filter(group => !enabled || group.method === 'EXTERNAL').map(group => quotes[group.key]).filter(quote => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now)
     .map(quote => quote.shippingVoucherProof).filter(Boolean)
   const key = JSON.stringify([code, ...proofs.map(proof => proof.token)])
   const current = state?.key === key ? state : null
-  if (!proofs.length && !hold && !pendingId) return null
+  if (!enabled && !proofs.length && !hold && !pendingId) return null
 
   async function preview(event) {
     event.preventDefault()
@@ -36,7 +37,7 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
         row.original_shipping_vnd - row.shipping_discount_vnd !== row.customer_shipping_vnd)) {
         throw new Error('Chưa xác minh được số tiền giảm cước.')
       }
-      setState({ key, rows })
+      setState({ key, rows, terms: result.voucher })
     } catch (error) {
       if (!controller.signal.aborted) setState({ key, error: error.message })
     }
@@ -77,6 +78,9 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
   return <section className="mixedGroup" aria-labelledby="shipping-voucher-preview-heading">
     <h2 id="shipping-voucher-preview-heading">Xem trước voucher giảm cước</h2>
     {(hold || pendingId) ? <>
+      {hold?.code && <p><strong>{hold.code}</strong> · <span className="voucherSelected">Đã chọn</span></p>}
+      {hold?.status === 'HELD' && Date.parse(hold.expires_at)>now && mixedMoney(hold.total_shipping_discount_vnd)!=null &&
+        <p>Giảm cước <strong>{vnd(mixedMoney(hold.total_shipping_discount_vnd))}</strong></p>}
       {hold && <p role="status">{Date.parse(hold.expires_at) > now && hold.status === 'HELD'
         ? 'Đã giữ voucher cước. Lấy lại báo giá cho từng nhóm giao qua hãng để áp dụng.' : 'Phiên giữ voucher cước đã hết hiệu lực.'}</p>}
       {pendingId && <button type="button" className="secondary" disabled={busy}
@@ -86,15 +90,17 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
         Bỏ ưu đãi cước cho nhóm chưa đặt
       </button>
     </> : <>
-    <p>Ước tính trên {proofs.length}/{groups.length} nhóm có báo giá còn hiệu lực. Mức giảm hiện chưa áp dụng vào số tiền thanh toán.</p>
+    <p>{!proofs.length ? 'Lấy báo giá giao qua hãng còn hiệu lực để kiểm tra mã giảm cước.' :
+      `Có ${proofs.length} nhóm đủ báo giá để kiểm tra mã giảm cước.`}</p>
     <form onSubmit={preview}>
       <label className="mixedChoice">Mã voucher giảm cước
         <input value={code} maxLength={40} autoComplete="off" onChange={event => setCode(event.target.value)} />
       </label>
-      <button type="submit" className="secondary" disabled={code.trim().length < 3 || current?.loading}>Xem mức giảm cước</button>
+      <button type="submit" className="secondary" disabled={!proofs.length || code.trim().length < 3 || current?.loading}>Xem mức giảm cước</button>
     </form>
     {current?.loading && <p role="status">Đang tính mức giảm…</p>}
     {current?.error && <p role="alert">{current.error}</p>}
+    {current?.rows && <VoucherOfferTerms voucher={current.terms}/>}
     {current?.rows && <div role="status">{current.rows.map(row => <p key={`${row.shop_id}:${row.fulfillment}`}>
       {groups.find(group => group.shopId === row.shop_id && group.method === row.fulfillment)?.shop} · {methods[row.fulfillment]}<br/>
       Cước gốc {vnd(row.original_shipping_vnd)} · Giảm {vnd(row.shipping_discount_vnd)} · Cước dự kiến {vnd(row.customer_shipping_vnd)}

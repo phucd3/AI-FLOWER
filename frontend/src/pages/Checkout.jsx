@@ -517,10 +517,13 @@ function InternalCheckout({ group } = {}) {
   const onGroupQuote = group?.onQuote
   const voucherProof = quote?.mixed_voucher_proof
   const shippingVoucherProof = quote?.shipping_voucher_proof
+  const shopVoucherCode = group && voucher?.code
+  const shopVoucherDiscount = voucher?.discount_amount
   useEffect(() => {
     onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
-      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof, shippingVoucherProof } : null)
-  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof])
+      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof, shippingVoucherProof,
+        ...(shopVoucherCode ? { goodsVoucher: { scope: 'SHOP', code: shopVoucherCode, discount_vnd: shopVoucherDiscount } } : {}) } : null)
+  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof, shopVoucherCode, shopVoucherDiscount])
 
   const placeOrder = async () => {
     if (submitting.current || recoveringRef.current || orderActionDisabled || group?.voucherBlocked) return

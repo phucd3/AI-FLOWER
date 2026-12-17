@@ -50,10 +50,11 @@ def test_customer_real_shipping_preview_browser(funded_checkout, monkeypatch):
     shipping_order = os.getenv('FLOWER_SHIP_ORDER_BROWSER') == '1'
     monkeypatch.setattr(settings, 'shipping_voucher_hold_enabled', shipping_order)
     run_customer_mixed_browser(funded_checkout, grouped=True,
-                               shipping_preview=os.environ['FLOWER_SHIP_PREVIEW_BROWSER'], shipping_order=shipping_order)
+                               shipping_preview=os.environ['FLOWER_SHIP_PREVIEW_BROWSER'], shipping_order=shipping_order,
+                               stacked=os.getenv('FLOWER_STACKED_VOUCHER_BROWSER') == '1')
 
 
-def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher=False, shipping_preview=None, shipping_order=False):
+def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher=False, shipping_preview=None, shipping_order=False, stacked=False):
     import uvicorn
     from app.main import storefront_mode
     target=funded_checkout;client,sessions,_,actor,base=target
@@ -71,10 +72,15 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
             from test_marketplace_postgres_migrations import script
             db.execute(text('CREATE TABLE public.commercial_provenance (data_mode text NOT NULL)'))
             db.execute(text("INSERT INTO public.commercial_provenance VALUES ('TEST')"))
-        if shared_voucher:
+        if shared_voucher or stacked:
             script(db, '20261217_mixed_voucher_checkout_test.up.sql')
             voucher = db.scalar(select(Voucher).where(Voucher.code=='TEST-M2-FUND'))
             voucher.scope, voucher.shop_id, voucher.discount_value, voucher.usage_limit = 'PLATFORM', None, 3, 1
+            if stacked:
+                voucher.discount_value = 30000
+                db.add(Voucher(code='SHOP-STACK-TEST',name='Voucher Shop tổng hợp TEST',scope='SHOP',shop_id=1,
+                    discount_type='FIXED',discount_value=50000,min_subtotal=0,is_active=True,
+                    usage_limit=1,per_customer_limit=1))
             db.execute(text("UPDATE commercial_voucher_terms SET product_ids='[1,2]'"))
         if shipping_preview:
             script(db, '20261217_shipping_voucher_preview_test.up.sql')
@@ -108,8 +114,11 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
         client.app.dependency_overrides[current_user] = fixture_actor
 
     with sessions() as db:
-        meta={'customer':2,'grouped':grouped,'shared_voucher':shared_voucher,'shipping_preview':shipping_preview,'shipping_order':shipping_order,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
+        meta={'customer':2,'grouped':grouped,'shared_voucher':shared_voucher,'shipping_preview':shipping_preview,'shipping_order':shipping_order,'stacked':stacked,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
               'dispatch':base['external_dispatch_date'],'arrival':base['requested_delivery_date'],'internal_name':'Cúc Hồng Dịu Dàng','subtotal':1600000,'freight':170000,'discount':1,'total':1769999}
+        if stacked:
+            meta['stack_excluded'] = [row.product.name for row in db.scalars(
+                select(CartItem).where(CartItem.variant_id.in_((3,4))))]
     evidence=Path('/evidence')
     server=uvicorn.Server(uvicorn.Config(client.app,host='127.0.0.1',port=8188,log_level='warning'))
     thread=threading.Thread(target=server.run,daemon=True);thread.start()
@@ -126,7 +135,11 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
             if shipping_order:
                 order = db.scalar(select(Order))
                 assert order is not None and order.delivery_fee == 80000
-                assert db.scalar(select(Payment.amount)) == order.total_amount == 880000
+                assert db.scalar(select(Payment.amount)) == order.total_amount == (850000 if stacked else 880000)
+                if stacked:
+                    assert order.discount_amount == 30000
+                    assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_orders')) == 1
+                    assert db.scalar(text('SELECT sum(platform_vnd) FROM public.commercial_voucher_item_funding')) == 30000
                 allocation = db.execute(text('SELECT snapshot FROM public.shipping_voucher_order_allocations')).scalar_one()
                 assert (allocation['original_shipping_vnd'], allocation['platform_funded_vnd'],
                         allocation['seller_freight_entitlement_vnd']) == (100000,20000,100000)
@@ -179,9 +192,9 @@ def run_customer_mixed_browser(funded_checkout, *, grouped=False, shared_voucher
                     from test_mixed_voucher_reservations_pg import drop_shipping_order_fixture
                     drop_shipping_order_fixture(db)
                 db.execute(text('DROP TABLE public.shipping_voucher_holds, public.shipping_voucher_closed_requests, '
-                                'public.shipping_voucher_preview_policies, public.commercial_provenance'))
+                                'public.shipping_voucher_preview_policies' + ('' if stacked else ', public.commercial_provenance')))
                 db.execute(text('DROP FUNCTION public.protect_shipping_voucher_preview_policy(), public.verify_shipping_voucher_hold()'))
-        if shared_voucher:
+        if shared_voucher or stacked:
             with sessions.begin() as db:
                 db.execute(text('DROP TABLE public.mixed_voucher_cancellations, public.mixed_voucher_orders, '
                                 'public.mixed_voucher_groups, public.mixed_voucher_plans, public.mixed_voucher_closed_requests, '

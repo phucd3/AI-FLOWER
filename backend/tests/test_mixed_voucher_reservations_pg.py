@@ -432,6 +432,202 @@ def test_shipping_voucher_financial_oracle(shipping_order_target, funded_checkou
 
 
 
+@pytest.mark.parametrize('outcome,freight_discount,expected_cash', [
+    ('settlement', 20000, 300000),
+    ('refund', 35000, 285000),
+])
+def test_single_group_stacks_platform_goods_and_shipping(shipping_order_target, funded_checkout,
+                                                          outcome, freight_discount, expected_cash):
+    from app.crm_models import CRMCampaign
+    from app.models import DeliveryJob, SellerSettlement, WalletTransaction
+    from app.services import payos_orders
+    from app.services.payment_attempts import payos_attempt
+    from app.services.payment_providers import PaymentObservation, PaymentStatus
+    from test_external_claims import upload
+    from test_external_finance import apply, confirmed, submit
+    from test_external_lifecycle import action, handoff, path
+
+    client, sessions, actor, _, external = shipping_order_target
+    client.app.include_router(routes.router, prefix='/api/v1')
+    goods_discount = 15000
+    with sessions.begin() as db:
+        voucher = db.scalar(select(Voucher).where(Voucher.code == 'TEST-M2-FUND'))
+        voucher.discount_value = goods_discount
+        voucher_id = voucher.id
+        campaign = CRMCampaign(name='TEST stacking', scope='PLATFORM', voucher_id=voucher_id,
+            target_segment='NEW', budget_vnd=100000, funded_by='PLATFORM', status='APPROVED', created_by=1,
+            approved_by=1, approved_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(days=1))
+        db.add(campaign)
+        db.flush()
+        campaign_id = campaign.id
+    now = datetime.now(timezone.utc)
+    actor[0] = 1
+    issued, _, _ = confirmed(funded_checkout, '/api/v1/admin/shipping-vouchers', dict(
+        code='SHIP-STACK', funding_source='PLATFORM_FUNDED', fulfillment=['EXTERNAL'], shop_id=1,
+        destination_codes=['79'], starts_at=(now-timedelta(hours=1)).isoformat(),
+        ends_at=(now+timedelta(hours=1)).isoformat(), fixed_vnd=freight_discount, usage_limit=1,
+        per_customer_limit=1, budget_vnd=freight_discount))
+    assert issued.status_code == 201, issued.text
+    actor[0] = 2
+
+    def quote(**selection):
+        result = client.post('/orders/external/quote', json=external | selection)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    original = quote()
+    product = dict(voucher_code='TEST-M2-FUND', groups=[
+        dict(shop_id=1, fulfillment='EXTERNAL', cart_item_ids=external['cart_item_ids'])])
+    preview = client.post('/orders/mixed/voucher-preview', json=product)
+    assert preview.status_code == 200 and preview.json()['discount_vnd'] == goods_discount
+    assert preview.json()['voucher']['code'] == product['voucher_code']
+
+    def hold_goods():
+        plan_id = str(uuid4())
+        result = client.post(RESERVE, json=product | dict(plan_id=plan_id, expected_discount_vnd=goods_discount,
+            expected_group_discounts_vnd={'1:EXTERNAL':goods_discount},
+            quote_proofs={'1:EXTERNAL':original['mixed_voucher_proof']}))
+        assert result.status_code == 201, result.text
+        return plan_id
+
+    shipping_path = '/orders/mixed/shipping-voucher-holds'
+    def hold_shipping():
+        hold_id = str(uuid4())
+        result = client.post(shipping_path, json=dict(hold_id=hold_id, voucher_code='SHIP-STACK',
+            proofs=[original['shipping_voucher_proof']], expected_discounts_vnd={'1:EXTERNAL':freight_discount}))
+        assert result.status_code == 201, result.text
+        return hold_id
+
+    plan_id, hold_id = hold_goods(), hold_shipping()
+    assert client.post(f'{RESERVE}/{plan_id}/cancel').status_code == 200
+    assert client.get(f'{shipping_path}/{hold_id}').json()['status'] == 'HELD'
+    assert Decimal(quote(shipping_voucher_hold_id=hold_id)['total_amount']) == 335000-freight_discount
+    plan_id = hold_goods()
+    assert client.post(f'{shipping_path}/{hold_id}/cancel').status_code == 200
+    assert not client.get(f'{RESERVE}/{plan_id}').json()['groups'][0]['cancelled']
+    assert Decimal(quote(mixed_voucher_plan_id=plan_id)['total_amount']) == 320000
+    hold_id = hold_shipping()
+
+    selection = dict(mixed_voucher_plan_id=plan_id, shipping_voucher_hold_id=hold_id)
+    revised = quote(**selection)
+    assert (Decimal(revised['subtotal']), Decimal(revised['discount_amount']),
+            Decimal(revised['delivery_fee']), Decimal(revised['total_amount'])) == (
+                300000, goods_discount, 35000-freight_discount, expected_cash)
+    order_body = external | selection | dict(delivery_quote_token=revised['delivery_quote_token'], expected_total=expected_cash)
+    key = {'Idempotency-Key':uuid4().hex}
+    wrong_total = client.post('/orders/checkout', json=order_body | {'expected_total':expected_cash+1}, headers=key)
+    assert wrong_total.status_code == 409
+    with sessions() as db:
+        assert db.scalar(select(Order.id)) is None
+        assert db.get(Voucher, voucher_id).used_count == 0
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_order_allocations')) == 0
+
+    placed = client.post('/orders/checkout', json=order_body, headers=key)
+    assert placed.status_code == 201, placed.text
+    oid, parcel_id = placed.json()['id'], placed.json()['seller_orders'][0]['id']
+    assert client.get('/orders/checkout/recovery', headers=key).json()['order_id'] == oid
+    assert client.post('/orders/checkout', json=order_body, headers=key).json()['id'] == oid
+    assert client.post('/orders/checkout', json=order_body | {'shipping_voucher_hold_id': None}, headers=key).status_code == 409
+    with sessions.begin() as db:
+        order = payos_orders.lock_order(db, oid)
+        assert order.payment.amount == expected_cash
+        assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_orders WHERE order_id=:oid'), {'oid':oid}) == 1
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_order_allocations WHERE order_id=:oid'), {'oid':oid}) == 1
+        assert db.scalar(text('SELECT sum(platform_vnd) FROM commercial_voucher_item_funding')) == goods_discount
+        assert db.scalar(select(DeliveryJob.id)) is None
+        assert db.scalar(select(WalletTransaction.id)) is None
+        payos_orders.reserve_attempt(db, order)
+    for _ in range(2):
+        with sessions.begin() as db:
+            order = payos_orders.lock_order(db, oid)
+            attempt = payos_attempt(db, oid, lock=True)
+            payos_orders.apply_observation(db, order, attempt, PaymentObservation(PaymentStatus.PAID, 'TEST-STACK'))
+
+    if outcome == 'refund':
+        submitted, _, _ = submit(funded_checkout, parcel_id, goods=285000, freight=0)
+        assert submitted.status_code == 201, submitted.text
+        applied, _, _ = apply(funded_checkout, submitted.json()['id'], expected_cash)
+        assert Decimal(applied.json()['outcome']['amount']) == expected_cash
+        with sessions() as db:
+            assert db.get(Order, oid).payment_status == 'REFUNDED'
+            assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_order_releases')) == 1
+            assert db.scalar(text('SELECT sum(platform_vnd) FROM commercial_voucher_funding_refunds')) == goods_discount
+            assert db.get(Voucher, voucher_id).used_count == 0
+            assert db.scalar(select(WalletTransaction.id)) is None
+    else:
+        handoff(funded_checkout, parcel_id)
+        actor[0] = 2
+        view = client.get(path(parcel_id)).json()
+        received, _ = action(client, parcel_id, 'RECEIVE', handoff_event_id=view['handoff_event_id'],
+                             receipt_lines=view['receipt_lines'])
+        assert received.status_code == 200, received.text
+        actor[0] = 3
+        document, _ = upload(funded_checkout, parcel_id)
+        actor[0] = 1
+        settled, _, _ = confirmed(funded_checkout, f'/api/v1/admin/finance/settlements/{parcel_id}',
+            dict(custody='PLATFORM', evidence_ref='external-doc:'+document['id'], shipping_cost=42000,
+                 confirmed_amount=expected_cash))
+        assert settled.status_code == 200, settled.text
+        with sessions() as db:
+            row = db.get(SellerSettlement, parcel_id)
+            assert (row.commission, row.shipping_charge, row.credit) == (30000, 15000, 305000)
+            assert db.scalars(select(WalletTransaction.amount)).all() == [305000]
+        report = client.get(f'/api/v1/admin/crm/campaigns/{campaign_id}/report')
+        assert report.status_code == 200, report.text
+        assert report.json()['redemptions'] == 1
+        assert Decimal(report.json()['discount_cost_vnd']) == goods_discount
+        today = date.today()
+        finance = client.get('/api/v1/admin/mis/finance', params={
+            'start':(today-timedelta(days=1)).isoformat(), 'end':(today+timedelta(days=2)).isoformat()})
+        assert finance.status_code == 200, finance.text
+        summary = finance.json()['summary']
+        assert Decimal(summary['shipping_revenue_vnd']) == 0
+        assert Decimal(summary['platform_marketing_cost_vnd']) == 35000
+        assert Decimal(summary['gross_profit_after_refunds_vnd']) == -5000
+
+
+def test_stacking_preview_applies_shop_before_platform_and_writes_nothing(shipping_order_target):
+    client, sessions, actor, _, external = shipping_order_target
+    with sessions.begin() as db:
+        platform = db.scalar(select(Voucher).where(Voucher.code == 'TEST-M2-FUND'))
+        platform.discount_type, platform.discount_value, platform.min_subtotal = 'PERCENTAGE', 10, 250000
+        platform_id = platform.id
+        db.add(Voucher(code='SHOP-FIRST', name='Ưu đãi Shop TEST', discount_type='FIXED',
+            discount_value=50000, min_subtotal=300000, scope='SHOP', shop_id=1, usage_limit=1, per_customer_limit=1))
+    actor[0] = 2
+    body = dict(voucher_code='TEST-M2-FUND', shop_voucher_codes={'1':'SHOP-FIRST'}, groups=[
+        dict(shop_id=1, fulfillment='EXTERNAL', cart_item_ids=external['cart_item_ids'])])
+    result = client.post('/orders/mixed/voucher-preview', json=body)
+    assert result.status_code == 200, result.text
+    preview = result.json()
+    assert preview['reservation_available'] is False
+    assert preview['group_discounts_vnd'] == {'1:EXTERNAL':25000}
+    line, = preview['lines']
+    assert (line['eligible_vnd'], line['discount_vnd'], line['platform_vnd'], line['seller_vnd']) == (
+        250000,25000,25000,0)
+    shop_line, = preview['shop_vouchers']['1']['lines']
+    assert (shop_line['eligible_vnd'], shop_line['discount_vnd'], shop_line['platform_vnd'], shop_line['seller_vnd']) == (
+        300000,50000,0,50000)
+    assert client.post('/orders/mixed/voucher-preview', json=body | {'shop_voucher_codes':{'2':'SHOP-FIRST'}}).status_code == 422
+    assert client.post('/orders/mixed/voucher-preview', json=body | {'shop_voucher_codes':{'1':'TEST-M2-FUND'}}).status_code == 409
+    assert client.post(RESERVE, json=body | dict(plan_id=str(uuid4()),expected_group_discounts_vnd={'1:EXTERNAL':25000},
+        expected_discount_vnd=25000,quote_proofs={'1:EXTERNAL':{'token':'TEST','service_date':str(date.today())}})).status_code == 422
+    with sessions.begin() as db:
+        db.get(Voucher, platform_id).min_subtotal = 250001
+        assert db.scalar(select(Order.id)) is None
+        assert db.scalar(select(VoucherRedemption.id)) is None
+        assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_plans')) == 0
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_holds')) == 0
+    assert client.post('/orders/mixed/voucher-preview', json=body).status_code == 400
+
+    with sessions.begin() as db:
+        db.get(Voucher, platform_id).min_subtotal = 0
+        db.execute(text("UPDATE commercial_voucher_terms SET product_ids='[]',variant_ids='[2]' WHERE voucher_id=:id"),
+                   {'id':platform_id})
+    rejected_sku = client.post('/orders/mixed/voucher-preview', json=body)
+    assert rejected_sku.status_code == 400 and 'không tạo khoản giảm giá' in rejected_sku.json()['detail']
+
+
 def test_shipping_voucher_preview_uses_actual_quotes_and_rejects_other_customer(shipping_voucher_target, monkeypatch):
     client, sessions, actor, internal, external, _ = shipping_voucher_target
     try:

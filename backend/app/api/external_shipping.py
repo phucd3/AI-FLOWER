@@ -296,6 +296,7 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
+        **({'goods_voucher': {'code': voucher.code, 'scope': voucher.scope, 'discount_vnd': discount}} if voucher else {}),
         **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
         **({'shipping_voucher': shipping_voucher} if shipping_voucher else {}),
         **({'shipping_voucher_proof': shipping_voucher_proof} if shipping_voucher_proof else {}))

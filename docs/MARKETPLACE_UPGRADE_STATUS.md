@@ -693,3 +693,15 @@ Tính năng mặc định tắt và chỉ mở trong Commercial TEST đã kiểm
 | Release | Toàn bộ thao tác ghi giới hạn ở PostgreSQL TEST dùng dữ liệu tổng hợp. Bảo toàn hồ sơ cũ và đường rollback tương thích với lịch sử append-only. | Independent final review, Go DB tại thời điểm chứng nhận, Hosted CI/GHCR, production checkpoint, isolated restore và BL-173 còn mở. LIVE b8, Academic, candidate 7aa6c000 giữ nguyên. Commercial NO-GO. |
 
 Bằng chứng theo test ID, hash nguồn và trạng thái lần chạy nằm trong [hồ sơ checkpoint](../output/marketplace-upgrade/shipping-voucher-order-checkpoint/verification.json). Bằng chứng của checkpoint cũ vẫn giữ độc lập. AI BLOCKED_DATA, P1 OPEN và v2 OFF. Camera vật lý và login trắng giữ đúng trạng thái nghiệm thu trước.
+
+## Stackable Voucher sau `5d6a3ef` — TEST, nghiệm thu từng phần
+
+| Phạm vi | Kết quả và giới hạn |
+| --- | --- |
+| Voucher tiền hàng toàn sàn và voucher cước | Dùng chung giao diện chọn voucher, hai giữ chỗ độc lập và một báo giá cuối cho từng nhóm. Nhóm giao qua hãng có thể chọn cả hai, kể cả khi phiên chỉ có một nhóm. Khách xem tiền hàng, giảm tiền hàng, cước gốc, giảm cước, cước thực trả và tổng trả trước. Bỏ một mã giữ nguyên mã còn lại. |
+| Shop → sàn → cước | Owner duyệt thứ tự Shop trước. Preview tính mức toàn sàn trên số tiền còn lại của các dòng đủ điều kiện, trả hai phân bổ tiền hàng theo từng mã và tách nguồn tài trợ. Giữ đơn ba lớp vẫn bị từ chối tới khi reservation, refund, ledger và MIS có thể quy từng phần về đúng mã. UI diễn giải giới hạn này tại thời điểm xem trước. |
+| Tài chính kiện ngoài | Oracle độc lập giữ tiền hàng gốc 300.000 VND và cước gốc 35.000 VND. Khi sàn giảm 15.000 VND tiền hàng và 20.000 VND cước, Customer trả 300.000 VND và Seller được ghi có 305.000 VND sau khi giao nhận và đối soát. Ca cước giảm 100% thu 285.000 VND và hoàn đúng 285.000 VND trước bàn giao qua chứng từ TEST. Đối chiếu Payment, hai liên kết snapshot, replay, Seller ledger, MIS và báo cáo CRM theo voucher tiền hàng. |
+| COD và hoàn sau bàn giao | Owner duyệt giữ trước phần thiếu từ số dư khả dụng của Shop. Tiếp tục OPEN cho snapshot gross/net, quyền lợi Driver, giữ số dư, remittance, đảo tài trợ và điều chỉnh sau settlement. CRM cho voucher cước và nghiệm thu Driver qua browser vẫn mở. |
+| Bằng chứng và phát hành | Hồi quy giữ riêng native SKIP và kết quả chạy PostgreSQL bổ sung. [Hồ sơ source, JUnit và đối chiếu ID](../output/marketplace-upgrade/stacked-voucher-checkpoint/verification.json) |
+
+Shipping Financial Closure OPEN. Go DB freshness khi chứng nhận, Hosted CI/GHCR, production checkpoint/isolated restore và BL-173 Railway còn mở. LIVE b8, Academic, candidate 7aa6c000 và trạng thái AI BLOCKED_DATA/P1 OPEN/v2 OFF được giữ nguyên. Không gọi provider thật. Commercial NO-GO. Chi phí mới 0 USD.

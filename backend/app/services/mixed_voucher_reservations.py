@@ -146,7 +146,8 @@ def plan_view(db, plan):
         LEFT JOIN public.mixed_voucher_cancellations c USING (plan_id, shop_id, fulfillment)
         WHERE g.plan_id=:plan_id ORDER BY g.shop_id, g.fulfillment
     """), {'plan_id': plan['id']}).mappings()
-    return {'plan_id': str(plan['id']), 'discount_vnd': plan['discount_vnd'], 'expires_at': plan['expires_at'],
+    return {'plan_id': str(plan['id']), 'code': db.scalar(select(Voucher.code).where(Voucher.id == plan['voucher_id'])),
+            'discount_vnd': plan['discount_vnd'], 'expires_at': plan['expires_at'],
             'groups': [dict(row) for row in rows]}
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { VOUCHER_LENGTH } from '../utils/cartCheckout'
+import VoucherOfferTerms from './VoucherOfferTerms'
 import { mixedMoney } from '../utils/mixedCheckout'
 
 const groupLabel = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
@@ -8,7 +9,7 @@ const displayMoney = amount => `${amount.toLocaleString('vi-VN')} ₫`
 const groupKey = group => `${group.shopId}:${group.method}`
 
 export default function MixedVoucherReservation({ groups, quotes, now, anyCheckout, anyOrder, reservation,
-  pendingId, onUpdate }) {
+  pendingId, onUpdate, shopVoucherCodes = {}, showUnavailable = false }) {
   const [available, setAvailable] = useState(false)
   const [code, setCode] = useState('')
   const [preview, setPreview] = useState(null)
@@ -21,17 +22,19 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
     return () => controller.abort()
   }, [])
 
-  if ((!available && !reservation && !pendingId) || groups.length < 2) return null
+  if (!groups.length || (!available && !reservation && !pendingId && !showUnavailable)) return null
   const voucherCode = code.trim().toUpperCase()
+  const hasShopVoucher = Object.keys(shopVoucherCodes).length > 0
+  const shopKey = JSON.stringify(shopVoucherCodes)
   const input = { voucher_code: voucherCode, groups: groups.map(group => ({ shop_id: group.shopId,
     fulfillment: group.method, cart_item_ids: group.ids })) }
   const proofEntries = groups.map(group => {
     const quote = quotes[group.key]
     const proof = quote?.voucherProof
-    return [groupKey(group), quote?.expiresAt > now && proof?.token && proof?.service_date ? proof : null]
+    return [groupKey(group), (quote?.voucherProofExpiresAt ?? quote?.expiresAt) > now && proof?.token && proof?.service_date ? proof : null]
   })
   const ready = proofEntries.every(([, proof]) => proof !== null)
-  const accepted = preview?.code === voucherCode ? preview : null
+  const accepted = preview?.code === voucherCode && preview.shopKey === shopKey ? preview : null
 
   async function run(action) {
     if (active.current) return
@@ -45,7 +48,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
   function showPreview() {
     return run(async () => {
       setPreview(null)
-      const result = await api.mixedVoucherPreview(input)
+      const result = await api.mixedVoucherPreview(hasShopVoucher ? { ...input, shop_voucher_codes: shopVoucherCodes } : input)
       const amount = mixedMoney(result.discount_vnd)
       const shares = Object.fromEntries(groups.map(group => [groupKey(group),
         mixedMoney(result.group_discounts_vnd?.[groupKey(group)])]))
@@ -53,7 +56,11 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
           Object.values(shares).reduce((total, value) => total + value, 0) !== amount) {
         throw new Error('Chưa xác minh được phần giảm của từng nhóm.')
       }
-      setPreview({ code: voucherCode, amount, shares })
+      const shopAmounts = Object.values(result.shop_vouchers ?? {}).map(share => mixedMoney(share.discount_vnd))
+      if (shopAmounts.some(value => value == null) || (hasShopVoucher && result.reservation_available !== false))
+        throw new Error('Chưa xác minh được phép tính voucher Shop và voucher toàn sàn.')
+      setPreview({ code: voucherCode, shopKey, amount, shares, terms: result.voucher,
+        shopDiscount: shopAmounts.reduce((total,value) => total + value,0) })
     })
   }
   function showReservation(value, id) {
@@ -71,7 +78,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
   }
   function reserve() {
     return run(async () => {
-      if (!ready || !accepted || anyCheckout || anyOrder) return
+      if (!ready || !accepted || anyCheckout || anyOrder || hasShopVoucher) return
       const id = pendingId || globalThis.crypto?.randomUUID?.()
       if (!id) throw new Error('Trình duyệt chưa hỗ trợ giữ lượt voucher an toàn.')
       onUpdate(null, id)
@@ -88,7 +95,9 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
   }
   return <section className="mixedGroup" aria-labelledby="mixed-voucher-heading">
     <h2 id="mixed-voucher-heading">Voucher toàn sàn</h2>
-    {reservation ? <>
+    {!available && !reservation && !pendingId ? <p>Chưa xác nhận được quyền áp dụng voucher toàn sàn cho phiên này.</p> :
+    reservation ? <>
+      {reservation.code && <p><strong>{reservation.code}</strong> · <span className="voucherSelected">Đã giữ lượt</span></p>}
       <ul>{reservation.groups.map(group => <li key={`${group.shop_id}:${group.fulfillment}`}>
         {groups.find(item => item.shopId === group.shop_id && item.method === group.fulfillment)?.shop}
         {' · '}{groupLabel[group.fulfillment]}{' · '}{displayMoney(group.discount_vnd)}
@@ -102,6 +111,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
       {!anyOrder && reservation.groups.every(group => group.cancelled && !group.order_id) &&
         <button className="secondary" type="button" onClick={() => { setPreview(null); onUpdate(null, null) }}>Dùng mã khác</button>}
     </> : <>
+      {hasShopVoucher && <p>Có thể xem phần giảm toàn sàn sau voucher Shop. Muốn đặt đơn trong phạm vi TEST hiện tại, chọn một loại voucher tiền hàng.</p>}
       {!ready && <p>Lấy báo giá còn hiệu lực cho tất cả nhóm trước khi giữ lượt.</p>}
       {anyOrder && <p>Chỉ giữ ưu đãi chung trước khi tạo đơn đầu tiên.</p>}
       <label className="mixedChoice">Nhập mã voucher toàn sàn
@@ -111,13 +121,16 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
       <div className="mixedGroupActions">
         <button className="secondary" type="button" onClick={showPreview}
           disabled={busy || voucherCode.length < 3 || anyOrder || anyCheckout}>Xem phân bổ</button>
-        {accepted && <button className="primary" type="button" onClick={reserve}
-          disabled={busy || !ready || anyOrder || anyCheckout}>Giữ một lượt cho các nhóm</button>}
+        {accepted && !hasShopVoucher && <button className="primary" type="button" onClick={reserve}
+          disabled={busy || !ready || anyOrder || anyCheckout || Boolean(pendingId)}>Giữ một lượt cho các nhóm</button>}
         {pendingId && <button className="secondary" type="button" disabled={busy}
           onClick={() => run(async () => showReservation(await api.readMixedVoucher(pendingId), pendingId))}>Tra cứu giữ lượt</button>}
         {pendingId && <button className="secondary" type="button" disabled={busy}
           onClick={() => run(async () => showReservation(await api.cancelMixedVoucher(pendingId), pendingId))}>Dừng yêu cầu giữ lượt</button>}
       </div>
+      {accepted && <VoucherOfferTerms voucher={accepted.terms}/>}
+      {hasShopVoucher && accepted && <p>Giảm tiền hàng từ Shop {displayMoney(accepted.shopDiscount)}.
+        Giá trị bên dưới là phần giảm thêm của voucher toàn sàn trên tiền hàng còn lại.</p>}
       {accepted && <p role="status">Tổng giảm {displayMoney(accepted.amount)}.
         {' '}{groups.map(group => `${group.shop} (${groupLabel[group.method]}) ${displayMoney(accepted.shares[groupKey(group)])}`).join(' · ')}</p>}
     </>}

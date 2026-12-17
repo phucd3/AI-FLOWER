@@ -6,6 +6,7 @@ import { checkoutSelection, readCheckoutAttempt, VOUCHER_LENGTH } from '../utils
 import { groupCheckoutLines, mixedCheckoutAvailable, mixedMoney, mixedTotals } from '../utils/mixedCheckout'
 import MixedVoucherReservation from './MixedVoucherReservation'
 import ShippingVoucherPreview from './ShippingVoucherPreview'
+import CheckoutVoucherPicker from './CheckoutVoucherPicker'
 import './mixed-checkout.css'
 
 const methods = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
@@ -34,7 +35,7 @@ function summaryFromOrder(order) {
 }
 
 function GroupCard({ group, Panel, summary, quote, pending, failure, report, scope, voucher, voucherConflict, onVoucher,
-  cartReady, voucherPlanId, voucherBlocked, sharedDiscount, shippingHoldId }) {
+  cartReady, voucherPlanId, voucherBlocked, sharedDiscount, shippingHoldId, voucherPicker }) {
   const [expanded, setExpanded] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -74,7 +75,7 @@ function GroupCard({ group, Panel, summary, quote, pending, failure, report, sco
         setExpanded(value => !value)
       }}>{expanded ? 'Thu gọn' : pending ? 'Mở để tra cứu hoặc gửi lại' : 'Mở báo giá và đặt nhóm'}</button>
       {mounted && <div hidden={!expanded} className="mixedPanel">
-        {voucherPlanId ? <p>Voucher toàn sàn giảm {format(sharedDiscount)} cho nhóm này.</p> : <label>Mã voucher Shop của nhóm
+        {voucherPlanId ? <p>Voucher toàn sàn giảm {format(sharedDiscount)} cho nhóm này.</p> : !voucherPicker && <label>Mã voucher Shop của nhóm
           <input value={voucher} maxLength={VOUCHER_LENGTH} autoComplete="off"
             disabled={!cartReady} onChange={event => onVoucher(group.key, event.target.value)} />
         </label>}
@@ -128,12 +129,37 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
   const anyCheckout = groups.some(group => Boolean(summary[group.key]?.pending || readCheckoutAttempt(accountId, scopeOf(group))))
   function updateReservation(reservation, voucherRequestId) {
     const current = planRef.current
-    if (reservation && current.reservation?.plan_id !== reservation.plan_id) setVouchers({})
     persist({ ...current, reservation, voucherRequestId })
   }
   function updateShippingHold(shippingHold, shippingRequestId) {
     persist({ ...planRef.current, shippingHold, shippingRequestId })
   }
+  const goodsReservation = plan?.reservation
+  const unplaced = share => !orders[`${share.shop_id}-${share.fulfillment.toLowerCase()}`]
+  const platformShares = Date.parse(goodsReservation?.expires_at) > now
+    ? (goodsReservation.groups ?? []).filter(share => !share.cancelled && !share.order_id && unplaced(share)) : []
+  const freightSavings = shippingHold?.status === 'HELD' && Date.parse(shippingHold.expires_at) > now
+    ? (shippingHold.groups ?? []).filter(unplaced)
+      .reduce((sum,share) => sum + (mixedMoney(share.shipping_discount_vnd) ?? 0),0) : 0
+  const shopChoices = groups.filter(group => !orders[group.key])
+  const shopVoucherCodes = shippingVoucherEnabled ? Object.fromEntries(shopChoices.flatMap(group => {
+    const code = vouchers[group.key]?.trim().toUpperCase()
+    return code ? [[group.shopId, code]] : []
+  })) : {}
+  const appliedShopQuotes = shopChoices
+    .map(group => ({ key: group.key, code: vouchers[group.key]?.trim().toUpperCase(), quote: quotes[group.key] }))
+    .filter(({ code, quote }) => code && quote?.expiresAt > now && quote.goodsVoucher?.scope === 'SHOP'
+      && code === quote.goodsVoucher.code.toUpperCase())
+  const totalSavings = platformShares.reduce((sum, share) => sum + (mixedMoney(share.discount_vnd) ?? 0), freightSavings)
+    + appliedShopQuotes.reduce((sum, { quote }) => sum + (mixedMoney(quote.goodsVoucher.discount_vnd) ?? 0), 0)
+  const selectedCount = Number(platformShares.length > 0) + Number(freightSavings > 0) + appliedShopQuotes.length
+  const offerProps = { groups, quotes, now, anyCheckout, anyOrder: committedCount > 0 }
+  const platformPicker = <MixedVoucherReservation {...offerProps} reservation={goodsReservation}
+    pendingId={plan?.voucherRequestId} onUpdate={updateReservation}
+    shopVoucherCodes={shopVoucherCodes}
+    showUnavailable={shippingVoucherEnabled}/>
+  const shippingPicker = <ShippingVoucherPreview {...offerProps} enabled={shippingVoucherEnabled}
+    hold={shippingHold} pendingId={plan?.shippingRequestId} onHold={updateShippingHold}/>
   return <main className="page mixedCheckout">
     <Link to="/cart">← Về giỏ hàng</Link>
     <h1>Thanh toán theo nhóm giao hàng</h1>
@@ -153,13 +179,35 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
       <button type="button" className="primary" disabled={!cartReady || selected.length !== ids.length || !groups.length}
         onClick={() => persist({ groups, orders: {} })}>Xác nhận nhóm giao</button>
     </> : <>
-      <MixedVoucherReservation groups={groups} quotes={quotes} now={now} anyCheckout={anyCheckout} anyOrder={committedCount > 0}
-        reservation={plan.reservation} pendingId={plan.voucherRequestId} onUpdate={updateReservation}/>
-      <ShippingVoucherPreview groups={groups} quotes={quotes} now={now} enabled={shippingVoucherEnabled}
-        hold={shippingHold} pendingId={plan.shippingRequestId} onHold={updateShippingHold} anyCheckout={anyCheckout} anyOrder={committedCount > 0}/>
+      {shippingVoucherEnabled ? <CheckoutVoucherPicker count={selectedCount} savings={totalSavings}>
+        {shippingPicker}
+        {platformPicker}
+        <section className="mixedGroup" aria-labelledby="shop-vouchers-heading">
+          <h2 id="shop-vouchers-heading">Voucher Shop</h2>
+          {shopChoices.length === 0 && <p>Các nhóm đã tạo đơn.</p>}
+          {shopChoices.map(group => {
+            const code = vouchers[group.key] || ''
+            const usingPlatform = platformShares.some(share => share.shop_id === group.shopId && share.fulfillment === group.method)
+            const checked = appliedShopQuotes.some(choice => choice.key === group.key)
+            const label = `${group.shop} · ${methods[group.method]}`
+            if (usingPlatform) return <p key={group.key}>{label}<br/>Nhóm đang dùng voucher toàn sàn.</p>
+            const hasOtherShopChoice = shopChoices.some(peer =>
+              peer.key !== group.key && peer.shopId === group.shopId && vouchers[peer.key]?.trim())
+            return <fieldset key={group.key} disabled={!cartReady || anyCheckout || hasOtherShopChoice}>
+              <label className="mixedChoice">{label}
+                <input value={code} maxLength={VOUCHER_LENGTH} autoComplete="off"
+                  onChange={event => onVoucher(group.key,event.target.value)}/>
+              </label>
+              {hasOtherShopChoice ? <p>Shop đã có mã ở nhóm giao khác.</p> :
+                code && <p>{checked ? 'Mã đã được kiểm tra theo báo giá.' : 'Lấy báo giá của nhóm để xác nhận mã.'}</p>}
+            </fieldset>
+          })}
+        </section>
+      </CheckoutVoucherPicker> : <>{platformPicker}{shippingPicker}</>}
       <aside className="mixedTotals" aria-label="Tổng checkout theo phương thức">
         <dl><div><dt>Thanh toán trước</dt><dd>{format(totals.prepaid)}</dd></div>
-          <div><dt>Thanh toán khi nhận hàng</dt><dd>{format(totals.cod)}</dd></div></dl>
+          <div><dt>Thanh toán khi nhận hàng</dt><dd>{format(totals.cod)}</dd></div>
+          <div><dt>Tổng các nhóm đã có số tiền</dt><dd>{format(totals.prepaid == null ? null : totals.prepaid + totals.cod)}</dd></div></dl>
         <p role="status">{totals.counted}/{groups.length} nhóm có số tiền xác nhận · {committedCount}/{groups.length} nhóm đã tạo đơn</p>
         {committedCount < groups.length && <p>Các nhóm chưa tạo đơn vẫn cần xử lý riêng.</p>}
       </aside>
@@ -181,7 +229,7 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
           pending={entry.pending ?? Boolean(readCheckoutAttempt(accountId, scope))} failure={entry.failure}
           voucher={voucher} voucherConflict={conflict} onVoucher={onVoucher} cartReady={cartReady}
           voucherPlanId={voucherPlanId} voucherBlocked={Boolean(plan.voucherRequestId || plan.shippingRequestId)}
-          sharedDiscount={shared?.discount_vnd} shippingHoldId={shippingHoldId}/>
+          sharedDiscount={shared?.discount_vnd} shippingHoldId={shippingHoldId} voucherPicker={shippingVoucherEnabled}/>
       })}
     </>}
   </main>

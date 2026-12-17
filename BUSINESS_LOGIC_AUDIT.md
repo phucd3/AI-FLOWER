@@ -2014,3 +2014,11 @@ Hồi quy PostgreSQL tái hiện lỗi tên cột quyết toán trong guard rele
 ### BL-280 P1 — Đảo tài trợ cước sau bàn giao cần quyết định và bút toán riêng
 
 Review độc lập xác minh FinancialCase hiện giới hạn tiền cước hoàn theo số khách thực trả. Phần tài trợ cước của sàn vẫn được giữ trong phép tính quyết toán và chi phí MIS. Trường hợp cần giữ hoặc đảo tài trợ sau bàn giao, kể cả khi cước khách trả bằng 0, chưa có quyết định tài chính bất biến và bút toán điều chỉnh sau quyết toán. Shipping Voucher Financial Closure còn OPEN. [Hồ sơ TEST](output/marketplace-upgrade/shipping-voucher-order-checkpoint/verification.json)
+
+### BL-281 P2 — Đơn một nhóm và thay đổi voucher chặn giữ ưu đãi độc lập
+
+Giao diện và API cũ yêu cầu tối thiểu hai nhóm cho kế hoạch voucher toàn sàn. Chrome và Edge trên TEST cũng tái hiện việc giữ voucher cước làm mất proof còn hạn của tiền hàng, khiến nút giữ voucher tiền hàng bị vô hiệu hóa. Bản sửa cho một nhóm dùng cùng vòng đời giữ lượt và tách proof phạm vi khỏi báo giá thanh toán. Khi đổi ưu đãi phải xem báo giá thanh toán mới trước khi tạo đơn. Khi điều kiện giao hoặc dòng hàng đổi thì bỏ proof tương ứng. [Hồ sơ browser và PostgreSQL](output/marketplace-upgrade/stacked-voucher-checkpoint/verification.json)
+
+### BL-282 P2 — Trạng thái mã Shop và tổng ưu đãi có thể hiển thị sai nhóm
+
+Review độc lập phát hiện việc đối chiếu riêng chuỗi mã có thể đánh dấu mã Shop của nhóm khác là đã kiểm tra, và tổng ưu đãi có thể trộn lượt giữ với đơn đã tạo. Bản sửa xác định mã đã kiểm theo khóa nhóm và báo giá còn hạn. Tổng trong màn chọn voucher chỉ gồm phần giảm đã xác nhận cho các nhóm chưa tạo đơn.

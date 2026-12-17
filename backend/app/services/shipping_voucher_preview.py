@@ -104,7 +104,13 @@ def preview(db, customer_id, code, proofs):
         raise HTTPException(503, 'Xem trước voucher cước chỉ khả dụng trên Commercial TEST đã chuẩn bị.')
     groups = _verified_groups(customer_id, proofs)
     policy, _ = _policy(db, code)
-    return _allocation(policy, groups, customer_id, db.scalar(text('SELECT clock_timestamp()')))
+    calculated = _allocation(policy, groups, customer_id, db.scalar(text('SELECT clock_timestamp()')))
+    return calculated | {'voucher': {
+        'code': code, 'discount_type': 'FIXED' if policy.fixed_vnd is not None else 'PERCENTAGE',
+        'discount_value': policy.fixed_vnd if policy.fixed_vnd is not None else Decimal(policy.percentage_bps) / 100,
+        'max_discount': policy.max_discount_vnd, 'min_subtotal': policy.min_subtotal_vnd, 'ends_at': policy.ends_at,
+        'fulfillment': sorted(policy.methods), 'destinations': sorted(policy.destinations),
+    }}
 
 
 def require_hold_schema(db):
@@ -134,7 +140,7 @@ def _closed(db, customer_id, hold_id):
 
 
 def _view(hold_id, row):
-    return {'hold_id': hold_id, 'status': row['status'], 'expires_at': row['expires_at'],
+    return {'hold_id': hold_id, 'code': row['code'], 'status': row['status'], 'expires_at': row['expires_at'],
             'total_shipping_discount_vnd': row['discount_vnd'], 'groups': row['allocation']}
 
 

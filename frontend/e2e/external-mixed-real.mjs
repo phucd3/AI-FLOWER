@@ -34,7 +34,7 @@ try{
   const prefixed=meta.shipping_order&&['/api/v1/admin/shipping-vouchers','/api/v1/admin/finance/confirmation',
     '/api/v1/admin/finance/approval-policy'].includes(url.pathname)
   const endpoint=(prefixed?url.pathname:url.pathname.slice('/api/v1'.length))+url.search
-  const voucherPost=meta.shared_voucher&&(endpoint==='/orders/mixed/voucher-preview'||endpoint===voucherPlanPath||
+  const voucherPost=(meta.shared_voucher||meta.stacked)&&(endpoint==='/orders/mixed/voucher-preview'||endpoint===voucherPlanPath||
     /^\/orders\/mixed\/voucher-reservations\/[0-9a-f-]{36}\/cancel$/u.test(endpoint))
   const allowed=meta.shipping_preview?['/orders/external/quote','/orders/mixed/shipping-voucher-preview']:
     ['/orders/external/quote','/orders/checkout']
@@ -80,7 +80,8 @@ try{
   await checkShippingVoucherPreview()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
   await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
-   scope:meta.shipping_order?'Admin, Seller and Customer shipping voucher issuance, budget, hold and pending order via isolated Backend/PostgreSQL':'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
+   scope:meta.stacked?'Admin and Seller issue shipping vouchers; Customer reserves two independent vouchers and creates one pending carrier order through real Backend/PostgreSQL':
+   meta.shipping_order?'Admin, Seller and Customer shipping voucher issuance, budget, hold and pending order via isolated Backend/PostgreSQL':'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
  }else if(meta.shared_voucher){
   await checkSharedVoucher()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
@@ -269,6 +270,9 @@ async function issueShippingVoucher(account,code){
 }
 
 async function checkShippingVoucherPreview(){
+ if(meta.stacked){
+  for(const name of meta.stack_excluded)await page.getByRole('checkbox',{name:'Chọn '+name,exact:true}).uncheck()
+ }
  await page.getByRole('button',{name:'Thanh toán theo nhóm giao hàng',exact:true}).click()
  await page.getByRole('button',{name:'Xác nhận nhóm giao',exact:true}).click()
  const shop=meta.shops[0]
@@ -279,12 +283,29 @@ async function checkShippingVoucherPreview(){
  await group.getByLabel('Ngày nhận mong muốn',{exact:true}).fill(meta.arrival)
  await group.getByLabel('Hãng và dịch vụ cho '+shop.name,{exact:true}).selectOption(shop.tariff)
  await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+ await group.getByRole('heading',{name:'Kiểm tra báo giá',exact:true}).waitFor()
+ const dialog=page.getByRole('dialog',{name:'Voucher thanh toán'})
+ if(meta.shipping_order)await page.getByRole('button',{name:'Chọn voucher',exact:true}).click()
  const preview=page.getByRole('region',{name:'Xem trước voucher giảm cước'})
+ if(meta.stacked){
+  const platformPreview=dialog.getByRole('region',{name:'Voucher toàn sàn'})
+  const shopInput=dialog.getByRole('region',{name:'Voucher Shop'}).getByRole('textbox')
+  await shopInput.fill('SHOP-STACK-TEST')
+  await platformPreview.getByLabel('Nhập mã voucher toàn sàn').fill(meta.voucher)
+  await platformPreview.getByRole('button',{name:'Xem phân bổ',exact:true}).click()
+  await platformPreview.getByText(/Giảm tiền hàng từ Shop 50\.000 ₫/u).waitFor()
+  assert.equal(await platformPreview.getByRole('button',{name:'Giữ một lượt cho các nhóm',exact:true}).count(),0)
+  await shopInput.clear()
+  await preview.getByLabel('Mã voucher giảm cước',{exact:true}).fill('SHIP-UNKNOWN')
+  await preview.getByRole('button',{name:'Xem mức giảm cước',exact:true}).click()
+  await preview.getByRole('alert').getByText('Không tìm thấy voucher cước.',{exact:true}).waitFor()
+ }
+
  await preview.getByLabel('Mã voucher giảm cước',{exact:true}).fill('SHIP-TEST')
  await preview.getByRole('button',{name:'Xem mức giảm cước',exact:true}).click()
  await preview.getByText(/Cước gốc 100\.000 ₫ · Giảm 20\.000 ₫ · Cước dự kiến 80\.000 ₫/u).waitFor()
  assert.equal(calls.filter(call=>call.path==='/orders/checkout').length,0)
- const result=calls.find(call=>call.path==='/orders/mixed/shipping-voucher-preview')
+ const result=calls.findLast(call=>call.path==='/orders/mixed/shipping-voucher-preview')
  assert.equal(result.status,200)
  assert.equal(result.response.status,'PREVIEW_ONLY')
  assert.equal(result.response.groups[0].seller_freight_entitlement_vnd,100000)
@@ -294,17 +315,36 @@ async function checkShippingVoucherPreview(){
  if(!meta.shipping_order)return
  await preview.getByRole('button',{name:'Giữ voucher cước cho nhóm đã báo giá',exact:true}).click()
  await preview.getByText(/Đã giữ voucher cước/u).waitFor()
+ if(meta.stacked){
+  const platform=dialog.getByRole('region',{name:'Voucher toàn sàn'})
+  await platform.getByLabel('Nhập mã voucher toàn sàn',{exact:true}).fill(meta.voucher)
+  await platform.getByRole('button',{name:'Xem phân bổ',exact:true}).click()
+  await platform.getByText(/Tổng giảm 30\.000 ₫/u).waitFor()
+  await platform.getByRole('button',{name:'Giữ một lượt cho các nhóm',exact:true}).click()
+  await dialog.getByText('2 voucher đã chọn',{exact:true}).waitFor()
+  await dialog.getByText('Tổng giảm cho nhóm chưa đặt 50.000 ₫',{exact:true}).waitFor()
+  for(const width of [320,360,390,768,1024,1440]){
+   await page.setViewportSize({width,height:820})
+   const control=await dialog.getByRole('button',{name:'Đồng ý',exact:true}).boundingBox()
+   assert(control&&control.x>=0&&control.x+control.width<=width+1&&control.y+control.height<=820)
+   assert(await dialog.locator('.voucherPickerBody').evaluate(body=>body.scrollWidth<=body.clientWidth+1))
+   await page.screenshot({path:path.join(out,`voucher-picker-${meta.shipping_preview}-${width}.png`),fullPage:true})
+  }
+  cases.push('Two independent selections remain selected at all six requested widths and show a confirmed 50000 VND saving.')
+ }
+ await dialog.getByRole('button',{name:'Đồng ý',exact:true}).click()
  await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
  await group.getByText('Cước gốc',{exact:true}).waitFor()
  const revised=calls.findLast(call=>call.path==='/orders/external/quote')
  assert.equal(Number(revised.response.delivery_fee),80000)
- assert.equal(Number(revised.response.total_amount),880000)
+ assert.equal(Number(revised.response.total_amount),meta.stacked?850000:880000)
+ if(meta.stacked)assert.equal(Number(revised.response.goods_voucher.discount_vnd),30000)
  await group.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
  await group.getByRole('link',{name:/thanh toán/iu}).waitFor()
  const checkout=calls.filter(call=>call.path==='/orders/checkout')
  assert.equal(checkout.length,1)
  assert.equal(checkout[0].status,201)
- assert.equal(Number(checkout[0].response.total_amount),880000)
+ assert.equal(Number(checkout[0].response.total_amount),meta.stacked?850000:880000)
  cases.push('One confirmed hold and quote create one pending order with discounted cash, without reaching the provider.')
  await page.screenshot({path:path.join(out,`shipping-order-${meta.shipping_preview}.png`),fullPage:true})
 }
