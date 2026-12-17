@@ -617,6 +617,8 @@ class VoucherCreateIn(BaseModel):
     variant_ids: list[Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]] = Field(default_factory=list, max_length=100)
     target_segment: Literal["NEW", "RETURNING", "LOYAL", "VIP", "AT_RISK", "INACTIVE", "POTENTIAL"] | None = None
 
+    allow_partial_discount: bool = Field(default=False, strict=True)
+
     @field_validator("discount_value", "max_discount", "min_subtotal", mode="before")
     @classmethod
     def voucher_decimal(cls, value):
@@ -668,7 +670,8 @@ class VoucherCreateIn(BaseModel):
             raise ValueError("Hạn voucher phải sau thời điểm bắt đầu")
         if self.usage_limit is not None and self.per_customer_limit > self.usage_limit:
             raise ValueError("Lượt dùng cho mỗi khách không được vượt tổng số lượt")
-        advanced = self.budget_vnd is not None or self.product_ids or self.variant_ids or self.target_segment
+        advanced = (self.budget_vnd is not None or self.product_ids or self.variant_ids
+                    or self.target_segment or self.allow_partial_discount)
         if advanced and (self.funded_by is None or self.budget_vnd is None):
             raise ValueError("Voucher có ngân sách hoặc đối tượng phải khai báo nguồn tài trợ và ngân sách")
         if self.funded_by is not None and self.budget_vnd is None:
@@ -689,6 +692,8 @@ class VoucherOut(BaseModel):
     product_ids: list[int] = Field(default_factory=list)
     variant_ids: list[int] = Field(default_factory=list)
     target_segment: str | None = None
+    allow_partial_discount: bool = False
+
 
 class VoucherApplyOut(BaseModel):
     code: str; discount_amount: Decimal; subtotal: Decimal; total: Decimal

@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {Link,useNavigate,useSearchParams} from 'react-router-dom'
 import {api} from '../services/api'
 import {useStore} from '../context/StoreContext'
-import {businessDate,checkoutErrorMessage} from '../utils/checkoutSchedule'
+import {businessDate,checkoutErrorMessage,voucherMinimumNotice} from '../utils/checkoutSchedule'
 import {cartSelectionSignature,checkoutSelection,checkoutFingerprint,readCheckoutAttempt,saveCheckoutAttempt} from '../utils/cartCheckout'
 import {maskPhone} from '../utils/privacy'
 import './external-checkout.css'
@@ -40,7 +40,13 @@ function Content({group}){
  const groupVoucher=group?.voucher
  const voucherPlanId=group?.voucherPlanId
  const shippingHoldId=group?.shippingHoldId
- useEffect(()=>{if(groupVoucher!==undefined)invalidate(true)},[groupVoucher,voucherPlanId,shippingHoldId])
+ useEffect(()=>{if(groupVoucher!==undefined)invalidate(true)},[groupVoucher,voucherPlanId])
+ useEffect(()=>{
+  if(!group)return
+  invalidate(true)
+  setEligibility(prior=>prior?{shippingVoucherProof:prior.shippingVoucherProof,
+    shippingVoucherProofExpiresAt:prior.shippingVoucherProofExpiresAt}:null)
+ },[shippingHoldId])
  const body=()=>{
   const target=addresses.find(row=>row.id===Number(address))
   if(!target)throw Error('Chọn địa chỉ nhận hàng đã lưu.')
@@ -65,6 +71,8 @@ function Content({group}){
    const result=await api.externalOrderQuote(body())
    if(request!==generation.current)return
    if(!result||result.eligible!==true||typeof result.delivery_quote_token!=='string'||!['total_amount','subtotal','delivery_fee','discount_amount'].every(key=>(typeof result[key]==='number'||typeof result[key]==='string'&&result[key].trim())&&Number.isSafeInteger(Number(result[key]))&&Number(result[key])>=0)||Number(result.total_amount)<=0||Number(result.subtotal)+Number(result.delivery_fee)-Number(result.discount_amount)!==Number(result.total_amount))throw Error('Báo giá chưa đầy đủ. Chưa thể tạo đơn.')
+   if(result.minimum_payable_vnd!=null&&(!Number.isSafeInteger(result.minimum_payable_vnd)||Number(result.total_amount)<result.minimum_payable_vnd))
+    throw Error('Báo giá chưa đáp ứng giá trị thanh toán tối thiểu của đơn.')
    if(group){
     const expiresAt=Date.parse(result.quote_expires_at)
     setEligibility(prior=>({
@@ -127,7 +135,7 @@ function Content({group}){
    {quote.goods_voucher&&<div><dt>{quote.goods_voucher.scope==='SHOP'?'Voucher Shop':'Voucher tiền hàng toàn sàn'}</dt>
      <dd>{money(quote.goods_voucher.discount_vnd)}</dd></div>}
    {Number(quote.discount_amount)>Number(quote.goods_voucher?.discount_vnd||0)&&
-     <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-Number(quote.goods_voucher?.discount_vnd||0))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl><p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
+     <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-Number(quote.goods_voucher?.discount_vnd||0))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl>{quote.voucher_discount_adjusted&&<p role="status">{voucherMinimumNotice(quote)}</p>}<p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
  </Container>
 }
 export default function ExternalCheckout({group}={}){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id} group={group}/>}

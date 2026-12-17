@@ -14,7 +14,7 @@ from app.services import finance_approval, mixed_voucher_reservations
 from app.services.commercial_money import VND, allocate_discount, round_amount
 
 
-FIELDS = {"budget_vnd", "funded_by", "product_ids", "variant_ids", "target_segment"}
+FIELDS = {"budget_vnd", "funded_by", "product_ids", "variant_ids", "target_segment", "allow_partial_discount"}
 
 
 def available(db):
@@ -25,8 +25,9 @@ def get_terms(db, voucher_id):
     if not available(db):
         return None
     return db.execute(text("""
-        SELECT budget_vnd, funded_by, product_ids, variant_ids, target_segment, COALESCE(policy_enabled, enabled) AS enabled
-        FROM public.commercial_voucher_terms WHERE voucher_id = :id
+        SELECT budget_vnd, funded_by, product_ids, variant_ids, target_segment, COALESCE(policy_enabled, enabled) AS enabled,
+               COALESCE((to_jsonb(terms)->>'allow_partial_discount')::boolean, false) AS allow_partial_discount
+        FROM public.commercial_voucher_terms AS terms WHERE voucher_id = :id
     """), {"id": voucher_id}).mappings().one_or_none()
 
 
@@ -44,10 +45,15 @@ def save_terms(db, voucher, terms, enabled):
         raise HTTPException(422, "Sản phẩm hoặc SKU chưa thuộc cửa hàng của voucher")
     if terms["target_segment"] and not active_rfm(db):
         raise HTTPException(409, "Chưa có chính sách RFM đang hiệu lực")
-    db.execute(text("""
+    allow_partial = terms.get("allow_partial_discount", False)
+    if allow_partial and not db.scalar(text("SELECT to_regclass('public.commercial_order_minimum_payable')")):
+        raise HTTPException(503, "Chính sách hạn mức voucher chưa sẵn sàng.")
+    columns, values = (", allow_partial_discount", ", true") if allow_partial else ("", "")
+    db.execute(text(f"""
         INSERT INTO public.commercial_voucher_terms
-            (voucher_id, budget_vnd, funded_by, product_ids, variant_ids, target_segment, enabled, policy_enabled)
-        VALUES (:id, :budget_vnd, :funded_by, CAST(:product_ids AS jsonb), CAST(:variant_ids AS jsonb), :target_segment, false, :enabled)
+            (voucher_id, budget_vnd, funded_by, product_ids, variant_ids, target_segment, enabled, policy_enabled{columns})
+        VALUES (:id, :budget_vnd, :funded_by, CAST(:product_ids AS jsonb), CAST(:variant_ids AS jsonb),
+                :target_segment, false, :enabled{values})
     """), {**terms, "id": voucher.id, "enabled": enabled, "product_ids": json.dumps(terms["product_ids"]),
            "variant_ids": json.dumps(terms["variant_ids"])})
 

@@ -140,6 +140,9 @@ async def lifespan(app):
         commercial_runtime.verify_ledger(engine)
         commercial_runtime.verify_provenance(engine, settings.commercial_data_mode)
         commercial_runtime.verify_order_provenance(engine)
+        if settings.commercial_checkout_enabled or settings.commercial_cod_checkout_enabled:
+            from app.services.minimum_order_payable import verify_schema_ready as verify_minimum_payable_schema
+            verify_minimum_payable_schema(engine)
     if settings.academic_demo:
         from app.railway_academic import verify_runtime
         verify_runtime(engine)

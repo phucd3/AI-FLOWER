@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import commercial_subsidies, loyalty_checkout, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
+from app.services import commercial_subsidies, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -6570,13 +6570,14 @@ def validate_voucher(
     time_slot: str = "17:00-18:00", shipping_city: str | None = None, shipping_district: str | None = None,
     address_id: int | None = None, latitude: Decimal | None = None, longitude: Decimal | None = None,
     loyalty_points: int = 0, mixed_shop_id: Annotated[int | None, Query(ge=1, le=CART_INTEGER_MAX)] = None,
+    payment_method: Literal["COD", "WALLET", "PAYOS", "DEMO", "QR_BANKING"] | None = None,
 ):
     if address_id is None and (latitude is None or longitude is None):
         raise HTTPException(503, DELIVERY_TOTAL_UNAVAILABLE)
     quote = delivery_quote(delivery_type=delivery_type, delivery_date=delivery_date, time_slot=time_slot,
                            shipping_city=shipping_city, shipping_district=shipping_district, address_id=address_id,
                            latitude=latitude, longitude=longitude, cart_item_ids=cart_item_ids, user=user, db=db,
-                           voucher_code=code, loyalty_points=loyalty_points, mixed_shop_id=mixed_shop_id)
+                           voucher_code=code, loyalty_points=loyalty_points, mixed_shop_id=mixed_shop_id, payment_method=payment_method)
     if quote["reason"] == "CART_EMPTY":
         raise HTTPException(400, "Vui lòng chọn lại sản phẩm trong giỏ hàng")
     if not quote["eligible"] or quote["total_fee"] is None:
@@ -6636,15 +6637,18 @@ class MixedVoucherPreviewIn(BaseModel):
     groups: list[MixedVoucherGroupIn] = Field(min_length=1, max_length=20)
 
 
-class MixedVoucherStackPreviewIn(MixedVoucherPreviewIn):
-    shop_voucher_codes: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}$')],
-                             Annotated[str, Field(min_length=3, max_length=40)]] = Field(default_factory=dict, max_length=20)
-
-
 class MixedVoucherQuoteProof(BaseModel):
     model_config = ConfigDict(extra='forbid')
     token: Annotated[str, Field(min_length=1, max_length=1024)]
     service_date: date
+    net_freight_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)] | None = None
+    payment_method: Literal["COD", "WALLET", "PAYOS"] | None = None
+
+
+class MixedVoucherStackPreviewIn(MixedVoucherPreviewIn):
+    shop_voucher_codes: dict[Annotated[str, Field(pattern=r'^[1-9][0-9]{0,9}$')],
+                             Annotated[str, Field(min_length=3, max_length=40)]] = Field(default_factory=dict, max_length=20)
+    quote_proofs: dict[str, MixedVoucherQuoteProof] = Field(default_factory=dict, max_length=20)
 
 
 class ShippingVoucherQuoteGroupIn(BaseModel):
@@ -6816,12 +6820,15 @@ class MixedVoucherReservationIn(MixedVoucherPreviewIn):
                                        Annotated[int, Field(strict=True, ge=0, le=999_999_999_999)]] = Field(min_length=1, max_length=20)
 
 
-def _mixed_quote_proof(db, customer_id, shop_id, fulfillment, service_date, lines, expires_at):
+def _mixed_quote_proof(db, customer_id, shop_id, fulfillment, service_date, lines, expires_at,
+                       *, net_freight, payment_method):
     if shop_id is None or not mixed_voucher_reservations.schema_present(db):
         return None
-    digest = mixed_voucher_reservations.eligibility_digest(customer_id, shop_id, fulfillment, service_date, lines)
+    pricing = {'net_freight_vnd': int(net_freight), 'payment_method': payment_method}
+    digest = mixed_voucher_reservations.eligibility_digest(
+        customer_id, shop_id, fulfillment, service_date, lines, pricing=pricing)
     return {'token': issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(), expires_at=expires_at),
-            'service_date': service_date}
+            'service_date': service_date, **pricing}
 
 
 @router.get('/orders/mixed/voucher-support')
@@ -6830,6 +6837,37 @@ def mixed_voucher_support(response: Response, user: User = Depends(current_user)
     response.headers['Cache-Control'] = 'no-store'
     return {'available': settings.mixed_checkout_available and settings.commercial_checkout_available_for(user.id)
                          and mixed_voucher_reservations.schema_present(db)}
+
+
+def _mixed_voucher_group_budgets(payload, user_id, db, lines, line_groups, *, lock):
+    proofs = payload.quote_proofs
+    lines_by_group = defaultdict(list)
+    for item, gross in lines:
+        lines_by_group[line_groups[item.id]].append((item, gross))
+    if (lock or proofs) and set(proofs) != {f'{shop}:{method}' for shop, method in lines_by_group}:
+        raise HTTPException(422, 'Cần báo giá còn hiệu lực cho từng nhóm.')
+    budgets = {}
+    for (shop, method), group_lines in lines_by_group.items():
+        key = f'{shop}:{method}'
+        proof = proofs.get(key)
+        pricing = None
+        if proof is not None:
+            if proof.net_freight_vnd is not None:
+                pricing = {'net_freight_vnd': proof.net_freight_vnd, 'payment_method': proof.payment_method}
+            digest = mixed_voucher_reservations.eligibility_digest(
+                user_id, shop, method, proof.service_date, group_lines, pricing=pricing)
+            if (proof.service_date < _business_today() or
+                    not verified_delivery_quote_id(proof.token, digest, settings.jwt_secret.get_secret_value())):
+                raise HTTPException(409, 'Báo giá gốc của nhóm đã thay đổi. Vui lòng lấy lại báo giá.')
+            if lock and any(not availability_for_variant(item.variant, proof.service_date, db, item.quantity)[0]
+                            for item, _ in group_lines):
+                raise HTTPException(409, 'Một nhóm đã thay đổi tồn kho hoặc công suất. Vui lòng lấy lại báo giá.')
+        payment_method = 'PAYOS' if method == 'EXTERNAL' else proof.payment_method if pricing else None
+        minimum = minimum_order_payable.minimum_for(payment_method)
+        gross = sum(amount for _, amount in group_lines)
+        freight = pricing['net_freight_vnd'] if pricing else 0
+        budgets[key] = int(minimum_order_payable.limit_goods_discount(gross, freight, gross, minimum))
+    return budgets
 
 
 def _mixed_voucher_plan(payload, user, db, *, lock=False, shop_codes=None):
@@ -6870,6 +6908,7 @@ def _mixed_voucher_plan(payload, user, db, *, lock=False, shop_codes=None):
         gross = _checkout_line(db, item)[2]
         subtotals[shop_id] += gross
         lines.append((item, gross))
+    group_budgets = _mixed_voucher_group_budgets(payload, user.id, db, lines, line_groups, lock=lock)
     shop_discounts = {}
     if shop_codes:
         if any(int(key) not in subtotals for key in shop_codes):
@@ -6878,59 +6917,66 @@ def _mixed_voucher_plan(payload, user, db, *, lock=False, shop_codes=None):
         for shop_key, code in sorted(shop_codes.items(), key=lambda entry: int(entry[0])):
             shop_id = int(shop_key)
             shop_lines = [(item, gross) for item, gross in lines if line_groups[item.id][0] == shop_id]
-            shop_voucher, amount, _, covered = _checkout_voucher(
-                db, user.id, code, {shop_id: subtotals[shop_id]}, lines=shop_lines, mixed_shop_id=shop_id)
+            shop_voucher, amount, _, covered, _ = _price_checkout_voucher(
+                db, user.id, code, {shop_id: subtotals[shop_id]}, lines=shop_lines, mixed_shop_id=shop_id,
+                defer_budget=True)
             shop_funding = commercial_vouchers.funding_policy(db, shop_voucher)
             allocations = allocate_mixed_voucher(
                 (VoucherAllocationTarget(item.id, '%s:%s' % line_groups[item.id], int(gross))
                  for item, gross in shop_lines if item.id in covered and gross > 0),
-                discount_vnd=int(amount), platform_bps=shop_funding['platform_bps'] if shop_funding else 0)
-            shop_discounts[shop_key] = {'code': shop_voucher.code, 'discount_vnd': int(amount),
+                discount_vnd=int(amount), platform_bps=shop_funding['platform_bps'] if shop_funding else 0,
+                group_budgets=group_budgets)
+            actual = sum(share.discount_vnd for share in allocations)
+            _validate_mixed_voucher_amount(db, shop_voucher, amount, actual)
+            shop_discounts[shop_key] = {'code': shop_voucher.code, 'discount_vnd': actual,
+                                        'voucher_discount_adjusted': actual != amount,
                                         'lines': [vars(share) for share in allocations]}
             for share in allocations:
                 remaining[share.target_id] -= share.discount_vnd
-            subtotals[shop_id] -= amount
+                group_budgets[share.group_key] -= share.discount_vnd
+            subtotals[shop_id] -= actual
         platform_lines = [(item, remaining[item.id]) for item, _ in lines]
     else:
         platform_lines = lines
-    voucher, discount, _, eligible = _checkout_voucher(
-        db, user.id, payload.voucher_code, subtotals, lines=platform_lines, lock=lock, platform_preview=True)
-    if lock:
-        lines_by_group = defaultdict(list)
-        for item, gross in lines:
-            lines_by_group[line_groups[item.id]].append((item, gross))
-        if set(payload.quote_proofs) != {f'{shop}:{method}' for shop, method in group_keys}:
-            raise HTTPException(422, 'Cần báo giá còn hiệu lực cho từng nhóm.')
-        for (shop, method), group_lines in lines_by_group.items():
-            proof = payload.quote_proofs[f'{shop}:{method}']
-            digest = mixed_voucher_reservations.eligibility_digest(user.id, shop, method, proof.service_date, group_lines)
-            if (proof.service_date < _business_today() or
-                    not verified_delivery_quote_id(proof.token, digest, settings.jwt_secret.get_secret_value())):
-                raise HTTPException(409, 'Báo giá gốc của nhóm đã thay đổi. Vui lòng lấy lại báo giá.')
-            if any(not availability_for_variant(item.variant, proof.service_date, db, item.quantity)[0]
-                   for item, _ in group_lines):
-                raise HTTPException(409, 'Một nhóm đã thay đổi tồn kho hoặc công suất. Vui lòng lấy lại báo giá.')
+    voucher, discount, _, eligible, _ = _price_checkout_voucher(
+        db, user.id, payload.voucher_code, subtotals, lines=platform_lines, lock=lock, platform_preview=True,
+        defer_budget=True)
     terms = commercial_vouchers.get_terms(db, voucher.id)
     funding = commercial_vouchers.funding_policy(db, voucher)
     if not terms or not funding or funding["funded_by"] != "PLATFORM" or funding["platform_bps"] != 10000:
         raise HTTPException(409, "Voucher toàn sàn cần tài trợ nền tảng đã được duyệt.")
     targets = [VoucherAllocationTarget(item.id, "%s:%s" % line_groups[item.id], int(gross))
                for item, gross in platform_lines if item.id in eligible and gross > 0]
-    shares = allocate_mixed_voucher(targets, discount_vnd=int(discount), platform_bps=funding["platform_bps"])
+    shares = allocate_mixed_voucher(targets, discount_vnd=int(discount), platform_bps=funding["platform_bps"],
+                                    group_budgets=group_budgets)
+    actual = sum(share.discount_vnd for share in shares)
+    _validate_mixed_voucher_amount(db, voucher, discount, actual, terms=terms)
     by_group = {f"{shop}:{method}": 0 for shop, method in sorted(group_keys)}
     for share in shares:
         by_group[share.group_key] += share.discount_vnd
-    return voucher, terms, funding, lines, line_groups, eligible, shares, by_group, int(discount), shop_discounts
+    nominal_by_group = dict.fromkeys(by_group, 0)
+    for share in allocate_mixed_voucher(targets, discount_vnd=int(discount), platform_bps=funding["platform_bps"]):
+        nominal_by_group[share.group_key] += share.discount_vnd
+    adjusted_groups = {group for group, amount in by_group.items() if amount != nominal_by_group[group]}
+    return voucher, terms, funding, lines, line_groups, eligible, shares, by_group, actual, shop_discounts, adjusted_groups
+
+
+def _validate_mixed_voucher_amount(db, voucher, nominal, actual, *, terms=None):
+    terms = terms if terms is not None else commercial_vouchers.get_terms(db, voucher.id)
+    if not actual or (actual != nominal and not (terms and terms["allow_partial_discount"])):
+        raise HTTPException(409, {"message": "CHECKOUT_VOUCHER_MINIMUM_CONFLICT"})
+    if terms:
+        commercial_vouchers.validate_budget(db, voucher.id, actual, terms["budget_vnd"])
 
 
 @router.post("/orders/mixed/voucher-preview")
 def mixed_voucher_preview(payload: MixedVoucherStackPreviewIn, response: Response,
                           user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer_role(user)
-    voucher, _, _, _, _, _, shares, by_group, discount, shop_discounts = _mixed_voucher_plan(
+    voucher, _, _, _, _, _, shares, by_group, discount, shop_discounts, adjusted_groups = _mixed_voucher_plan(
         payload, user, db, shop_codes=payload.shop_voucher_codes)
     response.headers["Cache-Control"] = "no-store"
-    return {"status": "PREVIEW_ONLY", "discount_vnd": discount,
+    return {"status": "PREVIEW_ONLY", "discount_vnd": discount, "voucher_discount_adjusted": bool(adjusted_groups),
             "group_discounts_vnd": by_group, "lines": [vars(share) for share in shares],
             **({"shop_vouchers": shop_discounts, "reservation_available": False} if shop_discounts else {}),
             "voucher": {"code": voucher.code, "name": voucher.name, "discount_type": voucher.discount_type,
@@ -6957,7 +7003,7 @@ def reserve_mixed_voucher(payload: MixedVoucherReservationIn, response: Response
         if existing['request_hash'] != request_hash:
             raise HTTPException(409, 'Phiên voucher đã được dùng với dữ liệu khác.')
         return mixed_voucher_reservations.plan_view(db, existing)
-    voucher, terms, funding, lines, line_groups, eligible, shares, by_group, discount, _ = _mixed_voucher_plan(
+    voucher, terms, funding, lines, line_groups, eligible, shares, by_group, discount, _, adjusted_groups = _mixed_voucher_plan(
         payload, user, db, lock=True)
     if discount != payload.expected_discount_vnd or by_group != payload.expected_group_discounts_vnd:
         raise HTTPException(409, 'Số tiền giảm đã thay đổi. Vui lòng kiểm tra lại ưu đãi.')
@@ -6965,8 +7011,12 @@ def reserve_mixed_voucher(payload: MixedVoucherReservationIn, response: Response
     discounts = {share.target_id: share.discount_vnd for share in shares}
     snapshots = defaultdict(list)
     for item, amount in sorted(lines, key=lambda row: row[0].id):
-        snapshots[line_groups[item.id]].append(mixed_voucher_reservations.snapshot_line(item, amount) |
-                                               {'discount_vnd': discounts.get(item.id, 0), 'eligible': item.id in eligible})
+        group_key = line_groups[item.id]
+        line = mixed_voucher_reservations.snapshot_line(item, amount) | {
+            'discount_vnd': discounts.get(item.id, 0), 'eligible': item.id in eligible}
+        if "%s:%s" % group_key in adjusted_groups:
+            line['minimum_payable_adjusted'] = True
+        snapshots[group_key].append(line)
     reserved = [{'shop_id': shop, 'fulfillment': method, 'discount_vnd': by_group[f'{shop}:{method}'],
                  'cart_snapshot': snapshot} for (shop, method), snapshot in sorted(snapshots.items())
                 if by_group[f'{shop}:{method}']]
@@ -7012,8 +7062,16 @@ def cancel_mixed_voucher(plan_id: UUID, response: Response, user: User = Depends
 
 def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False,
                       mixed_shop_id=None, platform_preview=False):
+    return _price_checkout_voucher(
+        db, customer_id, code, shop_subtotals, lines=lines, lock=lock, mixed_shop_id=mixed_shop_id,
+        platform_preview=platform_preview,
+    )[:4]
+
+
+def _price_checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=False,
+                      mixed_shop_id=None, platform_preview=False, net_freight=None, payment_method=None, defer_budget=False):
     if code is None:
-        return None, Decimal("0"), Decimal("0"), set()
+        return None, Decimal("0"), Decimal("0"), set(), False
     if settings.marketplace_community_enabled and not platform_preview:
         # Follow/save and checkout serialize this account before any Voucher lock.
         db.execute(select(User.id).where(User.id == customer_id).with_for_update())
@@ -7037,32 +7095,43 @@ def _checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), lock=F
         eligible_subtotal = sum(eligible.values(), Decimal(0))
     discount = _voucher_discount(voucher, customer_id, eligible_subtotal, set(shop_subtotals), db,
                                  active=terms["enabled"] if terms else None)
+    nominal_discount = discount
+    if net_freight is not None:
+        discount = minimum_order_payable.limit_goods_discount(
+            sum(shop_subtotals.values(), Decimal(0)), net_freight, discount,
+            minimum_order_payable.minimum_for(payment_method),
+            allow_partial=bool(terms and terms["allow_partial_discount"]),
+        )
     if terms:
         if terms["funded_by"] != "SELLER" and not commercial_vouchers.funding_policy(db, voucher):
             raise HTTPException(409, "Nguồn tài trợ voucher đang chờ phê duyệt")
         commercial_vouchers.require_segment(db, voucher, terms, customer_id)
-        commercial_vouchers.validate_budget(db, voucher.id, discount, terms["budget_vnd"])
+        if not defer_budget:
+            commercial_vouchers.validate_budget(db, voucher.id, discount, terms["budget_vnd"])
     if commercial_cod.guarded():
         funding = commercial_vouchers.funding_policy(db, voucher)
         if funding and funding['platform_bps'] > 0:
             raise HTTPException(403, 'COD đợt mở này chỉ sử dụng voucher do Seller tài trợ.')
-    return voucher, discount, eligible_subtotal, set(eligible)
+    return voucher, discount, eligible_subtotal, set(eligible), discount != nominal_discount
 
 
 def _checkout_group_voucher(db, customer_id, code, shop_subtotals, *, lines, mixed_shop_id,
-                            mixed_voucher_plan_id, fulfillment, lock=False):
+                            mixed_voucher_plan_id, fulfillment, net_freight, payment_method, lock=False):
     if mixed_voucher_plan_id:
         if mixed_shop_id is None or code is not None:
             raise HTTPException(422, 'Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
         allocation = mixed_voucher_reservations.load_group(db, plan_id=mixed_voucher_plan_id, customer_id=customer_id,
             shop_id=mixed_shop_id, fulfillment=fulfillment, lines=lines, lock=lock)
-        return allocation.voucher, allocation.discount_vnd, allocation.eligible_line_ids, allocation
-    voucher, discount, _, eligible = _checkout_voucher(
-        db, customer_id, code, shop_subtotals, lines=lines, lock=lock, mixed_shop_id=mixed_shop_id)
-    return voucher, discount, eligible, None
+        return (allocation.voucher, allocation.discount_vnd, allocation.eligible_line_ids,
+                allocation, allocation.minimum_payable_adjusted)
+    voucher, discount, _, eligible, adjusted = _price_checkout_voucher(
+        db, customer_id, code, shop_subtotals, lines=lines, lock=lock, mixed_shop_id=mixed_shop_id,
+        net_freight=net_freight, payment_method=payment_method)
+    return voucher, discount, eligible, None, adjusted
 
 
-def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> Decimal:
+def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal,
+                    *, payment_method=None) -> Decimal:
     amounts = tuple(Decimal(value) for value in (subtotal, freight, discount))
     if any(not value.is_finite() for value in amounts):
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
@@ -7072,7 +7141,10 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal) -> D
             raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
         maximum = commercial_money.MAX_ORDER_AMOUNT
     total = subtotal + freight - discount
-    if freight < 0 or not 0 <= discount <= subtotal <= maximum or not 0 < total <= maximum:
+    if freight < 0 or not 0 <= discount <= subtotal <= maximum or not 0 <= total <= maximum:
+        raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
+    minimum_order_payable.require_minimum(total, minimum_order_payable.minimum_for(payment_method))
+    if not total:
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
     return total
 
@@ -7592,6 +7664,7 @@ def delivery_quote(
     loyalty_points: int = 0,
     mixed_shop_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
     mixed_voucher_plan_id: Annotated[MixedVoucherPlanId | None, Query()] = None,
+    payment_method: Literal["COD", "WALLET", "PAYOS", "DEMO", "QR_BANKING"] | None = None,
 ):
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
@@ -7760,6 +7833,7 @@ def delivery_quote(
     total_fee = sum(fee_values) if eligible else None
     subtotal = discount = total = None
     voucher = None
+    voucher_adjusted = False
     redemption = loyalty_checkout.Redemption()
     if eligible:
         shop_subtotals = defaultdict(Decimal)
@@ -7768,12 +7842,13 @@ def delivery_quote(
             line_amounts[item.id] = _checkout_line(db, item)[2]
             shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
-        voucher, discount, voucher_line_ids, mixed_voucher = _checkout_group_voucher(
+        voucher, discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
             db, customer_id, voucher_code, shop_subtotals, lines=((item, line_amounts[item.id]) for item in cart_items),
-            mixed_shop_id=mixed_shop_id, mixed_voucher_plan_id=mixed_voucher_plan_id, fulfillment='INTERNAL')
+            mixed_shop_id=mixed_shop_id, mixed_voucher_plan_id=mixed_voucher_plan_id, fulfillment='INTERNAL',
+            net_freight=total_fee, payment_method=payment_method)
         _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, line_amounts,
                                            voucher_line_ids, discount, mixed_voucher=mixed_voucher)
-        total = _checkout_total(subtotal, total_fee, discount + redemption.discount)
+        total = _checkout_total(subtotal, total_fee, discount + redemption.discount, payment_method=payment_method)
     quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
         voucher_policy = commercial_vouchers.funding_policy(db, voucher)
@@ -7799,7 +7874,8 @@ def delivery_quote(
                                            quote_id=quote_id, expires_at=quote_expires_at)
         if not voucher and not loyalty_points:
             mixed_voucher_proof = _mixed_quote_proof(db, customer_id, mixed_shop_id, 'INTERNAL', delivery_date,
-                ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at)
+                ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at,
+                net_freight=total_fee, payment_method=payment_method)
         if saved_address is not None:
             shipping_voucher_proof = shipping_voucher_preview.quote_proof(db, customer_id, mixed_shop_id,
                 'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, total_fee, quote_expires_at)
@@ -7825,6 +7901,7 @@ def delivery_quote(
             "subtotal": subtotal,
             "discount_amount": discount + redemption.discount if discount is not None else None,
             "voucher_discount_vnd": discount,
+            **minimum_order_payable.quote_fields(payment_method, adjusted=voucher_adjusted),
             "loyalty_discount_vnd": redemption.discount,
             "loyalty_limit_points": redemption.limit,
             "loyalty_rate_vnd": redemption.rate,
@@ -8181,18 +8258,27 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         except DeliveryTariffError as exc:
             raise HTTPException(409 if exc.code in {"PACKING_PROFILE_REQUIRED", "PARCEL_OUTSIDE_LIMITS"} else 503, exc.code)
 
-    voucher, discount, voucher_line_ids, mixed_voucher = _checkout_group_voucher(
+    shipping_voucher = None
+    if payload.shipping_voucher_hold_id:
+        active_shop = payload.mixed_shop_id
+        gross_shipping_fee = shop_delivery_fees[active_shop]
+        shipping_voucher = shipping_voucher_orders.allocation(
+            db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee)
+        total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
+    voucher, discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
         db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
         lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows),
         mixed_shop_id=payload.mixed_shop_id, mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
         fulfillment='EXTERNAL' if is_external else 'INTERNAL',
+        net_freight=total_delivery_fee, payment_method=payload.payment_method,
     )
-    shipping_voucher = None
-    if payload.shipping_voucher_hold_id:
-        active_shop = payload.mixed_shop_id
-        shipping_voucher = shipping_voucher_orders.allocation(
-            db, payload, customer_id, checkout_items, subtotal, shop_delivery_fees[active_shop], lock=True)
-        shop_delivery_fees[active_shop] = total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
+    if shipping_voucher:
+        # Cancellation takes the goods-voucher lock before the shipping-voucher lock.
+        locked_shipping_voucher = shipping_voucher_orders.allocation(
+            db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee, lock=True)
+        if locked_shipping_voucher != shipping_voucher:
+            raise HTTPException(409, 'DELIVERY_QUOTE_CHANGED')
+        shop_delivery_fees[active_shop] = total_delivery_fee
         packing_by_shop[active_shop] = packing_by_shop[active_shop] | {
             'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
     line_discounts, redemption = _checkout_discounts(
@@ -8200,7 +8286,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         {item.id: gross for rows in shop_groups.values() for item, _, gross, _ in rows},
         voucher_line_ids, discount, lock=True, mixed_voucher=mixed_voucher)
     loyalty_discount = redemption.discount
-    total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount)
+    total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount,
+                            payment_method=payload.payment_method)
     loyalty_policy = redemption.policy
     voucher_policy = commercial_vouchers.funding_policy(db, voucher)
     if commercial_cod.guarded() and voucher_policy and voucher_policy['platform_bps'] > 0:
@@ -8306,7 +8393,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     known_distances = list(shop_distances.values())
     initial_order_status = "CONFIRMED" if (is_cod or is_wallet) else "PENDING_PAYMENT"
     initial_payment_status = "PAID" if is_wallet else "UNPAID"
-    order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount+loyalty_discount,voucher_code=voucher.code if voucher else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
+    order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount+loyalty_discount,voucher_code=voucher.code if voucher and discount else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
     if commercial_cod.guarded():
         order.created_at = db.scalar(text("SELECT timezone('UTC', clock_timestamp())"))
         db.info['cod_checkout_pending_order'] = order
@@ -8322,10 +8409,14 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         commercial_loyalty.snapshot_order(db, order, loyalty_policy)
     if mixed_voucher:
         mixed_voucher_reservations.attach_order(db, mixed_voucher, order.id)
-    elif voucher:
+    elif voucher and discount:
         voucher.used_count += 1
         db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))
 
+    minimum_order_payable.snapshot(
+        db, order, payload.payment_method, voucher_adjusted=voucher_adjusted,
+        goods_discount=discount, loyalty_discount=loyalty_discount,
+    )
     if is_wallet:
         pay_with_wallet(db, user_id=user.id, amount=total, order_id=order.id)
         payment_reference = f"WAL-{order.id}-{uuid4().hex[:8].upper()}"
@@ -8406,7 +8497,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
             if shipping_voucher:
                 shipping_voucher_orders.attach(db, shipping_voucher, order, so)
-    if voucher:
+    if voucher and discount:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
     # Only the purchased lines leave the cart; everything the customer did

@@ -43,7 +43,10 @@ def stable_hash(value):
 def policy_hash(voucher, terms, funding):
     fields = ('id', 'code', 'scope', 'shop_id', 'discount_type', 'discount_value', 'max_discount',
               'min_subtotal', 'starts_at', 'ends_at', 'is_active', 'usage_limit', 'per_customer_limit')
-    return stable_hash([{field: getattr(voucher, field) for field in fields}, dict(terms), dict(funding)])
+    policy_terms = dict(terms)
+    if policy_terms.get("allow_partial_discount") is False:
+        policy_terms.pop("allow_partial_discount")
+    return stable_hash([{field: getattr(voucher, field) for field in fields}, policy_terms, dict(funding)])
 
 
 def snapshot_line(item, amount):
@@ -51,9 +54,12 @@ def snapshot_line(item, amount):
             'quantity': item.quantity, 'option_ids': sorted(item.option_ids or ()), 'gross_vnd': int(amount)}
 
 
-def eligibility_digest(customer_id, shop_id, fulfillment, service_date, lines):
+def eligibility_digest(customer_id, shop_id, fulfillment, service_date, lines, *, pricing=None):
     items = [snapshot_line(item, amount) for item, amount in sorted(lines, key=lambda row: row[0].id)]
-    return stable_hash(['mixed-voucher-eligibility-v1', customer_id, shop_id, fulfillment, service_date, items])
+    binding = ['mixed-voucher-eligibility-v1', customer_id, shop_id, fulfillment, service_date, items]
+    if pricing is not None:
+        binding.append(pricing)
+    return stable_hash(binding)
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,7 @@ class GroupVoucher:
     discount_vnd: Decimal
     line_discounts: dict[int, Decimal]
     eligible_line_ids: set[int]
+    minimum_payable_adjusted: bool
 
     @property
     def key(self):
@@ -203,10 +210,14 @@ def load_group(db, *, plan_id, customer_id, shop_id, fulfillment, lines, lock):
     current = [snapshot_line(item, amount) | {'discount_vnd': int(discounts.get(item.id, 0)),
                                               'eligible': item.id in eligible_line_ids}
                for item, amount in sorted(lines, key=lambda row: row[0].id)]
+    adjusted_lines = {row['id'] for row in group['cart_snapshot'] if row.get('minimum_payable_adjusted') is True}
+    for row in current:
+        if row['id'] in adjusted_lines:
+            row['minimum_payable_adjusted'] = True
     if current != group['cart_snapshot'] or sum(discounts.values()) != group['discount_vnd']:
         raise HTTPException(409, 'Dòng hàng hoặc giá trong nhóm voucher đã thay đổi.')
     return GroupVoucher(str(plan_id), shop_id, fulfillment, voucher, Decimal(group['discount_vnd']), discounts,
-                        eligible_line_ids)
+                        eligible_line_ids, bool(adjusted_lines))
 
 
 def attach_order(db, allocation, order_id):

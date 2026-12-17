@@ -12,7 +12,7 @@ import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
 import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
-import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus } from '../utils/checkoutSchedule'
+import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, voucherMinimumNotice } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
 import {
   cartLineStatus, cartSelectionSignature, checkoutFingerprint, checkoutSelection, DELIVERY_NOTE_LENGTH,
@@ -252,6 +252,7 @@ function InternalCheckout({ group } = {}) {
 
   const deliveryParams = useMemo(() => ({
     delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
+    ...(COMMERCIAL_LIVE ? { payment_method: method } : {}),
     ...(COMMERCIAL_LIVE && Number(loyaltyPoints) > 0 ? { loyalty_points: Number(loyaltyPoints) } : {}),
     ...(addressId ? { address_id: addressId } : {}),
     ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
@@ -259,7 +260,7 @@ function InternalCheckout({ group } = {}) {
     ...(itemsParam ? { cart_item_ids: itemsParam } : {}),
     ...(group ? { mixed_shop_id: group.shopId } : {}),
     ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {})
-  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints,
+  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints, method,
     group?.shopId, group?.voucherPlanId])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
@@ -506,7 +507,7 @@ function InternalCheckout({ group } = {}) {
   const selectedSlots = slotSnapshot?.key === slotKey ? slotSnapshot : null
   const walletBadge = walletStatus === 'ready' ? 'Số dư: ' + money(wallet.balance)
     : walletStatus === 'error' ? 'Chưa tải được số dư' : 'Đang tải số dư…'
-  const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal > 0 && (!code || Boolean(voucher))
+  const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal >= (quote?.minimum_payable_vnd ?? 0.01) && (!code || Boolean(voucher))
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
@@ -1128,6 +1129,7 @@ function InternalCheckout({ group } = {}) {
                 {Number(quote?.loyalty_discount_vnd) > 0 && <div>Giảm từ điểm thưởng <b>−{money(quote.loyalty_discount_vnd)}</b></div>}
                 {code && !voucher && <small role="status">{currentPreview?.error || (quote?.eligible
                   ? 'Đang kiểm tra mã ưu đãi…' : 'Mã sẽ được kiểm tra khi có báo giá giao hàng.')}</small>}
+                {quote?.voucher_discount_adjusted && <small role="status">{voucherMinimumNotice(quote)}</small>}
                 {voucher && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', color: '#276749' }}>
                     <span>Giảm giá voucher ({voucher.code})</span>

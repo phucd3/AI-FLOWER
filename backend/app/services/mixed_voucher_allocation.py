@@ -1,5 +1,6 @@
 """Allocate an already validated voucher once across independent checkout groups."""
 
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -27,6 +28,7 @@ class VoucherAllocationShare:
 
 def allocate_mixed_voucher(
     targets: Iterable[VoucherAllocationTarget], *, discount_vnd: int, platform_bps: int,
+    group_budgets: dict[str, int] | None = None,
 ) -> tuple[VoucherAllocationShare, ...]:
     """Return stable whole-VND shares for one goods or freight benefit.
 
@@ -63,11 +65,27 @@ def allocate_mixed_voucher(
         ((item_id, Decimal(target.eligible_vnd)) for item_id, target in by_id.items()),
         Decimal(eligible_total), Decimal(discount_vnd), VND,
     )
+    if group_budgets is not None:
+        by_group = defaultdict(dict)
+        for item_id, target in by_id.items():
+            by_group[target.group_key][item_id] = Decimal(target.eligible_vnd)
+        initial = {group: sum(discounts[item_id] for item_id in amounts) for group, amounts in by_group.items()}
+        capacities = {group: min(sum(amounts.values()), group_budgets[group]) for group, amounts in by_group.items()}
+        totals = {group: min(initial[group], capacity) for group, capacity in capacities.items()}
+        spare = {group: capacity - totals[group] for group, capacity in capacities.items()}
+        spare_total = sum(spare.values())
+        remainder = min(discount_vnd - sum(totals.values()), spare_total)
+        if remainder:
+            for group, extra in allocate_discount(spare.items(), spare_total, remainder, VND).items():
+                totals[group] += extra
+        for group, amounts in by_group.items():
+            if totals[group] != initial[group]:
+                discounts.update(allocate_discount(amounts.items(), sum(amounts.values()), totals[group], VND))
     funding = allocate_funding(discounts, platform_bps)
     return tuple(
         VoucherAllocationShare(
             item_id, by_id[item_id].group_key, by_id[item_id].eligible_vnd,
-            int(discount), int(funding[item_id][0]), int(funding[item_id][1]),
+            int(discount), int(funding.get(item_id, (0, 0))[0]), int(funding.get(item_id, (0, 0))[1]),
         )
         for item_id, discount in discounts.items()
     )

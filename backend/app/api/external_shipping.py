@@ -265,20 +265,23 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         row=routes._checkout_line(db,item);groups[item.product.shop_id].append(row);subtotals[item.product.shop_id]+=row[2]
     packing=external.parcels(db,payload,shops,groups,user.id)
     fees={shop:Decimal(value['fee_vnd']) for shop,value in packing.items()}
-    voucher,discount,line_ids,mixed_voucher=routes._checkout_group_voucher(db,user.id,payload.voucher_code,subtotals,
-        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id,
-        mixed_voucher_plan_id=payload.mixed_voucher_plan_id,fulfillment='EXTERNAL')
-    amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
-    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,
-        mixed_voucher=mixed_voucher)
-    policy=commercial_vouchers.funding_policy(db,voucher);subtotal=sum(subtotals.values(),Decimal(0))
+    subtotal=sum(subtotals.values(),Decimal(0))
     shipping_voucher = None
     if payload.shipping_voucher_hold_id:
         shop_id = payload.mixed_shop_id
         shipping_voucher = routes.shipping_voucher_orders.allocation(db,payload,user.id,items,subtotal,fees[shop_id])
         fees[shop_id] = Decimal(shipping_voucher['customer_shipping_vnd'])
         packing[shop_id] = packing[shop_id] | {'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
-    total=routes._checkout_total(subtotal,sum(fees.values(),Decimal(0)),discount+redemption.discount)
+    net_freight=sum(fees.values(),Decimal(0))
+    voucher,discount,line_ids,mixed_voucher,adjusted=routes._checkout_group_voucher(db,user.id,payload.voucher_code,subtotals,
+        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id,
+        mixed_voucher_plan_id=payload.mixed_voucher_plan_id,fulfillment='EXTERNAL',
+        net_freight=net_freight,payment_method='PAYOS')
+    amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
+    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,
+        mixed_voucher=mixed_voucher)
+    policy=commercial_vouchers.funding_policy(db,voucher)
+    total=routes._checkout_total(subtotal,net_freight,discount+redemption.discount,payment_method='PAYOS')
     if not routes.checkout_amount_allowed(total):raise HTTPException(409,'PAYOS_PILOT_AMOUNT_LIMIT')
     if datetime.now(timezone.utc)+routes.LINK_LIFETIME>=external.dispatch_deadline(payload.external_dispatch_date):
         raise HTTPException(409,'Không còn đủ thời gian thanh toán trước ngày bàn giao; chọn ngày khác.')
@@ -286,7 +289,8 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     response.headers['Cache-Control']='no-store'
     expires_at=datetime.now(timezone.utc).replace(microsecond=0)+QUOTE_TTL
     mixed_voucher_proof = (routes._mixed_quote_proof(db,user.id,payload.mixed_shop_id,'EXTERNAL',
-        payload.external_dispatch_date,((item,amounts[item.id]) for item in items),expires_at)
+        payload.external_dispatch_date,((item,amounts[item.id]) for item in items),expires_at,
+        net_freight=net_freight,payment_method='PAYOS')
         if not voucher and not payload.loyalty_points else None)
     shipping_voucher_proof = None if shipping_voucher else routes.shipping_voucher_preview.quote_proof(db,user.id,
         payload.mixed_shop_id,'EXTERNAL',payload.shipping_city,(item.id for item in items),payload.external_dispatch_date,
@@ -296,6 +300,7 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
+        **routes.minimum_order_payable.quote_fields('PAYOS', adjusted=adjusted),
         **({'goods_voucher': {'code': voucher.code, 'scope': voucher.scope, 'discount_vnd': discount}} if voucher else {}),
         **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
         **({'shipping_voucher': shipping_voucher} if shipping_voucher else {}),

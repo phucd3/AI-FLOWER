@@ -316,6 +316,10 @@ async function checkShippingVoucherPreview(){
  await preview.getByRole('button',{name:'Giữ voucher cước cho nhóm đã báo giá',exact:true}).click()
  await preview.getByText(/Đã giữ voucher cước/u).waitFor()
  if(meta.stacked){
+  await dialog.getByRole('button',{name:'Đồng ý',exact:true}).click()
+  await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+  await group.getByText('Cước thực trả',{exact:true}).waitFor()
+  await page.getByRole('button',{name:'Chọn voucher · 1 đã chọn',exact:true}).click()
   const platform=dialog.getByRole('region',{name:'Voucher toàn sàn'})
   await platform.getByLabel('Nhập mã voucher toàn sàn',{exact:true}).fill(meta.voucher)
   await platform.getByRole('button',{name:'Xem phân bổ',exact:true}).click()

@@ -2026,3 +2026,19 @@ Review độc lập phát hiện việc đối chiếu riêng chuỗi mã có th
 ### BL-280 — Đảo tài trợ cước sàn cho kiện qua hãng trên TEST
 
 Kết luận tranh chấp và FinancialCase lưu mức đảo độc lập với tiền hoàn cho Customer. Guard PostgreSQL kiểm tổng tiền theo kiện và kết luận, đứng chung khóa Order với quyết toán. Case chưa thực hiện giữ trần khả dụng. Case đảo thuần không đổi Payment, không tạo chứng từ chuyển tiền và không trả lượt voucher sau bàn giao. Quyết toán trước hoặc sau khoản đảo dùng cùng tài trợ ròng; sau khi Seller đã nhận quyết toán, ghi thu hồi hoặc công nợ qua ledger hiện có. Review độc lập xác định cần khóa khả năng thao tác nếu thiếu guard kết luận, closure hoặc tài chính và không hiển thị bước chuyển khoản cho khoản đảo thuần. Bản sửa giữ riêng tài trợ trên kiện đã quyết toán và khoản đảo trước quyết toán. Phạm vi cước do Seller tài trợ và COD/Driver còn OPEN. [Hồ sơ TEST](output/marketplace-upgrade/shipping-grant-reversal-checkpoint/verification.json)
+
+## BL-204 — Minimum payable thiếu ngưỡng theo Order (P1)
+
+Customer trên baseline `435a687`. Hồi quy gọi bộ tính Backend với tổng 1 và 999 VND, không có dữ liệu khách thật. RED nhận được giá trị này vì guard cũ chỉ yêu cầu tổng dương. Chính sách Owner yêu cầu tối thiểu 1.000 VND trên từng Order thương mại và ngưỡng cao hơn khi phương thức đã được xác minh.
+
+Bộ tính mới dùng cùng quy tắc cho báo giá, kiểm voucher và tạo đơn. Luồng kiện qua hãng định giá theo cước thực trả từ giữ chỗ. Voucher cần điều khoản cho phép giới hạn mức giảm. Khoản giảm tượng trưng bằng 0 không tạo redemption. Money snapshot SQL đối chiếu Order và Payment lúc commit. Checkout giữ nguyên giao dịch cũ, refund, ledger và điều kiện mở payment.
+
+Bằng chứng và phạm vi chốt theo [hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md) và [đối soát](output/final-defense-readiness/FINANCIAL_RECONCILIATION.md). Tài chính TEST dùng dữ liệu tổng hợp và provider mô phỏng. Merchant-specific payOS vẫn BLOCKED. Cổng COD hiện hành vẫn yêu cầu tiền hàng dương trên từng kiện, nên ca tiền hàng bằng 0 chỉ được chứng minh ở cấu hình cho phép và Shipping Financial Closure còn OPEN.
+
+## BL-205 — Phân bổ voucher chung có thể hụt mức giảm có thể tài trợ (P1)
+
+Lượt phản biện tái hiện trên oracle một nhóm 1.000 và một nhóm 9.000 VND, không có cước. Tính 500/4.500 rồi cắt nhóm đầu làm hụt 500 VND dù phần hàng đủ điều kiện của nhóm hai còn khả năng phân bổ. Bộ phân bổ đã chuyển phần còn lại theo sức chứa nhóm đủ điều kiện, sau đó tính lại allocation nguyên VND và nguồn tài trợ. Thêm regression `test_mixed_cap_redistributes_to_eligible_capacity_before_reducing_voucher`.
+
+## BL-206 — Trạng thái điều chỉnh voucher và báo giá cước cũ (P2)
+
+Trong draft, giữ voucher cước có thể để lại proof tính tiền theo cước gốc. Giá đã giữ theo nhóm cũng từng mất dấu điều chỉnh trên báo giá cuối. UI yêu cầu báo giá mới sau khi giữ hoặc bỏ voucher cước. Backend ký số cước/method đã báo, kiểm lại số cước trong giao dịch ghi và bảo toàn thứ tự khóa voucher tiền hàng trước voucher cước. Khi điều chỉnh phân bổ, lưu dấu ở snapshot của nhóm giữ lượt và hiển thị lại trên giá đơn. Lượt review riêng đã kiểm lại logic trong diff. Hành trình ba lớp ghi Order với hai voucher hàng và hoàn theo từng voucher vẫn BLOCKED.

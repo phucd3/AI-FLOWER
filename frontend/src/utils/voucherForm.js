@@ -16,7 +16,7 @@ export function newVoucher(role, shop) {
     code: '', name: '', discount_type: 'PERCENTAGE', discount_value: '', max_discount: '',
     min_subtotal: '', usage_limit: '', per_customer_limit: '1', starts_at: '', ends_at: '', is_active: true,
     scope: role === 'SELLER' ? 'SHOP' : 'PLATFORM', shop_id: shop ? String(shop.id) : '',
-    selection: 'ALL', funded_by: '', budget_vnd: '', product_ids: [], variant_ids: [],
+    selection: 'ALL', funded_by: '', budget_vnd: '', allow_partial_discount: false, product_ids: [], variant_ids: [],
   }
 }
 
@@ -105,6 +105,7 @@ export function voucherPayload(draft, { role, shops, products, variants }) {
       errors.funded_by = 'Chọn nguồn tài trợ phù hợp với cửa hàng và quyền hiện có.'
     }
     body.funded_by = draft.funded_by
+    if (draft.allow_partial_discount === true) body.allow_partial_discount = true
     positiveInteger('budget_vnd', 999999999999, true)
   }
   return { body, errors }

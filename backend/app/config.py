@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
+    # Set only after verifying the minimum for the actual merchant configuration.
+    payos_verified_min_order_vnd: int | None = Field(default=None, gt=0, le=9_999_999_999)
     recovery_mode: bool = False
     # Explicit activation date for new Commercial checkout only. Never backdate this value.
     commercial_no_driver_from: AwareDatetime | None = None

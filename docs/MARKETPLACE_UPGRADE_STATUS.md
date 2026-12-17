@@ -716,3 +716,11 @@ Shipping Financial Closure OPEN. Go DB freshness khi chứng nhận, Hosted CI/G
 | Cổng còn mở | Ghi đơn thực ba lớp và allocation hoàn tiền từng voucher, luồng COD nội thành và giữ số dư Seller, đối soát Driver, đảo ưu đãi cước do Seller tài trợ, đối chiếu CRM cước và browser đủ bốn vai trò. Chưa đủ điều kiện chốt candidate cuối. |
 
 [Hồ sơ nghiệm thu và checksum](../output/marketplace-upgrade/shipping-grant-reversal-checkpoint/verification.json). Bằng chứng checkout 850.000 VND chờ thanh toán ở checkpoint trước giữ nguyên. AI BLOCKED_DATA, P1 OPEN và v2 OFF. Camera vật lý, login trắng, provider thật và payOS pilot giữ trạng thái hiện hành. LIVE b8, Academic và candidate 7aa6c000 được bảo toàn. Shipping Financial Closure OPEN. Commercial NO-GO. Chi phí mới 0 USD.
+
+## Minimum payable — 18/12/2026 ICT
+
+Ngưỡng Order thương mại 1.000 VND. Ngưỡng phương thức là giá trị lớn hơn giữa 1.000 VND và minimum của merchant đã xác minh trong cấu hình. Tài liệu payOS ghi kiểu dữ liệu amount và luồng link nhưng chưa cung cấp minimum cho merchant AI FLOWER. Không suy luận từ ví dụ 2.000 VND, không gửi yêu cầu provider thật. [payOS API](https://payos.vn/docs/api/)
+
+Voucher rõ điều khoản opt-in mới được giới hạn giảm. Voucher không có opt-in giữ nguyên điều khoản, checkout yêu cầu đổi voucher khi tổng rơi dưới ngưỡng. Mixed Checkout cấp ngân sách theo từng Order độc lập, chỉ tái phân bổ giữa dòng đủ điều kiện. Ship discount được tính trước trần tiền hàng và customer phải lấy báo giá mới sau khi thay đổi shipping hold. Quote và giao dịch ghi cùng dùng phân bổ thực tế.
+
+Migration `20261217_z_minimum_order_payable` thêm snapshot và guard đối chiếu lúc commit. App Commercial bật checkout yêu cầu schema và guard khi khởi động, role runtime từ chối ghi nếu bảng biến mất. Cần chạy migration có kiểm soát trước khi đưa ứng viên vào môi trường đã bật ghi. Down từ chối khi đã có snapshot hoặc voucher opt-in. Phạm vi này không cấp quyền deploy, không đóng Shipping Financial Closure, không mở payOS/pilot, không thay đổi Academic hoặc LIVE. [Báo cáo hồi quy](../output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)

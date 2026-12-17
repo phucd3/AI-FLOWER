@@ -164,6 +164,9 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
     }
     if (path === '/ai/image-search' && typeof errorData.vision_reason === 'string') error.visionReason = errorData.vision_reason
     if (typeof responseDetail?.code === 'string') error.code = responseDetail.code
+    if (Number.isSafeInteger(responseDetail?.minimum_payable_vnd)) {
+      error.minimumPayableVnd = responseDetail.minimum_payable_vnd
+    }
     const retryAfter = readRetryAfter(res)
     if (retryAfter) error.retryAfterSeconds = retryAfter
     if (scope && res.status === 429) {

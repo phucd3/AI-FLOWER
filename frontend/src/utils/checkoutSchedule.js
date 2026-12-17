@@ -52,6 +52,7 @@ const DELIVERY_REASONS = {
   products_unavailable_on_date: 'Sản phẩm không khả dụng vào ngày giao.',
   COMMERCIAL_PILOT_EXPOSURE_LIMIT: 'Đợt pilot đã chạm hạn mức an toàn cộng dồn; hiện chưa thể nhận thêm đơn.',
   PAYOS_PILOT_AMOUNT_LIMIT: 'Tổng thanh toán payOS của đơn vượt hạn mức hiện tại. Hãy chọn Ví AI FLOWER hoặc COD.',
+  CHECKOUT_MINIMUM_PAYABLE_SCHEMA_UNAVAILABLE: 'Chưa thể xác nhận chính sách thanh toán. Vui lòng thử lại sau.',
   PAYOS_SINGLE_SHOP_PILOT: 'Trong đợt pilot, payOS chỉ hỗ trợ đơn từ một cửa hàng. Hãy chọn Ví AI FLOWER hoặc COD.',
   PAYOS_WHOLE_VND_REQUIRED: 'Số tiền cần thanh toán phải là số nguyên đồng Việt Nam.',
   PAYOS_DELIVERY_WINDOW_TOO_SOON: 'Khung giao đã quá gần để tạo thanh toán payOS. Hãy chọn khung muộn hơn.',
@@ -63,7 +64,23 @@ export function deliveryReason(reason, fallback = 'Chưa thể báo phí cho tuy
   return DELIVERY_REASONS[reason] || fallback
 }
 
+function minimumPayableLabel(minimum = 1000) {
+  return `${minimum.toLocaleString('vi-VN')} ₫`
+}
+
+export function voucherMinimumNotice(quote) {
+  return quote?.voucher_discount_adjusted
+    ? `Mức giảm đã được điều chỉnh để bảo đảm giá trị thanh toán tối thiểu ${minimumPayableLabel(quote.minimum_payable_vnd)}.`
+    : ''
+}
+
 export function checkoutErrorMessage(error) {
+  if (error?.message === 'CHECKOUT_MINIMUM_PAYABLE') {
+    return `Giá trị thanh toán tối thiểu cho mỗi đơn hàng là ${minimumPayableLabel(error.minimumPayableVnd)}. Vui lòng điều chỉnh giỏ hàng hoặc ưu đãi.`
+  }
+  if (error?.message === 'CHECKOUT_VOUCHER_MINIMUM_CONFLICT') {
+    return `Tổ hợp voucher không đáp ứng ngưỡng thanh toán tối thiểu ${minimumPayableLabel(error.minimumPayableVnd)}. Vui lòng chọn ưu đãi khác.`
+  }
   const raw = error?.message || ''
   if (/customer coordinates missing/i.test(raw)) return 'Địa chỉ nhận hoa chưa có tọa độ. Hãy chọn địa chỉ đã lưu hoặc chọn một vị trí chính xác từ gợi ý địa chỉ.'
   if (raw === 'PAYMENT_PROVIDER_UNAVAILABLE') return 'Phương thức thanh toán này hiện chưa khả dụng.'

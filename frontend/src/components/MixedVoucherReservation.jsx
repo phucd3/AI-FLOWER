@@ -3,6 +3,7 @@ import { api } from '../services/api'
 import { VOUCHER_LENGTH } from '../utils/cartCheckout'
 import VoucherOfferTerms from './VoucherOfferTerms'
 import { mixedMoney } from '../utils/mixedCheckout'
+import { checkoutErrorMessage } from '../utils/checkoutSchedule'
 
 const groupLabel = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
 const displayMoney = amount => `${amount.toLocaleString('vi-VN')} ₫`
@@ -34,7 +35,10 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
     return [groupKey(group), (quote?.voucherProofExpiresAt ?? quote?.expiresAt) > now && proof?.token && proof?.service_date ? proof : null]
   })
   const ready = proofEntries.every(([, proof]) => proof !== null)
-  const accepted = preview?.code === voucherCode && preview.shopKey === shopKey ? preview : null
+  const quoteProofs = ready ? Object.fromEntries(proofEntries) : undefined
+  const quoteProofKey = JSON.stringify(quoteProofs)
+  const accepted = preview?.code === voucherCode && preview.shopKey === shopKey
+    && preview.quoteProofKey === quoteProofKey ? preview : null
 
   async function run(action) {
     if (active.current) return
@@ -42,13 +46,17 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
     setBusy(true)
     setError('')
     try { await action() }
-    catch (failure) { setError(failure.message || 'Chưa xử lý được voucher. Vui lòng thử lại.') }
+    catch (failure) { setError(checkoutErrorMessage(failure)) }
     finally { active.current = false; setBusy(false) }
   }
   function showPreview() {
     return run(async () => {
       setPreview(null)
-      const result = await api.mixedVoucherPreview(hasShopVoucher ? { ...input, shop_voucher_codes: shopVoucherCodes } : input)
+      const result = await api.mixedVoucherPreview({
+        ...input,
+        ...(hasShopVoucher ? { shop_voucher_codes: shopVoucherCodes } : {}),
+        ...(quoteProofs ? { quote_proofs: quoteProofs } : {}),
+      })
       const amount = mixedMoney(result.discount_vnd)
       const shares = Object.fromEntries(groups.map(group => [groupKey(group),
         mixedMoney(result.group_discounts_vnd?.[groupKey(group)])]))
@@ -59,7 +67,9 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
       const shopAmounts = Object.values(result.shop_vouchers ?? {}).map(share => mixedMoney(share.discount_vnd))
       if (shopAmounts.some(value => value == null) || (hasShopVoucher && result.reservation_available !== false))
         throw new Error('Chưa xác minh được phép tính voucher Shop và voucher toàn sàn.')
-      setPreview({ code: voucherCode, shopKey, amount, shares, terms: result.voucher,
+      setPreview({ code: voucherCode, shopKey, quoteProofKey, amount, shares, terms: result.voucher,
+        adjusted: result.voucher_discount_adjusted || Object.values(result.shop_vouchers ?? {})
+          .some(share => share.voucher_discount_adjusted),
         shopDiscount: shopAmounts.reduce((total,value) => total + value,0) })
     })
   }
@@ -85,7 +95,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
       let result
       try {
         result = await api.reserveMixedVoucher({ ...input, plan_id: id, expected_discount_vnd: accepted.amount,
-          expected_group_discounts_vnd: accepted.shares, quote_proofs: Object.fromEntries(proofEntries) })
+          expected_group_discounts_vnd: accepted.shares, quote_proofs: quoteProofs })
       } catch (failure) {
         if (!pendingId && [400, 401, 403, 404, 409, 422].includes(failure.status)) onUpdate(null, null)
         throw failure
@@ -129,6 +139,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
           onClick={() => run(async () => showReservation(await api.cancelMixedVoucher(pendingId), pendingId))}>Dừng yêu cầu giữ lượt</button>}
       </div>
       {accepted && <VoucherOfferTerms voucher={accepted.terms}/>}
+      {accepted?.adjusted && <p role="status">Mức giảm đã được điều chỉnh theo giá trị thanh toán tối thiểu của từng đơn hàng.</p>}
       {hasShopVoucher && accepted && <p>Giảm tiền hàng từ Shop {displayMoney(accepted.shopDiscount)}.
         Giá trị bên dưới là phần giảm thêm của voucher toàn sàn trên tiền hàng còn lại.</p>}
       {accepted && <p role="status">Tổng giảm {displayMoney(accepted.amount)}.

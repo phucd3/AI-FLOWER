@@ -12,7 +12,7 @@ from app import commercial_runtime
 from app.models import Order
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
-from app.services import dispatch_cutoff, loyalty_checkout
+from app.services import dispatch_cutoff, loyalty_checkout, minimum_order_payable
 from app.services.delivery_service import delivery_sla_window
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
@@ -86,6 +86,9 @@ def whole_vnd(total: Decimal) -> int:
 
 
 def reserve_attempt(db: Session, order):
+    minimum = minimum_order_payable.minimum_for("PAYOS")
+    if minimum is not None and order.total_amount < minimum:
+        raise PaymentProtocolError('Order is below the minimum for a new payOS link')
     now = datetime.now(timezone.utc)
     expires_at = now + LINK_LIFETIME
     if getattr(order,'delivery_type',None)=='EXTERNAL':
@@ -144,7 +147,9 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
     dispatch_review = False if external else any(dispatch_cutoff.dispatch_closed(parcel.delivery, now) for parcel in order.seller_orders)
     if dispatch_review:
         payable = False
-    can_create_link = can_create and attempt is None and pending_order and eligible_window and not dispatch_review
+    minimum = minimum_order_payable.minimum_for("PAYOS")
+    can_create_link = (can_create and attempt is None and pending_order and eligible_window and not dispatch_review
+                       and (minimum is None or order.total_amount >= minimum))
     if can_create_link and not external and len(order.seller_orders) == 1:
         delivery = order.seller_orders[0].delivery
         routing_review = not delivery or not verified_payos_route(

@@ -275,6 +275,11 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
               onClick={() => select(type, entry, { id })}>Bỏ chọn</button>
           </li>))}</ul>}
       </>}
+      {draft.funded_by && <label className="voucherCheckbox">
+        <input type="checkbox" checked={draft.allow_partial_discount}
+          onChange={event => update('allow_partial_discount', event.target.checked)}/>
+        Cho phép giới hạn mức giảm theo giá trị thanh toán tối thiểu
+      </label>}
       {['PLATFORM', 'CO_FUNDED'].includes(draft.funded_by) && <p>Voucher dùng ngân sách sàn cần duyệt tài trợ trong CRM trước khi áp dụng.</p>}
       <label className="voucherCheckbox"><input type="checkbox" checked={draft.is_active} onChange={event => update('is_active', event.target.checked)}/>
         {voucherLabels.is_active}</label>
