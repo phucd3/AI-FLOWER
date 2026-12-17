@@ -144,6 +144,11 @@ def view(db,user,parcel_id,*,admin=False):
                 batch=db.get(InventoryBatch,line['batch_id'])
                 disposition='EXPIRED' if line['condition']=='GOOD' and batch and batch.expires_at<business_date() else line['condition']
                 physical.append(dict(**line,record_condition=disposition,inspection_event_id=event.id,remaining=line['quantity']-recorded))
+    from app.services.external_finance import freight_reversal_available, freight_reversal_cap
+
+    projection = {}
+    if user.role=='ADMIN' and admin and freight_reversal_available(db):
+        projection['platform_freight_reversal_cap_vnd'] = int(freight_reversal_cap(db,parcel_id))
     return dict(parcel_id=parcel_id,revision=rows[-1].revision if rows else 0,actor_role=user.role,
         shop_id=parcel.shop_id,physical_returns=physical,can_record_return=writable and return_ready and user.role=='SELLER',
         current_user_id=user.id,business_write_allowed=writable,can_open=writable and user.role=='CUSTOMER' and openable,
@@ -153,7 +158,7 @@ def view(db,user,parcel_id,*,admin=False):
         documents=[dict(id=doc.id,sha256=doc.sha256,media_type=doc.media_type,byte_size=doc.byte_size,created_at=doc.created_at,uploaded_by=doc.actor_id) for doc in documents],
         cases=[dict(id=case['root'].id,claim=case['root'].details,resolution=case['resolution'].details if case['resolution'] else None,
             actions=actions(case),
-            events=[dict(id=event.id,action=event.action,label=LABELS[event.action],reason=event.reason,details=event.details,created_at=event.created_at) for event in case['events']]) for case in cases.values()])
+            events=[dict(id=event.id,action=event.action,label=LABELS[event.action],reason=event.reason,details=event.details,created_at=event.created_at) for event in case['events']]) for case in cases.values()], **projection)
 
 def upload(db,user,parcel_id,payload):
     scope(db,user,parcel_id,write=True,admin=True)
@@ -254,7 +259,10 @@ def event(db,user,parcel_id,payload,*,admin=False):
     order,parcel=scope(db,user,parcel_id,write=True,admin=admin)
     if payload.action in ADMIN_ACTIONS and (not admin or user.role!='ADMIN'):raise HTTPException(403,'Cần Admin tài chính đã xác thực cho đúng quyết định.')
     if user.role=='ADMIN' and payload.action not in ADMIN_ACTIONS|{'EVIDENCE'}:raise HTTPException(403,'Admin không được khai thay cho người mua hoặc Shop.')
-    identity=fingerprint([parcel_id,payload.model_dump()])
+    intent = payload.model_dump()
+    if intent['details'].get('platform_freight_reversal_vnd') is None:
+        intent['details'].pop('platform_freight_reversal_vnd', None)
+    identity=fingerprint([parcel_id,intent])
     prior=db.scalar(select(Event).where(Event.actor_id==user.id,Event.idempotency_key==payload.idempotency_key))
     if prior:
         if prior.request_fingerprint!=identity:raise HTTPException(409,'Khóa yêu cầu đã dùng cho nội dung khác.')
@@ -350,7 +358,12 @@ def event(db,user,parcel_id,payload,*,admin=False):
             raise HTTPException(409,'Khoản đề nghị hoàn vượt tiền hàng hoặc phí giao đã thu cho kiện.')
         if details['outcome']=='REFUND_AUTHORIZED':
             from app.services.finance_approval import enforce_limit
-            enforce_limit(details['goods_vnd']+details['freight_vnd'])
+            reversal = details.get('platform_freight_reversal_vnd', 0)
+            if reversal:
+                from app.services.external_finance import freight_reversal_cap
+                if reversal > freight_reversal_cap(db, parcel.id):
+                    raise HTTPException(409, 'Khoản đảo tài trợ cước vượt tài trợ còn lại của kiện.')
+            enforce_limit(details['goods_vnd']+details['freight_vnd']+reversal)
     row=Event(parcel_id=parcel_id,root_id=root_id,dispute_event_id=dispute_id,actor_id=user.id,revision=revision+1,
         action=payload.action,reason=payload.reason,details=details,idempotency_key=payload.idempotency_key,request_fingerprint=identity)
     db.add(row);db.flush()

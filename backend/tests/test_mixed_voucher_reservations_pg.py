@@ -1,5 +1,6 @@
 """Actual HTTP/SQL tests for one Commercial TEST voucher spanning independent orders."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -303,6 +304,64 @@ def drop_shipping_order_fixture(db):
     ('PLATFORM_FUNDED',35000,300000,305000,True), ('SELLER_FUNDED',20000,315000,285000,True),
 ])
 def test_shipping_voucher_financial_oracle(shipping_order_target, funded_checkout, source, discount, cash, payable, pre_handoff_refund):
+    exercise_shipping_voucher_finance(shipping_order_target, funded_checkout, source, discount, cash, payable, pre_handoff_refund)
+
+
+@pytest.fixture
+def shipping_reversal_target(shipping_order_target):
+    _, sessions, *_ = shipping_order_target
+    with sessions.begin() as db:
+        script(db, '20261217_shipping_voucher_reversal_test.up.sql')
+        script(db, '20261217_shipping_voucher_reversal_test.down.sql')
+        script(db, '20261217_shipping_voucher_reversal_test.up.sql')
+    try:
+        yield shipping_order_target
+    finally:
+        # This DB is owned by the disposable fixture. Restore the original
+        # definitions without discarding proven history through the rollback.
+        from pathlib import Path
+        original = (Path(__file__).resolve().parents[1]/'migrations/20261215_external_claims.up.sql').read_text(encoding='utf-8')
+        with sessions.begin() as db:
+            for name in ('external_claim_root_closed','protect_external_claim'):
+                start = original.index('CREATE OR REPLACE FUNCTION public.'+name+'(')
+                end = original.index('END $$;',start)+len('END $$;')
+                db.connection().exec_driver_sql(original[start:end])
+            script(db, '20261217_shipping_voucher_settlement_test.up.sql')
+            db.execute(text('DROP FUNCTION public.external_shipping_grant_remaining(integer,varchar)'))
+
+
+@pytest.fixture
+def admin_decision_windows(monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+    from app import academic_limits
+
+    # Advance the rate-limit clock between deliberate Admin step-ups while
+    # retaining actual request binding and the configured per-window limit.
+    clock = count(int(datetime.now(timezone.utc).timestamp()), 301)
+    monkeypatch.setattr(academic_limits, 'time', SimpleNamespace(time=lambda: next(clock)))
+@pytest.mark.parametrize('reverse_after_settlement',[False, True])
+def test_zero_customer_cash_freight_grant_reversal(shipping_reversal_target, funded_checkout,
+                                                   admin_decision_windows, reverse_after_settlement):
+    exercise_shipping_voucher_finance(shipping_reversal_target, funded_checkout,
+        'PLATFORM_FUNDED', 35000, 300000, 305000, False, reverse_after_settlement=reverse_after_settlement)
+
+
+def test_freight_grant_reversal_after_verified_synthetic_seller_payout(shipping_reversal_target, funded_checkout,
+                                                                     admin_decision_windows):
+    exercise_shipping_voucher_finance(shipping_reversal_target, funded_checkout,
+        'PLATFORM_FUNDED',35000,300000,305000,False,reverse_after_settlement=True,withdrawn=True)
+
+
+@pytest.mark.skipif(os.getenv('FLOWER_FREIGHT_REVERSAL_BROWSER') not in {'chrome','edge'},
+                    reason='Requires a real Admin browser and isolated PostgreSQL carrier checkout')
+def test_freight_grant_reversal_admin_browser(shipping_reversal_target, funded_checkout):
+    exercise_shipping_voucher_finance(shipping_reversal_target, funded_checkout,
+        'PLATFORM_FUNDED',35000,300000,305000,False,reverse_after_settlement=True,browser=True)
+
+
+def exercise_shipping_voucher_finance(shipping_order_target, funded_checkout, source, discount, cash, payable,
+                                      pre_handoff_refund, *, reverse_after_settlement=None, browser=False, withdrawn=False):
     import csv
     import io
 
@@ -398,13 +457,46 @@ def test_shipping_voucher_financial_oracle(shipping_order_target, funded_checkou
     actor[0] = 3
     document, _ = upload(funded_checkout,pid)
     actor[0] = 1
-    settled, raw, headers = confirmed(funded_checkout,f'/api/v1/admin/finance/settlements/{pid}',dict(custody='PLATFORM',
-        evidence_ref='external-doc:'+document['id'],shipping_cost=42000,confirmed_amount=cash))
+    settlement_url=f'/api/v1/admin/finance/settlements/{pid}'
+    settlement_input=dict(custody='PLATFORM',evidence_ref='external-doc:'+document['id'],
+                          shipping_cost=42000,confirmed_amount=cash)
+    if reverse_after_settlement is False:
+        apply_freight_grant_reversal(funded_checkout, pid, oid, receipt['receipt_lines'], document, budget)
+        from pathlib import Path
+        ddl = (Path(__file__).resolve().parents[1]/'migrations/20261215_external_claims.up.sql').read_text(encoding='utf-8')
+        start = ddl.index('CREATE OR REPLACE FUNCTION public.external_claim_root_closed(')
+        end = ddl.index('END $$;',start)+len('END $$;')
+        with sessions.begin() as db:
+            updated = db.scalar(text("SELECT pg_get_functiondef('public.external_claim_root_closed(integer)'::regprocedure)"))
+            db.connection().exec_driver_sql(ddl[start:end])
+        try:
+            blocked, _, _ = confirmed(funded_checkout,settlement_url,settlement_input)
+            assert blocked.status_code == 503, blocked.text
+            with sessions() as db:
+                assert db.get(SellerSettlement,pid) is None and db.scalar(select(WalletTransaction.id)) is None
+        finally:
+            with sessions.begin() as db:
+                db.connection().exec_driver_sql(updated)
+    settled, raw, headers = confirmed(funded_checkout,settlement_url,settlement_input)
     assert settled.status_code == 200, settled.text
     assert client.post(f'/api/v1/admin/finance/settlements/{pid}',content=raw,headers=headers).status_code == 200
+    if browser:
+        run_freight_reversal_admin_browser(funded_checkout,pid,oid,receipt['receipt_lines'],document)
+        return
+    if withdrawn:
+        record_synthetic_full_seller_payout(sessions,payable)
+    if reverse_after_settlement is True:
+        apply_freight_grant_reversal(funded_checkout, pid, oid, receipt['receipt_lines'], document, budget, withdrawn=withdrawn)
+    reversed_grant = 12000 if reverse_after_settlement is not None else 0
+    original_credit = payable-reversed_grant if reverse_after_settlement is False else payable
     with sessions() as db:
-        assert db.get(SellerSettlement,pid).credit == payable
-        assert db.scalars(select(WalletTransaction.amount)).all() == [payable]
+        assert db.get(SellerSettlement,pid).credit == original_credit
+        expected_ledger = [original_credit]
+        if withdrawn:
+            expected_ledger += [original_credit,original_credit]
+        elif reverse_after_settlement is True:
+            expected_ledger.append(reversed_grant)
+        assert db.scalars(select(WalletTransaction.amount).order_by(WalletTransaction.id)).all() == expected_ledger
         assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_order_allocations')) == 1
     state = client.get(budget).json()
     assert Decimal(state['used_vnd']) == Decimal(state['settled_vnd']) == discount
@@ -417,7 +509,10 @@ def test_shipping_voucher_financial_oracle(shipping_order_target, funded_checkou
     platform_funding = discount if source == 'PLATFORM_FUNDED' else 0
     assert Decimal(summary['shipping_revenue_vnd']) == 0
     assert Decimal(summary['platform_shipping_voucher_vnd']) == platform_funding
-    assert Decimal(summary['gross_profit_after_refunds_vnd']) == 30000-platform_funding
+    assert Decimal(summary['gross_profit_after_refunds_vnd']) == 30000-platform_funding+reversed_grant
+    assert Decimal(summary['platform_shipping_funding_reversed_vnd']) == reversed_grant
+    assert Decimal(summary['platform_shipping_funding_net_vnd']) == platform_funding-reversed_grant
+    assert Decimal(summary['refunds_vnd']) == 0
     assert Decimal(summary['seller_shipping_voucher_vnd']) == discount-platform_funding
     assert Decimal(summary['carrier_customer_freight_vnd']) == cash-300000
     assert sum(Decimal(point['platform_shipping_voucher_vnd']) for point in report.json()['trends']) == platform_funding
@@ -429,6 +524,170 @@ def test_shipping_voucher_financial_oracle(shipping_order_target, funded_checkou
     assert Decimal(row['Phí giao ghi nhận VND']) == cash-300000
     assert Decimal(row['Sàn tài trợ cước VND']) == platform_funding
     assert Decimal(row['Seller tài trợ cước VND']) == discount-platform_funding
+    assert Decimal(row['Đã đảo tài trợ cước sàn VND']) == reversed_grant
+
+
+def run_freight_reversal_admin_browser(target, pid, oid, lines, document):
+    import json
+    import threading
+    import time
+    from pathlib import Path
+    import uvicorn
+    from fastapi import HTTPException, Request
+
+    from app.auth import _session_from_token, session_user
+    from app.main import storefront_mode
+    from app.models import FinancialCase, SellerSettlement, WalletTransaction
+    from test_external_claims import append
+    from test_external_lifecycle import action
+
+    client,sessions,_,actor,_ = target
+    actor[0]=2
+    assert action(client,pid,'DISPUTE')[0].status_code==200
+    opened=append(target,pid,'OPEN',dict(claim_type='DAMAGED',lines=lines,document_ids=[]))[0]
+    assert opened.status_code==200,opened.text
+    root_id=opened.json()['event_id']
+    with sessions.begin() as db:
+        db.get(User,1).email='freight-reversal-admin@example.com'
+    client.app.add_api_route('/api/v1/storefront-mode',storefront_mode,methods=['GET'])
+
+    def authenticated(request:Request):
+        try:
+            uid,version=_session_from_token(request.headers.get('Authorization','').removeprefix('Bearer '))
+        except ValueError:
+            raise HTTPException(401,'Phiên TEST không hợp lệ.') from None
+        with sessions() as db:
+            user=db.get(User,uid)
+            if not user or user.status!='ACTIVE' or user.session_version!=version:
+                raise HTTPException(401,'Phiên TEST đã thay đổi.')
+            return user
+
+    client.app.dependency_overrides[current_user]=authenticated
+    client.app.dependency_overrides[session_user]=authenticated
+    server=uvicorn.Server(uvicorn.Config(client.app,host='127.0.0.1',port=8188,log_level='warning'))
+    thread=threading.Thread(target=server.run,daemon=True)
+    thread.start()
+    evidence=Path('/evidence')
+    try:
+        deadline=time.monotonic()+15
+        while not server.started:
+            assert time.monotonic()<deadline
+            time.sleep(.05)
+        (evidence/'browser-ready.json').write_text(json.dumps(dict(order=oid,parcel=pid,claim_root=root_id,
+            invoice_document=document['id'],shipping_reversal=True,browser=os.environ['FLOWER_FREIGHT_REVERSAL_BROWSER'])),encoding='utf-8')
+        deadline=time.monotonic()+180
+        while not (evidence/'browser-result.json').exists():
+            assert time.monotonic()<deadline
+            time.sleep(.1)
+        assert json.loads((evidence/'browser-result.json').read_text())['exit_code']==0
+        with sessions() as db:
+            assert db.get(Order,oid).payment_status=='PAID'
+            assert db.get(SellerSettlement,pid).credit==305000
+            case=db.scalar(select(FinancialCase).where(FinancialCase.parcel_id==pid))
+            assert case.status=='APPLIED' and Decimal(case.outcome['platform_freight_reversal_vnd'])==12000
+            assert case.movement_ref is None
+            assert db.scalar(text('SELECT count(*) FROM public.external_refund_verifications'))==0
+            assert db.scalar(text('SELECT public.external_claim_root_closed(:id)'),{'id':root_id})
+            assert db.scalars(select(WalletTransaction.amount).order_by(WalletTransaction.id)).all()==[305000,12000]
+    finally:
+        server.should_exit=True
+        thread.join(5)
+
+
+def record_synthetic_full_seller_payout(sessions,payable):
+    from app.api.seller_finance import WithdrawalReviewIn
+    from app.models import Seller, SellerBankAccount
+    from app.services import seller_finance_service as finance
+
+    with sessions.begin() as db:
+        bank=SellerBankAccount(seller_id=1,bank_code='TEST',last_four='1234',encrypted_details=b'SYNTHETIC-TEST-NO-ACCOUNT',
+            verified_at=datetime.now(timezone.utc).replace(tzinfo=None),verified_by=1)
+        db.add(bank)
+        db.flush()
+        request=finance.request_withdrawal(db,db.get(Seller,1),bank.id,Decimal(payable),uuid4().hex)
+        withdrawal_id=request.id
+    for status in ('APPROVED','PROCESSING','PAID'):
+        with sessions.begin() as db:
+            proof=dict(evidence_ref='test-reversal-payout-'+withdrawal_id,amount=payable,
+                       beneficiary_last_four='1234') if status=='PAID' else {}
+            finance.review_withdrawal(db,withdrawal_id,1,WithdrawalReviewIn(status=status,**proof))
+
+
+def apply_freight_grant_reversal(target, pid, oid, lines, document, budget, *, withdrawn=False):
+    from app.models import FinancialCase, Seller, SellerSettlement, WalletTransaction
+    from app.services import financial_reconciliation as finance
+    from test_external_claims import append, claim_path
+    from test_external_finance import decision, submit
+    from test_external_lifecycle import action
+
+    client, sessions, _, actor, _ = target
+    actor[0] = 2
+    assert action(client,pid,'DISPUTE')[0].status_code == 200
+    opened, _, _ = append(target,pid,'OPEN',dict(claim_type='DAMAGED',lines=lines,document_ids=[]))
+    assert opened.status_code == 200, opened.text
+    root_id = opened.json()['event_id']
+    actor[0] = 1
+    terms = dict(outcome='REFUND_AUTHORIZED',responsibility='CARRIER',goods_vnd=0,freight_vnd=0,
+                 document_ids=[document['id']],platform_freight_reversal_vnd=12000)
+    bad, _, _ = append(target,pid,'RESOLVE',terms | {'platform_freight_reversal_vnd':35001},root=root_id,admin=True)
+    assert bad.status_code == 409, bad.text
+    resolved, _, _ = append(target,pid,'RESOLVE',terms,root=root_id,admin=True)
+    assert resolved.status_code == 200, resolved.text
+    rid = resolved.json()['event_id']
+    intent = dict(goods=0,freight=0,seller_share=0,cancel_unfulfilled=False,
+                  external_resolution_id=rid,platform_freight_reversal_vnd=12000)
+    assert submit(target,pid,**(intent | {'platform_freight_reversal_vnd':'12000'}))[0].status_code == 422
+    assert submit(target,pid,**(intent | {'platform_freight_reversal_vnd':12001}))[0].status_code == 409
+    simultaneous = Barrier(2,timeout=10)
+
+    def submit_concurrently():
+        simultaneous.wait()
+        return submit(target,pid,**intent)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(submit_concurrently) for _ in range(2)]
+        calls = [request.result(timeout=15) for request in requests]
+    assert sorted(response.status_code for response, _, _ in calls) == [201,409]
+    result, body, key = next(call for call in calls if call[0].status_code==201)
+    case_id = result.json()['id']
+    replay = client.post(f'/api/v1/admin/finance/parcels/{pid}/reconciliation',json=body,headers={'Idempotency-Key':key})
+    assert replay.json()['id'] == case_id
+    assert decision(target,case_id,'APPLIED',0)[0].status_code == 409
+    approved = decision(target,case_id,'APPROVED',0)[0]
+    assert approved.status_code == 200, approved.text
+    with sessions() as db:
+        assert db.get(FinancialCase,case_id).status == 'PENDING'
+        assert not db.scalar(text('SELECT public.external_claim_root_closed(:id)'), {'id':root_id})
+        assert db.scalar(text('SELECT count(*) FROM public.external_refund_verifications')) == 0
+    fake = decision(target,case_id,'APPLIED',0,movement_ref='test-no-zero-transfer')[0]
+    assert fake.status_code == 409, fake.text
+    applied, raw, headers = decision(target,case_id,'APPLIED',0)
+    assert applied.status_code == 200, applied.text
+    assert client.post(f'/api/v1/admin/finance/reconciliation/{case_id}/decision',content=raw,headers=headers).status_code == 200
+    assert Decimal(applied.json()['outcome']['platform_freight_reversal_vnd']) == 12000
+    with sessions() as db:
+        assert db.get(Order,oid).payment_status == 'PAID'
+        assert db.scalar(text('SELECT count(*) FROM public.external_refund_verifications')) == 0
+        assert db.scalar(text('SELECT public.external_claim_root_closed(:id)'), {'id':root_id})
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_order_releases')) == 0
+        settled = db.get(SellerSettlement,pid)
+        entry = db.scalar(select(WalletTransaction).where(WalletTransaction.reference_id==case_id))
+        if settled:
+            assert settled.credit == 305000
+            if withdrawn:
+                assert entry is None
+                assert Decimal(applied.json()['outcome']['refund_debt']) == 12000
+                assert db.scalar(text("SELECT sum(amount) FROM public.seller_obligation_entries WHERE kind='REFUND' AND source_ref=:id"),
+                                 {'id':case_id}) == 12000
+            else:
+                assert entry.amount == 12000 and entry.balance_after == 293000
+        else:
+            assert entry is None
+        assert finance.audit_seller_ledger(db,db.get(Seller,1))['verified']
+    assert Decimal(client.get(budget).json()['used_vnd']) == 35000
+    assert client.get(claim_path(pid,True)).status_code == 200
+    with pytest.raises(DBAPIError, match='Preserve shipping funding'), sessions.begin() as db:
+        script(db,'20261217_shipping_voucher_reversal_test.down.sql')
 
 
 
@@ -626,6 +885,50 @@ def test_stacking_preview_applies_shop_before_platform_and_writes_nothing(shippi
                    {'id':platform_id})
     rejected_sku = client.post('/orders/mixed/voucher-preview', json=body)
     assert rejected_sku.status_code == 400 and 'không tạo khoản giảm giá' in rejected_sku.json()['detail']
+
+
+def test_first_shop_then_platform_and_full_freight_three_layer_oracle(shipping_order_target, funded_checkout):
+    from test_external_finance import confirmed
+
+    client, sessions, actor, _, external = shipping_order_target
+    client.app.include_router(routes.router,prefix='/api/v1')
+    with sessions.begin() as db:
+        db.get(ProductVariant,1).price = 500000
+        platform = db.scalar(select(Voucher).where(Voucher.code=='TEST-M2-FUND'))
+        platform.discount_type, platform.discount_value, platform.min_subtotal = 'PERCENTAGE', 20, 450000
+        db.add(Voucher(code='SHOP-TEN',name='Voucher TEST 10%',discount_type='PERCENTAGE',
+            discount_value=10,min_subtotal=500000,scope='SHOP',shop_id=1,usage_limit=1,per_customer_limit=1))
+    actor[0] = 1
+    now = datetime.now(timezone.utc)
+    policy = dict(code='SHIP-THREE',funding_source='PLATFORM_FUNDED',fulfillment=['EXTERNAL'],shop_id=1,
+        fixed_vnd=35000,starts_at=(now-timedelta(hours=1)).isoformat(),ends_at=(now+timedelta(hours=1)).isoformat(),
+        usage_limit=1,per_customer_limit=1,budget_vnd=35000)
+    assert confirmed(funded_checkout,'/api/v1/admin/shipping-vouchers',policy)[0].status_code == 201
+    actor[0] = 2
+    quoted = client.post('/orders/external/quote',json=external)
+    assert quoted.status_code == 200,quoted.text
+    quote = quoted.json()
+    assert (Decimal(quote['subtotal']),Decimal(quote['delivery_fee'])) == (500000,35000)
+    goods = client.post('/orders/mixed/voucher-preview',json=dict(
+        voucher_code='TEST-M2-FUND',shop_voucher_codes={'1':'SHOP-TEN'},
+        groups=[dict(shop_id=1,fulfillment='EXTERNAL',cart_item_ids=external['cart_item_ids'])]))
+    freight = client.post('/orders/mixed/shipping-voucher-preview',json=dict(
+        voucher_code='SHIP-THREE',proofs=[quote['shipping_voucher_proof']]))
+    assert goods.status_code == freight.status_code == 200, [goods.text,freight.text]
+    shop_discount = goods.json()['shop_vouchers']['1']['discount_vnd']
+    platform_discount = goods.json()['discount_vnd']
+    shipping_discount = freight.json()['total_shipping_discount_vnd']
+    assert (shop_discount,platform_discount,shipping_discount) == (50000,90000,35000)
+    total_discount = shop_discount+platform_discount+shipping_discount
+    assert total_discount == 175000
+    assert Decimal(quote['total_amount'])-total_discount == 360000
+    assert goods.json()['reservation_available'] is False
+    with sessions() as db:
+        assert db.scalar(select(Order.id)) is None
+        assert db.scalar(select(Payment.id)) is None
+        assert db.scalar(select(VoucherRedemption.id)) is None
+        assert db.scalar(text('SELECT count(*) FROM public.mixed_voucher_plans')) == 0
+        assert db.scalar(text('SELECT count(*) FROM public.shipping_voucher_holds')) == 0
 
 
 def test_shipping_voucher_preview_uses_actual_quotes_and_rejects_other_customer(shipping_voucher_target, monkeypatch):

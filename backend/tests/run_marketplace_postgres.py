@@ -54,7 +54,8 @@ community_redemption=sys.argv[1:]==['community-redemption']
 marketplace_operations=sys.argv[1:]==['marketplace-operations']
 community_publication_browser=sys.argv[1:]==['community-publication-browser']
 community_only=sys.argv[1:]==['community'] or community_browser
-refund_browser=sys.argv[1:]==['external-refund-browser']
+grant_browser=sys.argv[1:] in (['freight-reversal-browser-chrome'], ['freight-reversal-browser-edge'])
+refund_browser=sys.argv[1:]==['external-refund-browser'] or grant_browser
 refund_workflow=sys.argv[1:]==['external-refund-workflow']
 refund_allocation=sys.argv[1:]==['external-refund-allocation']
 assert not sys.argv[1:] or image_only or inventory_only or costing_only or freight_only or external_orders or lifecycle_only or external_stock or external_claims or claims_browser or external_finance or finance_browser or external_costing or refund_allocation or costing_browser or costing_drift or refund_workflow or refund_browser or refund_return or refund_temporal or nonbatch_returns or mixed_cart or image_domain_browser or mixed_browser or external_admin_inbox or community_only or reverse_finance or community_runtime or community_publication_browser or community_redemption or marketplace_operations
@@ -86,7 +87,9 @@ if mixed_browser:
            else 'tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
 if nonbatch_returns:tests=['tests/test_external_nonbatch_returns.py']
 if refund_temporal:tests=['tests/test_external_refund_temporal.py']
-if refund_browser:tests=['tests/test_external_refund_workflow.py::test_browser_real_refund_fixture']
+if refund_browser:
+    tests=['tests/test_mixed_voucher_reservations_pg.py::test_freight_grant_reversal_admin_browser' if grant_browser
+           else 'tests/test_external_refund_workflow.py::test_browser_real_refund_fixture']
 if refund_workflow:tests=['tests/test_external_refund_workflow.py']
 if refund_allocation:tests=['tests/test_external_refund_allocation.py','tests/test_external_refund_postgres.py']
 if costing_drift:tests=['tests/test_external_costing_temporal.py::test_trigger_shape_drift_fails_closed_before_stock_movement']
@@ -101,6 +104,7 @@ if claims_browser:env['FLOWER_CLAIMS_BROWSER']='1'
 if finance_browser:env['FLOWER_FINANCE_BROWSER']='1'
 if costing_browser:env['FLOWER_COSTING_BROWSER']='1'
 if refund_browser:env['FLOWER_REFUND_BROWSER']='1'
+if grant_browser:env['FLOWER_FREIGHT_REVERSAL_BROWSER']=sys.argv[1].rsplit('-',1)[1]
 if mixed_browser:env['FLOWER_MIXED_BROWSER']='1'
 if shipping_preview_browser:env['FLOWER_SHIP_PREVIEW_BROWSER']=sys.argv[1].rsplit('-',1)[1]
 if shipping_order_browser:env['FLOWER_SHIP_ORDER_BROWSER']='1'

@@ -40,12 +40,13 @@ class Resolution(EvidenceDetails):
     responsibility: Literal['SELLER','CARRIER','CUSTOMER','UNDETERMINED']
     goods_vnd: Annotated[int,Field(strict=True,ge=0,le=100000000)]|None=None
     freight_vnd: Annotated[int,Field(strict=True,ge=0,le=100000000)]|None=None
+    platform_freight_reversal_vnd: Annotated[int,Field(strict=True,gt=0,le=100000000)]|None=None
     refund_units: Annotated[list[ReceiptLine],Field(max_length=100)] = Field(default_factory=list)
     @model_validator(mode='after')
     def money(self):
         if self.outcome=='REFUND_AUTHORIZED':
-            if self.goods_vnd is None or self.freight_vnd is None or self.goods_vnd+self.freight_vnd<=0 and not self.refund_units:raise ValueError('Kết luận hoàn cần ghi rõ tiền hàng và cước được đề nghị hoàn.')
-        elif self.goods_vnd is not None or self.freight_vnd is not None or self.refund_units:raise ValueError('Kết luận giải phóng tiền không ghi khoản hoàn.')
+            if self.goods_vnd is None or self.freight_vnd is None or self.goods_vnd+self.freight_vnd<=0 and not (self.refund_units or self.platform_freight_reversal_vnd):raise ValueError('Kết luận hoàn cần ghi rõ tiền hàng và cước được đề nghị hoàn.')
+        elif self.goods_vnd is not None or self.freight_vnd is not None or self.refund_units or self.platform_freight_reversal_vnd:raise ValueError('Kết luận giải phóng tiền không ghi khoản hoàn.')
         return self
 
 class ClaimEventIn(RequestBase):

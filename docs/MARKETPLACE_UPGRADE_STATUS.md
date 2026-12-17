@@ -705,3 +705,14 @@ Bằng chứng theo test ID, hash nguồn và trạng thái lần chạy nằm t
 | Bằng chứng và phát hành | Hồi quy giữ riêng native SKIP và kết quả chạy PostgreSQL bổ sung. [Hồ sơ source, JUnit và đối chiếu ID](../output/marketplace-upgrade/stacked-voucher-checkpoint/verification.json) |
 
 Shipping Financial Closure OPEN. Go DB freshness khi chứng nhận, Hosted CI/GHCR, production checkpoint/isolated restore và BL-173 Railway còn mở. LIVE b8, Academic, candidate 7aa6c000 và trạng thái AI BLOCKED_DATA/P1 OPEN/v2 OFF được giữ nguyên. Không gọi provider thật. Commercial NO-GO. Chi phí mới 0 USD.
+
+## Đảo tài trợ cước kiện qua hãng sau `3bdcfa3` — Commercial TEST
+
+| Phạm vi | Kết quả và giới hạn |
+| --- | --- |
+| Oracle ba lớp | API và PostgreSQL dùng riêng báo giá hàng/cước, voucher Shop 10%, voucher toàn sàn 20% trên số còn lại và voucher cước 100%. Từ 500.000 VND tiền hàng và cước gốc 35.000 VND, tổng giảm 175.000 VND, khách còn trả 360.000 VND. Mức này là kết quả kiểm toán xem trước. Fixture không tạo Order, Payment hoặc redemption. |
+| Đảo tài trợ cước do sàn chịu | Kết luận tranh chấp Admin ghi độc lập phần được phép đảo; FinancialCase giữ đúng hạn mức theo chứng từ và snapshot. Luồng chặn giao dịch tiền mặt 0 VND. Trước quyết toán giảm cước còn phải trả Seller. Sau quyết toán ghi thu hồi hoặc công nợ theo bút toán Seller hiện hành và giữ bút toán cũ. Không trả lượt sau bàn giao. |
+| MIS | Tách tài trợ gốc, phần đảo và phần tài trợ ròng của các kiện đã quyết toán. Theo dõi khoản đảo của kiện chưa quyết toán riêng. JSON, CSV và biểu đồ vẫn dùng cơ sở ngày của báo cáo kiện. Chưa dùng ngày ghi bút toán đảo tài trợ làm bộ lọc độc lập. |
+| Cổng còn mở | Ghi đơn thực ba lớp và allocation hoàn tiền từng voucher, luồng COD nội thành và giữ số dư Seller, đối soát Driver, đảo ưu đãi cước do Seller tài trợ, đối chiếu CRM cước và browser đủ bốn vai trò. Chưa đủ điều kiện chốt candidate cuối. |
+
+[Hồ sơ nghiệm thu và checksum](../output/marketplace-upgrade/shipping-grant-reversal-checkpoint/verification.json). Bằng chứng checkout 850.000 VND chờ thanh toán ở checkpoint trước giữ nguyên. AI BLOCKED_DATA, P1 OPEN và v2 OFF. Camera vật lý, login trắng, provider thật và payOS pilot giữ trạng thái hiện hành. LIVE b8, Academic và candidate 7aa6c000 được bảo toàn. Shipping Financial Closure OPEN. Commercial NO-GO. Chi phí mới 0 USD.

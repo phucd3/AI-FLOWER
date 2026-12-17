@@ -150,7 +150,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     carrier=external_finance.external(parcel)
     shipping_charge=Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else parcel.delivery.delivery_fee if parcel.delivery else ZERO
     if carrier:external_finance.validate_refund_evidence(db,order,parcel,details,excluding)
-    elif Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id'):
+    elif Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id') or details.get('platform_freight_reversal_vnd'):
         raise HTTPException(409,'Phân bổ cước hãng ngoài không áp dụng cho kiện nội bộ.')
     commercial_money.require_whole_for_order(db, order.id, *(Decimal(details[key])
         for key in ("goods", "freight", "seller_share")))
@@ -191,6 +191,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         raise HTTPException(409, "Thiếu thanh toán có thể đối soát")
     from app.services import external_refund_workflow as workflow
     units=carrier and workflow.economic(details)
+    freight_reversal = Decimal(details.get('platform_freight_reversal_vnd', 0)) if carrier else ZERO
     adjustment = (funding_only(details) or units) and commercial_vouchers.available(db)
     if (payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if adjustment else {"PAID", "PARTIALLY_REFUNDED"})
             or payment.status != order.payment_status):
@@ -246,7 +247,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     if units:
         share_cap=workflow.cash_recovery_cap(db,parcel)
         returned_budget=Decimal(sum(row['budget_platform_vnd']+row['budget_seller_vnd'] for row in details['unit_allocation']))
-        finance_approval.enforce_limit(max(goods+freight,returned_budget,Decimal(sum(row['seller_recovery_vnd'] for row in details['unit_allocation']))+freight))
+        finance_approval.enforce_limit(max(goods+freight,returned_budget,Decimal(sum(
+            row['seller_recovery_vnd'] for row in details['unit_allocation']))+freight)+freight_reversal)
     elif commercial_vouchers.available(db):
         funding = commercial_subsidies.for_parcels(db, [parcel.id]).get(parcel.id, commercial_subsidies.Funding())
         voucher_reversal, seller_budget = commercial_vouchers.preview_refund(db, parcel, details, excluding=excluding)
@@ -260,7 +262,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                                    for case in same), ZERO)
             relief = commercial_subsidies.refund_commission(db, parcel, same, voucher_reversal, points_reversal)
             share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
-    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and (returned_budget > ZERO or units and details['unit_allocation'])))
+    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and (returned_budget > ZERO or units and details['unit_allocation'] or freight_reversal)))
             or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
             or freight + sum_detail(same, "freight") > shipping_charge
             or share + sum_detail(same, "seller_share") > share_cap
@@ -282,7 +284,7 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
     order, parcel = lock_parcel(db, parcel_id)
     details = dict(values)
     if not carrier:
-        if Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id'):
+        if Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id') or details.get('platform_freight_reversal_vnd'):
             raise HTTPException(409,'Phân bổ cước hãng ngoài không áp dụng cho kiện nội bộ.')
         details.pop('seller_freight_share',None);details.pop('external_resolution_id',None)
         if not details.get('cancel_unfulfilled'):details.pop('cancel_unfulfilled',None)
@@ -391,12 +393,13 @@ def apply_refund(db, order, parcel, row, actor):
                  subject=order.customer_id, order_id=order.id, parcel_id=parcel.id, payment_id=order.payment.id,
                  refund_case_id=row.id, wallet_ledger_id=buyer_entry_id, actor=actor)
     withheld = debt = commission_reduced = ZERO
+    freight_reversal = Decimal(details.get('platform_freight_reversal_vnd',0)) if carrier else ZERO
     if settled:
         # Direct Seller refunds already cover their cash share outside the wallet.
         # Recalling a platform subsidy is separate from the buyer's cash refund.
         recoverable_share = share if details["funded_by"] == "PLATFORM" else ZERO
         seller_subsidy_recovery = subsidy_reversed - subsidy_relief
-        recovery = recoverable_share + seller_subsidy_recovery + (Decimal(details.get("seller_freight_share",0)) if carrier else ZERO)
+        recovery = recoverable_share + seller_subsidy_recovery + (Decimal(details.get("seller_freight_share",0)) if carrier else ZERO) + freight_reversal
         if recovery:
             finance_approval.enforce_limit(recovery)
             seller = db.get(Seller, parcel.seller_id)
@@ -424,6 +427,7 @@ def apply_refund(db, order, parcel, row, actor):
     return {"amount": str(amount), "refund_destination": destination, "platform_funded_share": str(share if details["funded_by"] == "PLATFORM" else ZERO),
             "platform_subsidy_reversed_vnd": str(subsidy_reversed),
             "points_subsidy_reversed_vnd": str(points_reversed), "subsidy_commission_relief_vnd": str(subsidy_relief),
+            **({"platform_freight_reversal_vnd": str(freight_reversal)} if freight_reversal else {}),
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
             **({"seller_freight_share":str(Decimal(details.get("seller_freight_share",0)))} if carrier else {}),
             "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,

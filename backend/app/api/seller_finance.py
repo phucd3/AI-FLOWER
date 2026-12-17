@@ -94,6 +94,7 @@ class RefundLineIn(BaseModel):
 class RefundCaseIn(CaseBase):
     kind: Literal["REFUND"]
     seller_freight_share: Money = Decimal(0)
+    platform_freight_reversal_vnd: Annotated[int,Field(strict=True,gt=0,le=100000000)] | None = None
     external_resolution_id: Annotated[int|None,Field(strict=True,gt=0,le=2147483647)] = None
     cancel_unfulfilled: Annotated[bool,Field(strict=True)] = False
     goods: Money

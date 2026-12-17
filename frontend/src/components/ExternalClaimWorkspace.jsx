@@ -21,6 +21,7 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
  const [root,setRoot]=useState(''),[action,setAction]=useState(''),[reason,setReason]=useState(''),[kind,setKind]=useState('NOT_RECEIVED')
  const [quantities,setQuantities]=useState({}),[returns,setReturns]=useState({}),[docs,setDocs]=useState({}),[shown,setShown]=useState({}),[file,setFile]=useState(null)
  const [outcome,setOutcome]=useState('REFUND_AUTHORIZED'),[responsibility,setResponsibility]=useState('SELLER'),[goods,setGoods]=useState(''),[freight,setFreight]=useState('')
+ const [grantReturn,setGrantReturn]=useState('')
  const [unitQuote,setUnitQuote]=useState(null),[quoteError,setQuoteError]=useState('')
  const unitSelection=refundSelection(quantities),unitSignature=JSON.stringify(unitSelection)
  const pending=useRef(null),generation=useRef(0),invoking=useRef(false),stockKeys=useRef(new Map()),identity=useRef(null),owner=useRef(null)
@@ -49,7 +50,7 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
  },[parcelId,role,action,outcome,root,unitSignature])
  const currentUnitQuote=unitQuote?.signature===unitSignature&&unitQuote.parcel===parcelId&&unitQuote.root===root?unitQuote.value:null
  const quotePending=action==='RESOLVE'&&outcome==='REFUND_AUTHORIZED'&&unitSelection.length>0&&!currentUnitQuote
- const choose=value=>{setAction(value);setReason('');setQuantities({});setReturns({});setDocs({});setNotice('');setGoods('');setFreight('')}
+ const choose=value=>{setAction(value);setReason('');setQuantities({});setReturns({});setDocs({});setNotice('');setGoods('');setFreight('');setGrantReturn('')}
  const recordReturn=async line=>{
   if(busy||invoking.current||!writable||!data.can_record_return||!line.remaining)return
   invoking.current=true;setBusy(true);setError('');const version=generation.current
@@ -98,8 +99,13 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
     if(action==='RESOLVE'){
      details={...details,outcome,responsibility}
      if(outcome==='REFUND_AUTHORIZED'){
-      if(quotePending||quoteError||!integer(goods)||!integer(freight)||Number(goods)>data.goods_cap_vnd||Number(freight)>data.freight_cap_vnd||Number(goods)+Number(freight)<=0&&!unitSelection.length){setError('Nhập tiền hàng và cước đề nghị hoàn theo số đã thu của kiện.');return}
+      const reversal = grantReturn === '' ? 0 : Number(grantReturn)
+      if(grantReturn && (!integer(grantReturn) || reversal>(data.platform_freight_reversal_cap_vnd||0))){
+       setError('Nhập VND nguyên trong phần tài trợ cước còn lại.');return
+      }
+      if(quotePending||quoteError||!integer(goods)||!integer(freight)||Number(goods)>data.goods_cap_vnd||Number(freight)>data.freight_cap_vnd||Number(goods)+Number(freight)<=0&&!unitSelection.length&&!reversal){setError('Nhập tiền hàng và cước đề nghị hoàn theo số đã thu của kiện.');return}
       details.goods_vnd=unitSelection.length?currentUnitQuote.goods_vnd:Number(goods);details.freight_vnd=Number(freight)
+      if(reversal)details.platform_freight_reversal_vnd=reversal
       if(unitSelection.length)details.refund_units=unitSelection.map(line=>({order_item_id:line.item_id,quantity:line.quantity}))
       else if(Number(goods)>0){setError('Chọn rõ dòng và số lượng hàng được duyệt hoàn.');return}
      }
@@ -145,7 +151,12 @@ export default function ExternalClaimWorkspace({parcelId,role,onChange}){
     {action==='RESOLVE'&&<>
      <label>Kết luận<select aria-label="Kết luận" value={outcome} disabled={busy||!!pending.current} onChange={event=>setOutcome(event.target.value)}><option value="REFUND_AUTHORIZED">Cho phép lập hồ sơ hoàn tiền · tiếp tục giữ tiền</option><option value="RELEASE">Kết thúc giữ tiền · cần xác nhận nhận hàng của Customer</option></select></label>
      <label>Trách nhiệm<select aria-label="Trách nhiệm" value={responsibility} disabled={busy||!!pending.current} onChange={event=>setResponsibility(event.target.value)}><option value="SELLER">Shop</option><option value="CARRIER">Hãng vận chuyển</option><option value="CUSTOMER">Customer</option></select></label>
-     {outcome==='REFUND_AUTHORIZED'&&<><label>Tiền hàng đề nghị hoàn (VND)<input type="number" min="0" max={data.goods_cap_vnd} step="1" value={goods} disabled={busy||!!pending.current} readOnly={unitSelection.length>0} onChange={event=>setGoods(event.target.value)}/></label><label>Cước đề nghị hoàn (VND)<input type="number" min="0" max={data.freight_cap_vnd} step="1" value={freight} disabled={busy||!!pending.current} onChange={event=>setFreight(event.target.value)}/></label>{quotePending&&<p role="status">Đang xác minh tiền thực trả theo số lượng…</p>}{quoteError&&<p role="alert">{quoteError}</p>}<p>Không tự trừ phí hoàn hàng. Hồ sơ tiền thực tế phải được đối soát theo kênh đã thu.</p></>}
+     {outcome==='REFUND_AUTHORIZED'&&<><label>Tiền hàng đề nghị hoàn (VND)<input type="number" min="0" max={data.goods_cap_vnd} step="1" value={goods} disabled={busy||!!pending.current} readOnly={unitSelection.length>0} onChange={event=>setGoods(event.target.value)}/></label><label>Cước đề nghị hoàn (VND)<input type="number" min="0" max={data.freight_cap_vnd} step="1" value={freight} disabled={busy||!!pending.current} onChange={event=>setFreight(event.target.value)}/></label>{data.platform_freight_reversal_cap_vnd>0&&<label>Đảo tài trợ cước của sàn (VND)
+       <input type="text" inputMode="numeric" pattern="[0-9]+" maxLength={9}
+         value={grantReturn} disabled={busy||!!pending.current}
+         onChange={event=>setGrantReturn(event.target.value.replace(/[^0-9]/g,''))}/>
+       <small>Còn {data.platform_freight_reversal_cap_vnd.toLocaleString('vi-VN')} ₫. Khoản này điều chỉnh tài trợ, tách khỏi tiền hoàn khách.</small>
+     </label>}{quotePending&&<p role="status">Đang xác minh tiền thực trả theo số lượng…</p>}{quoteError&&<p role="alert">{quoteError}</p>}<p>Không tự trừ phí hoàn hàng. Hồ sơ tiền thực tế phải được đối soát theo kênh đã thu.</p></>}
     </>}
     <label>Ghi chú hồ sơ<textarea rows={3} minLength={5} maxLength={1000} value={reason} disabled={busy||!!pending.current} onChange={event=>setReason(event.target.value)}/></label>
     <button type="button" className="primary" disabled={!writable||busy||!!pending.current||quotePending||!!quoteError} onClick={()=>submit(false)}>{actions[action]}</button>

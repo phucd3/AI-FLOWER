@@ -2022,3 +2022,7 @@ Giao diện và API cũ yêu cầu tối thiểu hai nhóm cho kế hoạch vouc
 ### BL-282 P2 — Trạng thái mã Shop và tổng ưu đãi có thể hiển thị sai nhóm
 
 Review độc lập phát hiện việc đối chiếu riêng chuỗi mã có thể đánh dấu mã Shop của nhóm khác là đã kiểm tra, và tổng ưu đãi có thể trộn lượt giữ với đơn đã tạo. Bản sửa xác định mã đã kiểm theo khóa nhóm và báo giá còn hạn. Tổng trong màn chọn voucher chỉ gồm phần giảm đã xác nhận cho các nhóm chưa tạo đơn.
+
+### BL-280 — Đảo tài trợ cước sàn cho kiện qua hãng trên TEST
+
+Kết luận tranh chấp và FinancialCase lưu mức đảo độc lập với tiền hoàn cho Customer. Guard PostgreSQL kiểm tổng tiền theo kiện và kết luận, đứng chung khóa Order với quyết toán. Case chưa thực hiện giữ trần khả dụng. Case đảo thuần không đổi Payment, không tạo chứng từ chuyển tiền và không trả lượt voucher sau bàn giao. Quyết toán trước hoặc sau khoản đảo dùng cùng tài trợ ròng; sau khi Seller đã nhận quyết toán, ghi thu hồi hoặc công nợ qua ledger hiện có. Review độc lập xác định cần khóa khả năng thao tác nếu thiếu guard kết luận, closure hoặc tài chính và không hiển thị bước chuyển khoản cho khoản đảo thuần. Bản sửa giữ riêng tài trợ trên kiện đã quyết toán và khoản đảo trước quyết toán. Phạm vi cước do Seller tài trợ và COD/Driver còn OPEN. [Hồ sơ TEST](output/marketplace-upgrade/shipping-grant-reversal-checkpoint/verification.json)

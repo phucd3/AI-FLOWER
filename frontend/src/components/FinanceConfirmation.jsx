@@ -72,6 +72,8 @@ export default function FinanceConfirmation() {
         <p>Hồ sơ #{entry.body?.root_id} · phiên bản {entry.body?.expected_revision}</p>
         {entry.body?.details?.outcome&&<p>Kết luận: {entry.body.details.outcome==='RELEASE'?'Kết thúc giữ tiền theo hồ sơ':'Cho phép lập hồ sơ hoàn tiền; tiếp tục giữ tiền'}</p>}
         {entry.body?.details?.responsibility&&<p>Trách nhiệm: {({SELLER:'Shop',CARRIER:'Hãng vận chuyển',CUSTOMER:'Customer'})[entry.body.details.responsibility]||'Chưa xác định'}</p>}
+        {entry.body?.details?.platform_freight_reversal_vnd>0&&<p>Đảo tài trợ cước sàn
+          {' '}<b>{money(entry.body.details.platform_freight_reversal_vnd)}</b></p>}
         {entry.body?.details?.goods_vnd!=null&&<p>Tiền hàng đề nghị hoàn: <b>{money(entry.body.details.goods_vnd)}</b> · Cước đề nghị hoàn: <b>{money(entry.body.details.freight_vnd)}</b></p>}
         {!!entry.body?.details?.lines?.length&&<p>Số dòng yêu cầu hoàn: {entry.body.details.lines.length} · Tổng số lượng: {entry.body.details.lines.reduce((sum,line)=>sum+line.quantity,0)}</p>}
         {!!entry.body?.details?.return_lines?.length&&<ul>{entry.body.details.return_lines.map(line=><li key={`${line.order_item_id}:${line.batch_id}`}>Dòng #{line.order_item_id} · {line.batch_id == null ? 'không theo lô' : `lô #${line.batch_id}`} · {line.quantity} · {({GOOD:'Có thể nhập lại kho',DAMAGED:'Hàng hỏng',EXPIRED:'Hết hạn',UNSALEABLE:'Không thể tái bán'})[line.condition]||'Chưa xác định'}</li>)}</ul>}

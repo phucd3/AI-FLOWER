@@ -15,13 +15,23 @@ const origin=`http://127.0.0.1:${vite.httpServer.address().port}`,calls=[],error
 const tokenScript="import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['CATALOG_UPGRADE_POSTGRES_URL']);uid,role,sv=c.execute('SELECT id,role,session_version FROM users WHERE id=1').fetchone();print(create_token(SimpleNamespace(id=uid,role=role,session_version=sv)))"
 const token=(await run('docker',['exec',container,'python','-c',tokenScript])).stdout.trim()
 const bridge="import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=http.client.HTTPConnection('127.0.0.1',8188,timeout=20);c.request(r['method'],r['path'],body=base64.b64decode(r['body']),headers=r['headers']);s=c.getresponse();print(json.dumps({'status':s.status,'headers':dict(s.getheaders()),'body':base64.b64encode(s.read()).decode()}))"
-const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'})
+const executablePath=meta.browser==='edge'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+ :'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const browser=await chromium.launch({executablePath})
 const context=await browser.newContext({extraHTTPHeaders:{Authorization:`Bearer ${token}`},viewport:{width:390,height:900},timezoneId:'Asia/Bangkok'})
 const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));page.on('console',msg=>{if(msg.type()==='error')consoleErrors.push(msg.text());if(msg.type()==='debug'&&/^finance-submit-(blocked|entered)/.test(msg.text()))submitDiagnostics.push({at:new Date().toISOString(),message:msg.text()})})
 let dropped=false
 await page.route('**/*',async route=>{
  const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort()
  if(!url.pathname.startsWith('/api/'))return route.continue()
+ if(meta.shipping_reversal&&req.method()!=='GET'){
+  assert(req.method()==='POST'&&(
+    url.pathname==='/api/v1/admin/finance/confirmation'||
+    url.pathname===`/api/v1/admin/external-parcels/${meta.parcel}/claims/events`||
+    url.pathname===`/api/v1/admin/finance/parcels/${meta.parcel}/reconciliation`||
+    /^\/api\/v1\/admin\/finance\/reconciliation\/[a-f0-9]{32}\/decision$/u.test(url.pathname)
+  ),`Unexpected TEST write ${url.pathname}`)
+ }
  const payload={method:req.method(),path:url.pathname+url.search,headers:req.headers(),body:Buffer.from(req.postDataBuffer()||[]).toString('base64')}
  const response=JSON.parse((await run('docker',['exec',container,'python','-c',bridge,JSON.stringify(payload)],{maxBuffer:3000000})).stdout)
  let operation
@@ -43,7 +53,75 @@ async function safeFormTrace(form,label){
  }))}))
  await fs.writeFile(path.join(out,label+'-form-validity.json'),JSON.stringify(trace,null,2));return trace
 }
+
+async function checkFreightReversal(){
+ await page.goto(origin+'/e2e/external-refund-real.html?parcel='+meta.parcel)
+ const claim=page.getByRole('region',{name:`Hồ sơ giao nhận kiện ${meta.parcel}`,exact:true})
+ await claim.getByLabel('Hồ sơ cần thao tác',{exact:true}).selectOption(String(meta.claim_root))
+ await claim.getByLabel('Thao tác hồ sơ',{exact:true}).selectOption('RESOLVE')
+ await claim.getByLabel('Kết luận',{exact:true}).selectOption('REFUND_AUTHORIZED')
+ await claim.getByLabel('Trách nhiệm',{exact:true}).selectOption('CARRIER')
+ await claim.getByRole('checkbox',{name:/^Chứng từ 1 ·/u}).check()
+ await claim.getByLabel('Tiền hàng đề nghị hoàn (VND)',{exact:true}).fill('0')
+ await claim.getByLabel('Cước đề nghị hoàn (VND)',{exact:true}).fill('0')
+ await claim.getByLabel('Đảo tài trợ cước của sàn (VND)',{exact:false}).fill('12000')
+ await claim.getByLabel('Ghi chú hồ sơ',{exact:true}).fill('Đối chiếu chứng từ sự cố hãng. Xác nhận đảo 12.000 đồng hỗ trợ vận chuyển trên TEST.')
+ const response=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/claims/events'))
+ await claim.getByRole('button',{name:'Kết luận hồ sơ',exact:true}).click()
+ await page.getByRole('dialog').getByText(/Đảo tài trợ cước sàn/u).waitFor()
+ await confirm()
+ const resolved=await response
+ assert.equal(resolved.status(),200)
+ const {event_id}=await resolved.json()
+ const intake=page.locator('form').filter({has:page.getByLabel('Mã kiện',{exact:true})})
+ await intake.getByLabel('Mã kiện',{exact:true}).fill(String(meta.parcel))
+ await intake.getByLabel('Loại hồ sơ',{exact:true}).selectOption('REFUND')
+ await intake.getByLabel('Mã chứng từ nội bộ',{exact:true}).fill('test-reversal-evidence')
+ await intake.getByLabel('Kết luận hoàn có chứng từ',{exact:true}).selectOption(String(event_id))
+ await intake.getByLabel('Đảo tài trợ cước của sàn (VND)',{exact:false}).fill('12000')
+ await intake.getByLabel('Hoàn phí giao (VND)',{exact:true}).fill('0')
+ await intake.getByLabel('Kênh hoàn',{exact:true}).selectOption('PAYOS')
+ const accepted=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/reconciliation'))
+ await intake.getByRole('button',{name:'Lập hồ sơ đối soát',exact:true}).click()
+ assert.equal((await accepted).status(),201)
+ const row=page.locator('article[id^="finance-case-"]').filter({hasText:`Kiện #${meta.parcel}`})
+ await row.getByRole('option',{name:'Duyệt điều chỉnh tài trợ',exact:true}).waitFor({state:'attached'})
+ await row.getByLabel('Thao tác',{exact:true}).selectOption('APPROVED')
+ await row.getByRole('button',{name:'Lưu thao tác',exact:true}).click()
+ await page.getByRole('dialog').getByText(/Đảo tài trợ cước sàn/u).waitFor()
+ await confirm()
+ await row.getByText('Đã duyệt · Chờ ghi điều chỉnh',{exact:true}).waitFor()
+ assert.equal(await row.getByRole('option',{name:'Ghi nhận đang xử lý',exact:true}).count(),0)
+ await row.getByLabel('Thao tác',{exact:true}).selectOption('APPLIED')
+ assert.equal(await row.getByLabel('Mã giao dịch ngân hàng',{exact:true}).count(),0)
+ const confirmButton=row.getByRole('button',{name:'Lưu thao tác',exact:true})
+ await confirmButton.click()
+ await confirm()
+ await page.getByText('TEST mất xác nhận sau commit; hãy tải lại đối soát.',{exact:false}).waitFor()
+ await page.getByRole('button',{name:'Tải lại',exact:true}).click()
+ const status=page.getByLabel('Lọc theo trạng thái',{exact:true})
+ await status.selectOption('APPLIED')
+ await page.getByRole('button',{name:'Lọc hồ sơ',exact:true}).click()
+ await row.getByText('Đã đảo tài trợ cước',{exact:true}).waitFor()
+ await row.getByText('Không có giao dịch hoàn',{exact:true}).waitFor()
+ assert.equal(await row.getByText('Kênh hoàn',{exact:true}).count(),0)
+ for(const width of [320,360,390,768,1024,1440]){
+   await page.setViewportSize({width,height:900})
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`overflow at ${width}px`)
+   await row.screenshot({path:path.join(out,`freight-reversal-${meta.browser}-${width}.png`)})
+ }
+ assert.deepEqual(errors,[])
+ assert.deepEqual(calls.filter(c=>c.operation).map(c=>c.operation),['APPROVED','APPLIED'])
+ assert(dropped)
+ await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({
+  status:'PASS',browser:meta.browser,version:browser.version(),views:[320,360,390,768,1024,1440],
+  cases:['Admin bound step-up authorizes and applies 12000 VND funding reversal with zero customer cash',
+   'One commit before dropped acknowledgement; explicit read through the Admin reconciliation list',
+   'No bank movement form or provider transfer for the zero-cash operation'],calls,errors},null,2))
+}
 try{
+ if(meta.shipping_reversal)await checkFreightReversal()
+ else{
  await page.goto(origin+'/e2e/external-refund-real.html?parcel='+meta.parcel)
  const claim=page.getByRole('region',{name:`Hồ sơ giao nhận kiện ${meta.parcel}`,exact:true})
  await claim.getByLabel('Hồ sơ cần thao tác',{exact:true}).selectOption(String(meta.claim_root))
@@ -182,6 +260,7 @@ try{
  assert.deepEqual(calls.filter(c=>c.operation).map(c=>c.operation),['APPROVED','PROCESSING','APPLIED'])
  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({recorded_at:new Date().toISOString(),status:'PASS',browser_user_preference:{reducedMotion:'default'},scope:'Actual shared Admin UI → real FastAPI HTTP → isolated PostgreSQL, synthetic authenticated JWT/payment observation/manual TEST transfer evidence. No provider, cookie-session, Railway or LIVE certification.',browser:browser.version(),cases,calls,errors,consoleErrors,submitDiagnostics,known_unavailable_read_panels:unavailable,simulated_ack_loss_after_real_commit:dropped,expected:{cash_refund_vnd:400000,seller_goods_recovery_vnd:380000,retained_freight_vnd:100000,seller_settlement_credit_vnd:480000}},null,2))
  console.log(JSON.stringify({status:'PASS',groups:cases.length,calls:calls.length}))
+ }
 }catch(error){
  const failedIntake=page.locator('form').filter({has:page.getByLabel('Mã kiện',{exact:true})})
  if(await failedIntake.count()===1){

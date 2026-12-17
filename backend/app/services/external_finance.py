@@ -128,6 +128,11 @@ def settlement_proof(db,parcel):
     if not finance_approval.single_admin() or not settings.seller_finance_enabled or not settings.financial_reconciliation_enabled:raise HTTPException(503,'Đối soát giao qua hãng chưa sẵn sàng trên TEST.')
     require_ready(db)
     manifest(db,parcel);capture(db,parcel.order)
+    has_reversal_authorization = db.scalar(select(ExternalClaimEvent.id).where(
+        ExternalClaimEvent.parcel_id==parcel.id, ExternalClaimEvent.action=='RESOLVE',
+        ExternalClaimEvent.details['platform_freight_reversal_vnd'].as_integer()>0).limit(1))
+    if has_reversal_authorization and not freight_reversal_available(db):
+        raise HTTPException(503,'Thiếu ràng buộc đảo tài trợ của kiện; giữ nguyên quyết toán.')
     if parcel.status!='DELIVERED' or not receipt(db,parcel) or external_claims.holds(db,parcel.id):
         raise HTTPException(409,'Chưa có nhận hàng hợp lệ hoặc kiện đang giữ tiền do tranh chấp.')
     if db.scalar(select(FinancialCase.id).where(FinancialCase.parcel_id==parcel.id,FinancialCase.status=='PENDING').limit(1)):
@@ -139,6 +144,32 @@ def settlement_proof(db,parcel):
         entitlement=parcel.seller_payout-sum((Decimal(case.details['seller_share'])+commercial_subsidies.recovered(case)-commercial_subsidies.commission_relief(case) for case in refunds(db,parcel.id,('APPLIED',))),ZERO)
         if entitlement+retained_freight(db,parcel)<=0:raise HTTPException(409,'Kiện đã hoàn hết quyền lợi, không còn khoản để quyết toán.')
 
+def freight_reversal_available(db):
+    return not settings.financial_ledger_w03_test_enabled and db.scalar(text("""
+        SELECT to_regprocedure('public.external_shipping_grant_remaining(integer,character varying)') IS NOT NULL
+        AND EXISTS(SELECT FROM pg_proc WHERE oid=to_regprocedure('public.external_claim_root_closed(integer)')
+          AND strpos(prosrc,'platform_freight_reversal_vnd')>0)
+        AND EXISTS(SELECT FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid
+          WHERE t.tgrelid=to_regclass('public.external_claim_events') AND t.tgname='protect_external_claim'
+          AND t.tgenabled IN ('O','A') AND strpos(f.prosrc,'external_shipping_grant_remaining')>0)
+        AND (SELECT count(*)=2 FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid
+          WHERE ((t.tgrelid=to_regclass('public.financial_cases') AND t.tgname='protect_external_financial_case')
+                 OR (t.tgrelid=to_regclass('public.seller_settlements') AND t.tgname='protect_external_settlement'))
+          AND t.tgenabled IN ('O','A') AND strpos(f.prosrc,'external_shipping_grant_remaining')>0)
+    """))
+
+
+def freight_reversal_cap(db, parcel_id, excluding=None):
+    if not freight_reversal_available(db):
+        raise HTTPException(503, 'Đảo tài trợ cước chưa sẵn sàng trên TEST.')
+    return db.scalar(text('SELECT public.external_shipping_grant_remaining(:pid,:excluding)'),
+                     {'pid':parcel_id,'excluding':excluding})
+
+
+def freight_grant_reversed(rows):
+    return value(rows,'platform_freight_reversal_vnd')
+
+
 def validate_refund_evidence(db,order,parcel,details,excluding=None):
     shipment=manifest(db,parcel);capture(db,order)
     if details.get('channel')!='PAYOS' or details.get('funded_by')!='PLATFORM':raise HTTPException(409,'Kiện ngoài chỉ hoàn theo kênh payOS gốc đã đối soát; không mở ví hoặc COD.')
@@ -147,7 +178,10 @@ def validate_refund_evidence(db,order,parcel,details,excluding=None):
     same=refunds(db,parcel.id,excluding=excluding)
     if (amount['seller_freight_share']>amount['freight'] or value(same,'seller_freight_share')+amount['seller_freight_share']>shipment.freight_vnd):
         raise HTTPException(409,'Thu hồi cước từ Seller vượt cước đã được hoàn hoặc quyền lợi của kiện.')
+    reversal = Decimal(details.get('platform_freight_reversal_vnd', 0))
     if details.get('cancel_unfulfilled'):
+        if reversal:
+            raise HTTPException(409,'Hủy trước bàn giao giải phóng tài trợ theo quy tắc hủy kiện.')
         if handoff(db,parcel) or parcel.status not in {'CONFIRMED','PREPARING','READY'} or db.get(SellerSettlement,parcel.id) or same:
             raise HTTPException(409,'Chỉ hủy kiện trả trước chưa bàn giao, chưa hoàn hoặc quyết toán.')
         if amount!={'goods':parcel.subtotal,'freight':Decimal(shipment.freight_vnd),'seller_share':ZERO,'seller_freight_share':ZERO} or details.get('external_resolution_id'):
@@ -169,6 +203,9 @@ def validate_refund_evidence(db,order,parcel,details,excluding=None):
     for doc in resolution.details['document_ids']:
         owner=db.get(User,resolution.actor_id);external_claims.document(db,owner,parcel.id,doc)
     authorizations=[row for row in same if row.details.get('external_resolution_id')==resolution.id]
+    if reversal and (reversal > freight_reversal_cap(db,parcel.id,excluding)
+            or reversal+freight_grant_reversed(authorizations)>Decimal(resolution.details.get('platform_freight_reversal_vnd',0))):
+        raise HTTPException(409,'Khoản đảo tài trợ vượt kết luận hoặc tài trợ còn lại của kiện.')
     if any(amount[key]+value(authorizations,key)>resolution.details[key+'_vnd'] for key in ('goods','freight')):
         raise HTTPException(409,'Khoản hoàn vượt phần tiền hàng hoặc cước được kết luận trong hồ sơ.')
 
@@ -180,7 +217,8 @@ def retained_freight(db,parcel):
     grant=Decimal(snapshot['platform_funded_vnd']) if snapshot else ZERO
     if grant and settings.financial_ledger_w03_test_enabled:
         raise HTTPException(409,'Chưa nghiệm thu nguồn tài trợ cước trong W03.')
-    return Decimal(shipment.freight_vnd)+grant-value(refunds(db,parcel.id,('APPLIED',)),'seller_freight_share')
+    applied = refunds(db,parcel.id,('APPLIED',))
+    return Decimal(shipment.freight_vnd)+grant-freight_grant_reversed(applied)-value(applied,'seller_freight_share')
 
 def validate_lines(db,parcel,resolution,details,authorizations):
     """Money cannot move to a different SKU from the Customer's rooted claim."""
