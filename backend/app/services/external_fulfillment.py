@@ -67,7 +67,8 @@ def digest(payload,user_id,items,fees,packing,subtotal,voucher,discount,line_amo
     return delivery_quote_digest(user_id,payload.address_id,(payload.latitude,payload.longitude),'EXTERNAL',payload.requested_delivery_date,'',items,fees,
         subtotal=subtotal,voucher_code=voucher.code if voucher else None,discount=discount,packing=packing,line_amounts=line_amounts,
         voucher_line_ids=voucher_line_ids,voucher_funding_id=voucher_policy['id'] if voucher_policy else None,
-        loyalty_policy_id=redemption.policy.id if redemption.policy else None,loyalty_points=redemption.points,loyalty_rate=redemption.rate)
+        loyalty_policy_id=redemption.policy.id if redemption.policy else None,loyalty_points=redemption.points,loyalty_rate=redemption.rate,
+        mixed_shop_id=payload.mixed_shop_id)
 
 def snapshot(db,order,parcel,quote_id,packing,*,refund_pricing=None):
     from datetime import date

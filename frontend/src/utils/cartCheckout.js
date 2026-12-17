@@ -38,27 +38,30 @@ export function cartLineStatus(item) {
   return { label: label || 'Chưa xác nhận cách đặt', canCheckout: Boolean(label), canIncrease: Boolean(label) && item.quantity < CART_INTEGER_MAX }
 }
 
-const accountAttemptKey = id => attemptStorageKey + '_' + id
+const accountAttemptKey = (id, scope) => attemptStorageKey + '_' + id + (scope ? '_' + scope : '')
 
-export function readCheckoutAttempt(accountId) {
+export function readCheckoutAttempt(accountId, scope) {
   if (!accountId) return null
   try {
-    const accountKey = accountAttemptKey(accountId)
-    const value = JSON.parse(sessionStorage.getItem(accountKey) || sessionStorage.getItem(attemptStorageKey) || 'null')
+    const accountKey = accountAttemptKey(accountId, scope)
+    const legacy = scope ? null : sessionStorage.getItem(attemptStorageKey)
+    const value = JSON.parse(sessionStorage.getItem(accountKey) || legacy || 'null')
     if (!value?.key || (value.accountId && value.accountId !== accountId)) return null
-    if (!sessionStorage.getItem(accountKey)) saveCheckoutAttempt({ ...value, accountId }, accountId)
+    if (!sessionStorage.getItem(accountKey)) saveCheckoutAttempt({ ...value, accountId }, accountId, scope)
     return value
   } catch { return null }
 }
 
-export function saveCheckoutAttempt(value, accountId) {
+export function saveCheckoutAttempt(value, accountId, scope) {
   if (!accountId) return
   try {
-    const key = accountAttemptKey(accountId)
+    const key = accountAttemptKey(accountId, scope)
     if (value) sessionStorage.setItem(key, JSON.stringify(value))
     else sessionStorage.removeItem(key)
-    const legacy = JSON.parse(sessionStorage.getItem(attemptStorageKey) || 'null')
-    if (legacy && (!legacy.accountId || legacy.accountId === accountId)) sessionStorage.removeItem(attemptStorageKey)
+    if (!scope) {
+      const legacy = JSON.parse(sessionStorage.getItem(attemptStorageKey) || 'null')
+      if (legacy && (!legacy.accountId || legacy.accountId === accountId)) sessionStorage.removeItem(attemptStorageKey)
+    }
   } catch { /* Browsers with session storage disabled can only recover in the current page. */ }
 }
 

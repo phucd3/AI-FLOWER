@@ -9,15 +9,17 @@ import './external-checkout.css'
 
 const plusDays=(day,count)=>new Date(Date.parse(day+'T12:00:00Z')+count*86400000).toISOString().slice(0,10)
 const money=value=>Number(value).toLocaleString('vi-VN')+'đ'
-function Content(){
+function Content({group}){
  const {user,cart,cartStatus,refreshCart,storefrontMode,storefrontModeStatus}=useStore(),nav=useNavigate(),[params]=useSearchParams()
- const selection=checkoutSelection(params),ids=selection.ids,idsKey=ids?.join(',')||'',cartRevision=cartSelectionSignature(cart)
+ const selection=group?{ids:group.ids,error:false}:checkoutSelection(params),ids=selection.ids,idsKey=ids?.join(',')||''
+ const cartRevision=cartSelectionSignature(group?cart.filter(item=>ids.includes(item.cartId)):cart)
+ const scope=group?.scope, Container=group?'section':'main'
  const [addresses,setAddresses]=useState([]),[address,setAddress]=useState(''),[options,setOptions]=useState(null),[choices,setChoices]=useState({})
  const [dispatch,setDispatch]=useState(()=>plusDays(businessDate(),1)),[arrival,setArrival]=useState(()=>plusDays(businessDate(),3)),[voucher,setVoucher]=useState('')
  const [quote,setQuote]=useState(null),[error,setError]=useState(''),[status,setStatus]=useState('loading'),[busy,setBusy]=useState(false),[reload,setReload]=useState(0)
- const [attempt,setAttempt]=useState(()=>readCheckoutAttempt(user?.id)),inFlight=useRef(false),generation=useRef(0),attemptRef=useRef(attempt)
+ const [attempt,setAttempt]=useState(()=>readCheckoutAttempt(user?.id,scope)),inFlight=useRef(false),generation=useRef(0),attemptRef=useRef(attempt)
  const writable=storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)
- const persist=value=>{attemptRef.current=value;setAttempt(value);saveCheckoutAttempt(value,user.id)}
+ const persist=value=>{attemptRef.current=value;setAttempt(value);saveCheckoutAttempt(value,user.id,scope);group?.onPending(Boolean(value))}
  const invalidate=()=>{generation.current++;setQuote(null);setError('')}
  useEffect(()=>{
   let active=true
@@ -34,14 +36,22 @@ function Content(){
   }).catch(e=>{if(!controller.signal.aborted){setStatus([403,404].includes(e.status)?'unavailable':'error');setError(checkoutErrorMessage(e))}})
   return()=>controller.abort()
  },[address,idsKey,reload,cartRevision])
+ const groupVoucher=group?.voucher
+ useEffect(()=>{if(groupVoucher!==undefined)invalidate()},[groupVoucher])
  const body=()=>{
   const target=addresses.find(row=>row.id===Number(address))
   if(!target)throw Error('Chọn địa chỉ nhận hàng đã lưu.')
   return {address_id:target.id,recipient_name:target.recipient_name,recipient_phone:target.recipient_phone,shipping_address:target.address,
    requested_delivery_date:arrival,external_dispatch_date:dispatch,external_tariffs:choices,delivery_type:'EXTERNAL',payment_method:'PAYOS',
-   ...(voucher.trim()?{voucher_code:voucher.trim()}:{}),...(ids?{cart_item_ids:ids}:{})}
+   ...((groupVoucher??voucher).trim()?{voucher_code:(groupVoucher??voucher).trim()}:{}),...(ids?{cart_item_ids:ids}:{}),
+   ...(group?{mixed_shop_id:group.shopId}:{})}
  }
- const ready=writable&&cartStatus==='ready'&&status==='ready'&&options?.payment_available&&options.shops.length>0&&options.shops.every(shop=>shop.eligible&&choices[shop.shop_id])&&!selection.error
+ const ready=writable&&!group?.voucherConflict&&cartStatus==='ready'&&status==='ready'&&options?.payment_available&&options.shops.length>0&&options.shops.every(shop=>shop.eligible&&choices[shop.shop_id])&&!selection.error
+ const reportQuote=group?.onQuote
+ useEffect(()=>{
+  const expiresAt=Date.parse(quote?.quote_expires_at)
+  reportQuote?.(ready&&quote&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt}:null)
+ },[quote,reportQuote,ready])
  const fetchQuote=async event=>{
   event.preventDefault();if(inFlight.current||!ready)return
   inFlight.current=true;setBusy(true);setError('');setQuote(null);const request=generation.current
@@ -49,19 +59,20 @@ function Content(){
    const result=await api.externalOrderQuote(body())
    if(request!==generation.current)return
    if(!result||result.eligible!==true||typeof result.delivery_quote_token!=='string'||!['total_amount','subtotal','delivery_fee','discount_amount'].every(key=>(typeof result[key]==='number'||typeof result[key]==='string'&&result[key].trim())&&Number.isSafeInteger(Number(result[key]))&&Number(result[key])>=0)||Number(result.total_amount)<=0||Number(result.subtotal)+Number(result.delivery_fee)-Number(result.discount_amount)!==Number(result.total_amount))throw Error('Báo giá chưa đầy đủ. Chưa thể tạo đơn.')
-   setQuote(result)
+   setQuote(group?{...result,voucherForGroup:groupVoucher}:result)
   }catch(e){setError(checkoutErrorMessage(e))}
   finally{inFlight.current=false;setBusy(false)}
  }
  const recover=async()=>{
   if(inFlight.current||!attemptRef.current)return
   inFlight.current=true;setBusy(true)
-  try{const found=await api.checkoutRecovery(attemptRef.current.key);if(Number.isSafeInteger(found.order_id)&&found.order_id>0){persist(null);void refreshCart();nav(`/orders/${found.order_id}/payment`)}else setError('Chưa thấy đơn của yêu cầu cũ. Giữ nguyên thông tin để gửi lại cùng mã; không tạo yêu cầu mới khi chưa rõ kết quả.')}
+  try{const found=await api.checkoutRecovery(attemptRef.current.key);if(Number.isSafeInteger(found.order_id)&&found.order_id>0){if(group)group.onOrder(await api.order(found.order_id));persist(null);void refreshCart();if(!group)nav(`/orders/${found.order_id}/payment`)}else setError('Chưa thấy đơn của yêu cầu cũ. Giữ nguyên thông tin để gửi lại cùng mã; không tạo yêu cầu mới khi chưa rõ kết quả.')}
   catch{setError('Chưa tra cứu được yêu cầu cũ. Vui lòng thử lại sau.')}
   finally{inFlight.current=false;setBusy(false)}
  }
  const submit=async()=>{
-  if(inFlight.current||!ready||!quote)return
+  if(inFlight.current||!ready||!quote||(group&&quote.voucherForGroup!==groupVoucher))return
+  if(group&&Date.parse(quote.quote_expires_at)<=Date.now()){setQuote(null);setError('Báo giá đã hết hạn. Hãy xem báo giá mới trước khi thử lại.');return}
   inFlight.current=true;setBusy(true);setError('');let retried=false
   try{
    const payload=body(),fingerprintHash=await checkoutFingerprint(payload),prior=attemptRef.current
@@ -69,15 +80,18 @@ function Content(){
    const pending=prior||{key:crypto.randomUUID(),accountId:user.id,fingerprintHash};retried=Boolean(prior);persist(pending)
    const result=await api.checkout({...payload,delivery_quote_token:quote.delivery_quote_token,expected_total:String(quote.total_amount)},pending.key)
    if(!Number.isSafeInteger(result?.id)||result.id<=0)throw Error('Chưa xác nhận được đơn đã tạo; hãy tra cứu yêu cầu.')
-   persist(null);void refreshCart();nav(`/orders/${result.id}/payment`)
+   if(group)group.onOrder(result);persist(null);void refreshCart();if(!group)nav(`/orders/${result.id}/payment`)
   }catch(e){
    const rejected=e.status>=400&&e.status<500&&![408,425,429].includes(e.status)
    if(rejected&&!retried)persist(null)
-   setError(checkoutErrorMessage(e));if(['DELIVERY_QUOTE_CHANGED','CHECKOUT_TOTAL_CHANGED'].includes(e.message))setQuote(null)
+   const message=group&&!rejected&&attemptRef.current
+    ? 'Chưa xác nhận được phản hồi đặt nhóm. Hãy tra cứu yêu cầu trước khi thử lại.'
+    : checkoutErrorMessage(e)
+   setError(message);if(['DELIVERY_QUOTE_CHANGED','CHECKOUT_TOTAL_CHANGED'].includes(e.message))setQuote(null);group?.onFailure(message)
   }finally{inFlight.current=false;setBusy(false)}
  }
- if(status==='unavailable')return <main className="page"><h1>Giao qua hãng chưa khả dụng</h1><p>Phương thức này chưa được mở cho tài khoản hoặc môi trường hiện tại.</p><Link to="/cart">Về giỏ hàng</Link></main>
- return <main className="page externalCheckout"><h1>Giao hàng qua hãng vận chuyển</h1><p>Seller tự đóng gói và đặt hãng. Thời gian giao là dự kiến; chưa tích hợp API hãng. Chỉ thanh toán trước qua payOS, chưa hỗ trợ COD hoặc ví cho kiện này.</p>
+ if(status==='unavailable'&&!attempt)return <Container className="page"><h1>Giao qua hãng chưa khả dụng</h1><p>Phương thức này chưa được mở cho tài khoản hoặc môi trường hiện tại.</p><Link to="/cart">Về giỏ hàng</Link></Container>
+ return <Container className="page externalCheckout"><h1>Giao hàng qua hãng vận chuyển</h1><p>Seller tự đóng gói và đặt hãng. Thời gian giao là dự kiến; chưa tích hợp API hãng. Chỉ thanh toán trước qua payOS, chưa hỗ trợ COD hoặc ví cho kiện này.</p>
   <Link to="/cart">← Kiểm tra lại sản phẩm trong giỏ</Link>
   {error&&<p role="alert">{error}</p>}{selection.error&&<p role="alert">Danh sách sản phẩm chọn chưa hợp lệ.</p>}
   {status==='error'&&<button type="button" className="secondary" disabled={busy} onClick={()=>setReload(value=>value+1)}>Tải lại thông tin giao hàng</button>}
@@ -89,11 +103,11 @@ function Content(){
    {options?.shops.map(shop=><section className="dataCard" key={shop.shop_id}><h2>{shop.shop_name}</h2><ul>{shop.lines.map(line=><li key={line.cart_id}>{line.name} · {line.variant_name} × {line.quantity}</li>)}</ul>
     {!shop.eligible?<p role="alert">Có sản phẩm chưa hỗ trợ giao qua hãng. Chọn riêng các sản phẩm phù hợp trong giỏ.</p>:<label>Hãng và dịch vụ cho {shop.shop_name}<select aria-label={'Hãng và dịch vụ cho '+shop.shop_name} value={choices[shop.shop_id]||''} required onChange={e=>{invalidate();setChoices(previous=>({...previous,[shop.shop_id]:e.target.value}))}}><option value="">Chọn hãng/dịch vụ</option>{shop.tariffs.map(rate=><option key={rate.id} value={rate.id}>{rate.carrier} · {rate.service} · dự kiến {rate.eta_min_days}–{rate.eta_max_days} ngày sau bàn giao</option>)}</select></label>}
     {shop.eligible&&!shop.tariffs.length&&<p>Chưa có tuyến đang hiệu lực cho địa chỉ này.</p>}</section>)}
-   <label>Mã voucher<input value={voucher} maxLength={40} onChange={e=>{invalidate();setVoucher(e.target.value)}}/></label>
+   {!group&&<label>Mã voucher<input value={voucher} maxLength={40} onChange={e=>{invalidate();setVoucher(e.target.value)}}/></label>}
    {options&&!options.payment_available&&<p>Thanh toán trước chưa được mở cho tài khoản này.</p>}
    <button className="secondary" type="submit" disabled={!ready}>Xem báo giá</button>
   </fieldset></form>
-  {quote&&<section className="dataCard" aria-label="Báo giá kiện ngoài"><h2>Kiểm tra báo giá</h2><dl><div><dt>Tiền hàng</dt><dd>{money(quote.subtotal)}</dd></div><div><dt>Phí giao</dt><dd>{money(quote.delivery_fee)}</dd></div><div><dt>Giảm giá</dt><dd>{money(quote.discount_amount)}</dd></div><div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl><p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy} onClick={submit}>Tạo đơn và sang thanh toán payOS</button></section>}
- </main>
+  {quote&&<section className="dataCard" aria-label="Báo giá kiện ngoài"><h2>Kiểm tra báo giá</h2><dl><div><dt>Tiền hàng</dt><dd>{money(quote.subtotal)}</dd></div><div><dt>Phí giao</dt><dd>{money(quote.delivery_fee)}</dd></div><div><dt>Giảm giá</dt><dd>{money(quote.discount_amount)}</dd></div><div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl><p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
+ </Container>
 }
-export default function ExternalCheckout(){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id}/>}
+export default function ExternalCheckout({group}={}){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id} group={group}/>}

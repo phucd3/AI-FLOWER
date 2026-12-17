@@ -40,7 +40,8 @@ refund_temporal=sys.argv[1:]==['external-refund-temporal']
 nonbatch_returns=sys.argv[1:]==['external-nonbatch-returns']
 mixed_cart=sys.argv[1:]==['external-mixed-cart']
 reverse_finance=sys.argv[1:]==['external-reverse-finance']
-mixed_browser=sys.argv[1:]==['external-mixed-browser']
+grouped_browser=sys.argv[1:]==['checkout-groups-browser']
+mixed_browser=sys.argv[1:]==['external-mixed-browser'] or grouped_browser
 external_inbox_browser=sys.argv[1:]==['external-admin-inbox-browser']
 external_admin_inbox=sys.argv[1:]==['external-admin-inbox'] or external_inbox_browser
 community_browser=sys.argv[1:]==['community-browser']
@@ -74,7 +75,9 @@ if community_runtime:tests=['tests/test_marketplace_community_runtime.py']
 if community_redemption:tests=['tests/test_marketplace_community_redemption.py']
 if marketplace_operations:tests=['tests/test_marketplace_admin_accounts.py','tests/test_marketplace_location_confirmation.py','tests/test_merchant_sla.py','tests/test_marketplace_sales_evidence.py']
 if community_publication_browser:tests=['tests/test_marketplace_community_runtime.py::test_actual_admin_seller_publication_browser']
-if mixed_browser:tests=['tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
+if mixed_browser:
+    tests=['tests/test_external_mixed_browser.py::test_customer_real_checkout_groups_browser' if grouped_browser
+           else 'tests/test_external_mixed_browser.py::test_customer_real_mixed_cart_browser']
 if nonbatch_returns:tests=['tests/test_external_nonbatch_returns.py']
 if refund_temporal:tests=['tests/test_external_refund_temporal.py']
 if refund_browser:tests=['tests/test_external_refund_workflow.py::test_browser_real_refund_fixture']

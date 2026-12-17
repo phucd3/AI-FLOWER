@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     ai_standalone_image_search_enabled: bool = False
     # Opt-in qualification only; never available on LIVE or Academic.
     marketplace_community_enabled: bool = False
+    mixed_checkout_enabled: bool = False
     commercial_pilot_total_vnd: int | None = Field(default=None, gt=0)
     commercial_pilot_customer_daily_vnd: int | None = Field(default=None, gt=0)
     commercial_payos_max_order_vnd: int | None = Field(default=None, gt=0)
@@ -308,6 +309,12 @@ class Settings(BaseSettings):
         return self.commercial_live and self.commercial_demo_read_only
 
     @property
+    def mixed_checkout_available(self) -> bool:
+        return (self.mixed_checkout_enabled and self.commercial_live and self.commercial_data_mode == "TEST"
+                and self.commercial_checkout_enabled and not self.commercial_operational_guard_enabled
+                and not self.recovery_mode and not self.demo_read_only)
+
+    @property
     def seller_payout_minimum_vnd(self) -> int:
         return max(50_000, self.seller_withdrawal_min_vnd) if self.commercial_live else self.seller_withdrawal_min_vnd
 
@@ -391,6 +398,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.mixed_checkout_enabled and not self.mixed_checkout_available:
+            raise ValueError("Mixed checkout requires isolated Commercial TEST checkout")
         if self.marketplace_community_enabled and (
             not self.commercial_live or self.commercial_data_mode != "TEST"
             or self.commercial_operational_guard_enabled or self.recovery_mode

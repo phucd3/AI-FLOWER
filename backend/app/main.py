@@ -308,6 +308,8 @@ def health(): return {"status":"ok","version":"3.5.0"}
 @api_app.get("/api/v1/storefront-mode")
 def storefront_mode():
     result = {"demo_read_only": settings.demo_read_only}
+    if settings.mixed_checkout_available:
+        result["mixed_checkout_enabled"] = True
     result["community_enabled"] = bool(settings.marketplace_community_enabled and settings.commercial_live
         and settings.commercial_data_mode == "TEST" and not settings.commercial_operational_guard_enabled
         and not settings.recovery_mode)

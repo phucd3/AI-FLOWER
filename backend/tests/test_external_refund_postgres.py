@@ -107,6 +107,45 @@ def test_actual_voucher_loyalty_checkout_preserves_taxable_points_on_zero_vouche
         assert sum(row['seller_recovery_vnd'] for row in rows)==760000
 
 
+def test_mixed_platform_voucher_preview_allocates_once_without_reserving(funded_checkout, monkeypatch):
+    from app.config import settings
+    from app.models import Order, VoucherRedemption
+
+    client, sessions, _, actor, _ = funded_checkout
+    with sessions.begin() as db:
+        voucher = db.scalar(select(Voucher).where(Voucher.code == 'TEST-M2-FUND'))
+        voucher.scope, voucher.shop_id, voucher.discount_value = 'PLATFORM', None, 3
+        variant = db.get(ProductVariant, 2)
+        variant.shipping_method = 'INTERNAL'
+        items = dict(db.execute(select(CartItem.variant_id, CartItem.id)).all())
+
+    actor[0] = 2
+    groups = [dict(shop_id=1, fulfillment='EXTERNAL', cart_item_ids=[items[1]]),
+              dict(shop_id=1, fulfillment='INTERNAL', cart_item_ids=[items[2]])]
+    payload = dict(voucher_code='TEST-M2-FUND', groups=groups)
+    path = '/orders/mixed/voucher-preview'
+    assert client.post(path, json=payload).status_code == 403
+    monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
+    denial = client.post(path, json=payload | {'groups': [groups[0], groups[1] | {'cart_item_ids': [items[1]]}]})
+    assert denial.status_code == 422
+    assert client.post(path, json=payload | {'groups': [groups[0], groups[1] | {'shop_id': 2}]}).status_code == 409
+    response = client.post(path, json=payload)
+    assert response.status_code == 200, response.text
+    assert response.headers['Cache-Control'] == 'no-store'
+    actual = response.json()
+    assert actual['status'] == 'PREVIEW_ONLY' and actual['discount_vnd'] == 3
+    assert actual['group_discounts_vnd'] == {'1:EXTERNAL': 2, '1:INTERNAL': 1}
+    assert [share['platform_vnd'] for share in actual['lines']] == [2, 1]
+    assert [share['seller_vnd'] for share in actual['lines']] == [0, 0]
+    assert client.post(path, json=payload | {'groups': list(reversed(groups))}).json() == actual
+    actor[0] = 1
+    assert client.post(path, json=payload).status_code == 403
+    with sessions() as db:
+        assert db.scalar(select(Voucher.used_count).where(Voucher.code == 'TEST-M2-FUND')) == 0
+        assert db.scalar(select(VoucherRedemption.id)) is None
+        assert db.scalar(select(Order.id)) is None
+
+
 @pytest.mark.parametrize('corruption',['version-bool','duplicate','foreign','quantity','cash','budget','budget-zero-share','missing-subsidy','missing-lines','boolean-funding','missing-quantity-replacement','missing-seller-discount-replacement'])
 def test_economically_contradictory_new_manifest_is_refused_at_postgres_checkout_commit(funded_checkout,monkeypatch,corruption):
     """Malicious input is inserted once at real checkout; no history rewrite.

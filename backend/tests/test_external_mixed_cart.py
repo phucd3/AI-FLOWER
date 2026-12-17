@@ -8,6 +8,7 @@ from test_external_claims import claims,upload
 from test_external_stock_issue import stock
 from test_external_lifecycle import lifecycle,action,path
 from test_external_checkout import checkout
+from test_external_refund_postgres import funded_checkout
 from test_external_shipping_tariffs import freight
 from test_catalog_verified_sales_search import catalog
 
@@ -436,6 +437,7 @@ def test_mixed_checkout_recovers_committed_external_and_retries_only_out_of_stoc
     assert 'only has 0 item(s) left' in rejected.json()['detail']
     assert recovery(internal_key) == {'order_id': None}
     assert recovery(external_key) == recovered
+
     with sessions.begin() as db:
         assert db.scalar(select(func.count()).select_from(Order)) == 1
         assert db.scalar(select(func.count()).select_from(Payment)) == 1
@@ -459,3 +461,80 @@ def test_mixed_checkout_recovers_committed_external_and_retries_only_out_of_stoc
         assert db.get(ProductVariant, 4).stock_quantity == 0
         assert db.get(Order, external_order_id).status == 'PENDING_PAYMENT'
     assert recovery(external_key) == recovered
+
+
+def test_mixed_checkout_same_shop_quotes_are_isolated_and_required(funded_checkout, monkeypatch):
+    from app.api import routes
+    from app.config import settings
+    from app.models import CartItem, CustomerAddress, DeliverySlot, DeliveryZone, Payment, ProductVariant, Shop, Voucher
+
+    client, sessions, _, actor, fixture_input = funded_checkout
+    base = {key: value for key, value in fixture_input.items() if key not in {'voucher_code', 'loyalty_points'}}
+    actor[0] = 2
+    with sessions.begin() as db:
+        carrier = db.scalar(select(CartItem).where(CartItem.variant_id == 1))
+        parcel_ids = [carrier.id]
+        shop = db.get(Shop, 1)
+        shop.latitude, shop.longitude = Decimal('21.03'), Decimal('105.85')
+        local_id = db.scalar(select(CartItem.id).where(CartItem.variant_id == 2))
+        db.get(ProductVariant, 2).shipping_method = 'INTERNAL'
+        db.add_all([CustomerAddress(id=2, customer_id=2, recipient_name='Khách Kiểm Thử',
+                    recipient_phone='0900000001', address='14 Đường Kiểm Thử', city=shop.city,
+                    latitude=Decimal('21.04'), longitude=Decimal('105.86')),
+                    DeliveryZone(shop_id=1, zone_name='TEST', radius_km=10, is_active=True),
+                    DeliverySlot(shop_id=1, time_slot='17:00-18:00', capacity=5, is_active=True),
+                    Voucher(code='MIXED-PLATFORM-TEST', name='Phạm vi toàn sàn TEST',
+                            discount_type='FIXED', discount_value=1000, scope='PLATFORM'),
+                    Voucher(code='MIXED-SHOP-TEST', name='Voucher Shop TEST',
+                            discount_type='FIXED', discount_value=1000, scope='SHOP', shop_id=1)])
+
+    monkeypatch.setattr(settings, 'road_distance_provider', 'disabled')
+    monkeypatch.setattr(settings, 'delivery_calendar_enabled', False)
+    monkeypatch.setattr(routes, '_shop_road_estimate', lambda *args: (Decimal(2), 15))
+    external = base | {'mixed_shop_id': 1, 'cart_item_ids': parcel_ids}
+    internal = {key:value for key,value in base.items() if not key.startswith('external_')}
+    internal |= dict(address_id=2,mixed_shop_id=1, cart_item_ids=[local_id], delivery_type='STANDARD',
+                     payment_method='COD', requested_time_slot='17:00-18:00')
+    quote_params = dict(address_id=internal['address_id'], delivery_type='STANDARD',
+                        delivery_date=internal['requested_delivery_date'],
+                        time_slot=internal['requested_time_slot'], cart_item_ids=str(local_id), mixed_shop_id=1)
+    assert client.post('/orders/external/quote', json=external).status_code == 403
+    assert client.get('/delivery-quote', params=quote_params).status_code == 403
+    monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
+    assert client.post('/orders/external/quote', json=external | {'mixed_shop_id':2}).status_code == 409
+    assert client.get('/delivery-quote', params=quote_params | {'cart_item_ids':str(parcel_ids[0])}).status_code == 409
+    denied = client.post('/orders/external/quote', json=external | {'voucher_code':'MIXED-PLATFORM-TEST'})
+    assert denied.status_code == 409 and 'Voucher toàn sàn' in denied.json()['detail']
+    assert client.get('/delivery-quote', params=quote_params | {'voucher_code':'MIXED-PLATFORM-TEST'}).status_code == 409
+    assert client.post('/vouchers/validate', params=quote_params | {'code':'MIXED-PLATFORM-TEST'}).status_code == 409
+    local_key = {'Idempotency-Key':uuid4().hex}
+    response = client.post('/orders/checkout', json=internal, headers=local_key)
+    assert response.status_code == 409 and response.json()['detail'] == 'DELIVERY_QUOTE_CHANGED'
+    local_quote = client.get('/delivery-quote', params=quote_params)
+    assert local_quote.status_code == 200 and local_quote.json()['eligible'], local_quote.text
+    local_quote = local_quote.json()
+    shop_discount = client.post('/vouchers/validate', params=quote_params | {'code':'MIXED-SHOP-TEST'})
+    assert shop_discount.status_code == 200, shop_discount.text
+    shop_discount = shop_discount.json()
+    assert Decimal(shop_discount['discount_amount']) == 1000
+    carrier_quote = client.post('/orders/external/quote', json=external)
+    assert carrier_quote.status_code == 200, carrier_quote.text
+    carrier_quote = carrier_quote.json()
+    assert local_quote['quote_expires_at'] and carrier_quote['quote_expires_at']
+    wrong_quote = internal | dict(expected_total=local_quote['total_amount'],
+                                  delivery_quote_token=carrier_quote['delivery_quote_token'])
+    assert client.post('/orders/checkout', json=wrong_quote, headers=local_key).status_code == 409
+    carrier_key = {'Idempotency-Key':uuid4().hex}
+    external |= dict(expected_total=carrier_quote['total_amount'], delivery_quote_token=carrier_quote['delivery_quote_token'])
+    internal |= dict(voucher_code='MIXED-SHOP-TEST', expected_total=shop_discount['total'],
+                     delivery_quote_token=shop_discount['delivery_quote']['delivery_quote_token'])
+    committed = [client.post('/orders/checkout', json=external, headers=carrier_key),
+                 client.post('/orders/checkout', json=internal, headers=local_key)]
+    assert [r.status_code for r in committed] == [201,201], [r.text for r in committed]
+    assert client.post('/orders/checkout', json=internal, headers=local_key).status_code == 200
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(Order)) == 2
+        payments = {row.method:row for row in db.scalars(select(Payment))}
+        assert payments['PAYOS'].amount == Decimal(carrier_quote['total_amount'])
+        assert payments['COD'].amount == Decimal(local_quote['total_amount']) - 1000
+        assert payments['PAYOS'].status == payments['COD'].status == 'PENDING'

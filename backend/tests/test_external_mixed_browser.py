@@ -22,6 +22,18 @@ from test_catalog_verified_sales_search import catalog
 @pytest.mark.skipif(os.getenv('FLOWER_MIXED_BROWSER')!='1',
                    reason='Requires real Customer mixed-cart HTTP/browser bridge on admitted PostgreSQL')
 def test_customer_real_mixed_cart_browser(funded_checkout):
+    run_customer_mixed_browser(funded_checkout)
+
+
+@pytest.mark.skipif(os.getenv('FLOWER_MIXED_BROWSER') != '1',
+                    reason='Requires real Customer grouped-checkout HTTP/browser bridge on admitted PostgreSQL')
+def test_customer_real_checkout_groups_browser(funded_checkout, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
+    run_customer_mixed_browser(funded_checkout, grouped=True)
+
+
+def run_customer_mixed_browser(funded_checkout, *, grouped=False):
     import uvicorn
     from app.main import storefront_mode
     target=funded_checkout;client,sessions,_,actor,base=target
@@ -38,7 +50,7 @@ def test_customer_real_mixed_cart_browser(funded_checkout):
     actor[0]=2
     client.app.get('/storefront-mode')(storefront_mode)
     with sessions() as db:
-        meta={'customer':2,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
+        meta={'customer':2,'grouped':grouped,'voucher':'TEST-M2-FUND','shops':[{'name':db.get(Shop,i).name,'tariff':base['external_tariffs']['1'] if i==1 else result.json()['id']} for i in (1,2)],
               'dispatch':base['external_dispatch_date'],'arrival':base['requested_delivery_date'],'internal_name':'Cúc Hồng Dịu Dàng','subtotal':1600000,'freight':170000,'discount':1,'total':1769999}
     evidence=Path('/evidence')
     server=uvicorn.Server(uvicorn.Config(client.app,host='127.0.0.1',port=8188,log_level='warning'))
@@ -56,6 +68,16 @@ def test_customer_real_mixed_cart_browser(funded_checkout):
             orders=list(db.scalars(select(Order)));assert len(orders)==1
             order=orders[0]
             assert order.delivery_type=='EXTERNAL' and order.status=='PENDING_PAYMENT' and order.payment_status=='UNPAID'
+            if grouped:
+                assert order.total_amount == Decimal('899999')
+                assert [p.shop_id for p in order.seller_orders] == [1]
+                assert list(db.scalars(text('SELECT freight_vnd FROM external_shipments'))) == [100000]
+                assert db.scalar(select(func.count()).select_from(DeliveryJob)) == 0
+                assert db.scalar(select(func.count()).select_from(WalletTransaction)) == 0
+                assert db.scalar(select(func.count()).select_from(Payment)) == 1
+                assert sorted(db.scalars(select(CartItem.variant_id))) == [3, 4]
+                assert list(db.scalars(text('SELECT platform_vnd FROM commercial_voucher_item_funding WHERE platform_vnd>0'))) == [1]
+                return
             assert order.total_amount==Decimal(meta['total'])
             assert sorted(p.fulfillment_method for p in order.seller_orders)==['EXTERNAL','EXTERNAL']
             assert sorted(db.scalars(text('SELECT freight_vnd FROM external_shipments')))==[70000,100000]

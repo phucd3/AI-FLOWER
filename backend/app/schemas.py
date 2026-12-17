@@ -551,6 +551,7 @@ class CheckoutIn(BaseModel):
     # behaviour of buying the whole cart; the unselected lines stay in the
     # cart so shoppers can save items and buy them later.
     cart_item_ids: list[CartPositiveInteger] | None = None
+    mixed_shop_id: RecordId | None = None
 
     @field_validator("payment_method")
     @classmethod

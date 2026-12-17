@@ -243,16 +243,18 @@ def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],respons
 def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db=Depends(get_db)):
     from app.api import routes
     from app.services import external_fulfillment as external
-    from app.services.delivery_quote_service import issue_delivery_quote
+    from app.services.delivery_quote_service import issue_delivery_quote, QUOTE_TTL
     from app.services import commercial_vouchers
     from decimal import Decimal
     from collections import defaultdict
     external.require_test()
     if user.role!='CUSTOMER' or user.status!='ACTIVE':raise HTTPException(403,'Chỉ Customer đang hoạt động được lấy báo giá đơn mua.')
+    routes._require_mixed_checkout(payload.mixed_shop_id,user.id,payload.cart_item_ids)
     if payload.delivery_type!='EXTERNAL':raise HTTPException(422,'Chọn giao qua hãng để lấy báo giá kiện ngoài.')
     if not routes.payos_checkout_available(db,user.id):raise HTTPException(503,'PAYMENT_PROVIDER_UNAVAILABLE')
     external.destination(db,payload,user.id)
     items,shops=routes._quote_cart(db,user.id,payload.cart_item_ids,strict_selection=True)
+    routes._require_mixed_shop(payload.mixed_shop_id,shops)
     if not items:raise HTTPException(400,'Chưa có sản phẩm được chọn trong giỏ.')
     groups=defaultdict(list);subtotals=defaultdict(Decimal)
     for item in items:
@@ -264,7 +266,7 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     packing=external.parcels(db,payload,shops,groups,user.id)
     fees={shop:Decimal(value['fee_vnd']) for shop,value in packing.items()}
     voucher,discount,_,line_ids=routes._checkout_voucher(db,user.id,payload.voucher_code,subtotals,lock=False,
-        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows))
+        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id)
     amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
     _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,lock=False)
     policy=commercial_vouchers.funding_policy(db,voucher);subtotal=sum(subtotals.values(),Decimal(0))
@@ -274,7 +276,9 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         raise HTTPException(409,'Không còn đủ thời gian thanh toán trước ngày bàn giao; chọn ngày khác.')
     digest=external.digest(payload,user.id,items,fees,packing,subtotal,voucher,discount,amounts,line_ids,policy,redemption)
     response.headers['Cache-Control']='no-store'
-    return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value()),
+    expires_at=datetime.now(timezone.utc).replace(microsecond=0)+QUOTE_TTL
+    return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value(),expires_at=expires_at),
+        quote_expires_at=expires_at,
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False)

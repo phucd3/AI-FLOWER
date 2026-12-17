@@ -5,6 +5,7 @@ import { checkoutErrorMessage } from '../utils/checkoutSchedule'
 import { useStore } from '../context/StoreContext'
 import {api,COMMERCIAL_LIVE} from '../services/api'
 import { cartLineStatus, cartSelectionSignature, VOUCHER_LENGTH } from '../utils/cartCheckout'
+import { mixedCheckoutAvailable } from '../utils/mixedCheckout'
 
 const money = n => Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n.toLocaleString('vi-VN') + 'đ' : 'Chưa xác định'
 
@@ -112,7 +113,7 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity, cartRe
 }
 
 export default function Cart() {
-  const { cart, cartStatus, user, refreshCart, removeFromCart, updateCartQuantity } = useStore()
+  const { cart, cartStatus, user, refreshCart, removeFromCart, updateCartQuantity, storefrontMode, storefrontModeStatus } = useStore()
   const navigate = useNavigate()
   const [externalAvailable,setExternalAvailable]=useState(false)
   useEffect(()=>{const controller=new AbortController();setExternalAvailable(false);if(COMMERCIAL_LIVE&&user?.role==='CUSTOMER')api.externalCapabilities(controller.signal).then(value=>{if(!controller.signal.aborted)setExternalAvailable(value?.available===true)}).catch(()=>{});return()=>controller.abort()},[user?.id,user?.role])
@@ -278,6 +279,11 @@ export default function Cart() {
                 </small>
               )}
 
+              {mixedCheckoutAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus) &&
+                <button type="button" className="secondary" disabled={!cartReady || !selectedItems.length}
+                  onClick={() => navigate(`/checkout?fulfillment=mixed&items=${selectedIds.join(',')}`)}>
+                  Thanh toán theo nhóm giao hàng
+                </button>}
               {externalAvailable&&<button type="button" className="secondary" disabled={!cartReady||!selectedItems.length||!externalCompatible} onClick={()=>navigate(`/checkout?fulfillment=external&items=${selectedIds.join(',')}`)}>Giao qua hãng vận chuyển · thanh toán trước</button>}
               {!internalCompatible&&<p>Chọn riêng sản phẩm phù hợp với phương thức giao. Kiện qua hãng chỉ thanh toán trước khi tài khoản được mở.</p>}
               <button disabled={!cartReady || !selectedItems.length || !internalCompatible} onClick={goCheckout}

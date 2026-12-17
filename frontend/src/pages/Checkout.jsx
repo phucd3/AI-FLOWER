@@ -1,5 +1,6 @@
 import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import ExternalCheckout from '../components/ExternalCheckout'
+import MixedCheckout from '../components/MixedCheckout'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, Clock, CreditCard, Lock, MapPin, Sparkles, Truck, Wallet as WalletIcon, AlertCircle } from 'lucide-react'
@@ -37,7 +38,7 @@ function newCheckoutKey() {
 const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
   ? '/orders/' + id + '/payment' : '/orders/' + id
 
-function InternalCheckout() {
+function InternalCheckout({ group } = {}) {
   const { cart, cartStatus, user, refreshCart, storefrontMode, storefrontModeStatus } = useStore()
   const walletAllowed = walletSpendingAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
   const codAllowed = codCheckoutAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
@@ -45,7 +46,11 @@ function InternalCheckout() {
   const [voucherCode, setVoucherCode] = useState(() => String(location.state?.voucherCode || '').slice(0, VOUCHER_LENGTH))
   const [voucherPreview, setVoucherPreview] = useState(null)
   const nav = useNavigate()
-  const [pendingAttempt, setPendingAttempt] = useState(() => readCheckoutAttempt(user?.id))
+  const scope = group?.scope
+  const container = group ? 'section' : 'main'
+  const Container = container
+  const fieldId = name => scope ? `${scope}-${name}` : name
+  const [pendingAttempt, setPendingAttempt] = useState(() => readCheckoutAttempt(user?.id, scope))
   const attemptRef = useRef(pendingAttempt)
   const [recoveryMessage, setRecoveryMessage] = useState('')
   const [recovering, setRecovering] = useState(false)
@@ -54,8 +59,9 @@ function InternalCheckout() {
     attemptRef.current = attempt
     saveCheckoutAttempt(attempt && {
       key: attempt.key, accountId: user?.id, fingerprintHash: attempt.fingerprintHash,
-    }, user?.id)
+    }, user?.id, scope)
     setPendingAttempt(attempt)
+    group?.onPending(Boolean(attempt))
   }
   const recoverOrder = async () => {
     if (recoveringRef.current || submitting.current || !attemptRef.current?.key) return
@@ -64,9 +70,11 @@ function InternalCheckout() {
     try {
       const result = await api.checkoutRecovery(attemptRef.current.key)
       if (Number.isSafeInteger(result?.order_id) && result.order_id > 0) {
+        const order = group ? await api.order(result.order_id) : null
+        if (group) group.onOrder(order)
         persistAttempt(null)
         void refreshCart()
-        nav(orderDestination(result.order_id, result.payment_method), { replace: true })
+        if (!group) nav(orderDestination(result.order_id, result.payment_method), { replace: true })
       } else {
         setRecoveryMessage('Chưa thấy đơn đã ghi cho yêu cầu này. Nếu giỏ và thông tin vẫn khớp, bạn có thể gửi lại cùng yêu cầu.')
       }
@@ -80,7 +88,7 @@ function InternalCheckout() {
   const submitting = useRef(false)
 
   const [searchParams] = useSearchParams()
-  const selection = useMemo(() => checkoutSelection(searchParams), [searchParams])
+  const selection = useMemo(() => group ? { ids: group.ids, error: false } : checkoutSelection(searchParams), [searchParams, group?.ids])
   const itemsParam = selection.ids?.join(',') || ''
   const checkoutCart = useMemo(() => selection.ids ? cart.filter(item => selection.ids.includes(item.cartId)) : cart, [cart, selection])
   const checkoutIds = useMemo(() => checkoutCart.map(x => x.cartId), [checkoutCart])
@@ -249,7 +257,8 @@ function InternalCheckout() {
     ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
       ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}) } : {}),
     ...(itemsParam ? { cart_item_ids: itemsParam } : {})
-  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints])
+    , ...(group ? { mixed_shop_id: group.shopId } : {})
+  }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints, group?.shopId])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
   const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
@@ -279,7 +288,7 @@ function InternalCheckout() {
     return () => { live = false }
   }, [quoteKey, slotAvailable, quoteAddressReady, selectionReady, cartNeedsReview])
 
-  const code = voucherCode.trim()
+  const code = (group?.voucher ?? voucherCode).trim()
   const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
   const currentPreview = !editingAddress && voucherPreview?.key === previewKey ? voucherPreview : null
   const voucher = currentPreview?.result
@@ -499,9 +508,15 @@ function InternalCheckout() {
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
+    || group?.voucherConflict
     || !checkoutAllowed || !slotAvailable || (method === 'COD' && !codAllowed) || (method === 'PAYOS' && !payosAvailable) || (method === 'WALLET' && !walletAllowed)
     || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
     || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
+  const onGroupQuote = group?.onQuote
+  useEffect(() => {
+    onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
+      ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset } : null)
+  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset])
 
   const placeOrder = async () => {
     if (submitting.current || recoveringRef.current || orderActionDisabled) return
@@ -563,11 +578,15 @@ function InternalCheckout() {
       delivery_note: note,
       voucher_code: voucher?.code,
       ...(deliveryParams.loyalty_points ? { loyalty_points: deliveryParams.loyalty_points } : {}),
+      ...(group ? { mixed_shop_id: group.shopId } : {}),
       cart_item_ids: checkoutIds
     }
 
     let retried = false
     try {
+      if (group && !globalThis.crypto?.subtle) {
+        throw new Error('Trình duyệt hiện không hỗ trợ xác minh yêu cầu đặt nhóm an toàn.')
+      }
       const fingerprintHash = crypto.subtle ? await checkoutFingerprint(body) : null
       const fingerprint = fingerprintHash ? undefined : JSON.stringify(body)
       const previous = attemptRef.current
@@ -587,9 +606,10 @@ function InternalCheckout() {
         expected_total: finalTotal.toFixed(2)
       }, attempt.key)
       if (!Number.isSafeInteger(order?.id) || order.id <= 0) throw new Error('Incomplete checkout response')
+      if (group) group.onOrder(order)
       persistAttempt(null)
       void refreshCart()
-      if (!addressId) {
+      if (!addressId && !group) {
         try {
           const saved = await api.createAddress({
             recipient_name: name,
@@ -605,7 +625,7 @@ function InternalCheckout() {
           setAddresses(x => [saved, ...x])
         } catch { toast.info('Đã đặt đơn. Địa chỉ này chưa được lưu vào sổ địa chỉ.') }
       }
-      nav(orderDestination(order.id, order.payment?.method || method))
+      if (!group) nav(orderDestination(order.id, order.payment?.method || method))
     } catch (e) {
       const rejected = e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status)
       if (rejected && !retried) persistAttempt(null)
@@ -619,6 +639,7 @@ function InternalCheckout() {
       } else {
         setMessage(checkoutErrorMessage(e))
       }
+      group?.onFailure(checkoutErrorMessage(e))
     } finally {
       submitting.current = false
       setBusy(false)
@@ -626,14 +647,14 @@ function InternalCheckout() {
   }
 
   if (!user) return (
-    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+    <Container className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
       <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 480, margin: '80px auto', padding: '0 24px', textAlign: 'center' }}>
         <h2 style={{ fontFamily: 'var(--font-display)', color: 'var(--c-botanical)' }}>Bạn cần đăng nhập</h2>
         <p style={{ color: 'var(--c-muted)', marginBottom: 24 }}>Hãy đăng nhập để lưu giỏ hàng và tạo đơn.</p>
         <Link className="primary" to="/login">Đăng nhập</Link>
       </div>
-    </main>
+    </Container>
   )
 
   const recoveryPanel = pendingAttempt && <section className="settingsNotice" aria-label="Khôi phục yêu cầu đặt hàng">
@@ -645,7 +666,7 @@ function InternalCheckout() {
   </section>
 
   if (!selectionReady || !checkoutCart.length) return (
-    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+    <Container className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
       <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 1100, margin: '40px auto', padding: '0 24px' }}>
         <span style={{ fontSize: '0.72rem', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--c-primary)', fontWeight: 700 }}>THANH TOÁN</span>
@@ -663,11 +684,11 @@ function InternalCheckout() {
           <Link className="primary" to="/cart">Quay lại giỏ hàng</Link>
         </div>
       </div>
-    </main>
+    </Container>
   )
 
   return (
-    <main className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
+    <Container className="page checkoutPage" style={{ background: 'var(--c-canvas)' }}>
       <PaymentAvailabilityNotice />
       <div style={{ maxWidth: 1100, margin: '0 auto', padding: '40px 24px' }}>
 
@@ -699,7 +720,7 @@ function InternalCheckout() {
               Chưa tải được sổ địa chỉ. <button type="button" className="secondary" onClick={() => setAddressAttempt(x => x + 1)}>Tải lại địa chỉ</button>
             </div>}
             {/* Recipient card */}
-            <section id="checkout-shipping-address" onChangeCapture={() => { addressDraftTouched.current = true }} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+            <section id={fieldId('checkout-shipping-address')} onChangeCapture={() => { addressDraftTouched.current = true }} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                 <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <MapPin size={18} />
@@ -713,8 +734,8 @@ function InternalCheckout() {
               {/* Saved addresses selector if any */}
               {addresses.length > 0 && (
                 <div style={{ marginBottom: 18 }}>
-                  <label htmlFor="checkout-address-book" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Sổ địa chỉ đã lưu</label>
-                  <select id="checkout-address-book" value={addressId} disabled={savingAddress || refreshingAddress} onChange={e => selectAddress(e.target.value)}
+                  <label htmlFor={fieldId('checkout-address-book')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Sổ địa chỉ đã lưu</label>
+                  <select id={fieldId('checkout-address-book')} value={addressId} disabled={savingAddress || refreshingAddress} onChange={e => selectAddress(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)' }}>
                     <option value="">+ Nhập địa chỉ mới</option>
                     {addresses.map(a => (
@@ -726,14 +747,14 @@ function InternalCheckout() {
 
               <div className="checkoutFields">
                 <div>
-                  <label htmlFor="checkout-recipient" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
-                  <input id="checkout-recipient" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
+                  <label htmlFor={fieldId('checkout-recipient')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
+                  <input id={fieldId('checkout-recipient')} autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <ContactFieldError value={name} showEmpty={contactAttempted}/>
                 </div>
                 <div>
-                  <label htmlFor="checkout-phone" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
-                  <input id="checkout-phone" type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
+                  <label htmlFor={fieldId('checkout-phone')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
+                  <input id={fieldId('checkout-phone')} type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <ContactFieldError kind="phone" value={phone} showEmpty={contactAttempted}/>
                 </div>
@@ -776,8 +797,8 @@ function InternalCheckout() {
                 </div>
 
                 <div>
-                  <label htmlFor="checkout-city" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Tỉnh / Thành phố *</label>
-                  <select id="checkout-city" value={city} disabled={savingAddress || refreshingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); setWard(''); clearCommercialPin() }}
+                  <label htmlFor={fieldId('checkout-city')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Tỉnh / Thành phố *</label>
+                  <select id={fieldId('checkout-city')} value={city} disabled={savingAddress || refreshingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); setWard(''); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
                     <option value="">Chọn tỉnh / thành phố</option>
                     {(COMMERCIAL_LIVE && city && !cities.includes(city) ? [...cities, city] : cities).map(item => <option key={item}>{item}</option>)}
@@ -785,11 +806,11 @@ function InternalCheckout() {
                 </div>
 
                 <div>
-                  <label htmlFor="checkout-district" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Quận / Huyện</label>
-                  {COMMERCIAL_LIVE ? <input id="checkout-district" value={district} maxLength={100} disabled={savingAddress || refreshingAddress}
+                  <label htmlFor={fieldId('checkout-district')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Quận / Huyện</label>
+                  {COMMERCIAL_LIVE ? <input id={fieldId('checkout-district')} value={district} maxLength={100} disabled={savingAddress || refreshingAddress}
                     onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', boxSizing: 'border-box' }}/>
-                    : <select id="checkout-district" value={district} disabled={!city} onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
+                    : <select id={fieldId('checkout-district')} value={district} disabled={!city} onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
                     <option value="">Chọn quận / huyện</option>
                     {(locations[city] || []).map(item => <option key={item}>{item}</option>)}
@@ -838,8 +859,8 @@ function InternalCheckout() {
 
               <div className="checkoutFields">
                 <div className={COMMERCIAL_LIVE ? 'checkoutWideField checkoutDeliveryDate' : undefined}>
-                  <label htmlFor="checkout-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
-                  <input id="checkout-date" type="date" min={minDate} value={deliveryDate} onChange={e => { setScheduleNotice(''); setDeliveryDate(e.target.value) }}
+                  <label htmlFor={fieldId('checkout-date')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
+                  <input id={fieldId('checkout-date')} type="date" min={minDate} value={deliveryDate} onChange={e => { setScheduleNotice(''); setDeliveryDate(e.target.value) }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
                   {scheduleNotice && <small role="status">{scheduleNotice}</small>}
@@ -873,8 +894,8 @@ function InternalCheckout() {
                     </div>
                   )}
                 </fieldset> : <div>
-                  <label htmlFor="checkout-slot" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Khung giờ giao mong muốn (1 tiếng)</label>
-                  <select id="checkout-slot" disabled={loadingSlots || !slots.length} value={slot} onChange={e => setSlot(e.target.value)}
+                  <label htmlFor={fieldId('checkout-slot')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Khung giờ giao mong muốn (1 tiếng)</label>
+                  <select id={fieldId('checkout-slot')} disabled={loadingSlots || !slots.length} value={slot} onChange={e => setSlot(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
                     {!slot && <option value="">Chọn khung giờ</option>}
                     {[[0, 12, 'Sáng'], [12, 18, 'Chiều'], [18, 24, 'Tối']].map(([from, to, label]) => {
@@ -934,8 +955,8 @@ function InternalCheckout() {
                 </div>
 
                 <div className="checkoutWideField">
-                  <label htmlFor="checkout-note" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Lời nhắn gửi kèm / Ghi chú giao hàng</label>
-                  <textarea id="checkout-note" maxLength={DELIVERY_NOTE_LENGTH} aria-invalid={noteInvalid} value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="Ví dụ: Gọi trước khi giao, để hoa tại quầy lễ tân tầng 1..."
+                  <label htmlFor={fieldId('checkout-note')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Lời nhắn gửi kèm / Ghi chú giao hàng</label>
+                  <textarea id={fieldId('checkout-note')} maxLength={DELIVERY_NOTE_LENGTH} aria-invalid={noteInvalid} value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="Ví dụ: Gọi trước khi giao, để hoa tại quầy lễ tân tầng 1..."
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                 </div>
               </div>
@@ -1084,16 +1105,16 @@ function InternalCheckout() {
                   </div>
                 ))}
 
-                <label className="checkoutVoucher">Mã ưu đãi
+                {!group && <label className="checkoutVoucher">Mã ưu đãi
                   <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={VOUCHER_LENGTH} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
-                </label>
+                </label>}
                 {COMMERCIAL_LIVE && walletAllowed && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
                   <div className="checkoutVoucher">
-                    <label htmlFor="checkout-loyalty-points">Điểm thưởng muốn đổi</label>
-                    <input id="checkout-loyalty-points" inputMode="numeric" value={loyaltyPoints} placeholder="0" maxLength={10}
-                      aria-describedby={quote?.loyalty_rate_vnd > 0 ? 'checkout-loyalty-limit' : undefined}
+                    <label htmlFor={fieldId('checkout-loyalty-points')}>Điểm thưởng muốn đổi</label>
+                    <input id={fieldId('checkout-loyalty-points')} inputMode="numeric" value={loyaltyPoints} placeholder="0" maxLength={10}
+                      aria-describedby={quote?.loyalty_rate_vnd > 0 ? fieldId('checkout-loyalty-limit') : undefined}
                       onChange={e => { if (/^\d*$/.test(e.target.value)) setLoyaltyPoints(e.target.value) }} />
-                    {quote?.loyalty_rate_vnd > 0 && <small id="checkout-loyalty-limit">Tối đa {quote.loyalty_limit_points} điểm · 1 điểm giảm {money(quote.loyalty_rate_vnd)}</small>}
+                    {quote?.loyalty_rate_vnd > 0 && <small id={fieldId('checkout-loyalty-limit')}>Tối đa {quote.loyalty_limit_points} điểm · 1 điểm giảm {money(quote.loyalty_rate_vnd)}</small>}
                   </div>
                 )}
                 {Number(quote?.loyalty_discount_vnd) > 0 && <div>Giảm từ điểm thưởng <b>−{money(quote.loyalty_discount_vnd)}</b></div>}
@@ -1133,7 +1154,7 @@ function InternalCheckout() {
               {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
               {COMMERCIAL_LIVE && !quoteAddressReady && <div className="settingsNotice" role="status">
                 <span>{addressId ? 'Điểm giao cần xác minh trước khi tính phí.' : 'Lưu điểm giao để tính phí.'}</span>
-                <a href="#checkout-shipping-address">Xem thông tin nhận hàng</a>
+                <a href={'#' + fieldId('checkout-shipping-address')}>Xem thông tin nhận hàng</a>
               </div>}
               {slotAvailable && quoteAddressReady && !quote && !quoteError && <p role="status">Đang tính phí giao hàng…</p>}
               {COMMERCIAL_LIVE && selectedSlots?.checkout_allowed === false && <p role="status">Tài khoản này chưa được phép đặt hàng trong đợt thử nghiệm.</p>}
@@ -1160,8 +1181,12 @@ function InternalCheckout() {
         </div>
         </fieldset>
       </div>
-    </main>
+    </Container>
   )
 }
 
-export default function Checkout(){const [params]=useSearchParams();return params.get('fulfillment')==='external'?<ExternalCheckout/>:<InternalCheckout/>}
+export default function Checkout(){
+  const [params]=useSearchParams()
+  if (params.get('fulfillment') === 'mixed') return <MixedCheckout Internal={InternalCheckout} External={ExternalCheckout}/>
+  return params.get('fulfillment')==='external'?<ExternalCheckout/>:<InternalCheckout/>
+}

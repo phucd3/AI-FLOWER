@@ -30,6 +30,10 @@ try{
     headers:{...req.headers(),cookie:`__Host-ai_flower_session=${token}`},body:Buffer.from(req.postDataBuffer()||[]).toString('base64')})],{maxBuffer:12000000})).stdout)
   const body=Buffer.from(response.body,'base64'),data=JSON.parse(body.toString('utf8'))
   calls.push({method:req.method(),path:endpoint,status:response.status,...(req.method()==='POST'?{request:req.postDataJSON(),response:data}:{})})
+  if(meta.grouped&&req.method()==='POST'&&endpoint==='/orders/checkout'&&response.status===201){
+   cases.push('Scoped TEST checkout committed before deliberately dropping its browser response')
+   return route.abort('connectionreset')
+  }
   const headers={...response.headers};delete headers['content-length'];delete headers['transfer-encoding'];delete headers.connection
   await route.fulfill({status:response.status,headers,body})
  })
@@ -42,6 +46,13 @@ try{
  assert(await externalButton.isDisabled(),'Mixed selection must not silently choose one fulfillment method')
  assert(await page.getByRole('button',{name:/Tiến hành thanh toán/u}).isDisabled())
  cases.push('Mixed cart keeps both checkout methods blocked until Customer selects a compatible group')
+ if(meta.grouped){
+  await checkGroupedCheckout()
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({
+   status:'PASS',scope:'Common screen with real Customer UI/FastAPI/PostgreSQL; synthetic provider availability; intercepted lost acknowledgement.',
+   cases,calls,errors},null,2))
+ }else{
  await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).uncheck()
  await externalButton.click()
  await page.getByLabel('Địa chỉ nhận hàng',{exact:true}).waitFor()
@@ -78,5 +89,58 @@ try{
  cases.push('Remaining internal SKU is explicitly handed to a separate internal checkout; no atomic mixed-order claim')
  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
  await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',scope:'Actual shared Customer UI, FastAPI HTTP and disposable PostgreSQL. Synthetic authenticated user/provider-availability only. No provider API/payment/automatic POST retry.',cases,calls,errors},null,2))
+ }
 }catch(error){await page.screenshot({path:path.join(out,'mixed-real-failure.png'),fullPage:true});await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'FAIL',error:error.message,cases,calls,errors,external},null,2));throw error}
 finally{await browser.close();await vite.close()}
+
+async function checkGroupedCheckout(){
+ await page.getByRole('button',{name:'Thanh toán theo nhóm giao hàng',exact:true}).click()
+ await page.waitForURL(url=>url.pathname==='/checkout'&&url.searchParams.get('fulfillment')==='mixed')
+ await page.getByRole('button',{name:'Xác nhận nhóm giao',exact:true}).click()
+ const groups=page.locator('article.mixedGroup')
+ await groups.nth(2).waitFor()
+ assert.equal(await groups.count(),3)
+ const first=groups.filter({has:page.getByRole('heading',{name:meta.shops[0].name,exact:true})}).filter({hasText:'Giao qua hãng'})
+ const totals=page.getByRole('complementary',{name:'Tổng checkout theo phương thức'})
+ await first.getByRole('button',{name:'Mở báo giá và đặt nhóm',exact:true}).click()
+ await first.getByLabel('Ngày Seller bàn giao dự kiến',{exact:true}).fill(meta.dispatch)
+ await first.getByLabel('Ngày nhận mong muốn',{exact:true}).fill(meta.arrival)
+ await first.getByLabel('Hãng và dịch vụ cho '+meta.shops[0].name,{exact:true}).selectOption(meta.shops[0].tariff)
+ await first.getByLabel('Mã voucher Shop của nhóm',{exact:true}).fill(meta.voucher)
+ await first.getByRole('button',{name:'Xem báo giá',exact:true}).click()
+ await first.getByRole('heading',{name:'Kiểm tra báo giá',exact:true}).waitFor()
+ const quote=calls.findLast(x=>x.path==='/orders/external/quote')
+ assert.equal(quote.status,200)
+ assert.equal(quote.request.mixed_shop_id,1)
+ assert.equal(quote.request.payment_method,'PAYOS')
+ assert.equal(quote.request.cart_item_ids.length,2)
+ assert.equal(Number(quote.response.total_amount),899999)
+ const prepay=totals.locator('dl > div').filter({hasText:'Thanh toán trước'}).locator('dd')
+ const cod=totals.locator('dl > div').filter({hasText:'Thanh toán khi nhận hàng'}).locator('dd')
+ await totals.getByRole('status').filter({hasText:'1/3 nhóm có số tiền xác nhận · 0/3 nhóm đã tạo đơn'}).waitFor()
+ assert.equal(await prepay.innerText(),'899.999 ₫')
+ assert.equal(await cod.innerText(),'0 ₫')
+ cases.push('Same-Shop local/carrier groups and a second Shop stay distinct; real scoped prepaid quote and COD subtotal are displayed separately')
+ for(const width of [390,1366]){
+  await page.setViewportSize({width,height:900})
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  await page.screenshot({path:path.join(out,`checkout-groups-${width}.png`),fullPage:true})
+ }
+ await first.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
+ await first.getByText('Chờ đối chiếu yêu cầu',{exact:true}).waitFor()
+ await first.getByRole('alert').waitFor()
+ await page.reload()
+ await first.getByRole('button',{name:'Mở để tra cứu hoặc gửi lại',exact:true}).click()
+ await first.getByRole('button',{name:'Tra cứu đơn đã tạo',exact:true}).click()
+ await first.getByRole('link',{name:/Xem đơn #/u}).waitFor()
+ const commits=calls.filter(x=>x.path==='/orders/checkout')
+ assert.equal(commits.length,1,'Read-only recovery may not submit any checkout again')
+ assert.equal(commits[0].request.mixed_shop_id,1)
+ assert.equal(commits[0].response.payment_status,'UNPAID')
+ assert.equal(calls.filter(x=>x.path==='/orders/checkout/recovery'&&x.status===200).length,1)
+ await totals.getByRole('status').filter({hasText:'1/3 nhóm có số tiền xác nhận · 1/3 nhóm đã tạo đơn'}).waitFor()
+ assert.equal(await prepay.innerText(),'899.999 ₫')
+ assert.equal(await cod.innerText(),'0 ₫')
+ assert.equal(await groups.getByText('Chưa tạo đơn',{exact:true}).count(),2)
+ cases.push('Refresh restores the per-group attempt, recovers one order with a GET, and keeps two peer groups uncommitted')
+}
