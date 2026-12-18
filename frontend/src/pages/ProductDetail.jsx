@@ -171,8 +171,7 @@ function ProductDetails({ id }) {
     if (target) selectMedia(target.key)
   }
   const reviews = reviewsList?.length ?? Number(product.reviews || 0)
-  const rating = reviewsList == null ? reviewRating(product)
-    : reviews ? reviewsList.reduce((sum, review) => sum + review.rating, 0) / reviews : null
+  const rating = reviewRating(product, reviewsList)
   const checkoutLine = cartId => nav('/checkout?items=' + cartId, { state: { fromBuyNow: true } })
   const addProduct = async buy => {
     if (pending.current || !canBuy || quantity > limit || sessionLoading) return

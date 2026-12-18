@@ -2064,3 +2064,15 @@ Các nhóm Shipping Financial Closure còn mở gồm giữ trước tiền Sell
 ## BL-210 — Số tiền báo giá bị ngắt dòng ở 320 px (P3)
 
 Ảnh Chrome trên TEST cho thấy 50.000, 30.000 và tổng 800.000 VND bị tách chữ số dù trang không tràn ngang. Nhãn voucher và số tiền cùng co trong flex, trong khi container cho bẻ chuỗi ở mọi ký tự. Đã để nhãn xuống dòng và giữ từng giá trị tiền nguyên một dòng. Hồi quy trình duyệt đo hình chữ nhật dòng của mỗi số tiền tại cả sáu viewport. [Báo cáo hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)
+
+## BL-211 — Ví Driver vẫn tính khoản ứng COD sau quyết toán trực tiếp (P2)
+
+PostgreSQL TEST trả 1.600.000 VND ứng chưa xử lý cho hai kiện, trong khi chứng từ của kiện đã quyết toán cho thấy Driver thu hồi đủ 800.000 VND. Projection mới đối chiếu khoản ứng, lần giao, Driver, kiện, Payment COD, báo cáo thu được duyệt và quyết toán DIRECT. Ca hồi quy có xác nhận Seller đến sau khi duyệt tiền khách và một kiện khác vẫn chờ quyết toán. Bản sửa thay đổi báo cáo số dư, giữ nghiệp vụ ghi sổ hiện hành. [Bằng chứng](output/final-defense-readiness/STRICT_PROFESSOR_AUDIT.md)
+
+## BL-212 — Báo giá nội thành mất proof khi tiền Driver có phần lẻ VND (P2)
+
+Báo giá cước nguyên VND từng bỏ proof nếu cước nhân tỷ lệ Driver có phần thập phân. Dùng chung quy tắc thương mại làm tròn HALF_UP một lần trong proof. Ca nội thành 9.003 VND ở tỷ lệ 80% lưu quyền lợi Driver 7.202 VND trong dữ liệu báo giá. Preview tách cước gốc, cước khách và phần ưu đãi của từng nguồn. Ghi đơn COD nội thành với voucher cước và quyết toán Driver vẫn còn mở. [Đối soát](output/final-defense-readiness/FINANCIAL_RECONCILIATION.md)
+
+## BL-213 — Trang sản phẩm hiển thị lệch điểm đánh giá tại biên làm tròn (P3)
+
+Hai vị trí trên trang sản phẩm hiển thị 4,0 với 20 đánh giá hợp lệ có điểm trung bình 4,05, trong khi API trả 4,1. Helper hiển thị chung làm tròn từ tổng điểm nguyên về một chữ số thập phân theo hợp đồng Backend. Chrome và Edge xác nhận 4,1 ở cả hai vị trí tại sáu viewport trên API loopback và fixture SQLite. [Bằng chứng](output/final-defense-readiness/STRICT_PROFESSOR_AUDIT.md)

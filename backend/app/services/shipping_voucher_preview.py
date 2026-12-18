@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.services import shipping_voucher_pricing as pricing
-from app.services.commercial_money import is_whole
+from app.services.commercial_money import VND, is_whole, round_amount
 from app.services.delivery_quote_service import issue_delivery_quote, verified_delivery_quote_id
 from app.services.mixed_voucher_reservations import stable_hash
 from app.services.shipping_regions import province_code
@@ -35,10 +35,8 @@ def quote_proof(db, customer_id, shop_id, fulfillment, city, cart_item_ids, serv
     destination = province_code(city)
     if not destination or not is_whole(Decimal(subtotal)) or not is_whole(Decimal(freight)):
         return None
-    driver = ((freight * settings.driver_earning_rate).quantize(Decimal('0.01'))
+    driver = (round_amount(freight * settings.driver_earning_rate, VND)
               if fulfillment == 'INTERNAL' else Decimal(0))
-    if not is_whole(driver):
-        return None
     group = pricing.ShippingQuoteGroup(shop_id, fulfillment, destination, int(subtotal), int(freight), int(driver))
     details = {'group': asdict(group), 'cart_item_ids': sorted(cart_item_ids), 'service_date': service_date.isoformat()}
     token = issue_delivery_quote(_quote_digest(customer_id, details), settings.jwt_secret.get_secret_value(),

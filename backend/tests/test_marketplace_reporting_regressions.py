@@ -1,10 +1,12 @@
 """Real reporting queries against synthetic marketplace records."""
 
 import pytest
+from sqlalchemy import delete
 
 from app.api import commercial_mis
+from app.config import settings
 from app.models import DeliveryEvent, DriverProfile, Order, User
-from app.services import driver_wallet
+from app.services import driver_wallet, seller_finance_service
 from test_catalog_verified_sales_search import catalog, refund, sale
 
 
@@ -61,3 +63,54 @@ def test_driver_custody_counts_only_latest_positive_unreviewed_collection(catalo
         assert pending() == 130_000
         report(0, "NOT_COLLECTED")
         assert pending() is None
+
+
+def test_driver_custody_closes_advance_only_for_its_verified_direct_settlement(catalog, monkeypatch):
+    _, sessions, engine = catalog
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Driver custody uses the isolated PostgreSQL fixture")
+    monkeypatch.setattr(settings, "seller_finance_enabled", True)
+    monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
+    with sessions.begin() as db:
+        driver = DriverProfile(user_id=4, full_name="TEST Driver", phone="0000000004")
+        db.add(User(id=4, full_name="TEST Driver", email="driver@example.invalid",
+                    password_hash="TEST no login", role="DRIVER"))
+        db.flush()
+        db.add(driver)
+        db.flush()
+
+        def record(delivery, job, event_type, actor, **facts):
+            row = DeliveryEvent(delivery_id=delivery.id, delivery_job_id=job.id,
+                                event_type=event_type, actor_user_id=actor,
+                                to_status=job.status, metadata_json=facts)
+            db.add(row)
+            db.flush()
+            return row
+
+        _, _, [(parcel, delivery, job, settlement)] = sale(db, origin=False)
+        _, _, [(other_parcel, other_delivery, other_job, other_settlement)] = sale(db, origin=False)
+        job.driver_id = other_job.driver_id = driver.id
+        db.delete(settlement)
+        db.delete(other_settlement)
+        db.execute(delete(DeliveryEvent).where(DeliveryEvent.delivery_job_id.in_([job.id, other_job.id]),
+                  DeliveryEvent.event_type.in_(("COD_COLLECTION_REPORTED", "COD_COLLECTION_REVIEWED"))))
+        for current, route, work in [(parcel, delivery, job), (other_parcel, other_delivery, other_job)]:
+            advance = record(route, work, "COD_DRIVER_ADVANCE", 4, outcome="COLLECTED", amount=str(current.subtotal))
+            record(route, work, "COD_COLLECTION_REVIEWED", 1, approved=True, report_event_id=advance.id)
+
+        def reported_advance():
+            return driver_wallet.cod_custody(db, driver.id)["reported_advance_vnd"]
+
+        assert reported_advance() == parcel.subtotal + other_parcel.subtotal
+        for current, route, work in [(parcel, delivery, job), (other_parcel, other_delivery, other_job)]:
+            collected = record(route, work, "COD_COLLECTION_REPORTED", 4, kind="DRIVER_COLLECTION",
+                               outcome="COLLECTED", amount=str(current.subtotal + route.delivery_fee),
+                               seller_order_id=current.id)
+            assert reported_advance() == parcel.subtotal + other_parcel.subtotal
+            record(route, work, "COD_COLLECTION_REVIEWED", 1, approved=True, report_event_id=collected.id)
+            receipt = record(route, work, "COD_SELLER_ADVANCE_RECEIPT", 3, outcome="COLLECTED", amount=str(current.subtotal))
+            record(route, work, "COD_COLLECTION_REVIEWED", 1, approved=True, report_event_id=receipt.id)
+        assert reported_advance() == parcel.subtotal + other_parcel.subtotal
+        seller_finance_service.reconcile_parcel(db, parcel.id, 1, "DIRECT", "TEST custody direct",
+                                               delivery.delivery_fee, parcel.subtotal + delivery.delivery_fee)
+        assert reported_advance() == other_parcel.subtotal

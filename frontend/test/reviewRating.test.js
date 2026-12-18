@@ -13,3 +13,16 @@ test('reviewed products retain the score and tolerate unavailable aggregates', (
   assert.equal(reviewRating({ rating: 3, reviews: 1 }), 3)
   assert.equal(reviewRating({ rating: null, reviews: 2 }), null)
 })
+
+test('verified reviews use the same half-up rating as the catalog and summary', () => {
+  const product = { rating: '4.1', review_count: 20 }
+  const reviews = [
+    ...Array.from({ length: 19 }, () => ({ rating: 4 })),
+    { rating: 5 },
+  ]
+  assert.equal(reviewRating(product, reviews).toFixed(1), '4.1')
+  assert.equal(reviewRating({ rating: '4.0', review_count: 19 }, reviews).toFixed(1), '4.1')
+  assert.equal(reviewRating(product, [{ rating: 2 }]), 2)
+  assert.equal(reviewRating(product, []), null)
+  assert.equal(reviewRating(product, null), 4.1)
+})

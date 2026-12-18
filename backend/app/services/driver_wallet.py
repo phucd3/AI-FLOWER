@@ -62,9 +62,10 @@ def summary(db, driver_id):
 def cod_custody(db, driver_id):
     # A reported advance and the Seller acknowledgement may describe the same
     # cash. Keep reported exposure separate from verified Driver earnings.
+    # Close the advance only on evidence of actual cash recovery for its job.
     row = db.execute(text("""
         WITH evidence AS (
-            SELECT e.id, e.delivery_job_id, e.event_type, e.metadata::jsonb AS details
+            SELECT e.id, e.delivery_job_id, e.event_type, e.actor_user_id, e.metadata::jsonb AS details
             FROM public.delivery_events e JOIN public.delivery_jobs j ON j.id=e.delivery_job_id
             WHERE j.driver_id=:driver AND e.event_type IN (
                 'COD_DRIVER_ADVANCE','COD_SELLER_ADVANCE_RECEIPT','COD_ADVANCE_RETURN_RECEIVED',
@@ -74,18 +75,41 @@ def cod_custody(db, driver_id):
             SELECT *, CASE WHEN details->>'amount' ~ '^[0-9]{1,10}([.][0-9]{1,2})?$'
                            THEN (details->>'amount')::numeric END AS amount
             FROM evidence
+        ), collections AS (
+            SELECT DISTINCT ON (delivery_job_id) id, delivery_job_id, actor_user_id, amount, details FROM parsed
+            WHERE event_type='COD_COLLECTION_REPORTED' AND details->>'kind'='DRIVER_COLLECTION'
+            ORDER BY delivery_job_id,id DESC
+        ), settled_direct AS (
+            SELECT c.delivery_job_id, coalesce((
+                SELECT max(e.id) FROM public.delivery_events e
+                WHERE e.delivery_job_id=c.delivery_job_id AND e.event_type='DELIVERY_RETRY_STARTED'
+            ),0) AS attempt_started_id, c.id AS collection_id, s.goods AS recovered_advance
+            FROM collections c JOIN public.delivery_jobs j ON j.id=c.delivery_job_id
+            JOIN public.driver_profiles driver ON driver.id=j.driver_id AND driver.user_id=c.actor_user_id
+            JOIN public.deliveries delivery ON delivery.id=j.delivery_id
+            JOIN public.seller_settlements s ON s.seller_order_id=delivery.seller_order_id
+            JOIN public.seller_orders parcel ON parcel.id=delivery.seller_order_id
+            JOIN public.payments payment ON payment.order_id=parcel.order_id AND payment.method='COD'
+            WHERE s.custody='DIRECT' AND j.status='DELIVERED'
+              AND c.details->>'seller_order_id'=delivery.seller_order_id::text
+              AND c.details->>'outcome'='COLLECTED' AND c.amount=s.goods+s.shipping_charge
+              AND EXISTS (
+                  SELECT FROM evidence r WHERE r.delivery_job_id=c.delivery_job_id AND r.id>c.id
+                    AND r.event_type='COD_COLLECTION_REVIEWED' AND r.details->'approved'='true'::jsonb
+                    AND r.details->>'report_event_id'=c.id::text
+              )
         ), advances AS (
             SELECT p.delivery_job_id, max(p.amount) AS amount FROM parsed p
             WHERE p.event_type IN ('COD_DRIVER_ADVANCE','COD_SELLER_ADVANCE_RECEIPT')
               AND p.details->>'outcome'='COLLECTED' AND NOT EXISTS (
                   SELECT FROM evidence r WHERE r.delivery_job_id=p.delivery_job_id
                     AND r.event_type IN ('COD_ADVANCE_RETURN_RECEIVED','COD_ADMIN_ADVANCE_REIMBURSED')
+              ) AND NOT EXISTS (
+                  SELECT FROM settled_direct s WHERE s.delivery_job_id=p.delivery_job_id
+                    AND s.collection_id>s.attempt_started_id AND p.id>s.attempt_started_id
+                    AND p.amount=s.recovered_advance
               )
             GROUP BY p.delivery_job_id
-        ), collections AS (
-            SELECT DISTINCT ON (delivery_job_id) id, delivery_job_id, amount, details FROM parsed
-            WHERE event_type='COD_COLLECTION_REPORTED' AND details->>'kind'='DRIVER_COLLECTION'
-            ORDER BY delivery_job_id,id DESC
         )
         SELECT (SELECT sum(amount) FROM advances) AS reported_advance_vnd,
                (SELECT sum(c.amount) FROM collections c

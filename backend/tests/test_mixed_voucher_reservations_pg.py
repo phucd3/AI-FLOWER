@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.api import routes
 from app.auth import current_user
-from app.config import settings
+from app.config import ParcelPricing, settings
 from app.models import (Cart, CartItem, CustomerAddress, DeliverySlot, DeliveryZone, Order, Payment,
                         ProductVariant, Shop, User, Voucher, VoucherRedemption)
 from test_external_checkout import checkout
@@ -1003,6 +1003,51 @@ def test_shipping_voucher_preview_uses_actual_quotes_and_rejects_other_customer(
             """)).one() == (True, False)
     finally:
         actor[0] = 2
+
+
+@pytest.mark.parametrize(('funding', 'shop_id', 'discount', 'expected_net'), [
+    ('PLATFORM_FUNDED', None, 2_000, 7_003),
+    ('SELLER_FUNDED', 1, 9_003, 0),
+])
+def test_local_shipping_preview_rounds_driver_entitlement_from_whole_tariff(
+        shipping_voucher_target, monkeypatch, funding, shop_id, discount, expected_net):
+    client, sessions, _, internal, _, _ = shipping_voucher_target
+    monkeypatch.setattr(settings, 'shipping_voucher_preview_enabled', True)
+    monkeypatch.setattr(settings, 'driver_earning_rate', Decimal('0.8'))
+    monkeypatch.setattr(settings, 'parcel_pricing', ParcelPricing(
+        version='fractional-driver-fixture', max_mass_g=2_000, max_length_mm=1_000,
+        max_width_mm=1_000, max_height_mm=1_000, volumetric_mm3_per_gram=100_000,
+        included_grams=700, step_grams=100, standard_step_fee_vnd=3, express_step_fee_vnd=5,
+    ))
+    with sessions.begin() as db:
+        db.execute(text("""
+            INSERT INTO public.shipping_voucher_preview_policies
+            (code, version, funding_source, fulfillment, shop_id, destination_codes, starts_at, ends_at, fixed_vnd)
+            VALUES ('SHIP-LOCAL-ROUND', 'shipping-test-v1', :funding, '{INTERNAL}', :shop_id, '{01}',
+                    now()-interval '1 day', now()+interval '1 day', :discount)
+        """), {'funding': funding, 'shop_id': shop_id, 'discount': discount})
+
+    quote = client.get('/delivery-quote', params=internal_params(internal))
+    assert quote.status_code == 200 and quote.json()['eligible'], quote.text
+    # Two-km Express is 15,000. One 5 VND packing step gives 9,003 VND at the Standard 60% rate.
+    assert Decimal(quote.json()['total_fee']) == 9_003
+    proof = quote.json()['shipping_voucher_proof']
+    response = client.post('/orders/mixed/shipping-voucher-preview', json={
+        'voucher_code': 'SHIP-LOCAL-ROUND', 'proofs': [proof],
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['status'] == 'PREVIEW_ONLY'
+    assert result['total_shipping_discount_vnd'] == discount
+    group, = result['groups']
+    assert group['original_shipping_vnd'] == 9_003
+    assert group['driver_entitlement_vnd'] == 7_202
+    assert group['customer_shipping_vnd'] == expected_net
+    assert group['platform_funded_vnd'] == (discount if funding == 'PLATFORM_FUNDED' else 0)
+    assert group['seller_funded_vnd'] == (discount if funding == 'SELLER_FUNDED' else 0)
+    with sessions() as db:
+        assert db.scalar(select(Order.id)) is None
+        assert db.scalar(select(Payment.id)) is None
 
 
 @pytest.mark.parametrize('budgeted', [False, True])
