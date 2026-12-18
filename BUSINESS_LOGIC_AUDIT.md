@@ -2060,3 +2060,7 @@ Tái hiện bằng FinancialCase PostgreSQL thật với hàng do Seller và do 
 Tái hiện trên PostgreSQL: báo cáo thu COD dương đã có kết quả REJECTED vẫn hiện trong số tiền chờ đối soát. Projection chọn lần báo gần nhất theo kiện rồi chỉ giữ bản ghi thu dương chưa có quyết định. Hồi quy bao gồm từ chối, báo lần mới, duyệt và lần mới nhất NOT_COLLECTED. Kiểm số dư, quyền lợi và trạng thái tài chính dùng bằng chứng cũ; thay đổi này ở projection báo cáo.
 
 Các nhóm Shipping Financial Closure còn mở gồm giữ trước tiền Seller, COD nội thành theo cước gốc, phí bù Driver/remittance, thu hồi tài trợ nội thành và đối soát tài chính xuyên bốn vai trò. [Hồ sơ hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)
+
+## BL-210 — Số tiền báo giá bị ngắt dòng ở 320 px (P3)
+
+Ảnh Chrome trên TEST cho thấy 50.000, 30.000 và tổng 800.000 VND bị tách chữ số dù trang không tràn ngang. Nhãn voucher và số tiền cùng co trong flex, trong khi container cho bẻ chuỗi ở mọi ký tự. Đã để nhãn xuống dòng và giữ từng giá trị tiền nguyên một dòng. Hồi quy trình duyệt đo hình chữ nhật dòng của mỗi số tiền tại cả sáu viewport. [Báo cáo hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)\n

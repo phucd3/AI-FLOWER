@@ -364,6 +364,11 @@ async function checkShippingVoucherPreview(){
    const box=await pay.boundingBox()
    assert(box&&box.x>=0&&box.x+box.width<=width+1&&box.y>=0&&box.y+box.height<=821)
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+   assert(await summary.locator('dd').evaluateAll(amounts=>amounts.every(amount=>{
+    const text=document.createRange()
+    text.selectNodeContents(amount)
+    return text.getClientRects().length===1
+   })),'Each quoted amount must fit on one line')
    await page.screenshot({path:path.join(out,`three-vouchers-${meta.shipping_preview}-${width}.png`),fullPage:true})
   }
   await page.getByRole('button',{name:'Chọn voucher · 3 đã chọn',exact:true}).click()
