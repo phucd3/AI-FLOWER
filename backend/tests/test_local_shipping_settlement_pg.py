@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.api.commercial_mis import _finance_csv, _finance_rows
-from app.api.routes import ShippingVoucherHoldIn, ShippingVoucherIssueIn
+from app.api.routes import ShippingVoucherHoldIn, ShippingVoucherIssueIn, admin_cod_collection_reports
 from app.api.seller_finance import settlement_candidates
 from app.config import settings
 from app.models import DeliveryEvent, DriverEarning, DriverProfile, SellerSettlement, User, WalletTransaction
@@ -192,6 +192,20 @@ def test_local_cod_accounting_requires_verified_transfer_and_posts_once(
             assert remit.review(db, job, admin, **receipt, reason="Verified sandbox transfer") == result
             assert reporting_row()["revenue_stage"] == "ELIGIBLE"
             assert candidate()["can_settle"] is True
+            def collection_report():
+                return next(row for row in admin_cod_collection_reports(admin, db)
+                            if row.get("local_freight") and row["seller_order_id"] == parcel.id)
+
+            assert collection_report()["can_direct_settle"] is True
+            with db.begin_nested() as pending_refund:
+                refund(db, parcel, status="PENDING", details={"goods": "0", "freight": "0"})
+                db.flush()
+                assert candidate()["can_settle"] is False
+                blocked = collection_report()
+                assert blocked["can_direct_settle"] is False
+                assert blocked["local_freight"]["settlement_blocked_reason"] == candidate()["settlement_blocked_reason"]
+                pending_refund.rollback()
+            assert collection_report()["can_direct_settle"] is True
             if support:
                 refund(db, parcel, details={"goods": str(parcel.subtotal), "freight": str(job.delivery.delivery_fee),
                                            "seller_share": str(parcel.subtotal), "channel": "COD", "funded_by": "SELLER"})

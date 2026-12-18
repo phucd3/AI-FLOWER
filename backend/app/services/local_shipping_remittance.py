@@ -134,7 +134,7 @@ def projection(db, job, *, admin=False):
     result = terms(db, job)
     if result is None:
         return None
-    result.pop("proofs")
+    proofs = result.pop("proofs")
     rows = _transfers(db, job.id)
     result["transfer_status"] = rows[0]["action"] if rows else None
     result["report_id"] = next((row["id"] for row in rows if row["action"] == "REPORTED"), None)
@@ -146,6 +146,10 @@ def projection(db, job, *, admin=False):
         or result["remittance_due_vnd"] == result["driver_support_due_vnd"] == 0))
     if admin:
         result["transfers"] = [dict(row) for row in rows]
+        result["collection_report_id"] = proofs[-1][0] if proofs else None
+        if result["can_settle"]:
+            result["settlement_blocked_reason"] = settlement_blocked_reason(db, job)
+            result["can_settle"] = result["settlement_blocked_reason"] is None
     return result
 
 

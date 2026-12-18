@@ -300,6 +300,8 @@ export default function AdminCODReviewPanel({ focusReport }) {
           </form>}
           {decisionError === report.report_id && report.local_freight && !report.can_direct_settle
             && <p className="formError" role="alert">Chưa lưu được chứng từ cước. Làm mới để kiểm tra trạng thái.</p>}
+          {report.local_freight?.collection_report_id === report.report_id && report.local_freight.settlement_blocked_reason &&
+            <p role="status">{report.local_freight.settlement_blocked_reason}</p>}
           {report.direct_settled === true && <p role="status">Đã đối soát COD trực tiếp.</p>}
         </article>)}
     </div>

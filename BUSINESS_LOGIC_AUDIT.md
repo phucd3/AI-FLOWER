@@ -2118,3 +2118,7 @@ Hai ca PostgreSQL có đủ chứng từ tiền khách, nhưng chứng từ ti�
 ## BL-292 — Nhãn MIS mô tả nhầm hồ sơ hoàn có số lượng (P3)
 
 Admin và Seller thấy thông báo thiếu số lượng ngay cả khi PostgreSQL có chứng từ hoàn dòng hàng. Sửa nhãn phản ánh chính sách rà số lượng bán của kiện có hoàn. CSV bổ sung cờ chứng từ và thông tin điều kiện để đối chiếu với JSON.
+
+## BL-293 — Màn đối soát COD mở nút quyết toán trong lúc hồ sơ hoàn đang chờ (P2)
+
+Phản biện độc lập tìm thấy báo cáo COD dùng cờ riêng chỉ xét tiền thu và chứng từ cước. Hàng đợi Seller Finance và API ghi áp dụng thêm điều kiện chờ hồ sơ hoàn, trạng thái Seller và chứng từ quyền lợi Driver. Đã dùng chung kiểm tra điều kiện cho Admin, gắn nút với đúng báo cáo thu còn hiệu lực và hiển thị lý do chờ. Hồi quy giữ phản hồi từ chối ở cả hai hướng tài trợ khi có hồ sơ hoàn chờ, rồi kiểm nút trở lại sau khi trạng thái đó được giải quyết.

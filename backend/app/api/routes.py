@@ -1484,7 +1484,8 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
                    if local_freight_enabled and event.event_type == cod.COLLECTION and job
                    and review_metadata.get("approved") is True else None)
         if freight is not None:
-            direct_allowed = freight["can_settle"]
+            direct_allowed = (eligible and not settlement and event.id == freight["collection_report_id"]
+                              and freight["can_settle"])
         result.append({
             "can_direct_settle": direct_allowed,
             **({"local_freight": freight} if freight is not None else {}),
