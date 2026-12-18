@@ -2122,3 +2122,5 @@ Admin và Seller thấy thông báo thiếu số lượng ngay cả khi PostgreS
 ## BL-293 — Màn đối soát COD mở nút quyết toán trong lúc hồ sơ hoàn đang chờ (P2)
 
 Phản biện độc lập tìm thấy báo cáo COD dùng cờ riêng chỉ xét tiền thu và chứng từ cước. Hàng đợi Seller Finance và API ghi áp dụng thêm điều kiện chờ hồ sơ hoàn, trạng thái Seller và chứng từ quyền lợi Driver. Đã dùng chung kiểm tra điều kiện cho Admin, gắn nút với đúng báo cáo thu còn hiệu lực và hiển thị lý do chờ. Hồi quy giữ phản hồi từ chối ở cả hai hướng tài trợ khi có hồ sơ hoàn chờ, rồi kiểm nút trở lại sau khi trạng thái đó được giải quyết.
+
+Lượt review kiểm thêm lúc bật cổng vận hành. Kiện đã có snapshot cước TEST không được dùng quy tắc COD thông thường khi đối soát nội thành bị khóa. Fixture dùng đơn đủ điều kiện theo cohort COD và xác nhận API giữ nút quyết toán ẩn.

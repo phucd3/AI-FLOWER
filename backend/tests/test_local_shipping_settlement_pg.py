@@ -11,6 +11,7 @@ from fastapi import HTTPException, Response
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError
 
+from app import commercial_cod
 from app.api.commercial_mis import _finance_csv, _finance_rows
 from app.api.routes import ShippingVoucherHoldIn, ShippingVoucherIssueIn, admin_cod_collection_reports
 from app.api.seller_finance import settlement_candidates
@@ -73,6 +74,7 @@ def _order_and_proofs(db, discount):
     )
     shipping_voucher_orders.issue(db, admin, offer, expected_source="PLATFORM_FUNDED")
     order, payment, [(parcel, delivery, job, legacy_settlement)] = sale(db, lines=((1, 1, 1),))
+    order.created_at = db.scalar(text("SELECT timezone('UTC', clock_timestamp())"))
     db.delete(legacy_settlement)
     db.execute(delete(DeliveryEvent).where(DeliveryEvent.delivery_job_id == job.id))
     driver_user = User(id=4, full_name="Fixture Driver", email="local-cod-driver@example.invalid",
@@ -205,7 +207,19 @@ def test_local_cod_accounting_requires_verified_transfer_and_posts_once(
                 assert blocked["can_direct_settle"] is False
                 assert blocked["local_freight"]["settlement_blocked_reason"] == candidate()["settlement_blocked_reason"]
                 pending_refund.rollback()
-            assert collection_report()["can_direct_settle"] is True
+            current_report = collection_report()
+            assert current_report["can_direct_settle"] is True
+            with monkeypatch.context() as guard:
+                guard.setattr(settings, "commercial_checkout_enabled", True)
+                guard.setattr(settings, "commercial_cod_checkout_enabled", True)
+                guard.setattr(settings, "commercial_operational_guard_enabled", True)
+                guard.setattr(settings, "commercial_cod_new_orders_from", datetime.now(timezone.utc) - timedelta(days=1))
+                guard.setattr(settings, "commercial_cod_after_order_id", 0)
+                assert commercial_cod.order_allowed(db, order.id)
+                assert not remit.available(db)
+                read_only = next(row for row in admin_cod_collection_reports(admin, db)
+                                 if row["report_id"] == current_report["report_id"])
+                assert read_only["can_direct_settle"] is False
             if support:
                 refund(db, parcel, details={"goods": str(parcel.subtotal), "freight": str(job.delivery.delivery_fee),
                                            "seller_share": str(parcel.subtotal), "channel": "COD", "funded_by": "SELLER"})

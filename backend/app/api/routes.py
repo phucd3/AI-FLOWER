@@ -1458,7 +1458,7 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
         DeliveryEvent.event_type == "COD_COLLECTION_REVIEWED"
     )).all()
     review_by_report = {int((event.metadata_json or {}).get("report_event_id", 0)): event for event in reviews}
-    from app.services import local_shipping_remittance
+    from app.services import local_shipping_remittance, local_shipping_vouchers
 
     local_freight_enabled = finance_reconciliation.can_review(user) and local_shipping_remittance.available(db)
     result = []
@@ -1486,6 +1486,8 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
         if freight is not None:
             direct_allowed = (eligible and not settlement and event.id == freight["collection_report_id"]
                               and freight["can_settle"])
+        elif direct_allowed and local_shipping_vouchers.snapshot(db, seller_order.id) is not None:
+            direct_allowed = False
         result.append({
             "can_direct_settle": direct_allowed,
             **({"local_freight": freight} if freight is not None else {}),
