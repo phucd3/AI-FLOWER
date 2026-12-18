@@ -132,7 +132,7 @@ export default function ShopPage() {
         ? <div className="grid marketplaceProductGrid">{rest.map(p => <ProductCard p={p} key={p.id} />)}</div>
         : featured.length === 0 && <div className="empty"><div>💐</div><h2>{page > 1 ? 'Trang này không còn sản phẩm' : 'Shop chưa đăng sản phẩm'}</h2>{page === 1 && <p>Quay lại sau nhé!</p>}</div>}
       {COMMERCIAL_LIVE && (page > 1 || data.has_more) && (
-        <nav className="searchTips" aria-label="Phân trang sản phẩm của shop">
+        <nav className="searchTips searchPagination" aria-label="Phân trang sản phẩm của shop">
           <button type="button" disabled={page === 1} onClick={() => setParams({ page: page - 1 })}>Trang trước</button>
           <button type="button" disabled={!data.has_more || page >= 5000} onClick={() => setParams({ page: page + 1 })}>Trang sau</button>
         </nav>

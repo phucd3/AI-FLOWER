@@ -2177,3 +2177,10 @@ FastAPI ghi đã đọc rồi test làm mất phản hồi. Lần bấm kế tr�
 ## BL-306 — Checkout báo sai nguồn xác minh điểm giao (P3)
 
 Chrome mở Checkout và Customer xác nhận điểm giao đã ghim. POST proof và PUT địa chỉ đều trả 200, PostgreSQL lưu `OWNER_CONFIRMED`, số Order bằng 0. Màn hình `116126d` báo VIETMAP tự xác minh. Nguyên nhân là frontend chỉ xét cờ đã xác minh. Bản sửa dùng nguồn do backend trả, tách rõ Admin, chủ địa chỉ và VIETMAP. Khi chưa có proof hoặc cần Admin rà soát, hiển thị theo dữ liệu nhận được. Ca browser `checkout-owner-verification-message-matches-saved-source` đối chiếu thông báo, SQL và trạng thái sau tải lại.
+## BL-307 — Hộp thông báo không phục hồi trong trang khi GET đầu bị treo (P2)
+
+Admin tạo thông báo thật trên PostgreSQL TEST. Chrome build `424c907` giữ GET đầu của Driver. Sau 25 giây mô phỏng, hộp vẫn ở trạng thái đang tải, không có lỗi hay nút thử lại. GET hộp nhận nay có hạn 15 giây và cho thử lại trang hiện tại. Lỗi tải danh sách tách khỏi lỗi đánh dấu đọc. Ca hồi quy giữ một GET trước backend, bỏ lỗi khi bấm Thử lại và nhận đúng nội dung đã lưu.
+
+## BL-308 — Thẻ sản phẩm che nút phân trang của Shop (P2)
+
+Chrome mở Shop có 28 sản phẩm công khai trên PostgreSQL TEST. Nút Trang sau hiện và enabled ở 320 px, nhưng link phủ thẻ sản phẩm nhận click vì thanh phân trang dùng lề trên âm của đoạn gợi ý tìm kiếm. Shop nay dùng khoảng cách dương từ kiểu phân trang danh mục đã có. Ca `shop-pagination-travel-and-hidden-storefront` kiểm qua lại hai trang, giữ trang sau tải lại, 404 cho Shop bị ẩn và điều hướng về danh sách Shop.

@@ -291,7 +291,7 @@ export const api = {
   adminAccountAction: (id, body) => financeRequest(`/admin/accounts/${id}/actions`, {method:'POST',headers:{'Idempotency-Key':body.idempotency_key},body:JSON.stringify(body)}, {kind:'ACCOUNT',title:({LOCK:'Khóa tài khoản',UNLOCK:'Mở lại tài khoản',DISABLE:'Vô hiệu hóa tài khoản',UPDATE_PROFILE:'Cập nhật họ tên'})[body.action],recipient:`Tài khoản #${id}`}),
   adminNotify: body => financeRequest('/admin/notifications', {method:'POST',headers:{'Idempotency-Key':body.idempotency_key},body:JSON.stringify(body)}, {kind:'NOTIFICATION',title:'Gửi thông báo trong ứng dụng',recipient:body.role?`Nhóm ${body.role}`:`Tài khoản ${body.recipient_ids.map(id=>'#'+id).join(', ')}`}),
   adminOperations: query => request(`/admin/operations/inbox?${new URLSearchParams(query)}`),
-  notificationsInbox: (signal, page=1) => request('/notifications/inbox?page='+page+'&page_size=25', {signal}),
+  notificationsInbox: (signal, page=1) => requestWithDeadline('/notifications/inbox?page='+page+'&page_size=25', signal, 15000),
   markNotificationRead: id => request(`/notifications/inbox/${id}/read`, {method:'POST'}),
   financeW04Get: (path, signal) => request(path, { signal }),
   financeW04Post: (path, body, key, signal) => request(path, {
