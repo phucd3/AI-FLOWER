@@ -40,7 +40,13 @@ export default function AdminAccounts({selectedAccountId=null}) {
     const body={action,reason:reason.trim(),expected_revision:selected.revision,
       ...(action==='UPDATE_PROFILE'?{full_name:fullName}:{})}
     setBusy(true);setError('');setSuccess('')
-    try {await api.adminAccountAction(selected.id,{...body,idempotency_key:keyFor(body)});attempt.current=null;setSuccess('Đã ghi nhận thao tác và nhật ký.');await open(selected);await load()}
+    try {
+      await api.adminAccountAction(selected.id,{...body,idempotency_key:keyFor(body)})
+      attempt.current=null
+      await open(selected)
+      setSuccess('Đã ghi nhận thao tác và nhật ký.')
+      await load()
+    }
     catch(e) {setError(e.message || 'Chưa xác nhận thao tác. Giữ nguyên nội dung để thử lại cùng khóa yêu cầu.')}
     finally {setBusy(false)}
   }

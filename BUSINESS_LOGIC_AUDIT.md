@@ -2154,3 +2154,7 @@ Form trước đây chỉ đọc cờ `routing_verified` và gắn một nguồn
 ## BL-300 — Thẻ sản phẩm che nút phân trang tìm kiếm (P2)
 
 Chrome và Edge ở 320 px, tìm từ khóa khớp 26 sản phẩm trên PostgreSQL TEST. Mong đợi nút Trang sau mở trang 2. Trace Playwright ghi link phủ thẻ sản phẩm chặn click trong cả hai trình duyệt. Thanh phân trang dùng chung `searchTips` với đoạn giới thiệu, gồm lề trên âm làm thanh nằm đè lên hàng sản phẩm. Thêm khoảng cách dương riêng cho thanh phân trang. `guest-catalog-pagination-and-route-state` kiểm click thật, hai chiều và sau refresh, đồng thời kiểm điểm click ở sáu viewport.
+
+## BL-301 — Thông báo đã lưu quản trị tài khoản bị xóa trong lần tải lại chi tiết (P3)
+
+Admin fixture lọc tài khoản, sửa tên và xác nhận bằng mật khẩu. POST trả thành công, tên và một nhật ký đã ghi trong PostgreSQL, nhưng thông báo xác nhận không hiển thị trên Chrome. Hàm mở lại chi tiết xóa thông báo đã đặt ngay trước đó. Đặt xác nhận sau khi chi tiết tải lại. Hồi quy kiểm xác nhận hiển thị, tên sau refresh và đúng một dòng audit. Phạm vi kiểm chỉ áp dụng cho thao tác cập nhật người dùng TEST.
