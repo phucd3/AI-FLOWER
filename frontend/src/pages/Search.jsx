@@ -1,6 +1,6 @@
 import { SlidersHorizontal, Sparkles, LoaderCircle } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { normalizeCatalogProduct, useStore } from '../context/StoreContext'
 import { api } from '../services/api'
 import ProductCard from '../components/ProductCard'
@@ -28,12 +28,20 @@ export default function SearchPage() {
   const [maxPrice, setMaxPrice] = useState(priceLimit == null ? '' : String(priceLimit))
   const [showFilters, setShowFilters] = useState(false)
   const [searching, setSearching] = useState(false)
+  const semanticRequest = useRef(null)
   const [semanticState, setSemanticState] = useState({ query: '', ids: null, failed: false })
   const [pageResult, setPageResult] = useState(null)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => { setQ(activeQuery) }, [activeQuery])
   useEffect(() => { setMaxPrice(priceLimit == null ? '' : String(priceLimit)) }, [priceLimit])
+  useLayoutEffect(() => {
+    setSearching(false)
+    return () => {
+      semanticRequest.current?.abort()
+      semanticRequest.current = null
+    }
+  }, [params])
 
   const updateParams = patch => {
     const values = new URLSearchParams(params)
@@ -50,16 +58,24 @@ export default function SearchPage() {
   }
   const invalidPrice = maxPrice.trim() !== '' && maxVnd(maxPrice) == null
   const semanticSearch = async () => {
-    if (!activeQuery || searching) return
+    if (!activeQuery || semanticRequest.current) return
+    const controller = new AbortController()
+    semanticRequest.current = controller
     setSearching(true)
     try {
-      const result = await api.aiSearch({ message: activeQuery, max_products: 12 })
+      const result = await api.searchCatalogSemantically({ message: activeQuery, max_products: 12 }, controller.signal)
+      if (controller.signal.aborted) return
       if (page !== 1) updateParams({ page: null })
       setSemanticState({query: activeQuery, ids: result?.semantic_enabled && Array.isArray(result.products) && result.products.length
         ? result.products.map(p => p.id) : null, failed: false})
     } catch {
-      setSemanticState({query: activeQuery, ids: null, failed: true})
-    } finally { setSearching(false) }
+      if (!controller.signal.aborted) setSemanticState({query: activeQuery, ids: null, failed: true})
+    } finally {
+      if (semanticRequest.current === controller) {
+        semanticRequest.current = null
+        setSearching(false)
+      }
+    }
   }
 
   const { queryMax, invalidBudget } = parseSearchQuery(activeQuery)

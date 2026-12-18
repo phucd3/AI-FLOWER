@@ -74,6 +74,7 @@ export function NotificationPanel({ user, data, justSeen = [], listRef, onClose,
       })}
     </div>
     <div className="notificationFoot">
+      {COMMERCIAL_LIVE && ['SELLER', 'DRIVER'].includes(user.role) && <Link to="/settings" onClick={() => onClose()}>Hộp thông báo tài khoản</Link>}
       <Link to={ALL_ORDERS_LINK[user.role] || '/'} onClick={() => onClose()}>Xem tất cả đơn hàng</Link>
       {updatedAt && <small>Cập nhật {new Date(updatedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</small>}
     </div>

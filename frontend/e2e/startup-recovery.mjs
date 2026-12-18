@@ -4,8 +4,10 @@ import { createServer } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 import { chromium } from 'playwright'
 
-const [distPath, output, channel = 'chrome'] = process.argv.slice(2)
+const [distPath, output, channel = 'chrome', width = '320'] = process.argv.slice(2)
 assert(distPath && output && ['chrome', 'msedge'].includes(channel))
+const viewport = Number(width)
+assert([320, 360, 390, 768, 1024, 1440].includes(viewport))
 const dist = resolve(distPath)
 const html = await readFile(join(dist, 'index.html'))
 const entry = /<script[^>]+src="(\/assets\/[^"\s]+\.js)"/.exec(html.toString())?.[1]
@@ -38,7 +40,7 @@ const results = []
 const login = page => page.getByRole('heading', { name: 'Đăng nhập', exact: true }).waitFor({ timeout: 4500 })
 
 async function scenario(name, verify) {
-  const context = await browser.newContext({ viewport: { width: 320, height: 720 }, serviceWorkers: 'block' })
+  const context = await browser.newContext({ viewport: { width: viewport, height: 720 }, serviceWorkers: 'block' })
   const observed = { name, documents: 0, writeAttempts: 0 }
   try {
     await context.route('**/*', route => {
@@ -49,7 +51,9 @@ async function scenario(name, verify) {
         ? route.continue() : route.abort()
     })
     await context.routeWebSocket('**/*', socket => socket.close())
-    await verify(await context.newPage(), context, observed)
+    const page = await context.newPage()
+    await verify(page, context, observed)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.equal(observed.writeAttempts, 0)
     results.push({ ...observed, status: 'PASS' })
   } catch (error) {
@@ -157,6 +161,6 @@ try {
 } finally {
   await browser.close()
   await new Promise(done => server.close(done))
-  await writeFile(output, JSON.stringify({ channel, entry, results }, null, 2) + '\n', { flag: 'wx' })
+  await writeFile(output, JSON.stringify({ channel, viewport, entry, results }, null, 2) + '\n', { flag: 'wx' })
 }
 assert(results.every(result => result.status === 'PASS'), 'See failed cases in the loopback receipt')

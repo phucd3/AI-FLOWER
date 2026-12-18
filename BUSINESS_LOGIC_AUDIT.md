@@ -2158,3 +2158,22 @@ Chrome và Edge ở 320 px, tìm từ khóa khớp 26 sản phẩm trên Postgre
 ## BL-301 — Thông báo đã lưu quản trị tài khoản bị xóa trong lần tải lại chi tiết (P3)
 
 Admin fixture lọc tài khoản, sửa tên và xác nhận bằng mật khẩu. POST trả thành công, tên và một nhật ký đã ghi trong PostgreSQL, nhưng thông báo xác nhận không hiển thị trên Chrome. Hàm mở lại chi tiết xóa thông báo đã đặt ngay trước đó. Đặt xác nhận sau khi chi tiết tải lại. Hồi quy kiểm xác nhận hiển thị, tên sau refresh và đúng một dòng audit. Phạm vi kiểm chỉ áp dụng cho thao tác cập nhật người dùng TEST.
+## BL-302 — Tìm kiếm ngữ nghĩa chờ vô hạn khi phản hồi treo (P2)
+
+Chrome build `116126d` trên loopback giữ POST tìm ngữ nghĩa với tài khoản Customer tổng hợp. Sau 25 giây mô phỏng, nút còn bận và thông báo thử lại không xuất hiện. Search chờ request không có thời hạn. Yêu cầu xếp hạng danh mục nay kết thúc sau 20 giây, tiếp tục hiển thị kết quả từ khóa và cho phép gọi lại. Ca RED/GREEN `semantic-timeout-keeps-keyword-results-and-enables-retry` kiểm nút, trạng thái fallback và số lần gọi. Luồng trò chuyện AI giữ hợp đồng cũ.
+
+## BL-303 — Phản hồi ngữ nghĩa cũ ghi đè từ khóa đang xem (P2)
+
+Ở trang 2 của truy vấn A, người dùng gửi tìm kiếm ngữ nghĩa rồi chuyển sang B. Phản hồi A được thả sau khi URL đã ở B. Build `116126d` quay lại A vì callback dùng tham số cũ. Search nay hủy yêu cầu khi bộ tham số URL đổi, bỏ qua phản hồi hết hiệu lực và giải phóng nút. Ca `late-semantic-response-cannot-restore-previous-query-or-page` kiểm giữ truy vấn và số trang hiện hành.
+
+## BL-304 — Seller và Driver thiếu đường mở hộp thông báo Admin (P2)
+
+Trên FastAPI và PostgreSQL TEST, Admin gửi thông báo tới hai vai trò và API trả đúng bản ghi. Chrome và Edge vẫn từ chối `/settings` với hai vai trò và chuông thiếu liên kết tới hộp nhận. Commercial nay cho hai vai trò mở hộp nhận riêng qua mục chuông và route đã có. Giao diện Settings của Customer giữ quyền hiện hành. Kiểm Admin bị từ chối, Guest chuyển đăng nhập, nhận đúng vai trò và đọc lại sau refresh bằng fixture.
+
+## BL-305 — Hộp thông báo giữ lỗi sau khi đánh dấu đã đọc thành công qua retry (P3)
+
+FastAPI ghi đã đọc rồi test làm mất phản hồi. Lần bấm kế trả thành công và giữ nguyên timestamp, nhưng Chrome và Edge còn hiện lỗi trước đó. Hộp nay xóa lỗi cũ khi bắt đầu thử lại và hiện lỗi của lần mới nếu cần. Ca Browser kiểm thông báo đã đọc, không còn alert và dữ liệu còn sau refresh.
+
+## BL-306 — Checkout báo sai nguồn xác minh điểm giao (P3)
+
+Chrome mở Checkout và Customer xác nhận điểm giao đã ghim. POST proof và PUT địa chỉ đều trả 200, PostgreSQL lưu `OWNER_CONFIRMED`, số Order bằng 0. Màn hình `116126d` báo VIETMAP tự xác minh. Nguyên nhân là frontend chỉ xét cờ đã xác minh. Bản sửa dùng nguồn do backend trả, tách rõ Admin, chủ địa chỉ và VIETMAP. Khi chưa có proof hoặc cần Admin rà soát, hiển thị theo dữ liệu nhận được. Ca browser `checkout-owner-verification-message-matches-saved-source` đối chiếu thông báo, SQL và trạng thái sau tải lại.

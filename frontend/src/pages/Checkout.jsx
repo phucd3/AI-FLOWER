@@ -38,6 +38,21 @@ function newCheckoutKey() {
 const orderDestination = (id, method) => ['PAYOS', 'DEMO'].includes(method)
   ? '/orders/' + id + '/payment' : '/orders/' + id
 
+function addressApprovalMessage(address) {
+  if (!address.routing_verified) {
+    return address.location_review_required
+      ? 'Vị trí này cần Admin rà soát.'
+      : 'Điểm giao chưa được xác minh.'
+  }
+  switch (address.routing_verification_source) {
+    case 'OWNER_CONFIRMED': return 'Vị trí đã được bạn xác nhận.'
+    case 'ADMIN': return 'Địa chỉ đã được Admin xác minh.'
+    case 'VIETMAP_PLACE_V4':
+    case 'VIETMAP_REVERSE_V4': return 'Địa chỉ đã được VIETMAP xác minh tự động.'
+    default: return 'Điểm giao đã được xác minh.'
+  }
+}
+
 function InternalCheckout({ group } = {}) {
   const { cart, cartStatus, user, refreshCart, storefrontMode, storefrontModeStatus } = useStore()
   const walletAllowed = walletSpendingAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus)
@@ -435,7 +450,7 @@ function InternalCheckout({ group } = {}) {
       if (!savedLocation || !storedPin) return
       const resolved = await api.reverseAddress(Number(savedLocation.latitude), Number(savedLocation.longitude))
       if (!resolved.location_verification_token) {
-        setAddressSaveMessage('VIETMAP chưa trả kết quả đủ tin cậy; địa chỉ được đưa vào hàng đợi Admin rà soát.')
+        setAddressSaveMessage('VIETMAP chưa trả kết quả đủ tin cậy. Hãy kiểm tra lại ghim hoặc thử lại.')
         return
       }
       const next = mergeProviderLocation(deliveryAddressDraft(savedLocation), resolved)
@@ -455,8 +470,7 @@ function InternalCheckout({ group } = {}) {
       const draft = deliveryAddressDraft(updated)
       setAddress(draft.address); setWard(draft.ward); setCity(updated.city || ''); setDistrict(updated.district || '')
       setLatitude(updated.latitude ?? ''); setLongitude(updated.longitude ?? '')
-      setAddressSaveMessage(updated.routing_verified
-        ? 'Địa chỉ được VIETMAP xác minh tự động.' : 'Địa chỉ đang chờ Admin rà soát.')
+      setAddressSaveMessage(addressApprovalMessage(updated))
       retryEstimate(value => value + 1)
       setQuoteAttempt(value => value + 1)
     } catch (error) {
@@ -502,9 +516,10 @@ function InternalCheckout({ group } = {}) {
       setQuoteAttempt(value => value + 1)
       setLocationVerificationToken('')
       setLocationVerificationConfirmed(false)
+      const verification = addressApprovalMessage(saved)
       setAddressSaveMessage(saved.routing_verified
-        ? 'Địa chỉ đã được VIETMAP xác minh tự động; hệ thống đang tính tuyến giao.'
-        : 'Địa chỉ đã lưu. Kết quả chưa đủ tin cậy nên được đưa vào hàng đợi Admin rà soát.')
+        ? `${verification} Hệ thống đang tính tuyến giao.`
+        : `Địa chỉ đã lưu. ${verification}`)
     } catch (error) {
       setAddressSaveError(error.message || 'Chưa lưu được địa chỉ.')
     } finally {
@@ -845,7 +860,7 @@ function InternalCheckout({ group } = {}) {
                   {addressId && !editingAddress && <div className="checkoutAddressStatus" role="status">
                     <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
                       : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
-                      : 'Kết quả địa chỉ chưa đủ tin cậy và đang chờ Admin rà soát.'}</span>
+                      : addressApprovalMessage(savedLocation)}</span>
                     {storedPin && !savedLocation.routing_verified && <button type="button" className="secondary smallBtn"
                       disabled={refreshingAddress} onClick={refreshRoutingApproval}>
                       {refreshingAddress ? 'Đang kiểm tra…' : 'Kiểm tra xác minh'}

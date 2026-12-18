@@ -198,7 +198,7 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
   return catalogMetadata ? { items: data, hasMore: res.headers.get("X-Catalog-Has-More") === "true" } : data
 }
 
-function readWithDeadline(path, signal, timeoutMs, options) {
+function requestWithDeadline(path, signal, timeoutMs, options) {
   const controller = new AbortController()
   const cancel = () => controller.abort(signal?.reason)
   if (signal?.aborted) cancel()
@@ -368,7 +368,7 @@ export const api = {
   },
   login: (email,password) => request('/auth/login', {method:'POST',body:JSON.stringify({username:email,password})}),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: signal => readWithDeadline('/auth/me', signal, 10000),
+  me: signal => requestWithDeadline('/auth/me', signal, 10000),
   updateProfile: body => request('/auth/me',{method:'PUT',body:JSON.stringify(body)}),
   async changePassword(body) {
     const previous = getToken()
@@ -453,6 +453,9 @@ export const api = {
   shop: (id, page) => request(`/shops/${id}${page ? `?page=${page}` : ''}`),
   aiChat: (body, signal) => request('/ai/chat',{method:'POST',body:JSON.stringify(body),signal}),
   aiSearch: (body, signal) => request('/ai/search',{method:'POST',body:JSON.stringify(body),signal}),
+  searchCatalogSemantically: (body, signal) => requestWithDeadline('/ai/search', signal, 20000, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
   catalogImageSearch: (payload, signal) => request('/catalog/image-search', {
     method: 'POST', body: JSON.stringify(payload), credentials: 'omit', signal,
   }),
@@ -479,7 +482,7 @@ export const api = {
     form.append('conversation', JSON.stringify(conversation))
     return request('/ai/image-search', { method: 'POST', body: form, signal })
   },
-  catalogPage: (query, signal) => readWithDeadline(`/products?${query}`, signal, 15000, { catalogMetadata: true }),
+  catalogPage: (query, signal) => requestWithDeadline(`/products?${query}`, signal, 15000, { catalogMetadata: true }),
   catalogSuggestions: (query, signal) => request(`/catalog/suggestions?${new URLSearchParams({ q: query, limit: '8' })}`, { signal }),
   product: id => request(`/products/${id}`),
   reviews: productId => request(`/products/${productId}/reviews`),
