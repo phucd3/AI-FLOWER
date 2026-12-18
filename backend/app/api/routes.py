@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import commercial_subsidies, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
+from app.services import carrier_voucher_stack, commercial_subsidies, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -8003,6 +8003,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         hash_exclusions.add("mixed_voucher_plan_id")
     if payload.shipping_voucher_hold_id is None:
         hash_exclusions.add('shipping_voucher_hold_id')
+    if payload.platform_voucher_code is None:
+        hash_exclusions.add('platform_voucher_code')
     if not payload.external_tariffs:hash_exclusions.add("external_tariffs")
     if payload.external_dispatch_date is None:hash_exclusions.add("external_dispatch_date")
     if not payload.loyalty_points:
@@ -8265,13 +8267,22 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         shipping_voucher = shipping_voucher_orders.allocation(
             db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee)
         total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
-    voucher, discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
-        db, customer_id, payload.voucher_code, shop_subtotals, lock=True,
-        lines=((item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows),
-        mixed_shop_id=payload.mixed_shop_id, mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
-        fulfillment='EXTERNAL' if is_external else 'INTERNAL',
-        net_freight=total_delivery_fee, payment_method=payload.payment_method,
-    )
+    lines = [(item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows]
+    stack = None
+    if payload.platform_voucher_code:
+        stack = carrier_voucher_stack.price(
+            db, payload, customer_id, shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, lock=True)
+        voucher, primary_discount, _, voucher_line_ids, _ = stack.primary
+        mixed_voucher, voucher_adjusted = None, stack.adjusted
+    else:
+        voucher, primary_discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
+            db, customer_id, payload.voucher_code, shop_subtotals, lines=lines, lock=True,
+            mixed_shop_id=payload.mixed_shop_id, mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
+            fulfillment='EXTERNAL' if is_external else 'INTERNAL',
+            net_freight=total_delivery_fee, payment_method=payload.payment_method,
+        )
+    shop_lines = stack.shop_lines if stack else {}
+    discount = primary_discount + (stack.shop_discount if stack else 0)
     if shipping_voucher:
         # Cancellation takes the goods-voucher lock before the shipping-voucher lock.
         locked_shipping_voucher = shipping_voucher_orders.allocation(
@@ -8281,10 +8292,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         shop_delivery_fees[active_shop] = total_delivery_fee
         packing_by_shop[active_shop] = packing_by_shop[active_shop] | {
             'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
+    if stack:
+        packing_by_shop[payload.mixed_shop_id] = packing_by_shop[payload.mixed_shop_id] | {
+            'stacked_shop_voucher': stack.quote_binding()}
+    priced_amounts = {item.id: gross - shop_lines.get(item.id, 0) for item, gross in lines}
     line_discounts, redemption = _checkout_discounts(
-        db, customer_id, payload.loyalty_points, checkout_items,
-        {item.id: gross for rows in shop_groups.values() for item, _, gross, _ in rows},
-        voucher_line_ids, discount, lock=True, mixed_voucher=mixed_voucher)
+        db, customer_id, payload.loyalty_points, checkout_items, priced_amounts,
+        voucher_line_ids, primary_discount, lock=True, mixed_voucher=mixed_voucher)
     loyalty_discount = redemption.discount
     total = _checkout_total(subtotal, total_delivery_fee, discount + loyalty_discount,
                             payment_method=payload.payment_method)
@@ -8409,9 +8423,12 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         commercial_loyalty.snapshot_order(db, order, loyalty_policy)
     if mixed_voucher:
         mixed_voucher_reservations.attach_order(db, mixed_voucher, order.id)
-    elif voucher and discount:
+    elif voucher and primary_discount:
         voucher.used_count += 1
-        db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id, code=voucher.code, discount_amount=discount))
+        db.add(VoucherRedemption(voucher_id=voucher.id, customer_id=user.id, order_id=order.id,
+                                 code=voucher.code, discount_amount=primary_discount))
+    if stack:
+        stack.shop.used_count += 1
 
     minimum_order_payable.snapshot(
         db, order, payload.payment_method, voucher_adjusted=voucher_adjusted,
@@ -8433,10 +8450,11 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     loyalty_parcels, loyalty_items = {}, {}
     for shop_id,rows in shop_groups.items():
         gross_sub=sum((r[2] for r in rows),Decimal("0"))
-        seller_discount = sum((line_discounts.get(row[0].id, 0) for row in rows), Decimal("0"))
+        goods_discount = sum((line_discounts.get(row[0].id, 0) + shop_lines.get(row[0].id, 0)
+                              for row in rows), Decimal(0))
         shop=checkout_shops[shop_id]; seller_id=shop.seller_id
         loyalty_shop_discount = redemption.plan.parcel_points.get(shop_id, 0) * redemption.rate
-        sub = gross_sub - seller_discount - loyalty_shop_discount
+        sub = gross_sub - goods_discount - loyalty_shop_discount
         seller = db.get(Seller, seller_id)
         rate = seller.commission_rate if seller else Decimal("5")
         if settings.commercial_live and (not rate.is_finite() or not 0 <= rate <= 100):
@@ -8478,7 +8496,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         refund_pricing=[]
         for ci,unit,line,opts in rows:
             line_discount = line_discounts.get(ci.id, Decimal("0"))
-            net_line = line - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
+            post_shop_gross = priced_amounts[ci.id]
+            net_line = post_shop_gross - line_discount - redemption.plan.item_vnd.get(ci.id, 0)
             order_item = OrderItem(order_id=order.id, seller_id=seller_id, shop_id=shop.id, product_id=ci.product_id,
                              variant_id=ci.variant_id, product_name=ci.product.name, variant_name=ci.variant.name,
                              option_summary=", ".join(o.name for o in opts) or None, quantity=ci.quantity,
@@ -8492,12 +8511,16 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                     taxable_loyalty_vnd=int(redemption.plan.item_vnd.get(ci.id,0)) if voucher_policy and voucher_policy['commission_basis']=='SELLER_GOODS_BEFORE_COMMISSION' and ci.id in voucher_line_ids else 0,
                     refund_budget=voucher_policy['refund_budget'] if voucher_policy else 'RETAIN'))
             if line_discount:
-                funded_items.append((order_item, line, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
+                funded_items.append((order_item, post_shop_gross, line_discount, rate, voucher_shares.get(ci.id, (0, 0))[1]))
         if is_external:
+            if stack:
+                packing_by_shop[shop.id]['stacked_shop_voucher'] = carrier_voucher_stack.manifest_binding(
+                    db, stack, loyalty_items)
+                carrier_voucher_stack.snapshot(db, stack, order, so, loyalty_items)
             external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
             if shipping_voucher:
                 shipping_voucher_orders.attach(db, shipping_voucher, order, so)
-    if voucher and discount:
+    if voucher and primary_discount:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
     # Only the purchased lines leave the cart; everything the customer did
@@ -8523,6 +8546,8 @@ def get_order(order_id:int,user:User,db:Session):
     stmt=select(Order).options(selectinload(Order.items),selectinload(Order.payment),selectinload(Order.seller_orders).selectinload(SellerOrder.delivery)).where(Order.id==order_id,Order.customer_id==user.id)
     order=db.scalar(stmt)
     if not order: raise HTTPException(404,"Order not found")
+    if settings.commercial_live and order.delivery_type == 'EXTERNAL':
+        order.applied_vouchers = carrier_voucher_stack.order_vouchers(db, order)
     return order
 
 @router.get("/orders",response_model=list[OrderOut])
@@ -8675,13 +8700,18 @@ def _release_cancelled_voucher(db: Session, order: Order) -> None:
     if order.voucher_code:
         mixed_voucher_reservations.release_cancelled_order(db, order.id)
         redemption = db.scalar(select(VoucherRedemption).where(
-            VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id
-        ))
-        if redemption:
-            voucher = db.scalar(select(Voucher).where(Voucher.id == redemption.voucher_id).with_for_update())
-            if voucher and voucher.used_count > 0:
-                voucher.used_count -= 1
-            db.delete(redemption)
+            VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id))
+        shop_voucher_id = carrier_voucher_stack.active_shop(db, order.id) if order.delivery_type == 'EXTERNAL' else None
+        voucher_ids = {value for value in (redemption.voucher_id if redemption else None, shop_voucher_id) if value is not None}
+        if voucher_ids:
+            for voucher in db.scalars(select(Voucher).where(Voucher.id.in_(voucher_ids))
+                                      .order_by(Voucher.id).with_for_update()):
+                if voucher.id == shop_voucher_id:
+                    carrier_voucher_stack.release_shop(db, order.id, voucher)
+                elif voucher.used_count > 0:
+                    voucher.used_count -= 1
+            if redemption:
+                db.delete(redemption)
     # Match checkout lock order: goods voucher before the shipping code.
     if order.delivery_type == 'EXTERNAL' and shipping_voucher_orders.installed(db):
         db.flush()
@@ -8718,9 +8748,10 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
             raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
 
     if order.payment and order.payment.method == "PAYOS":
-        if ((order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
-                or order.delivery_type == 'EXTERNAL' and shipping_voucher_orders.order_snapshot(db, order.id))
-                and payos_attempt(db, order.id, lock=True)):
+        external_voucher = order.delivery_type == 'EXTERNAL' and (
+            shipping_voucher_orders.order_snapshot(db, order.id) or carrier_voucher_stack.active_shop(db, order.id))
+        held_goods_voucher = order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
+        if (held_goods_voucher or external_voucher) and payos_attempt(db, order.id, lock=True):
             raise HTTPException(409, "Cần xác minh thu tiền payOS trước khi hủy nhóm dùng voucher.")
         if loyalty_checkout.has_redemption(db, order.id) and payos_attempt(db, order.id, lock=True):
             raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")

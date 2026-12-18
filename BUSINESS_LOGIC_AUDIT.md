@@ -2042,3 +2042,21 @@ Lượt phản biện tái hiện trên oracle một nhóm 1.000 và một nhóm
 ## BL-206 — Trạng thái điều chỉnh voucher và báo giá cước cũ (P2)
 
 Trong draft, giữ voucher cước có thể để lại proof tính tiền theo cước gốc. Giá đã giữ theo nhóm cũng từng mất dấu điều chỉnh trên báo giá cuối. UI yêu cầu báo giá mới sau khi giữ hoặc bỏ voucher cước. Backend ký số cước/method đã báo, kiểm lại số cước trong giao dịch ghi và bảo toàn thứ tự khóa voucher tiền hàng trước voucher cước. Khi điều chỉnh phân bổ, lưu dấu ở snapshot của nhóm giữ lượt và hiển thị lại trên giá đơn. Lượt review riêng đã kiểm lại logic trong diff. Hành trình ba lớp ghi Order với hai voucher hàng và hoàn theo từng voucher vẫn BLOCKED.
+
+## BL-207 — Ghi Order ba lớp voucher giao qua hãng (P1)
+
+Checkpoint a7f53c1 chứng minh phép tính xem trước. Lượt RED trên PostgreSQL với dữ liệu tổng hợp xác nhận kế hoạch dùng hai redemption cũ va vào unique index theo Order. Phương án triển khai giữ một redemption toàn sàn ở cấu trúc hiện hành và thêm chứng từ riêng cho Shop. SQL đối chiếu bảng Shop với snapshot kiện, từng cart line và OrderItem bất biến, nguồn tài trợ sàn, Payment và tổng Order. Trigger theo dõi hủy trước bàn giao và hoàn theo số lượng. Không ghi giảm tiền Shop như tiền Customer được hoàn hoặc như chi phí tài trợ sàn.
+
+Kiểm thử theo vai trò Customer, Seller và Admin qua REST/PostgreSQL. Oracle giao qua hãng 500.000 tiền hàng, Shop giảm 50.000, sàn giảm 90.000, cước gốc và ưu đãi cước đều 35.000, tạo Order/Payment 360.000 VND. Hồi quy có retry, từ chối tổng client sai, hủy chưa thanh toán, hoàn toàn phần trước bàn giao và hoàn một nửa sau settlement với thu hồi 202.500 VND. Chứng từ gốc và ledger settlement bất biến. Hỗ trợ một kiện độc lập và mã Shop Seller tài trợ trong Commercial TEST; giữ lượt voucher sàn xuyên nhiều Order khi đồng thời có Shop, điểm thưởng phối hợp và provider thật còn mở.
+
+Lượt phản biện phát hiện bản nháp có thể cho hủy tổ hợp hai voucher tiền hàng khi đã giữ yêu cầu payOS mà không có voucher cước. Cổng hủy hiện kiểm cả chứng từ Shop và giữ Order, stock, voucher nguyên trạng đến khi xác minh. Hồi quy thêm ở `test_unresolved_payos_attempt_blocks_cancel_when_only_goods_vouchers_are_stacked`. Kiểm SQL cần đúng TEST provenance, role, dấu cấp quyền và trigger; bảng chứng từ bất biến và down migration từ chối xóa khi có dữ liệu.
+
+## BL-208 — MIS vẫn tính hàng hoàn 0 VND vào số đã bán (P2)
+
+Tái hiện bằng FinancialCase PostgreSQL thật với hàng do Seller và do sàn tài trợ. Thanh toán giữ trạng thái PAID vì không có dòng tiền hoàn khách. Điều kiện MIS cũ xét tiền hàng hoàn dương nên vẫn tính số lượng gốc. Điều kiện mới nhận chính xác quantity JSON dạng số nguyên dương của FinancialCase đã áp dụng. Hàng hoàn kiểu này đi vào nhóm cần rà soát số lượng theo policy hiện hành. Bút toán cước 0 VND hoặc chứng từ không có số lượng hàng hợp lệ không làm giảm số lượng bán. Cover API MIS, kiểm kê và negative controls.
+
+## BL-209 — Ví Driver hiển thị sai báo cáo COD đã bị từ chối (P2)
+
+Tái hiện trên PostgreSQL: báo cáo thu COD dương đã có kết quả REJECTED vẫn hiện trong số tiền chờ đối soát. Projection chọn lần báo gần nhất theo kiện rồi chỉ giữ bản ghi thu dương chưa có quyết định. Hồi quy bao gồm từ chối, báo lần mới, duyệt và lần mới nhất NOT_COLLECTED. Kiểm số dư, quyền lợi và trạng thái tài chính dùng bằng chứng cũ; thay đổi này ở projection báo cáo.
+
+Các nhóm Shipping Financial Closure còn mở gồm giữ trước tiền Seller, COD nội thành theo cước gốc, phí bù Driver/remittance, thu hồi tài trợ nội thành và đối soát tài chính xuyên bốn vai trò. [Hồ sơ hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)

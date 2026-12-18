@@ -88,6 +88,9 @@ def effective_usage(db, voucher, customer_id):
     )) or 0
     reserved, personal = (mixed_voucher_reservations.quota(db, voucher.id, customer_id)
                           if voucher.scope == 'PLATFORM' and mixed_voucher_reservations.schema_present(db) else (0, 0))
+    if voucher.scope == "SHOP":
+        from app.services import carrier_voucher_stack
+        used += carrier_voucher_stack.active_customer_uses(db, voucher.id, customer_id)
     return voucher.used_count + reserved, used + personal
 
 
@@ -105,7 +108,9 @@ def validate_budget(db, voucher_id, amount, budget):
         FROM public.voucher_redemptions r WHERE r.voucher_id = :id
     """), {"id": voucher_id})
     mixed = mixed_voucher_reservations.exposure(db, voucher_id) if mixed_voucher_reservations.schema_present(db) else 0
-    if Decimal(reserved) + Decimal(mixed) + amount > budget:
+    from app.services import carrier_voucher_stack
+    shop_exposure = carrier_voucher_stack.active_budget(db, voucher_id)
+    if Decimal(reserved) + Decimal(mixed) + Decimal(shop_exposure) + amount > budget:
         raise HTTPException(409, "Voucher không còn đủ ngân sách cho giỏ hàng này")
 
 
@@ -157,9 +162,7 @@ def approve_funding(db, voucher_id, draft_id, actor):
     return dict(funding_policy(db, voucher), status="APPROVED")
 
 
-def snapshot_funding(db, voucher, discounted_items, policy=None):
-    if not discounted_items or not available(db):
-        return
+def funding_terms(db, voucher, policy=None):
     terms = get_terms(db, voucher.id)
     snapshot = {
         "funded_by": "SELLER", "commission_basis": "CUSTOMER_GOODS", "refund_budget": "RETAIN",
@@ -172,9 +175,16 @@ def snapshot_funding(db, voucher, discounted_items, policy=None):
     }
     if terms:
         snapshot.update({field: terms[field] for field in FIELDS})
-    bps = policy["platform_bps"] if policy else 0
     if policy:
         snapshot.update(policy)
+    return snapshot
+
+
+def snapshot_funding(db, voucher, discounted_items, policy=None):
+    if not discounted_items or not available(db):
+        return
+    snapshot = funding_terms(db, voucher, policy)
+    bps = policy["platform_bps"] if policy else 0
     db.flush()
     db.execute(text("""
         INSERT INTO public.commercial_voucher_item_funding

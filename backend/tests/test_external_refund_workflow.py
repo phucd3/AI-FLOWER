@@ -281,6 +281,9 @@ def test_new_finance_readiness_refuses_guard_or_acl_drift_before_new_case(carrie
 
 @pytest.mark.parametrize('kind',['SELLER','PLATFORM'])
 def test_seller_or_platform_voucher_and_zero_cash_unit_use_original_commission_sources(funded_checkout,kind):
+    from datetime import date, timedelta
+    from app.api import commercial_mis
+
     target=funded_checkout;client,sessions,_,actor,base=target
     with sessions.begin() as db:
         db.execute(text("UPDATE vouchers SET discount_value=400000"))
@@ -292,6 +295,7 @@ def test_seller_or_platform_voucher_and_zero_cash_unit_use_original_commission_s
         original,commission=workflow.facts(db,db.get(SellerOrder,pid));item=original[0].item_id
         assert original[0].cash_vnd==0
         assert commission==(40000 if kind=='PLATFORM' else 20000)
+        assert sum(row["units"] for row in commercial_mis.sold_products(db, Order.id == oid)) == 2
     actor[0]=2;assert action(client,pid,'DISPUTE')[0].status_code==200
     opened=append(target,pid,'OPEN',dict(claim_type='DAMAGED',lines=[dict(order_item_id=item,quantity=1)],document_ids=[]))[0]
     assert opened.status_code==200,opened.text
@@ -312,6 +316,15 @@ def test_seller_or_platform_voucher_and_zero_cash_unit_use_original_commission_s
         budget=db.execute(text('SELECT seller_vnd,platform_vnd FROM commercial_voucher_funding_refunds WHERE case_id=:id'),dict(id=cid)).one()
         assert budget==((400000,0) if kind=='SELLER' else (0,400000))
         assert not external_claims.holds(db,pid)
+        assert commercial_mis.sold_products(db, Order.id == oid) == []
+    today = date.today()
+    report = client.get("/api/v1/admin/mis/finance", params={
+        "start": (today-timedelta(days=1)).isoformat(), "end": (today+timedelta(days=2)).isoformat()})
+    assert report.status_code == 200, report.text
+    measured = report.json()
+    assert len(measured["rows"]) == 1 and Decimal(measured["rows"][0]["refund_goods_vnd"]) == 0
+    assert measured["summary"]["quantity_review_parcels"] == 1
+    assert measured["summary"]["products_sold"] == 0
 
 
 @pytest.mark.parametrize('already_received',[False,True])

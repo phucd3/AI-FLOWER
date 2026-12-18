@@ -36,7 +36,15 @@ def for_parcels(db, parcel_ids):
         LEFT JOIN commercial_loyalty_item_discount l ON l.order_item_id=i.id
         WHERE p.id = ANY(:ids) GROUP BY p.id
     """), {"ids": list(parcel_ids)})
-    return {pid: Funding(seller, platform, points) for pid, seller, platform, points in rows}
+    totals = {pid: Funding(seller, platform, points) for pid, seller, platform, points in rows}
+    from app.services import carrier_voucher_stack
+    if carrier_voucher_stack.installed(db):
+        for parcel, shop_discount in db.execute(text("""
+            SELECT parcel_id, discount_vnd FROM public.carrier_shop_vouchers WHERE parcel_id=ANY(:ids)
+        """), {"ids": list(parcel_ids)}):
+            current = totals.get(parcel, Funding())
+            totals[parcel] = Funding(current.voucher_seller + shop_discount, current.voucher_platform, current.points_platform)
+    return totals
 
 
 def recovered(case):

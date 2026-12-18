@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Numeric, and_, distinct, func, select, text
+from sqlalchemy import Numeric, and_, case, cast, column, distinct, func, literal, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
@@ -229,6 +230,24 @@ def _vn_timestamp(value):
     return value.astimezone(timezone(VN_OFFSET)).isoformat()
 
 
+def _refund_has_item_units(db):
+    details = FinancialCase.details
+    if db.get_bind().dialect.name == "postgresql":
+        allocation = cast(details["unit_allocation"], JSONB)
+        array = case((func.jsonb_typeof(allocation) == "array", allocation), else_=cast(literal("[]"), JSONB))
+        entries = func.jsonb_array_elements(array).table_valued(column("value", JSONB))
+        quantity = entries.c.value["quantity"]
+        positive_quantity = and_(func.jsonb_typeof(quantity) == "number", quantity.astext.op("~")(r"^[1-9][0-9]*$"))
+    else:
+        path = "$.unit_allocation"
+        array = case((func.json_type(details, path) == "array", func.json_extract(details, path)), else_="[]")
+        entries = func.json_each(array).table_valued("type", "value")
+        item = case((entries.c.type == "object", entries.c.value), else_="{}")
+        positive_quantity = and_(func.json_type(item, "$.quantity") == "integer",
+                                 func.json_extract(item, "$.quantity") > 0)
+    return select(1).select_from(entries).where(positive_quantity).exists()
+
+
 def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_status=None, payment_method=None, seller_id=None):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(422, "Khoảng thời gian phải từ 1 đến 366 ngày (ngày kết thúc không gồm).")
@@ -290,12 +309,15 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     subsidy_returns = {}
     subsidy_commission_relief = {}
     refunds = {}
+    refunded_item_parcels = set()
     missing_refund_allocation = set()
     if parcel_ids:
-        for case_row in db.scalars(select(FinancialCase).where(
+        for case_row, has_item_units in db.execute(select(FinancialCase, _refund_has_item_units(db)).where(
                 FinancialCase.parcel_id.in_(parcel_ids), FinancialCase.kind == "REFUND",
                 FinancialCase.status == "APPLIED")):
             details = case_row.details or {}
+            if has_item_units:
+                refunded_item_parcels.add(case_row.parcel_id)
             subsidy_returns[case_row.parcel_id] = (subsidy_returns.get(case_row.parcel_id, Decimal(0))
                                                    + commercial_subsidies.recovered(case_row))
             subsidy_commission_relief[case_row.parcel_id] = (subsidy_commission_relief.get(case_row.parcel_id, Decimal(0))
@@ -513,6 +535,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "shipping_cost_vnd": str(shipping_cost) if shipping_cost is not None else None,
             "discount_vnd": str(discount), "refund_vnd": str(refund["total"]),
             "refund_goods_vnd": str(refund["goods"]),
+            "refund_has_item_units": parcel.id in refunded_item_parcels,
             "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"]) + seller_freight) if settlement and has_refund_allocation else None,
             "seller_revenue_vnd": str(seller_net + (settlement.credit-settlement.seller_net if carrier and settlement else seller_freight)), "seller_revenue_estimated": settlement is None,
             "collected_allocated_vnd": str(collected),
@@ -666,8 +689,9 @@ def _finance_summary(rows):
                       for stage in ("NOT_DELIVERED", "NOT_PAID", "RECONCILIATION", "ELIGIBLE", "SETTLED")}
     return {
         "orders": orders, "parcels": len(rows), "gmv_vnd": str(gmv),
-        "quantity_review_parcels": sum(row["parcel_status"] == "DELIVERED" and Decimal(row["refund_goods_vnd"]) > 0
-                                       and row["payment_status"] != "REFUNDED" for row in rows),
+        "quantity_review_parcels": sum(row["parcel_status"] == "DELIVERED" and row["payment_status"] != "REFUNDED"
+                                       and (Decimal(row["refund_goods_vnd"]) > 0 or row.get("refund_has_item_units", False))
+                                       for row in rows),
         "settlement_pct": round(100 * len(settled) / (len(settled) + len(pending)), 2) if settled or pending else None,
         "seller_revenue_after_refunds_vnd": str(dec("seller_revenue_after_refunds_vnd")) if profit_known else None,
         "failed_paid_unresolved_orders": len({row["order_id"] for row in rows if Decimal(row["failed_payment_due_vnd"]) > 0}),
@@ -723,7 +747,8 @@ def sold_products(db, *filters, by_variant=False):
     """Rank delivered, fully paid parcels whose sold quantities are known."""
     goods_refunded = select(FinancialCase.id).where(
         FinancialCase.parcel_id == SellerOrder.id, FinancialCase.kind == "REFUND",
-        FinancialCase.status == "APPLIED", FinancialCase.details["goods"].as_string().cast(Numeric) > 0,
+        FinancialCase.status == "APPLIED",
+        or_(FinancialCase.details["goods"].as_string().cast(Numeric) > 0, _refund_has_item_units(db)),
     ).exists()
     units = func.sum(OrderItem.quantity)
     product_key = OrderItem.variant_id if by_variant else OrderItem.product_id
@@ -2055,7 +2080,7 @@ def pause_crm_campaign(campaign_id: int, user: User = Depends(current_user), db:
 
 @router.get("/admin/crm/campaigns/{campaign_id}/report")
 def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    from app.services import mixed_voucher_reservations
+    from app.services import carrier_voucher_stack, mixed_voucher_reservations
 
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
@@ -2069,6 +2094,13 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
     active_window = [VoucherRedemption.created_at >= campaign.approved_at]
     if campaign.paused_at:
         active_window.append(VoucherRedemption.created_at < campaign.paused_at)
+    stack_installed = carrier_voucher_stack.installed(db)
+    if stack_installed:
+        active_window.append(text("""
+            NOT EXISTS (SELECT FROM public.carrier_shop_vouchers stacked
+                        WHERE stacked.order_id=voucher_redemptions.order_id
+                          AND stacked.voucher_id=voucher_redemptions.voucher_id)
+        """))
     if campaign.shop_id:
         delivered_parcel = select(SellerOrder.subtotal).where(
             SellerOrder.order_id == Order.id, SellerOrder.shop_id == campaign.shop_id,
@@ -2110,6 +2142,26 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
         count += shared_count
         discount += shared_discount
         goods += shared_goods
+    if stack_installed:
+        stacked_count, stacked_discount, stacked_goods = db.execute(text("""
+            SELECT count(*), coalesce(sum(stacked.discount_vnd), 0), coalesce(sum(parcel.subtotal), 0)
+            FROM public.carrier_shop_vouchers stacked
+            JOIN public.orders o ON o.id=stacked.order_id
+            JOIN public.payments payment ON payment.order_id=o.id
+            JOIN public.seller_orders parcel ON parcel.id=stacked.parcel_id AND parcel.order_id=o.id
+            WHERE stacked.voucher_id=:voucher_id
+                AND (CAST(:shop_id AS integer) IS NULL OR parcel.shop_id=:shop_id)
+                AND o.status='DELIVERED' AND parcel.status='DELIVERED'
+                AND payment.status='PAID' AND payment.paid_at IS NOT NULL
+                AND stacked.created_at AT TIME ZONE 'UTC'>=:approved_at
+                AND (CAST(:paused_at AS timestamp) IS NULL OR stacked.created_at AT TIME ZONE 'UTC'<:paused_at)
+                AND NOT EXISTS (SELECT FROM public.carrier_shop_voucher_releases release
+                                WHERE release.order_id=stacked.order_id)
+        """), {"shop_id": campaign.shop_id, "voucher_id": campaign.voucher_id,
+               "approved_at": campaign.approved_at, "paused_at": campaign.paused_at}).one()
+        count += stacked_count
+        discount += stacked_discount
+        goods += stacked_goods
     return {**base, "status": "MEASURED", "redemptions": count, "discount_cost_vnd": str(discount),
         "goods_at_checkout_vnd": str(goods),
         "note": "Chỉ gồm đơn giao đủ và thanh toán đủ. Chi phí ròng sau hoàn và chuyển đổi marketing chưa xác định."}

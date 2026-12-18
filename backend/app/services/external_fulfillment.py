@@ -12,6 +12,7 @@ from app.services.parcel_pricing import shipping_profiles
 from app.services.shipping_regions import province_code
 from app.services.inventory_service import business_date,sellable_stock
 from app.services.delivery_quote_service import delivery_quote_digest
+from app.services import carrier_voucher_stack
 
 VN=timezone(timedelta(hours=7))
 
@@ -118,4 +119,5 @@ def payment_deadline(db,order):
         except (KeyError,TypeError,ValueError,OverflowError,StopIteration):valid=False
         if not valid:
             raise HTTPException(409,'Snapshot vận chuyển không khớp chứng nhận checkout.')
+        carrier_voucher_stack.verify_saved(db, row)
     return min(utc(row.payment_deadline) for row in rows)

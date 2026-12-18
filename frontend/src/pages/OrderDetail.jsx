@@ -568,7 +568,18 @@ function OrderTracking({ id }) {
                 <span style={{ color: 'var(--c-muted)' }}>Phí giao hàng</span>
                 <b style={{ color: 'var(--c-text)' }}>{money(order.delivery_fee)}</b>
               </div>
-              {discount > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: '0.9rem' }}>
+              {Array.isArray(order.applied_vouchers) && order.applied_vouchers.map(voucher => (
+                <div key={voucher.scope} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: '0.9rem' }}>
+                  <span style={{ color: 'var(--c-muted)', overflowWrap: 'anywhere' }}>
+                    {voucher.scope === 'SHOP' ? 'Voucher Shop' : voucher.scope === 'PLATFORM'
+                      ? 'Voucher toàn sàn' : 'Voucher cước đã trừ vào phí giao'} ({voucher.code})
+                  </span>
+                  <b style={{ color: 'var(--c-text)', whiteSpace: 'nowrap' }}>
+                    {voucher.scope !== 'SHIPPING' && '−'}{money(voucher.discount_vnd)}
+                  </b>
+                </div>
+              ))}
+              {discount > 0 && !order.applied_vouchers?.length && <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: '0.9rem' }}>
                 <span style={{ color: 'var(--c-muted)' }}>Giảm giá</span>
                 <b style={{ color: 'var(--c-text)' }}>−{money(discount)}</b>
               </div>}

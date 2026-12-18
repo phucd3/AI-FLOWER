@@ -150,9 +150,13 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
     .map(group => ({ key: group.key, code: vouchers[group.key]?.trim().toUpperCase(), quote: quotes[group.key] }))
     .filter(({ code, quote }) => code && quote?.expiresAt > now && quote.goodsVoucher?.scope === 'SHOP'
       && code === quote.goodsVoucher.code.toUpperCase())
+  const stackedPlatform = appliedShopQuotes.flatMap(({ quote }) =>
+    quote.stackedPlatformVoucher ? [mixedMoney(quote.stackedPlatformVoucher.discount_vnd) ?? 0] : [])
   const totalSavings = platformShares.reduce((sum, share) => sum + (mixedMoney(share.discount_vnd) ?? 0), freightSavings)
     + appliedShopQuotes.reduce((sum, { quote }) => sum + (mixedMoney(quote.goodsVoucher.discount_vnd) ?? 0), 0)
+    + stackedPlatform.reduce((sum, amount) => sum + amount, 0)
   const selectedCount = Number(platformShares.length > 0) + Number(freightSavings > 0) + appliedShopQuotes.length
+    + stackedPlatform.length
   const offerProps = { groups, quotes, now, anyCheckout, anyOrder: committedCount > 0 }
   const platformPicker = <MixedVoucherReservation {...offerProps} reservation={goodsReservation}
     pendingId={plan?.voucherRequestId} onUpdate={updateReservation}

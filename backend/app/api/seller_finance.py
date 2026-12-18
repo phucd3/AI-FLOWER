@@ -951,6 +951,10 @@ def reconciliation_detail(case_id: str, user: User = Depends(current_user), db: 
         raise HTTPException(404, "Không tìm thấy hồ sơ")
     parcel = db.get(SellerOrder, row.parcel_id)
     result = case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
+    if parcel.fulfillment_method == "EXTERNAL" and row.kind == "REFUND" and row.status == "APPLIED":
+        from app.services import carrier_voucher_stack
+
+        result["shop_voucher_adjustments"] = carrier_voucher_stack.refund_adjustments(db, row.id)
     result["history"] = timeline(db, "RECONCILE", row.id, admin=True)
     return result
 

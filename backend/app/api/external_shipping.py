@@ -237,7 +237,8 @@ def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],respons
             lines=[dict(cart_id=item.id,name=item.product.name,variant_name=item.variant.name,quantity=item.quantity) for item in lines],
             tariffs=[dict(id=rate.id,carrier=rate.carrier,service=rate.service,eta_min_days=rate.eta_min_days,eta_max_days=rate.eta_max_days) for rate in rates]))
     response.headers['Cache-Control']='no-store'
-    return dict(shops=groups,payment_available=routes.payos_checkout_available(db,user.id),payment_method='PAYOS',carrier_api_integrated=False)
+    return dict(shops=groups,payment_available=routes.payos_checkout_available(db,user.id),payment_method='PAYOS',
+                carrier_api_integrated=False,stacked_goods_vouchers=routes.carrier_voucher_stack.available(db))
 
 @router.post('/orders/external/quote')
 def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db=Depends(get_db)):
@@ -273,12 +274,22 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         fees[shop_id] = Decimal(shipping_voucher['customer_shipping_vnd'])
         packing[shop_id] = packing[shop_id] | {'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
     net_freight=sum(fees.values(),Decimal(0))
-    voucher,discount,line_ids,mixed_voucher,adjusted=routes._checkout_group_voucher(db,user.id,payload.voucher_code,subtotals,
-        lines=((item,gross) for rows in groups.values() for item,_,gross,_ in rows),mixed_shop_id=payload.mixed_shop_id,
-        mixed_voucher_plan_id=payload.mixed_voucher_plan_id,fulfillment='EXTERNAL',
-        net_freight=net_freight,payment_method='PAYOS')
-    amounts={item.id:gross for rows in groups.values() for item,_,gross,_ in rows}
-    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,amounts,line_ids,discount,
+    lines=[(item,gross) for rows in groups.values() for item,_,gross,_ in rows]
+    stack=None
+    if payload.platform_voucher_code:
+        stack=routes.carrier_voucher_stack.price(db,payload,user.id,subtotals,lines,net_freight,routes._price_checkout_voucher)
+        voucher,primary_discount,_,line_ids,_=stack.primary
+        mixed_voucher,adjusted=None,stack.adjusted
+        packing[payload.mixed_shop_id] |= {'stacked_shop_voucher':stack.quote_binding()}
+    else:
+        voucher,primary_discount,line_ids,mixed_voucher,adjusted=routes._checkout_group_voucher(
+            db,user.id,payload.voucher_code,subtotals,lines=lines,mixed_shop_id=payload.mixed_shop_id,
+            mixed_voucher_plan_id=payload.mixed_voucher_plan_id,fulfillment='EXTERNAL',
+            net_freight=net_freight,payment_method='PAYOS')
+    amounts={item.id:gross for item,gross in lines}
+    post_shop={item.id:gross-(stack.shop_lines.get(item.id,0) if stack else 0) for item,gross in lines}
+    discount=primary_discount+(stack.shop_discount if stack else 0)
+    _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,post_shop,line_ids,primary_discount,
         mixed_voucher=mixed_voucher)
     policy=commercial_vouchers.funding_policy(db,voucher)
     total=routes._checkout_total(subtotal,net_freight,discount+redemption.discount,payment_method='PAYOS')
@@ -301,7 +312,8 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
         **routes.minimum_order_payable.quote_fields('PAYOS', adjusted=adjusted),
-        **({'goods_voucher': {'code': voucher.code, 'scope': voucher.scope, 'discount_vnd': discount}} if voucher else {}),
+        **({'goods_vouchers': stack.quote_vouchers()} if stack else
+           {'goods_voucher': {'code': voucher.code, 'scope': voucher.scope, 'discount_vnd': discount}} if voucher else {}),
         **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
         **({'shipping_voucher': shipping_voucher} if shipping_voucher else {}),
         **({'shipping_voucher_proof': shipping_voucher_proof} if shipping_voucher_proof else {}))

@@ -121,7 +121,7 @@ export default function MixedVoucherReservation({ groups, quotes, now, anyChecko
       {!anyOrder && reservation.groups.every(group => group.cancelled && !group.order_id) &&
         <button className="secondary" type="button" onClick={() => { setPreview(null); onUpdate(null, null) }}>Dùng mã khác</button>}
     </> : <>
-      {hasShopVoucher && <p>Có thể xem phần giảm toàn sàn sau voucher Shop. Muốn đặt đơn trong phạm vi TEST hiện tại, chọn một loại voucher tiền hàng.</p>}
+      {hasShopVoucher && <p>Có thể xem phần giảm toàn sàn sau voucher Shop. Với nhóm giao qua hãng hỗ trợ tổ hợp, nhập mã toàn sàn trong báo giá của nhóm.</p>}
       {!ready && <p>Lấy báo giá còn hiệu lực cho tất cả nhóm trước khi giữ lượt.</p>}
       {anyOrder && <p>Chỉ giữ ưu đãi chung trước khi tạo đơn đầu tiên.</p>}
       <label className="mixedChoice">Nhập mã voucher toàn sàn

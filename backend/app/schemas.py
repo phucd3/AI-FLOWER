@@ -548,6 +548,7 @@ class CheckoutIn(BaseModel):
     delivery_type: str = "STANDARD"
     distance_km: Decimal|None = Field(default=None, ge=0, le=500)
     voucher_code: str|None = Field(default=None, max_length=40)
+    platform_voucher_code: str | None = Field(default=None, min_length=3, max_length=40)
     delivery_quote_token: str | None = Field(default=None, max_length=1024)
     expected_total: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     # Checkout only these cart lines. None (omitted) keeps the legacy
@@ -584,6 +585,11 @@ class CheckoutIn(BaseModel):
 
     @model_validator(mode='after')
     def fulfillment_fields(self):
+        if self.platform_voucher_code is not None and (
+            self.delivery_type != "EXTERNAL" or self.mixed_shop_id is None
+            or not self.voucher_code or self.mixed_voucher_plan_id or self.loyalty_points
+        ):
+            raise ValueError("Chọn một nhóm giao qua hãng và mã Shop để áp cùng voucher toàn sàn. Tổ hợp này chưa hỗ trợ điểm thưởng.")
         if self.shipping_voucher_hold_id and self.mixed_shop_id is None:
             raise ValueError('Chọn nhóm giao cho voucher cước.')
         if self.mixed_voucher_plan_id and (self.mixed_shop_id is None or self.voucher_code is not None):
@@ -785,6 +791,12 @@ class OrderItemOut(BaseModel):
     id: int; seller_id: int; shop_id: int; product_id: int; variant_id: int; product_name: str; variant_name: str
     option_summary: str|None = None; quantity: int; unit_price: Decimal; line_total: Decimal
 
+class OrderVoucherOut(BaseModel):
+    scope: Literal["SHOP", "PLATFORM", "SHIPPING"]
+    code: str
+    discount_vnd: Decimal
+
+
 class OrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int; order_code: str|None = None; total_amount: Decimal; subtotal: Decimal; discount_amount: Decimal; voucher_code: str|None
@@ -794,6 +806,7 @@ class OrderOut(BaseModel):
     shipping_address: str; recipient_name: str; recipient_phone: str; delivery_note: str|None
     requested_delivery_date: date; requested_time_slot: str; created_at: datetime
     shipping_city: str|None = None; shipping_district: str|None = None
+    applied_vouchers: list[OrderVoucherOut] = Field(default_factory=list)
     items: list[OrderItemOut] = Field(default_factory=list); seller_orders: list[SellerOrderOut] = Field(default_factory=list); payment: PaymentOut|None = None
 
 

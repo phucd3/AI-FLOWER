@@ -83,15 +83,16 @@ def cod_custody(db, driver_id):
               )
             GROUP BY p.delivery_job_id
         ), collections AS (
-            SELECT DISTINCT ON (delivery_job_id) id, delivery_job_id, amount FROM parsed
+            SELECT DISTINCT ON (delivery_job_id) id, delivery_job_id, amount, details FROM parsed
             WHERE event_type='COD_COLLECTION_REPORTED' AND details->>'kind'='DRIVER_COLLECTION'
             ORDER BY delivery_job_id,id DESC
         )
         SELECT (SELECT sum(amount) FROM advances) AS reported_advance_vnd,
-               (SELECT sum(c.amount) FROM collections c WHERE NOT EXISTS (
+               (SELECT sum(c.amount) FROM collections c
+                WHERE c.details->>'outcome'='COLLECTED' AND c.amount > 0 AND NOT EXISTS (
                    SELECT FROM evidence r WHERE r.delivery_job_id=c.delivery_job_id
                      AND r.event_type='COD_COLLECTION_REVIEWED'
-                     AND r.details->>'report_event_id'=c.id::text AND r.details->>'approved'='true'
+                     AND r.details->>'report_event_id'=c.id::text
                )) AS reported_collection_pending_vnd
     """), {"driver":driver_id}).mappings().one()
     return dict(row)

@@ -80,7 +80,8 @@ try{
   await checkShippingVoucherPreview()
   assert.deepEqual(errors,[]);assert.deepEqual(external,[])
   await fs.writeFile(path.join(out,'browser-real-results.json'),JSON.stringify({status:'PASS',
-   scope:meta.stacked?'Admin and Seller issue shipping vouchers; Customer reserves two independent vouchers and creates one pending carrier order through real Backend/PostgreSQL':
+   scope:meta.three_vouchers?'Admin and Seller issue shipping vouchers; Customer applies Shop, platform and shipping vouchers and creates one pending carrier order through real Backend/PostgreSQL':
+   meta.stacked?'Admin and Seller issue shipping vouchers; Customer reserves two independent vouchers and creates one pending carrier order through real Backend/PostgreSQL':
    meta.shipping_order?'Admin, Seller and Customer shipping voucher issuance, budget, hold and pending order via isolated Backend/PostgreSQL':'Customer shipping voucher preview via isolated Backend/PostgreSQL',browser:meta.shipping_preview,cases,calls,errors},null,2))
  }else if(meta.shared_voucher){
   await checkSharedVoucher()
@@ -295,7 +296,7 @@ async function checkShippingVoucherPreview(){
   await platformPreview.getByRole('button',{name:'Xem phân bổ',exact:true}).click()
   await platformPreview.getByText(/Giảm tiền hàng từ Shop 50\.000 ₫/u).waitFor()
   assert.equal(await platformPreview.getByRole('button',{name:'Giữ một lượt cho các nhóm',exact:true}).count(),0)
-  await shopInput.clear()
+  if(!meta.three_vouchers)await shopInput.clear()
   await preview.getByLabel('Mã voucher giảm cước',{exact:true}).fill('SHIP-UNKNOWN')
   await preview.getByRole('button',{name:'Xem mức giảm cước',exact:true}).click()
   await preview.getByRole('alert').getByText('Không tìm thấy voucher cước.',{exact:true}).waitFor()
@@ -315,7 +316,7 @@ async function checkShippingVoucherPreview(){
  if(!meta.shipping_order)return
  await preview.getByRole('button',{name:'Giữ voucher cước cho nhóm đã báo giá',exact:true}).click()
  await preview.getByText(/Đã giữ voucher cước/u).waitFor()
- if(meta.stacked){
+ if(meta.stacked&&!meta.three_vouchers){
   await dialog.getByRole('button',{name:'Đồng ý',exact:true}).click()
   await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
   await group.getByText('Cước thực trả',{exact:true}).waitFor()
@@ -337,18 +338,57 @@ async function checkShippingVoucherPreview(){
   cases.push('Two independent selections remain selected at all six requested widths and show a confirmed 50000 VND saving.')
  }
  await dialog.getByRole('button',{name:'Đồng ý',exact:true}).click()
+ if(meta.three_vouchers)await group.getByLabel('Voucher toàn sàn cho nhóm này',{exact:true}).fill(meta.voucher)
  await group.getByRole('button',{name:'Xem báo giá',exact:true}).click()
  await group.getByText('Cước gốc',{exact:true}).waitFor()
  const revised=calls.findLast(call=>call.path==='/orders/external/quote')
+ const expectedPayable=meta.three_vouchers?800000:meta.stacked?850000:880000
  assert.equal(Number(revised.response.delivery_fee),80000)
- assert.equal(Number(revised.response.total_amount),meta.stacked?850000:880000)
- if(meta.stacked)assert.equal(Number(revised.response.goods_voucher.discount_vnd),30000)
+ assert.equal(Number(revised.response.total_amount),expectedPayable)
+ if(meta.three_vouchers){
+  assert.equal(Number(revised.response.subtotal),800000)
+  assert.equal(Number(revised.response.discount_amount),80000)
+  assert.equal(Number(revised.response.shipping_voucher.shipping_discount_vnd),20000)
+  assert.deepEqual(revised.response.goods_vouchers.map(({scope,code,discount_vnd})=>[scope,code,Number(discount_vnd)]),[
+   ['SHOP','SHOP-STACK-TEST',50000],['PLATFORM',meta.voucher,30000],
+  ])
+  const summary=group.getByRole('region',{name:'Báo giá kiện ngoài'})
+  for(const [label,amount] of [
+   ['Voucher Shop (SHOP-STACK-TEST)','50.000đ'],[`Voucher tiền hàng toàn sàn (${meta.voucher})`,'30.000đ'],
+   ['Giảm cước','20.000đ'],['Tổng thanh toán trước','800.000đ'],
+  ])await summary.getByText(label,{exact:true}).locator('xpath=..').getByText(amount,{exact:true}).waitFor()
+  for(const width of [320,360,390,768,1024,1440]){
+   await page.setViewportSize({width,height:820})
+   const pay=summary.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true})
+   await pay.scrollIntoViewIfNeeded()
+   const box=await pay.boundingBox()
+   assert(box&&box.x>=0&&box.x+box.width<=width+1&&box.y>=0&&box.y+box.height<=821)
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+   await page.screenshot({path:path.join(out,`three-vouchers-${meta.shipping_preview}-${width}.png`),fullPage:true})
+  }
+  await page.getByRole('button',{name:'Chọn voucher · 3 đã chọn',exact:true}).click()
+  await dialog.getByText('3 voucher đã chọn',{exact:true}).waitFor()
+  await dialog.getByText('Tổng giảm cho nhóm chưa đặt 100.000 ₫',{exact:true}).waitFor()
+  await dialog.getByRole('button',{name:'Đồng ý',exact:true}).click()
+  cases.push('All three voucher layers match the quote and rendered amounts at six viewport widths.')
+ }else if(meta.stacked)assert.equal(Number(revised.response.goods_voucher.discount_vnd),30000)
  await group.getByRole('button',{name:'Tạo đơn nhóm trả trước',exact:true}).click()
  await group.getByRole('link',{name:/thanh toán/iu}).waitFor()
  const checkout=calls.filter(call=>call.path==='/orders/checkout')
  assert.equal(checkout.length,1)
  assert.equal(checkout[0].status,201)
- assert.equal(Number(checkout[0].response.total_amount),meta.stacked?850000:880000)
+ assert.equal(Number(checkout[0].response.total_amount),expectedPayable)
  cases.push('One confirmed hold and quote create one pending order with discounted cash, without reaching the provider.')
  await page.screenshot({path:path.join(out,`shipping-order-${meta.shipping_preview}.png`),fullPage:true})
+ if(meta.three_vouchers){
+  await group.getByRole('link',{name:/Xem đơn/u}).click()
+  const summary=page.locator('.customerSummary')
+  await summary.getByText(/Voucher Shop \(SHOP-STACK-TEST\)/u).waitFor()
+  await summary.getByText(/Voucher toàn sàn \(TEST-M2-FUND\)/u).waitFor()
+  await summary.getByText(/Voucher cước đã trừ vào phí giao \(SHIP-TEST\)/u).waitFor()
+  await summary.getByText('Tổng thanh toán',{exact:true}).locator('..').getByText(/800\.000/u).waitFor()
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  await page.screenshot({path:path.join(out,`three-voucher-receipt-${meta.shipping_preview}.png`),fullPage:true})
+  cases.push('The Customer opens the actual Order detail and verifies all original voucher amounts in the receipt.')
+ }
 }
