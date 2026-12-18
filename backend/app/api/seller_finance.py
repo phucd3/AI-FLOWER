@@ -813,28 +813,33 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
                      ~select(SellerSettlement.seller_order_id).where(
                          SellerSettlement.seller_order_id == SellerOrder.id).exists())
                       .order_by(SellerOrder.id.desc()).offset(offset).limit(100))
-    from app.services import external_finance, local_shipping_remittance
+    from app.services import external_finance, local_shipping_remittance, local_shipping_vouchers
     result=[]
     for row in rows:
         carrier=external_finance.external(row);reason=None;fee=str(row.delivery.delivery_fee) if row.delivery else None
         local_freight = None
+        local = not carrier and local_shipping_vouchers.snapshot(db, row.id) is not None
         if carrier:
             try:
                 fee=str(external_finance.manifest(db,row).freight_vnd)
                 external_finance.settlement_proof(db,row)
             except HTTPException as error:reason=error.detail
-        elif row.delivery and row.delivery.job:
-            local_freight = local_shipping_remittance.projection(db, row.delivery.job, admin=True)
-            if local_freight:
-                if local_freight["customer_cash_verified_vnd"] is None:
-                    reason = "Cần xác minh tiền thu và tiền Driver ứng."
-                elif ((local_freight["remittance_due_vnd"] and local_freight["transfer_status"] != "APPROVED")
-                      or (local_freight["driver_support_due_vnd"] and local_freight["transfer_status"] != "SUPPORT_PAID")):
-                    reason = "Hoàn tất xác minh khoản nộp COD hoặc bù cước cho Driver trước khi quyết toán."
+        elif local:
+            job = row.delivery.job if row.delivery else None
+            try:
+                if job is None:
+                    raise HTTPException(409, "Thiếu chuyến giao COD nội thành.")
+                reason = local_shipping_remittance.settlement_blocked_reason(db, job)
+                local_freight = local_shipping_remittance.projection(db, job, admin=True)
+            except HTTPException as error:
+                reason = error.detail
+        payment_status = row.order.payment_status
+        settled_payment_statuses = {"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if carrier or local else {"PAID", "PARTIALLY_REFUNDED"}
         result.append(dict(seller_order_id=row.id,seller_id=row.seller_id,order_id=row.order_id,shop_name=row.shop_name,
             goods=str(row.subtotal),commission=str(row.commission_amount),shipping_charge=fee,
             fulfillment_method=row.fulfillment_method,settlement_blocked_reason=reason,
-            payment_method=row.order.payment.method if row.order.payment else None,payment_status=row.order.payment_status,
+            payment_method=row.order.payment.method if row.order.payment else None,payment_status=payment_status,
+            can_settle=reason is None and payment_status in settled_payment_statuses,
             **({"local_freight": local_freight} if local_freight else {})))
     return result
 

@@ -80,7 +80,7 @@ export default function SellerFinanceMIS() {
           summary={summary} previous={data.previous_summary}/>
       </section>
       <section className="sellerFinanceMISCard"><h4>Sản phẩm bán chạy</h4>
-        {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện hoàn tiền hàng thiếu số lượng trả theo sản phẩm.</p>}
+        {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện có hoàn hàng cần rà soát số lượng bán.</p>}
         {data.top_products.length ? <div className="sellerFinanceMISTable"><table><thead><tr><th>Sản phẩm</th><th>Số lượng</th><th>Doanh số</th></tr></thead><tbody>{data.top_products.map(row => <tr key={row.product_id}><td>{row.product_name}</td><td>{number(row.units)}</td><td>{money(row.sales_vnd)}</td></tr>)}</tbody></table></div> : <p>{summary.orders ? "Có đơn nhưng chưa có sản phẩm đủ điều kiện để tính bán." : "Chưa phát sinh đơn trong kỳ."}</p>}</section>
       <section className="sellerFinanceMISCard"><h4>Tồn kho và theo dõi nhu cầu nhập</h4>
         <small>Ảnh chụp sổ kho hiện tại. Giữ cho đơn tính theo phân bổ ghi nhận. Tốc độ bán tham khảo trong 28 ngày, theo biến thể/SKU.</small>

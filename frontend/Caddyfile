@@ -38,7 +38,7 @@
 	handle @branding {
 		file_server
 	}
-	@registered path_regexp app_routes ^/(|search|image-search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
+	@registered path_regexp app_routes ^/(|search|image-search|product/[0-9]+|shop/[0-9]+|orders(/[0-9]+(/payment)?)?|sellers|terms|cart|checkout|vouchers|wallet|login|register|forgot-password|messages|account|profile|settings|ai|seller|driver|admin)/?$
 	handle @registered {
 		rewrite * /index.html
 		file_server

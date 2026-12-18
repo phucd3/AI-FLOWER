@@ -13,8 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Numeric, and_, case, cast, column, distinct, func, literal, or_, select, table, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Numeric, and_, case, distinct, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
@@ -29,6 +28,7 @@ from app.services import finance_approval
 from app.services.delivery_attempts import RETRY_EVENT, SCHEDULE_ACCEPTED
 from app.services.driver_service import ACTIVE_JOB_STATUSES
 from app.services.inventory_service import sellable_stock
+from app.services.refund_reporting import has_returned_item_units
 
 router = APIRouter()
 EXTERNAL_METHODS = ("COD", "PAYOS")
@@ -230,31 +230,6 @@ def _vn_timestamp(value):
     return value.astimezone(timezone(VN_OFFSET)).isoformat()
 
 
-def _refund_has_item_units(db):
-    details = FinancialCase.details
-    if db.get_bind().dialect.name == "postgresql":
-        allocation = cast(details["unit_allocation"], JSONB)
-        array = case((func.jsonb_typeof(allocation) == "array", allocation), else_=cast(literal("[]"), JSONB))
-        entries = func.jsonb_array_elements(array).table_valued(column("value", JSONB))
-        quantity = entries.c.value["quantity"]
-        positive_quantity = and_(func.jsonb_typeof(quantity) == "number", quantity.astext.op("~")(r"^[1-9][0-9]*$"))
-    else:
-        path = "$.unit_allocation"
-        array = case((func.json_type(details, path) == "array", func.json_extract(details, path)), else_="[]")
-        entries = func.json_each(array).table_valued("type", "value")
-        item = case((entries.c.type == "object", entries.c.value), else_="{}")
-        positive_quantity = and_(func.json_type(item, "$.quantity") == "integer",
-                                 func.json_extract(item, "$.quantity") > 0)
-    unit_allocation = select(1).select_from(entries).where(positive_quantity).exists()
-    if (db.get_bind().dialect.name == "postgresql" and settings.commercial_data_mode == "TEST"
-            and db.scalar(text("SELECT to_regclass('public.local_shop_voucher_adjustments') IS NOT NULL"))):
-        # The ledger links to a verified refund line even when the buyer paid 0 VND for it.
-        adjustments = table("local_shop_voucher_adjustments", column("case_id"), schema="public")
-        shop_return = select(1).where(adjustments.c.case_id == FinancialCase.id).exists()
-        return or_(unit_allocation, shop_return)
-    return unit_allocation
-
-
 def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_status=None, payment_method=None, seller_id=None):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(422, "Khoảng thời gian phải từ 1 đến 366 ngày (ngày kết thúc không gồm).")
@@ -320,7 +295,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     refunded_item_parcels = set()
     missing_refund_allocation = set()
     if parcel_ids:
-        for case_row, has_item_units in db.execute(select(FinancialCase, _refund_has_item_units(db)).where(
+        for case_row, has_item_units in db.execute(select(FinancialCase, has_returned_item_units(db)).where(
                 FinancialCase.parcel_id.in_(parcel_ids), FinancialCase.kind == "REFUND",
                 FinancialCase.status == "APPLIED")):
             details = case_row.details or {}
@@ -370,7 +345,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     # Payment allocation uses the complete order, including shops hidden by the
     # requested output filter. Missing a sibling carrier fee changes every ratio.
     external_ids=[row[0].id for row in allocation_rows if row[0].fulfillment_method=="EXTERNAL"]
-    from app.services import local_shipping_vouchers, shipping_voucher_orders
+    from app.services import local_shipping_remittance, local_shipping_vouchers, shipping_voucher_orders
     shipping_vouchers = shipping_voucher_orders.snapshots_by_parcel(db, external_ids)
     local_vouchers = local_shipping_vouchers.snapshots_by_parcel(
         db, [row[0].id for row in allocation_rows if row[0].fulfillment_method == "INTERNAL"])
@@ -456,10 +431,13 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         pending_cod = sum((Decimal(item["amount_vnd"]) for item in evidence if item["status"] == "PENDING"), Decimal(0))
         cod_unconfirmed = max(Decimal(0), parcel_due_by_id[parcel.id] - approved_cod) if (
             payment.method == "COD" and payment.status not in CAPTURED_STATUSES and parcel.status not in {"FAILED", "CANCELLED"}) else Decimal(0)
-        eligible_payment = payment.status in {"PAID", "PARTIALLY_REFUNDED"} and order.payment_status == payment.status
+        verified_payment_statuses = CAPTURED_STATUSES if local else RFM_PAYMENT_STATUSES
+        eligible_payment = payment.status in verified_payment_statuses and order.payment_status == payment.status
+        settlement_blocked_reason = None
         if settlement:
             stage = "SETTLED"
-        elif parcel.status in {"CANCELLED", "FAILED"} or order.status == "CANCELLED" or payment.status == "REFUNDED":
+        elif (parcel.status in {"CANCELLED", "FAILED"} or order.status == "CANCELLED"
+              or (payment.status == "REFUNDED" and not local)):
             stage = "EXCLUDED"
         elif parcel.status != "DELIVERED":
             stage = "NOT_DELIVERED"
@@ -472,6 +450,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             stage = "RECONCILIATION"
         else:
             stage = "ELIGIBLE"
+        if local and stage == "ELIGIBLE":
+            settlement_blocked_reason = local_shipping_remittance.settlement_blocked_reason(db, delivery.job if delivery else None)
+            if settlement_blocked_reason:
+                stage = "RECONCILIATION"
         if carrier and stage not in {"SETTLED","NOT_DELIVERED","NOT_PAID"} and parcel.status not in {"CANCELLED","FAILED"}:
             from app.services import external_finance
             try:external_finance.settlement_proof(db,parcel);stage="ELIGIBLE"
@@ -539,6 +521,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "report_at": _vn_timestamp({"created": order.created_at, "paid": payment.paid_at,
                                          "settled": settlement.created_at if settlement else None}[date_basis]),
             "revenue_stage": stage, "ledger_status": ledger_status,
+            "settlement_blocked_reason": settlement_blocked_reason,
             "ledger_id": settlement.ledger_id if settlement else None,
             "wallet_credit_vnd": str(settlement.credit) if settlement else None,
             "shipping_estimated_vnd": str(shipping_estimate),
@@ -794,7 +777,7 @@ def sold_products(db, *filters, by_variant=False):
     goods_refunded = select(FinancialCase.id).where(
         FinancialCase.parcel_id == SellerOrder.id, FinancialCase.kind == "REFUND",
         FinancialCase.status == "APPLIED",
-        or_(FinancialCase.details["goods"].as_string().cast(Numeric) > 0, _refund_has_item_units(db)),
+        or_(FinancialCase.details["goods"].as_string().cast(Numeric) > 0, has_returned_item_units(db)),
     ).exists()
     units = func.sum(OrderItem.quantity)
     product_key = OrderItem.variant_id if by_variant else OrderItem.product_id
@@ -850,10 +833,12 @@ def _finance_csv(rows, response, filename, date_basis):
         ("Hoa hồng VND", "commission_vnd"), ("Phí giao dự kiến VND", "shipping_estimated_vnd"),
         ("Phí giao ghi nhận VND", "shipping_charge_vnd"), ("Chi phí giao xác minh VND", "shipping_cost_vnd"),
         ("Giảm giá chưa trừ VND", "discount_vnd"), ("Hoàn tiền VND", "refund_vnd"),
+        ("Có chứng từ số lượng hàng hoàn", "refund_has_item_units"),
         ("Doanh thu nhà bán VND", "seller_revenue_vnd"), ("Doanh thu nhà bán sau hoàn VND", "seller_revenue_after_refunds_vnd"), ("Lãi gộp sau hoàn VND", "gross_profit_after_refunds_vnd"), ("Thanh toán ghi nhận VND", "collected_allocated_vnd"),
         ("Thu ngoài ví VND", "external_receipts_vnd"), ("COD chưa xác nhận VND", "cod_unconfirmed_vnd"),
         ("COD báo thu chờ đối soát VND", "cod_pending_vnd"), ("Lãi gộp VND", "gross_platform_profit_vnd"),
         ("Trạng thái quyết toán", "settlement_status"), ("Giai đoạn doanh thu", "revenue_stage"),
+        ("Lý do chờ quyết toán", "settlement_blocked_reason"),
         ("Lãi gộp sau điều chỉnh VND", "gross_profit_after_refunds_vnd"),
         ("Chi ưu đãi sàn sau hoàn VND", "platform_marketing_cost_vnd"),
         ("Voucher do shop tài trợ VND", "seller_voucher_vnd"), ("Voucher do sàn tài trợ VND", "platform_voucher_vnd"),
@@ -881,6 +866,8 @@ def _finance_csv(rows, response, filename, date_basis):
             value = row.get(key)
             if key in {"order_code", "shop_name", "seller_name"} and value.lstrip().startswith(("=", "+", "-", "@")):
                 value = "'" + value
+            if key == "refund_has_item_units" and value is not None:
+                value = "Có" if value else "Không"
             values.append(value)
         writer.writerow([*values, date_basis])
     return Response(content="\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8", headers={

@@ -1,22 +1,25 @@
 """Isolated PostgreSQL checks for posted local COD freight and replay."""
 
-from datetime import datetime, timedelta, timezone
+from csv import DictReader
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError
 
+from app.api.commercial_mis import _finance_csv, _finance_rows
 from app.api.routes import ShippingVoucherHoldIn, ShippingVoucherIssueIn
+from app.api.seller_finance import settlement_candidates
 from app.config import settings
 from app.models import DeliveryEvent, DriverEarning, DriverProfile, SellerSettlement, User, WalletTransaction
 from app.services import cod_failed_advance, cod_service as cod, driver_wallet, local_shipping_remittance as remit
 from app.services import local_shipping_vouchers, seller_finance_service
 from app.services import shipping_voucher_orders, shipping_voucher_preview
-from test_catalog_verified_sales_search import catalog, sale
+from test_catalog_verified_sales_search import catalog, refund, sale
 from test_external_claims import claims
 from test_external_checkout import checkout
 from test_external_finance import carrier_finance
@@ -144,6 +147,24 @@ def test_local_cod_accounting_requires_verified_transfer_and_posts_once(
             assert expected["remittance_due_vnd"] == remittance
             assert expected["driver_support_due_vnd"] == support
             assert expected["driver_advance_recovered_vnd"] == parcel.subtotal
+
+            def reporting_row():
+                today = date.today()
+                rows = _finance_rows(db, today - timedelta(days=1), today + timedelta(days=2))
+                return next(row for row in rows if row["seller_order_id"] == parcel.id)
+
+            def candidate():
+                return next(row for row in settlement_candidates(0, admin, db) if row["seller_order_id"] == parcel.id)
+
+            waiting = reporting_row()
+            assert waiting["revenue_stage"] == "RECONCILIATION"
+            assert waiting["settlement_blocked_reason"] == candidate()["settlement_blocked_reason"]
+            assert candidate()["can_settle"] is False
+            assert waiting["settlement_blocked_reason"]
+            response = Response(headers={"X-Report-Generated-At": "TEST"})
+            exported = _finance_csv([waiting], response, "report.csv", "created")
+            exported_row = next(DictReader(exported.body.decode("utf-8-sig").splitlines()))
+            assert exported_row["Lý do chờ quyết toán"] == waiting["settlement_blocked_reason"]
             with db.begin_nested() as subsequent:
                 db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id,
                                      event_type="DELIVERY_RETRY_STARTED", actor_user_id=admin.id,
@@ -169,6 +190,15 @@ def test_local_cod_accounting_requires_verified_transfer_and_posts_once(
                 receipt = dict(amount=support, approved=True, report_id=None, evidence_ref="test-support")
             result = remit.review(db, job, admin, **receipt, reason="Verified sandbox transfer")
             assert remit.review(db, job, admin, **receipt, reason="Verified sandbox transfer") == result
+            assert reporting_row()["revenue_stage"] == "ELIGIBLE"
+            assert candidate()["can_settle"] is True
+            if support:
+                refund(db, parcel, details={"goods": str(parcel.subtotal), "freight": str(job.delivery.delivery_fee),
+                                           "seller_share": str(parcel.subtotal), "channel": "COD", "funded_by": "SELLER"})
+                order.payment_status = order.payment.status = "REFUNDED"
+                db.flush()
+                assert reporting_row()["revenue_stage"] == "ELIGIBLE"
+                assert candidate()["can_settle"] is True
             duplicate = "test-corrected" if remittance else "test-support"
             with pytest.raises(HTTPException, match="đã dùng cho đối soát cước"):
                 cod_failed_advance.exclude_duplicate_reference(db, duplicate, payout=True)
@@ -190,6 +220,7 @@ def test_local_cod_accounting_requires_verified_transfer_and_posts_once(
             arguments = (db, parcel.id, admin.id, "DIRECT", "test-local-settlement", Decimal(7_202), order.payment.amount)
             settled = seller_finance_service.reconcile_parcel(*arguments)
             assert seller_finance_service.reconcile_parcel(*arguments).seller_order_id == settled.seller_order_id
+            assert reporting_row()["revenue_stage"] == "SETTLED"
             db.execute(text("SET CONSTRAINTS local_shipping_cod_accounting_required IMMEDIATE"))
             assert db.execute(text("""
                 SELECT original_freight_vnd,buyer_freight_vnd,driver_income_vnd,remittance_vnd,support_vnd

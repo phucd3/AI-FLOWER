@@ -10,6 +10,7 @@ from sqlalchemy.orm import aliased
 from app.config import settings
 from app.models import (Delivery, DeliveryEvent, DeliveryJob, FinancialCase, Order, OrderItem, Payment,
                         ProductVariant, Seller, DriverProfile, SellerOrder, User, Wallet, WalletTransaction)
+from app.services.refund_reporting import has_returned_item_units
 
 class SalesMap(dict):
     def __init__(self):
@@ -160,7 +161,8 @@ def _verified_lines(db,product_ids=None):
         zero_goods=and_(func.json_type(FinancialCase.details,'$.goods').in_(('integer','real','text')),zero_goods)
     uncertain_return=select(FinancialCase.id).where(FinancialCase.parcel_id==SellerOrder.id,
         and_(FinancialCase.kind=='REFUND',FinancialCase.status.in_(('PENDING','APPLIED')),
-            or_(refund_goods.is_(None),~zero_goods))).exists()
+            or_(refund_goods.is_(None),~zero_goods,
+                and_(FinancialCase.status=='APPLIED',has_returned_item_units(db))))).exists()
     refunded_parcel=aliased(SellerOrder)
     attributed=select(FinancialCase.id).join(refunded_parcel,refunded_parcel.id==FinancialCase.parcel_id).where(
         refunded_parcel.order_id==Order.id,FinancialCase.kind=='REFUND',FinancialCase.status=='APPLIED').exists()

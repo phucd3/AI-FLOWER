@@ -800,10 +800,12 @@ export function AdminSellerFinance() {
         {data.candidates?.length === 0 && <p>Không có kiện đã giao chờ quyết toán.</p>}
         {data.candidates?.map(row => <details key={row.seller_order_id}>
           <summary>Đơn #{row.order_id} · Kiện #{row.seller_order_id} · {row.shop_name || 'Nhà bán #' + row.seller_id}
-            {' · '}{channels[row.payment_method]} · {['PAID','PARTIALLY_REFUNDED'].includes(row.payment_status) ? 'Đã xác minh thanh toán' : 'Chưa xác minh thanh toán'}</summary>
+            {' · '}{channels[row.payment_method]} · {row.payment_status === 'REFUNDED' ? 'Đã hoàn toàn bộ'
+              : ['PAID','PARTIALLY_REFUNDED'].includes(row.payment_status) ? 'Đã xác minh thanh toán' : 'Chưa xác minh thanh toán'}</summary>
           <p>Hàng {money(row.goods)} · Phí nền tảng {money(row.commission)} · Phí giao {money(row.shipping_charge)}</p>
           {row.fulfillment_method==='EXTERNAL'&&<p>Phí giao thuộc khoản phải trả Nhà bán. Nhà bán chịu chi phí hãng; không tính hoa hồng trên cước. Chọn ảnh chứng từ đã lưu trong hồ sơ giao nhận của kiện để đối chiếu chi phí.</p>}
-          {row.settlement_blocked_reason?<p role="status">{row.settlement_blocked_reason}</p>:!['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
+          {row.settlement_blocked_reason?<p role="status">{row.settlement_blocked_reason}</p>
+          : !(row.can_settle ?? ['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status)) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
           <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields,
             {title: 'Quyết toán đơn #' + row.order_id, recipient: row.shop_name, amount: fields.confirmed_amount}))}>
             <label>Luồng tiền<select name="custody" defaultValue={row.local_freight ? 'DIRECT' : 'PLATFORM'}>

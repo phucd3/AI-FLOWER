@@ -214,6 +214,12 @@ def test_uncertain_or_ineligible_history_does_not_manufacture_sales(catalog, fai
     ('0', 'PENDING', None, 2), ('100000', 'REJECTED', None, 2),
     ('0', 'APPLIED', {'freight': '10000'}, 0), ('not-money', 'APPLIED', None, 0),
     (False, 'APPLIED', None, 0), (None, 'APPLIED', None, 0),
+    pytest.param('0', 'APPLIED', {'goods': '0', 'unit_allocation': [{'quantity': 1}]}, 0,
+                 id='verified-return-without-buyer-cash'),
+    pytest.param('0', 'APPLIED', {'goods': '0', 'unit_allocation': [{'quantity': '1'}]}, 2,
+                 id='funding-only-without-verified-units'),
+    pytest.param('0', 'PENDING', {'goods': '0', 'unit_allocation': [{'quantity': 1}]}, 2,
+                 id='unit-return-awaiting-approval'),
 ])
 def test_refunds_never_guess_returned_line_quantities(catalog, goods, status, details, expected):
     _, sessions, _ = catalog

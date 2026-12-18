@@ -174,7 +174,7 @@ export default function CommercialMIS({ onIncident, onCOD }) {
           <td>{money(shop.gross_profit_after_refunds_vnd)}</td><td>{percent(shop.sla_on_time_pct)}</td></tr>)}</tbody>
       </table></div></section>
       <section className="financeMISCard" hidden={!show("sales")}><h3>Sản phẩm bán chạy · {count(summary.products_sold)} đơn vị đã xác định</h3>
-        {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện hoàn tiền hàng thiếu số lượng trả theo sản phẩm.</p>}
+        {!!summary.quantity_review_parcels && <p>{summary.quantity_review_parcels} kiện có hoàn hàng cần rà soát số lượng bán.</p>}
         <ol className="financeMIRanking">{report.top_products.map(product => <li key={product.product_id}><span>{product.product_name}</span><b>{count(product.units)}</b></li>)}</ol>
       </section>
       <section className="financeMISCard" hidden={!show("reconciliation")}><h3>Chứng từ thu COD</h3><div className="financeMITable" tabIndex="0"><table>

@@ -222,7 +222,7 @@ def review(db, job, actor, *, amount, approved, report_id, evidence_ref, reason)
     return _insert_transfer(db, job, result, "SUPPORT_PAID", actor, amount=amount, evidence=evidence_ref, reason=reason)
 
 
-def ready_to_settle(db, job):
+def ready_to_settle(db, job, *, lock_earning=True):
     _require(db)
     result = terms(db, job)
     if not result or not result["proofs"]:
@@ -233,12 +233,38 @@ def ready_to_settle(db, job):
     transfer = next((row for row in rows if row["action"] == waiting), None)
     if waiting and transfer is None:
         raise HTTPException(409, "Cần xác minh chứng từ nộp tiền hoặc bù cước cho Driver trước khi quyết toán.")
-    earning = db.scalar(select(DriverEarning).where(DriverEarning.delivery_job_id == job.id).with_for_update())
+    query = select(DriverEarning).where(DriverEarning.delivery_job_id == job.id)
+    earning = db.scalar(query.with_for_update() if lock_earning else query)
     if (not earning or earning.driver_id != job.driver_id or earning.status != "PENDING"
             or earning.delivery_fee != result["original_shipping_vnd"]
             or earning.driver_amount != result["driver_entitlement_vnd"]):
         raise HTTPException(409, "Quyền lợi Driver chưa khớp cước gốc.")
     return result, transfer, earning
+
+
+def settlement_blocked_reason(db, job):
+    """Use the write path's proof checks without taking an earning lock."""
+    from app.services import financial_reconciliation as reconciliation
+
+    if not job or job.delivery.status != "DELIVERED" or job.status != "DELIVERED" or not job.delivered_at:
+        return "Chưa có bằng chứng giao hàng hoàn tất."
+    parcel = job.delivery.seller_order
+    order = parcel.order
+    try:
+        if not reconciliation.enabled():
+            raise HTTPException(503, "Đối soát tài chính nội thành chưa sẵn sàng.")
+        seller = db.get(Seller, parcel.seller_id)
+        if not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
+            raise HTTPException(409, "Tài khoản Seller không khả dụng.")
+        result, _, _ = ready_to_settle(db, job, lock_earning=False)
+        refunds = reconciliation.pre_settlement_refunds(db, order, parcel)
+        if order.payment.status == "REFUNDED" and (
+                reconciliation.sum_detail(refunds, "goods") + reconciliation.sum_detail(refunds, "freight")
+                != result["customer_cash_verified_vnd"]):
+            raise HTTPException(409, "Hồ sơ hoàn toàn bộ phải khớp tiền khách đã thu.")
+    except HTTPException as error:
+        return error.detail
+    return None
 
 
 def record_settlement(db, settlement, approved):

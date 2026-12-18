@@ -88,8 +88,7 @@ async function browserLogin(page, email, password, role) {
   assert.equal(await page.evaluate(() => localStorage.getItem('flowerai_token')), null)
 }
 
-// Exercise the actual commercial proxy: files in the image must be reachable,
-// while unknown text paths retain the commercial 404 contract.
+// Exercise the actual commercial proxy for public files and direct SPA navigation.
 const licenseContext = await browser.newContext({ ignoreHTTPSErrors: true })
 try {
   // Use Chromium itself so the fixture's host-resolver rule and TLS apply.
@@ -109,6 +108,13 @@ try {
     assert.equal((await licensePage.goto(origin + path)).status(), 404)
   }
   console.log('PASS exact public model license allowlist and unknown-text 404')
+  for (const path of ['/vouchers', '/vouchers/?saved=true']) {
+    const response = await licensePage.goto(origin + path, { waitUntil: 'commit' })
+    assert.equal(response.status(), 200, `Commercial voucher center direct navigation ${path}`)
+    assert.match(response.headers()['content-type'], /^text\/html/)
+  }
+  assert.equal((await licensePage.goto(origin + '/vouchers/not-a-route', { waitUntil: 'commit' })).status(), 404)
+  console.log('PASS Commercial voucher center deep links and unknown-subroute 404')
 } finally { await licenseContext.close() }
 
 if (mode === '--demo-read-only') {

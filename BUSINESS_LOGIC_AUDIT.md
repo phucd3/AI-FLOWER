@@ -2100,3 +2100,21 @@ Chrome tái hiện tên truy cập gồm cả nội dung các option khi label b
 ## BL-288 — MIS đếm dòng Shop miễn phí đã hoàn vào số lượng bán (P2)
 
 Lượt đối chiếu độc lập phát hiện đơn COD thu đủ vẫn giữ trạng thái PAID khi dòng hoàn có giá 0 VND. MIS chỉ xét số tiền hoặc `unit_allocation`, nên bỏ sót dòng miễn phí nội thành đã có chứng từ. Ca PostgreSQL giao thành công, quyết toán rồi hoàn cả dòng tái hiện `refund_has_item_units=false`. MIS nay dựa thêm vào bút toán điều chỉnh voucher Shop gắn với FinancialCase đã áp dụng trên TEST. Hồi quy kiểm số lượng trước và sau khi hoàn 0 VND, cùng ca chỉ đảo tài trợ cước trước đó. Ca Seller cũng đối chiếu phần cước giảm từ 8.703 xuống 8.303 VND sau đảo và lợi nhuận gộp ban đầu giữ nguyên.
+
+## BL-289 — Làm mới trang voucher trả HTTP 404 qua Caddy (P2)
+
+Chromium chuyển trang được trong SPA, nhưng Caddy trả 404 khi mở trực tiếp `/vouchers` và `/vouchers/?saved=true`. Regex danh sách route thương mại thiếu route có trong `App.jsx`. Đã bổ sung đúng route và thêm hồi quy HTTPS cho đường dẫn có và không có dấu gạch chéo. Kiểm Caddy cục bộ trên 28 yêu cầu xác nhận hai đường dẫn trả 200, đường dẫn con ngoài hợp đồng vẫn trả 404.
+
+## BL-290 — Catalog công khai tính hàng đã hoàn 0 VND vào lượng bán (P2)
+
+Trên PostgreSQL, ca có biên nhận giao hai sản phẩm và hồ sơ hoàn đã áp dụng với `unit_allocation.quantity=1`, tiền hoàn hàng 0 VND, vẫn trả hai sản phẩm đã bán. Sửa catalog dùng chung điều kiện chứng từ giữa bảng xếp hạng nội bộ và catalog, gồm phân bổ số lượng đã áp dụng và bút toán Shop nội thành. Chỉ loại kiện khỏi số lượng đã xác minh khi có chứng từ tương ứng. Ca tài trợ cước, số lượng dạng chuỗi và hồ sơ chờ duyệt vẫn giữ kỳ vọng cũ.
+
+BL-208 trong `dfc90437` xử lý MIS kiện qua hãng với nguồn `unit_allocation`. BL-288 trong `e916a79` nhận thêm nguồn chứng từ Shop nội thành tại MIS. BL-290 phát hiện cùng giả định về tiền hoàn ở truy vấn catalog độc lập. Hai mục lịch sử cùng số BL-208 có nội dung khác nhau. Đối chiếu bản ghi MIS bằng commit và tiêu đề mục.
+
+## BL-291 — MIS báo đủ điều kiện quyết toán khi còn thiếu chứng từ cước (P2)
+
+Hai ca PostgreSQL có đủ chứng từ tiền khách, nhưng chứng từ tiền nộp hoặc bù cước chưa được duyệt. MIS báo `ELIGIBLE` trong khi dịch vụ từ chối quyết toán. Báo cáo và hàng đợi Admin dùng chung điều kiện chứng từ với dịch vụ ghi. Kiện hoàn toàn bộ có chứng từ hợp lệ đi theo hợp đồng quyết toán nội thành. Kiểm cờ sẵn sàng, lý do còn chờ và trạng thái sau khi duyệt trên cùng fixture.
+
+## BL-292 — Nhãn MIS mô tả nhầm hồ sơ hoàn có số lượng (P3)
+
+Admin và Seller thấy thông báo thiếu số lượng ngay cả khi PostgreSQL có chứng từ hoàn dòng hàng. Sửa nhãn phản ánh chính sách rà số lượng bán của kiện có hoàn. CSV bổ sung cờ chứng từ và thông tin điều kiện để đối chiếu với JSON.
