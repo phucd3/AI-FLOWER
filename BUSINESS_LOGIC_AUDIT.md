@@ -2063,4 +2063,4 @@ Các nhóm Shipping Financial Closure còn mở gồm giữ trước tiền Sell
 
 ## BL-210 — Số tiền báo giá bị ngắt dòng ở 320 px (P3)
 
-Ảnh Chrome trên TEST cho thấy 50.000, 30.000 và tổng 800.000 VND bị tách chữ số dù trang không tràn ngang. Nhãn voucher và số tiền cùng co trong flex, trong khi container cho bẻ chuỗi ở mọi ký tự. Đã để nhãn xuống dòng và giữ từng giá trị tiền nguyên một dòng. Hồi quy trình duyệt đo hình chữ nhật dòng của mỗi số tiền tại cả sáu viewport. [Báo cáo hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)\n
+Ảnh Chrome trên TEST cho thấy 50.000, 30.000 và tổng 800.000 VND bị tách chữ số dù trang không tràn ngang. Nhãn voucher và số tiền cùng co trong flex, trong khi container cho bẻ chuỗi ở mọi ký tự. Đã để nhãn xuống dòng và giữ từng giá trị tiền nguyên một dòng. Hồi quy trình duyệt đo hình chữ nhật dòng của mỗi số tiền tại cả sáu viewport. [Báo cáo hồi quy](output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)
