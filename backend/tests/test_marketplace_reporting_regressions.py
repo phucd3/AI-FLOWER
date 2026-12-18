@@ -1,5 +1,7 @@
 """Real reporting queries against synthetic marketplace records."""
 
+from decimal import Decimal
+
 import pytest
 from sqlalchemy import delete
 
@@ -69,6 +71,7 @@ def test_driver_custody_closes_advance_only_for_its_verified_direct_settlement(c
     _, sessions, engine = catalog
     if engine.dialect.name != "postgresql":
         pytest.skip("Driver custody uses the isolated PostgreSQL fixture")
+    monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "seller_finance_enabled", True)
     monkeypatch.setattr(settings, "financial_reconciliation_enabled", True)
     with sessions.begin() as db:
@@ -111,6 +114,8 @@ def test_driver_custody_closes_advance_only_for_its_verified_direct_settlement(c
             receipt = record(route, work, "COD_SELLER_ADVANCE_RECEIPT", 3, outcome="COLLECTED", amount=str(current.subtotal))
             record(route, work, "COD_COLLECTION_REVIEWED", 1, approved=True, report_event_id=receipt.id)
         assert reported_advance() == parcel.subtotal + other_parcel.subtotal
-        seller_finance_service.reconcile_parcel(db, parcel.id, 1, "DIRECT", "TEST custody direct",
-                                               delivery.delivery_fee, parcel.subtotal + delivery.delivery_fee)
+        seller_finance_service.reconcile_parcel(
+            db, parcel.id, 1, "DIRECT", "TEST custody direct", Decimal(delivery.delivery_fee),
+            Decimal(parcel.subtotal + delivery.delivery_fee),
+        )
         assert reported_advance() == other_parcel.subtotal
