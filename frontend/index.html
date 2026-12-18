@@ -31,6 +31,12 @@
         } catch { /* The static notice and manual link remain available. */ }
       }, true)
       document.addEventListener('DOMContentLoaded', showFailure, { once: true })
+      window.setTimeout(() => {
+        // The notice remains only while React has yet to render. A stalled or
+        // failed first render needs the same manual recovery as a missing asset.
+        failed = true
+        showFailure()
+      }, 12000)
     })()
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">

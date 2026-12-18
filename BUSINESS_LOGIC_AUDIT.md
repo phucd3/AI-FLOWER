@@ -2124,3 +2124,11 @@ Admin và Seller thấy thông báo thiếu số lượng ngay cả khi PostgreS
 Phản biện độc lập tìm thấy báo cáo COD dùng cờ riêng chỉ xét tiền thu và chứng từ cước. Hàng đợi Seller Finance và API ghi áp dụng thêm điều kiện chờ hồ sơ hoàn, trạng thái Seller và chứng từ quyền lợi Driver. Đã dùng chung kiểm tra điều kiện cho Admin, gắn nút với đúng báo cáo thu còn hiệu lực và hiển thị lý do chờ. Hồi quy giữ phản hồi từ chối ở cả hai hướng tài trợ khi có hồ sơ hoàn chờ, rồi kiểm nút trở lại sau khi trạng thái đó được giải quyết.
 
 Lượt review kiểm thêm lúc bật cổng vận hành. Kiện đã có snapshot cước TEST không được dùng quy tắc COD thông thường khi đối soát nội thành bị khóa. Fixture dùng đơn đủ điều kiện theo cohort COD và xác nhận API giữ nút quyết toán ẩn.
+
+## BL-294 — Giao diện khởi động chờ vô hạn khi mô-đun treo hoặc lỗi trước khi React chạy (P2)
+
+Trên build Commercial `bfd8725`, Playwright giữ yêu cầu mô-đun entry hoặc cho mô-đun TEST ném lỗi trước lần render đầu tiên. Sau 15 giây mô phỏng, giao diện vẫn báo đang mở. Listener cũ chỉ xử lý lỗi tải tài nguyên từ phần tử script hoặc modulepreload. Đã thêm mốc 12 giây để thông báo dự phòng chuyển sang trạng thái lỗi nếu React chưa thay thế nó. Đường tải lại vẫn do người dùng chọn và test xác nhận không có yêu cầu ghi hay tải lại tự động. Ca 404 và sai MIME giữ hành vi cũ. Đây là bằng chứng phục hồi trên TEST. Nguyên nhân của sự cố đăng nhập lịch sử vẫn OPEN.
+
+## BL-295 — Kiểm tra phiên không kết thúc khi máy chủ giữ kết nối (P2)
+
+Trên route hồ sơ của build `bfd8725`, giữ GET `/auth/me` không trả lời làm giao diện kiểm tra phiên chờ quá 15 giây mô phỏng. Phiên chỉ nhận tín hiệu hủy khi rời trang nên màn thử lại không xuất hiện. GET xác minh phiên nay có hạn 10 giây và tiếp tục nhận tín hiệu hủy từ component. Hồi quy xác nhận lỗi kết nối và timeout đưa ra nút thử lại, phiên khách được chuyển đến login khi máy chủ trả 401, không gửi thao tác ghi.

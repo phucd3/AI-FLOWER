@@ -356,7 +356,12 @@ export const api = {
   },
   login: (email,password) => request('/auth/login', {method:'POST',body:JSON.stringify({username:email,password})}),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: signal => request('/auth/me', { signal }),
+  me: signal => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10000)
+    const sessionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    return request('/auth/me', { signal: sessionSignal }).finally(() => clearTimeout(timeout))
+  },
   updateProfile: body => request('/auth/me',{method:'PUT',body:JSON.stringify(body)}),
   async changePassword(body) {
     const previous = getToken()
