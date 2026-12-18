@@ -2132,3 +2132,25 @@ Trên build Commercial `bfd8725`, Playwright giữ yêu cầu mô-đun entry ho�
 ## BL-295 — Kiểm tra phiên không kết thúc khi máy chủ giữ kết nối (P2)
 
 Trên route hồ sơ của build `bfd8725`, giữ GET `/auth/me` không trả lời làm giao diện kiểm tra phiên chờ quá 15 giây mô phỏng. Phiên chỉ nhận tín hiệu hủy khi rời trang nên màn thử lại không xuất hiện. GET xác minh phiên nay có hạn 10 giây và tiếp tục nhận tín hiệu hủy từ component. Hồi quy xác nhận lỗi kết nối và timeout đưa ra nút thử lại, phiên khách được chuyển đến login khi máy chủ trả 401, không gửi thao tác ghi.
+
+## BL-296 — Kiểm tra phiên không chạy khi trình duyệt thiếu `AbortSignal.any` (P2)
+
+Reviewer riêng mở `/profile` trên build `01b8b89` trong Chromium loopback với `AbortSignal.any` tắt. Mong đợi GET phiên được gửi và khách chưa xác thực được chuyển về login. Thực tế màn báo lỗi chung xuất hiện trước request. `api.me()` gọi phương thức ghép tín hiệu đồng bộ trước khi trả Promise. Hàm đọc có thời hạn nay chuyển tiếp tín hiệu hủy bằng listener một lần, xử lý tín hiệu đã hủy và dọn listener cùng timer khi hoàn tất. Ca thêm `session-probe-without-abort-signal-any` tái hiện trên `01b8b89` và đạt trên build đã sửa ở Chrome và Edge. Hạn GET phiên giữ 10 giây.
+
+## BL-297 — Danh mục phân trang không có đường thử lại khi GET bị giữ (P2)
+
+Reviewer riêng giữ phản hồi GET danh mục đã lọc. Sau 60 giây mô phỏng ở 320 px, Edge vẫn báo đang tải. Mong đợi thông báo lỗi và nút thử lại. Tín hiệu trước đây chỉ được hủy khi unmount hoặc thay bộ lọc, nên khi kết nối treo nhánh báo lỗi không chạy. GET phân trang nay có hạn 15 giây và giữ hủy theo component. Ca `catalog-page-times-out-and-retries` kiểm timeout, bấm thử lại, nhận dữ liệu và giữ nguyên document. Ca RED thấy nút không xuất hiện trên `01b8b89`, Chrome và Edge đã qua ca GREEN trên build có bản sửa.
+
+## BL-299 — Hủy chỉnh sửa tên hồ sơ vẫn hiển thị bản nháp (P3)
+
+Customer fixture mở hồ sơ, bấm Sửa, điền tên và bấm Hủy. Mong đợi tên đã lưu hiển thị lại. Build `01b8b89` giữ tên nháp trong input đã khóa và không có request ghi. Profile đọc cùng một state nháp ở hai chế độ. Khi thoát chỉnh sửa, trường nay hiển thị tên từ phiên đã tải và xóa lỗi của lần lưu trước. Ca `profile-name-cancel-validation-and-persistence` kiểm Hủy, lỗi chữ số và lưu tên tiếng Việt, rồi refresh để đối chiếu PostgreSQL.
+
+## BL-298 — Thông báo lưu địa chỉ Shop mô tả sai nguồn xác minh và tình trạng hàng đợi (P3)
+
+Trên build Commercial `01b8b89`, Seller lưu hồ sơ Shop bằng trình duyệt với API và PostgreSQL TEST. Ca có nguồn xác minh `ADMIN` nhận thông báo VIETMAP. Ca không có tọa độ nhận thông báo đã chuyển vào hàng đợi Admin, dù API hàng đợi bỏ qua địa chỉ thiếu fingerprint. Kỳ vọng là hiển thị đúng nguồn do API trả và nêu rõ việc thiếu dữ liệu vị trí.
+
+Form trước đây chỉ đọc cờ `routing_verified` và gắn một nguồn cố định cho nhánh đã xác minh. Bản sửa dùng nguồn xác minh từ phản hồi và chỉ mô tả tình trạng dữ liệu cho Shop chưa xác minh. Hồi quy xác nhận cả hai ca thất bại với bản gốc rồi đạt sau sửa, lần lượt trên Chrome và Edge ở các viewport 320, 360, 390, 768, 1024 và 1440 px. Fixture kiểm cả tên Shop đã lưu trong PostgreSQL. [Mã kiểm thử](frontend/e2e/professor-seller-actions.mjs)
+
+## BL-300 — Thẻ sản phẩm che nút phân trang tìm kiếm (P2)
+
+Chrome và Edge ở 320 px, tìm từ khóa khớp 26 sản phẩm trên PostgreSQL TEST. Mong đợi nút Trang sau mở trang 2. Trace Playwright ghi link phủ thẻ sản phẩm chặn click trong cả hai trình duyệt. Thanh phân trang dùng chung `searchTips` với đoạn giới thiệu, gồm lề trên âm làm thanh nằm đè lên hàng sản phẩm. Thêm khoảng cách dương riêng cho thanh phân trang. `guest-catalog-pagination-and-route-state` kiểm click thật, hai chiều và sau refresh, đồng thời kiểm điểm click ở sáu viewport.

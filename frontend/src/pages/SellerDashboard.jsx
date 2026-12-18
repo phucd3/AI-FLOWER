@@ -13,7 +13,7 @@ import { SellerDeliveryClosures, SellerFinance, SellerPackingProfiles } from './
 import { useStore } from '../context/StoreContext'
 import '../premium-seller.css'
 import AddressField from '../components/AddressField'
-import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress } from '../utils/deliveryAddress'
+import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, hasLocationPin } from '../utils/deliveryAddress'
 import CommercialLocationPicker from '../components/CommercialLocationPicker'
 import { SocialConnections } from '../components/SocialAuth'
 import { cities, cityCenters, geocodeAddress, loadVietnamLocations, vietnamCenter } from '../data/locations'
@@ -198,6 +198,23 @@ function ConfirmDialog({ open, title, message, confirmLabel, confirming = false,
 }
 
 
+const shopVerificationMessages = {
+  ADMIN: 'Địa chỉ đã được Admin xác minh.',
+  OWNER_CONFIRMED: 'Vị trí đã được chủ cửa hàng xác nhận.',
+  VIETMAP_PLACE_V4: 'Địa chỉ được VIETMAP xác minh tự động.',
+  VIETMAP_REVERSE_V4: 'Địa chỉ được VIETMAP xác minh tự động.',
+}
+
+function shopLocationSaveMessage(shop) {
+  if (shop.routing_verified) {
+    return shopVerificationMessages[shop.routing_verification_source] || 'Địa chỉ đã được xác minh.'
+  }
+  if (!shop.address?.trim() || !hasLocationPin(shop.latitude, shop.longitude)) {
+    return 'Địa chỉ chưa đủ thông tin vị trí để xác minh.'
+  }
+  return 'Địa chỉ chưa được xác minh.'
+}
+
 function ShopForm({ shop, onSaved }) {
   const { storefrontMode,storefrontModeStatus }=useStore()
   const creating = !shop
@@ -286,9 +303,7 @@ function ShopForm({ shop, onSaved }) {
       const savedShop = await api.updateSellerShop(payload)
       onSaved(savedShop)
       setSaved(true)
-      setSavedMessage(savedShop.routing_verified
-        ? 'Địa chỉ được VIETMAP xác minh tự động.'
-        : 'Địa chỉ chưa đủ tin cậy và được chuyển vào hàng đợi Admin rà soát.')
+      setSavedMessage(shopLocationSaveMessage(savedShop))
     } catch (err) {
       setError(err.message)
     } finally {

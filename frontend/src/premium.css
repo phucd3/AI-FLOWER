@@ -1543,6 +1543,10 @@ footer {
 }
 
 /* Result grid staggered animation */
+.searchTips.searchPagination {
+  margin: 16px auto 22px;
+}
+
 .resultReveal {
   animation: flowerRise 0.4s var(--delay, 0ms) var(--ease-spring) both;
 }

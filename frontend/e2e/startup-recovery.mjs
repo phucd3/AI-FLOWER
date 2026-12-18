@@ -15,7 +15,7 @@ const media = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg
 const server = createServer(async (request, response) => {
   if (request.method !== 'GET') return response.writeHead(405).end()
   const path = new URL(request.url, 'http://127.0.0.1').pathname
-  if (path === '/login' || path === '/profile') return response.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
+  if (['/login', '/profile', '/search'].includes(path)) return response.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
   if (path.startsWith('/api/v1/')) {
     const route = path.slice('/api/v1'.length)
     const status = route === '/auth/me' ? 401 : 200
@@ -121,6 +121,38 @@ try {
     await page.getByRole('heading', { name: 'Chưa kiểm tra được phiên đăng nhập' }).waitFor()
     await page.getByRole('button', { name: 'Thử lại', exact: true }).click()
     await login(page)
+  })
+
+  await scenario('session-probe-without-abort-signal-any', async (page, context) => {
+    await context.addInitScript(() => {
+      Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined })
+    })
+    const session = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/me', { timeout: 4500 })
+    await Promise.all([page.goto(origin + '/profile'), session])
+    await page.waitForURL('**/login')
+    await login(page)
+  })
+
+  await scenario('catalog-page-times-out-and-retries', async (page, context, result) => {
+    await page.clock.install()
+    const isSearch = url => url.origin === origin && url.pathname === '/api/v1/products' && url.searchParams.get('q') === 'hoa'
+    let release
+    const pending = new Promise(done => { release = done })
+    const stall = async route => { await pending; await route.abort().catch(() => {}) }
+    await context.route(isSearch, stall)
+    try {
+      const requested = page.waitForRequest(request => isSearch(new URL(request.url())))
+      await Promise.all([page.goto(origin + '/search?q=hoa'), requested])
+      await page.getByText('Đang tải sản phẩm...', { exact: true }).waitFor()
+      await page.clock.fastForward(20000)
+      const retry = page.getByRole('button', { name: 'Thử lại', exact: true })
+      await retry.waitFor({ timeout: 3500 })
+      await context.unroute(isSearch, stall)
+      release()
+      await retry.click()
+      await page.getByRole('heading', { name: 'Chưa tìm thấy bó hoa phù hợp' }).waitFor()
+      assert.equal(result.documents, 1)
+    } finally { release() }
   })
 } finally {
   await browser.close()

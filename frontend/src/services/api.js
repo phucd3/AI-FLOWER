@@ -198,6 +198,18 @@ async function request(path, { catalogMetadata = false, ...options } = {}, retry
   return catalogMetadata ? { items: data, hasMore: res.headers.get("X-Catalog-Has-More") === "true" } : data
 }
 
+function readWithDeadline(path, signal, timeoutMs, options) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort(signal?.reason)
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener('abort', cancel, { once: true })
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+  return request(path, { ...options, signal: controller.signal }).finally(() => {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', cancel)
+  })
+}
+
 async function financeRequest(path, options, context) {
   if (!COMMERCIAL_LIVE) return request(path, options)
   const policy = await request('/admin/finance/approval-policy').catch(error => {
@@ -356,12 +368,7 @@ export const api = {
   },
   login: (email,password) => request('/auth/login', {method:'POST',body:JSON.stringify({username:email,password})}),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: signal => {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 10000)
-    const sessionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-    return request('/auth/me', { signal: sessionSignal }).finally(() => clearTimeout(timeout))
-  },
+  me: signal => readWithDeadline('/auth/me', signal, 10000),
   updateProfile: body => request('/auth/me',{method:'PUT',body:JSON.stringify(body)}),
   async changePassword(body) {
     const previous = getToken()
@@ -472,7 +479,7 @@ export const api = {
     form.append('conversation', JSON.stringify(conversation))
     return request('/ai/image-search', { method: 'POST', body: form, signal })
   },
-  catalogPage: (query, signal) => request(`/products?${query}`, { signal, catalogMetadata: true }),
+  catalogPage: (query, signal) => readWithDeadline(`/products?${query}`, signal, 15000, { catalogMetadata: true }),
   catalogSuggestions: (query, signal) => request(`/catalog/suggestions?${new URLSearchParams({ q: query, limit: '8' })}`, { signal }),
   product: id => request(`/products/${id}`),
   reviews: productId => request(`/products/${productId}/reviews`),

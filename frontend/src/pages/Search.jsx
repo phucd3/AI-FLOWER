@@ -218,7 +218,7 @@ export default function SearchPage() {
         </div>
       )}
       {!error && !catalogLoading && (page > 1 || pageResult?.hasMore) && (
-        <nav className="searchTips" aria-label="Phân trang sản phẩm">
+        <nav className="searchTips searchPagination" aria-label="Phân trang sản phẩm">
           <button type="button" disabled={page === 1} onClick={() => updateParams({ page: page - 1 === 1 ? null : page - 1 })}>Trang trước</button>
           <span>Trang {page}</span>
           <button type="button" disabled={!pageResult?.hasMore || page >= 5000} onClick={() => updateParams({ page: page + 1 })}>Trang sau</button>

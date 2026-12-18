@@ -239,7 +239,7 @@ export default function Profile() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
                 <label htmlFor="profile-full-name" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Họ và tên</label>
-                <input id="profile-full-name" required disabled={!editingProfile} value={name} onChange={e => setName(e.target.value)}
+                <input id="profile-full-name" required disabled={!editingProfile} value={editingProfile ? name : user?.full_name || ''} onChange={e => setName(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: editingProfile ? '#fff' : 'var(--c-canvas)', color: 'var(--c-text)', boxSizing: 'border-box' }} />
                 {editingProfile && <ContactFieldError value={name}/>}
               </div>
@@ -255,7 +255,7 @@ export default function Profile() {
 
               {editingProfile && (
                 <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
-                  <button type="button" onClick={() => setEditingProfile(false)}
+                  <button type="button" onClick={() => { setEditingProfile(false); setProfileError('') }}
                     style={{ flex: 1, padding: '10px', borderRadius: 8, border: '1px solid var(--c-border)', background: '#fff', cursor: 'pointer', fontWeight: 600 }}>
                     Hủy
                   </button>
