@@ -79,11 +79,19 @@ def direct_return_blocked(db, job_id):
     return summary(events(db, job_id))["status"] not in {"ELIGIBLE", "REJECT"}
 
 
+def local_freight_references_active(db):
+    return (settings.commercial_live and settings.commercial_data_mode == "TEST"
+            and db.get_bind().dialect.name == "postgresql"
+            and db.scalar(text("SELECT to_regclass('public.local_shipping_cod_transfers') IS NOT NULL")))
+
+
 def exclude_duplicate_reference(db, reference, case_id=None, *, payout=False):
     if not reference:
         return
     reference = reference.lower()
-    if enabled(db):
+    failed_advance = enabled(db)
+    local_freight = local_freight_references_active(db)
+    if failed_advance or local_freight:
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:reference,734895))"), {"reference": reference})
         if db.scalar(text("SELECT EXISTS (SELECT 1 FROM seller_withdrawals WHERE lower(payout_reference)=:ref)"),
                      {"ref": reference}) or (
@@ -92,10 +100,15 @@ def exclude_duplicate_reference(db, reference, case_id=None, *, payout=False):
                           {"ref": reference})
         ):
             raise HTTPException(409, "Mã giao dịch đã dùng cho yêu cầu rút tiền")
-        if (case_id or payout) and db.scalar(text(
+        if failed_advance and (case_id or payout) and db.scalar(text(
             "SELECT EXISTS (SELECT 1 FROM cod_failed_advance_events WHERE reference=:reference)"
         ), {"reference": reference}):
             raise HTTPException(409, "Mã giao dịch đã dùng cho hồ sơ hoàn ứng")
+        if local_freight and db.scalar(text("""SELECT EXISTS (
+            SELECT FROM public.local_shipping_cod_transfers WHERE evidence_ref=:reference
+            AND action IN ('APPROVED','SUPPORT_PAID')
+        )"""), {"reference": reference}):
+            raise HTTPException(409, "Mã giao dịch đã dùng cho đối soát cước nội thành")
     if settings.financial_ledger_w03_test_enabled and db.scalar(text(
         "SELECT EXISTS(SELECT FROM public.w03_external_proof WHERE movement_ref=:ref)"
     ), {"ref":reference}):

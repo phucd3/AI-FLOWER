@@ -55,6 +55,53 @@ function CODAmounts({ report }) {
   </dl>
 }
 
+function LocalFreightReview({ freight, busy, onReview }) {
+  const remittance = freight.remittance_due_vnd
+  const support = freight.driver_support_due_vnd
+  const needsRemittance = remittance > 0 && freight.transfer_status === 'REPORTED'
+  const needsSupport = support > 0 && !freight.transfer_status
+  const submitted = freight.transfers.find(row => row.id === freight.report_id)
+  const submit = event => {
+    event.preventDefault()
+    if (busy || (!needsRemittance && !needsSupport)) return
+    const values = Object.fromEntries(new FormData(event.currentTarget))
+    const approved = event.nativeEvent.submitter?.value !== 'reject'
+    return onReview(needsSupport ? {
+      amount_vnd: support, approved: true, reason: values.reason.trim(), evidence_ref: values.evidence_ref.trim(),
+    } : {
+      amount_vnd: remittance, approved, reason: values.reason.trim(), report_id: freight.report_id,
+    })
+  }
+  return <section className="codDecision" aria-label="Đối soát cước nội thành">
+    <dl className="codAmounts">
+      <div><dt>Cước gốc</dt><dd>{money(freight.original_shipping_vnd)}</dd></div>
+      <div><dt>Cước khách trả</dt><dd>{money(freight.customer_shipping_vnd)}</dd></div>
+      <div><dt>Quyền lợi Driver</dt><dd>{money(freight.driver_entitlement_vnd)}</dd></div>
+    </dl>
+    {remittance === null && <p role="status">Chờ đủ chứng từ thu tiền và tiền ứng.</p>}
+    {remittance > 0 && <p role="status">
+      Tiền cước Driver nộp {money(remittance)}
+      {freight.transfer_status === 'APPROVED' && ' · Đã xác minh'}
+      {!needsRemittance && freight.transfer_status !== 'APPROVED' && ' · Chờ chứng từ Driver'}
+    </p>}
+    {support > 0 && <p role="status">Tiền bù Driver {money(support)}
+      {freight.transfer_status === 'SUPPORT_PAID' && ' · Đã xác minh'}</p>}
+    {(needsRemittance || needsSupport) && <form onSubmit={submit}>
+      {needsSupport
+        ? <label>Mã chứng từ đã bù cước cho Driver<input name="evidence_ref" required minLength={6}
+          maxLength={100} pattern={'[A-Za-z0-9][A-Za-z0-9_.:\\-]{5,99}'} autoComplete="off" disabled={busy}/></label>
+        : <p>Mã chứng từ Driver báo nộp <strong>{submitted?.evidence_ref || '—'}</strong></p>}
+      <label>Lý do quyết định<input name="reason" required minLength={3} maxLength={300} disabled={busy}/></label>
+      <div className="workflowActions">
+        {needsRemittance && <button value="reject" type="submit" className="secondary workflowButton" disabled={busy}>Từ chối chứng từ nộp</button>}
+        <button value="approve" type="submit" className="primary workflowButton" disabled={busy}>
+          {needsSupport ? 'Xác minh đã bù cước' : 'Xác minh đã nộp cước'}
+        </button>
+      </div>
+    </form>}
+  </section>
+}
+
 export default function AdminCODReviewPanel({ focusReport }) {
   const [reports, setReports] = useState([])
   const [filter, setFilter] = useState('ALL')
@@ -138,8 +185,22 @@ export default function AdminCODReviewPanel({ focusReport }) {
         shipping_cost: fields.shipping_cost, confirmed_amount: report.amount,
       }, { title: 'Đối soát COD trực tiếp', reference: 'Kiện #' + report.seller_order_id,
            amount: report.amount, recipient: 'Seller của kiện #' + report.seller_order_id })
-      if (Number(result.credit) !== 0 || result.custody !== 'DIRECT') throw new Error('Unexpected COD custody')
-      setNotice('Đã đối soát COD trực tiếp. Không ghi có ví hoặc tạo chuyển khoản.')
+      if ((!report.local_freight && Number(result.credit) !== 0) || result.custody !== 'DIRECT') throw new Error('Unexpected COD custody')
+      setNotice(report.local_freight ? 'Đã đối soát tiền thu và cước nội thành.' : 'Đã đối soát COD trực tiếp. Không ghi có ví hoặc tạo chuyển khoản.')
+      await load()
+    } catch { setDecisionError(report.report_id) }
+    finally { setBusyId(null) }
+  }
+
+  async function reviewLocalFreight(report, payload) {
+    if (busyId !== null || loading || loadFailed || !report.local_freight) return
+    setBusyId(report.report_id); setDecisionError(null); setNotice('')
+    try {
+      await api.adminReviewLocalCODTransfer(report.delivery_job_id, payload, {
+        title: payload.approved ? 'Xác minh chứng từ cước nội thành' : 'Từ chối chứng từ nộp cước',
+        reference: 'Kiện #' + report.seller_order_id, amount: payload.amount_vnd, recipient: 'Chuyến #' + report.delivery_job_id,
+      })
+      setNotice(payload.approved ? 'Đã xác minh chứng từ cước.' : 'Đã từ chối chứng từ nộp cước.')
       await load()
     } catch { setDecisionError(report.report_id) }
     finally { setBusyId(null) }
@@ -224,17 +285,22 @@ export default function AdminCODReviewPanel({ focusReport }) {
             {report.review_reason && <p><strong>Lý do quyết định</strong> {report.review_reason}</p>}
             {report.reviewed_at && <small>{reviewedTime(report.reviewed_at)}</small>}
           </div>}
+          {report.local_freight && <LocalFreightReview freight={report.local_freight}
+            busy={busyId !== null || loading || loadFailed} onReview={payload => reviewLocalFreight(report, payload)}/>}
           {report.can_direct_settle === true && <form className="codDecision" aria-label={'Đối soát COD trực tiếp kiện ' + report.seller_order_id}
             onSubmit={event => settleDirect(event, report)}>
             <p>Chỉ ghi nhận tiền đã được đối chiếu ngoài ví. Thao tác không chuyển tiền.</p>
             <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="1" required
-              defaultValue={report.shipping_charge} disabled={busyId !== null}/></label>
+              defaultValue={report.local_freight?.driver_entitlement_vnd ?? report.shipping_charge}
+              readOnly={Boolean(report.local_freight)} disabled={busyId !== null}/></label>
             <label>Mã chứng từ đối soát<input name="evidence_ref" required minLength={3} maxLength={100}
               autoComplete="off" disabled={busyId !== null}/></label>
             <button type="submit" className="secondary workflowButton" disabled={busyId !== null || loading || loadFailed}>Ghi nhận đối soát COD</button>
             {decisionError === report.report_id && <p className="formError" role="alert">Chưa ghi nhận đối soát. Làm mới để kiểm tra trạng thái trước khi thử lại.</p>}
           </form>}
-          {report.direct_settled === true && <p role="status">Đã đối soát COD trực tiếp · Không ghi có ví.</p>}
+          {decisionError === report.report_id && report.local_freight && !report.can_direct_settle
+            && <p className="formError" role="alert">Chưa lưu được chứng từ cước. Làm mới để kiểm tra trạng thái.</p>}
+          {report.direct_settled === true && <p role="status">Đã đối soát COD trực tiếp.</p>}
         </article>)}
     </div>
     {evidence && <EvidenceDialog report={evidence} close={() => setEvidence(null)}/>}

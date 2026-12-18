@@ -77,6 +77,7 @@ def delivery_quote_digest(
     loyalty_rate: int = 0,
     mixed_shop_id: int | None = None,
     mixed_voucher_plan_id: str | None = None,
+    local_voucher_terms: dict | None = None,
 ) -> str:
     def coordinate(value: Decimal | None) -> str | None:
         return str(value.normalize()) if value is not None else None
@@ -110,6 +111,8 @@ def delivery_quote_digest(
         binding.append(["mixed_shop", mixed_shop_id])
     if mixed_voucher_plan_id is not None:
         binding.append(["mixed_voucher_plan", mixed_voucher_plan_id])
+    if local_voucher_terms:
+        binding.append(["local_voucher_terms", local_voucher_terms])
     return hashlib.sha256(json.dumps(binding, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 

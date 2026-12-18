@@ -87,7 +87,7 @@ function GroupCard({ group, Panel, summary, quote, pending, failure, report, sco
   </article>
 }
 
-function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled }) {
+function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled, localShippingVoucherEnabled }) {
   const { cart, cartStatus } = useStore()
   const [choices,setChoices] = useState({})
   const [vouchers,setVouchers] = useState({})
@@ -163,6 +163,7 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
     shopVoucherCodes={shopVoucherCodes}
     showUnavailable={shippingVoucherEnabled}/>
   const shippingPicker = <ShippingVoucherPreview {...offerProps} enabled={shippingVoucherEnabled}
+    localEnabled={localShippingVoucherEnabled}
     hold={shippingHold} pendingId={plan?.shippingRequestId} onHold={updateShippingHold}/>
   return <main className="page mixedCheckout">
     <Link to="/cart">← Về giỏ hàng</Link>
@@ -220,7 +221,7 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled 
         const entry = summary[group.key] || {}
         const shared = plan.reservation?.groups.find(item => item.shop_id === group.shopId && item.fulfillment === group.method)
         const voucherPlanId = shared && !shared.cancelled ? plan.reservation.plan_id : undefined
-        const shippingHoldId = group.method === 'EXTERNAL' && shippingHold?.status === 'HELD'
+        const shippingHoldId = (group.method === 'EXTERNAL' || localShippingVoucherEnabled) && shippingHold?.status === 'HELD'
           && shippingHold.groups?.some(share => share.shop_id === group.shopId && share.fulfillment === group.method)
           ? shippingHold.hold_id : undefined
         const voucher = voucherPlanId ? '' : (vouchers[group.key] || '')
@@ -249,5 +250,6 @@ export default function MixedCheckout({ Internal, External }) {
     <h1>Thanh toán theo nhóm giao hàng</h1><p>Chưa thể mở các nhóm đã chọn.</p><Link to="/cart">Về giỏ hàng</Link>
   </main>
   return <MixedPlan key={`${user.id}-${sorted.join('-')}`} ids={sorted} accountId={user.id} Internal={Internal} External={External}
-    shippingVoucherEnabled={storefrontMode?.shipping_voucher_checkout_enabled === true}/>
+    shippingVoucherEnabled={storefrontMode?.shipping_voucher_checkout_enabled === true}
+    localShippingVoucherEnabled={storefrontMode?.local_shipping_voucher_checkout_enabled === true}/>
 }

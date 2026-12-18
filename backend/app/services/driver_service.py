@@ -724,9 +724,17 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
             aggregate = aggregate_order_status(statuses)
             if order and aggregate:
                 order.status = aggregate
-        fee = Decimal(delivery.delivery_fee or 0)
-        rate = settings.driver_earning_rate
-        amount = (fee * rate).quantize(Decimal("0.01"))
+        from app.services import local_shipping_vouchers
+
+        shipping = local_shipping_vouchers.snapshot(db, seller_order.id) if seller_order else None
+        if shipping is None:
+            fee = Decimal(delivery.delivery_fee or 0)
+            amount = (fee * settings.driver_earning_rate).quantize(Decimal("0.01"))
+        else:
+            if delivery.delivery_fee != shipping["customer_shipping_vnd"]:
+                raise DriverWorkflowError("CASH_FREIGHT_MISMATCH", "Số tiền thu hộ chưa khớp cước đã xác nhận.", 409)
+            fee = Decimal(shipping["original_shipping_vnd"])
+            amount = Decimal(shipping["driver_entitlement_vnd"])
         # Idempotent: skip if earning record already exists (e.g., double-submit)
         existing = db.scalar(select(DriverEarning).where(DriverEarning.delivery_job_id == job.id))
         if not existing:
@@ -734,7 +742,7 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
                                     driver_amount=amount, platform_amount=fee - amount, status="PENDING")
             db.add(earning)
             driver.total_earnings = Decimal(driver.total_earnings or 0) + amount
-            if settings.commercial_live:
+            if settings.commercial_live and shipping is None:
                 db.flush()
                 credit_prepaid_delivery(db, earning.id)
 

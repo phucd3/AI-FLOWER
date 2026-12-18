@@ -37,10 +37,16 @@ def for_parcels(db, parcel_ids):
         WHERE p.id = ANY(:ids) GROUP BY p.id
     """), {"ids": list(parcel_ids)})
     totals = {pid: Funding(seller, platform, points) for pid, seller, platform, points in rows}
-    from app.services import carrier_voucher_stack
+    from app.services import carrier_voucher_stack, local_goods_vouchers
     if carrier_voucher_stack.installed(db):
         for parcel, shop_discount in db.execute(text("""
             SELECT parcel_id, discount_vnd FROM public.carrier_shop_vouchers WHERE parcel_id=ANY(:ids)
+        """), {"ids": list(parcel_ids)}):
+            current = totals.get(parcel, Funding())
+            totals[parcel] = Funding(current.voucher_seller + shop_discount, current.voucher_platform, current.points_platform)
+    if local_goods_vouchers.installed(db):
+        for parcel, shop_discount in db.execute(text("""
+            SELECT parcel_id, discount_vnd FROM public.local_shop_vouchers WHERE parcel_id=ANY(:ids)
         """), {"ids": list(parcel_ids)}):
             current = totals.get(parcel, Funding())
             totals[parcel] = Funding(current.voucher_seller + shop_discount, current.voucher_platform, current.points_platform)

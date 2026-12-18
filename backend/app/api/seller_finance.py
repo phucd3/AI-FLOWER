@@ -95,6 +95,8 @@ class RefundCaseIn(CaseBase):
     kind: Literal["REFUND"]
     seller_freight_share: Money = Decimal(0)
     platform_freight_reversal_vnd: Annotated[int,Field(strict=True,gt=0,le=100000000)] | None = None
+    local_shipping_platform_reversed_vnd: Annotated[int, Field(strict=True, gt=0, le=100_000_000)] | None = None
+    local_shipping_seller_reversed_vnd: Annotated[int, Field(strict=True, gt=0, le=100_000_000)] | None = None
     external_resolution_id: Annotated[int|None,Field(strict=True,gt=0,le=2147483647)] = None
     cancel_unfulfilled: Annotated[bool,Field(strict=True)] = False
     goods: Money
@@ -775,15 +777,20 @@ def refund_lines(parcel_id: int, user: User = Depends(current_user), db: Session
     parcel = db.get(SellerOrder, parcel_id)
     if not parcel:
         raise HTTPException(404, "Không tìm thấy kiện hàng")
-    from app.services import external_finance,external_refund_workflow
+    from app.services import external_finance,external_refund_workflow,local_goods_vouchers
     if external_finance.external(parcel):
         external_finance.require_ready(db)
         return external_refund_workflow.availability(db,parcel)
     lines = commercial_vouchers.refund_lines(db, parcel)
-    if not any(row["policy"] == "PRORATE_VERIFIED_LINES" for row in lines):
+    local_free, _ = local_goods_vouchers.free_refund_items(db, parcel, {"refund_lines": [
+        {"item_id": row["id"], "goods_vnd": 0, "quantity": row["quantity"]} for row in lines if row["cash"] == 0
+    ]})
+    if not local_free and not any(row["policy"] == "PRORATE_VERIFIED_LINES" for row in lines):
         return []
     return [{"id": row["id"], "name": row["product_name"], "variant": row["variant_name"],
-             "fully_funded": row["cash"] == 0 and row["policy"] == "PRORATE_VERIFIED_LINES" and not row["funding_reversed"],
+             "fully_funded": row["id"] in local_free or (
+                 row["cash"] == 0 and row["policy"] == "PRORATE_VERIFIED_LINES" and not row["funding_reversed"]),
+             **({"quantity": row["quantity"]} if row["id"] in local_free else {}),
              "remaining_vnd": row["cash"] - row["prior"]} for row in lines]
 
 
@@ -806,19 +813,29 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
                      ~select(SellerSettlement.seller_order_id).where(
                          SellerSettlement.seller_order_id == SellerOrder.id).exists())
                       .order_by(SellerOrder.id.desc()).offset(offset).limit(100))
-    from app.services import external_finance
+    from app.services import external_finance, local_shipping_remittance
     result=[]
     for row in rows:
         carrier=external_finance.external(row);reason=None;fee=str(row.delivery.delivery_fee) if row.delivery else None
+        local_freight = None
         if carrier:
             try:
                 fee=str(external_finance.manifest(db,row).freight_vnd)
                 external_finance.settlement_proof(db,row)
             except HTTPException as error:reason=error.detail
+        elif row.delivery and row.delivery.job:
+            local_freight = local_shipping_remittance.projection(db, row.delivery.job, admin=True)
+            if local_freight:
+                if local_freight["customer_cash_verified_vnd"] is None:
+                    reason = "Cần xác minh tiền thu và tiền Driver ứng."
+                elif ((local_freight["remittance_due_vnd"] and local_freight["transfer_status"] != "APPROVED")
+                      or (local_freight["driver_support_due_vnd"] and local_freight["transfer_status"] != "SUPPORT_PAID")):
+                    reason = "Hoàn tất xác minh khoản nộp COD hoặc bù cước cho Driver trước khi quyết toán."
         result.append(dict(seller_order_id=row.id,seller_id=row.seller_id,order_id=row.order_id,shop_name=row.shop_name,
             goods=str(row.subtotal),commission=str(row.commission_amount),shipping_charge=fee,
             fulfillment_method=row.fulfillment_method,settlement_blocked_reason=reason,
-            payment_method=row.order.payment.method if row.order.payment else None,payment_status=row.order.payment_status))
+            payment_method=row.order.payment.method if row.order.payment else None,payment_status=row.order.payment_status,
+            **({"local_freight": local_freight} if local_freight else {})))
     return result
 
 
@@ -951,10 +968,13 @@ def reconciliation_detail(case_id: str, user: User = Depends(current_user), db: 
         raise HTTPException(404, "Không tìm thấy hồ sơ")
     parcel = db.get(SellerOrder, row.parcel_id)
     result = case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
-    if parcel.fulfillment_method == "EXTERNAL" and row.kind == "REFUND" and row.status == "APPLIED":
-        from app.services import carrier_voucher_stack
+    if row.kind == "REFUND" and row.status == "APPLIED":
+        from app.services import carrier_voucher_stack, local_goods_vouchers
 
-        result["shop_voucher_adjustments"] = carrier_voucher_stack.refund_adjustments(db, row.id)
+        stack = carrier_voucher_stack if parcel.fulfillment_method == "EXTERNAL" else local_goods_vouchers
+        adjustments = stack.refund_adjustments(db, row.id)
+        if adjustments or parcel.fulfillment_method == "EXTERNAL":
+            result["shop_voucher_adjustments"] = adjustments
     result["history"] = timeline(db, "RECONCILE", row.id, admin=True)
     return result
 

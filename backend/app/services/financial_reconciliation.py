@@ -147,6 +147,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
     from app.services import external_finance
+    from app.services import local_goods_vouchers, local_shipping_remittance
     carrier=external_finance.external(parcel)
     shipping_charge=Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else parcel.delivery.delivery_fee if parcel.delivery else ZERO
     if carrier:external_finance.validate_refund_evidence(db,order,parcel,details,excluding)
@@ -170,6 +171,14 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         if payment.method=="PAYOS":
             order_refund_w03.validate_payos_receipt(db,order)
     job = parcel.delivery.job if parcel.delivery else None
+    local_reversal = local_shipping_remittance.validate_reversal(db, parcel, details, excluding=excluding)
+    if local_reversal:
+        finance_approval.enforce_limit(sum(local_reversal.values()))
+        if job.status == "FAILED":
+            if (payment is None or payment.method != "COD" or details["channel"] != "COD"
+                    or details.get("refund_lines") or any(Decimal(details[key]) for key in ("goods", "freight", "seller_share"))):
+                raise HTTPException(409, "Kiện COD trả hàng chỉ đảo tài trợ khi chưa thu tiền khách.")
+            return ZERO, ZERO, None
     if not carrier and not cancel and details.get("failed_return"):
         from app.services.driver_service import count_job_photos
         from app.models import DeliveryJob
@@ -192,7 +201,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     from app.services import external_refund_workflow as workflow
     units=carrier and workflow.economic(details)
     freight_reversal = Decimal(details.get('platform_freight_reversal_vnd', 0)) if carrier else ZERO
-    adjustment = (funding_only(details) or units) and commercial_vouchers.available(db)
+    adjustment = bool(local_reversal) or (funding_only(details) or units) and commercial_vouchers.available(db)
     if (payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if adjustment else {"PAID", "PARTIALLY_REFUNDED"})
             or payment.status != order.payment_status):
         raise HTTPException(409, "Thanh toán chưa được xác minh hoặc đã hoàn hết")
@@ -244,6 +253,8 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     goods, freight, share = (Decimal(details[key]) for key in ("goods", "freight", "seller_share"))
     share_cap = parcel.subtotal - parcel.commission_amount
     returned_budget = ZERO
+    _, free_shop_reversal = local_goods_vouchers.free_refund_items(db, parcel, details, excluding)
+    finance_approval.enforce_limit(free_shop_reversal)
     if units:
         share_cap=workflow.cash_recovery_cap(db,parcel)
         returned_budget=Decimal(sum(row['budget_platform_vnd']+row['budget_seller_vnd'] for row in details['unit_allocation']))
@@ -262,7 +273,9 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
                                    for case in same), ZERO)
             relief = commercial_subsidies.refund_commission(db, parcel, same, voucher_reversal, points_reversal)
             share_cap += funding.platform - voucher_reversal - points_reversal - prior_reversals + relief
-    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (adjustment and (returned_budget > ZERO or units and details['unit_allocation'] or freight_reversal)))
+    if (min(goods, freight, share) < ZERO or (goods + freight == ZERO and not (
+            adjustment and (returned_budget > ZERO or units and details['unit_allocation']
+                            or freight_reversal or local_reversal or free_shop_reversal)))
             or share > goods or goods + sum_detail(same, "goods") > parcel.subtotal
             or freight + sum_detail(same, "freight") > shipping_charge
             or share + sum_detail(same, "seller_share") > share_cap
@@ -333,6 +346,7 @@ def apply_refund(db, order, parcel, row, actor):
     from app.commercial_cod import require_finance_closed
     require_finance_closed()
     from app.services import seller_finance_service as finance
+    from app.services import local_shipping_remittance
 
     details = row.details
     destination = order_refund_w03.destination(db, details, row.id)
@@ -340,6 +354,7 @@ def apply_refund(db, order, parcel, row, actor):
     carrier=external_finance.external(parcel)
     if carrier and destination!='ORIGINAL':raise HTTPException(409,'Kiện ngoài chỉ hoàn theo kênh gốc; không mở đích Public Wallet.')
     paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
+    local_reversal = {key: details[key] for key in local_shipping_remittance.REVERSAL_FIELDS if key in details}
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
     share = Decimal(details["seller_share"])
     subsidy_reversed = points_reversed = subsidy_relief = ZERO
@@ -350,7 +365,7 @@ def apply_refund(db, order, parcel, row, actor):
         points_reversed=allocations['loyalty_vnd']
         subsidy_reversed=allocations['platform_voucher_vnd']+points_reversed
         subsidy_relief=allocations['funding_commission_vnd']
-    elif commercial_vouchers.available(db):
+    elif commercial_vouchers.available(db) and (not local_reversal or amount or details.get("refund_lines")):
         subsidy_reversed = commercial_vouchers.record_refund(db, parcel, row)
         points_reversed = commercial_loyalty.refund_subsidy_vnd(db, parcel, details)
         prior_cases = approved_refunds(db, parcel.id)
@@ -431,6 +446,7 @@ def apply_refund(db, order, parcel, row, actor):
             "recovered_from_wallet": str(withheld), "refund_debt": str(debt),
             **({"seller_freight_share":str(Decimal(details.get("seller_freight_share",0)))} if carrier else {}),
             "commission_reduced": str(commission_reduced), "buyer_ledger_id": buyer_entry_id,
+            **local_reversal,
             "commission_review": bool(settled and settled.custody == "DIRECT"
                                       and Decimal(details["goods"]) - share > commission_reduced)}
 
@@ -506,6 +522,9 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)
     db.flush()
     if target == "APPLIED" and row.kind == "REFUND":
+        from app.services import local_shipping_remittance
+
+        local_shipping_remittance.record_reversal(db, order, parcel, row, actor)
         if candidate is not None and external_finance.external(candidate):db.refresh(row)
         commercial_loyalty.sync_order_award(db, order)
     return row
@@ -513,7 +532,7 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
 def audit_seller_ledger(db, seller, *, read_only=False):
     """Read one serialized Seller account and match movements to their business records."""
     from app.models import SellerWithdrawal
-    from app.services import seller_finance_service as finance
+    from app.services import local_shipping_funding, seller_finance_service as finance
 
     query = select(Wallet).where(Wallet.user_id == seller.user_id)
     # A READ ONLY request cannot take a row write lock. The guarded caller
@@ -533,6 +552,8 @@ def audit_seller_ledger(db, seller, *, read_only=False):
                 expected[(finance.PAYOUT, row.id)] = (row.amount, None)
             elif row.status in {"FAILED", "REJECTED"}:
                 expected[(finance.RELEASE, row.id)] = (row.amount, None)
+        for kind, reference, amount, ledger_id in local_shipping_funding.ledger_entries(db, wallet.id):
+            expected[(kind, reference)] = (amount, ledger_id)
     for row in db.scalars(select(FinancialCase).join(SellerOrder).where(
             SellerOrder.seller_id == seller.id, FinancialCase.kind == "REFUND", FinancialCase.status == "APPLIED")):
         recovered = Decimal(row.outcome["recovered_from_wallet"])
@@ -591,9 +612,9 @@ def audit_seller_ledger(db, seller, *, read_only=False):
         if entry.tx_type == finance.PAYOS_FUNDING:
             errors.append({"code": "LEGACY_FUNDING_REVIEW", "reference": str(entry.id)})
             continue
-        if entry.tx_type in (finance.CREDIT, finance.RELEASE, finance.COMMISSION_REFUND):
+        if entry.tx_type in finance.AVAILABLE_CREDITS:
             running += entry.amount
-        elif entry.tx_type in (finance.HOLD, finance.REFUND_RECOVERY):
+        elif entry.tx_type in finance.AVAILABLE_DEBITS:
             running -= entry.amount
         if running != entry.balance_after or running < ZERO:
             errors.append({"code": "RUNNING_BALANCE", "reference": str(entry.id)})

@@ -460,6 +460,40 @@ function DriverCashForm({ job, advance, onAction, busy }) {
   </section>
 }
 
+function DriverRemittance({ job, onAction, busy }) {
+  const freight = job.cod?.local_freight
+  if (!freight) return null
+  const { remittance_due_vnd: remittance, driver_support_due_vnd: support, transfer_status: status } = freight
+  const remittanceOpen = remittance > 0 && (status === null || status === 'REJECTED')
+  const submit = event => {
+    event.preventDefault()
+    if (busy || !remittanceOpen) return
+    const fields = new FormData(event.currentTarget)
+    return onAction(() => api.driverReportLocalCODRemittance(job.id, {
+      amount_vnd: remittance, evidence_ref: String(fields.get('reference')).trim(),
+    }))
+  }
+  return <section className="driverCashForm" aria-label="Đối soát cước nội thành">
+    <h3>Đối soát cước nội thành</h3>
+    <p>Cước gốc {money(freight.original_shipping_vnd)} · Khách trả cước {money(freight.customer_shipping_vnd)}
+      {' · '}Quyền lợi giao hàng {money(freight.driver_entitlement_vnd)}</p>
+    {remittance === null && <p role="status">Chờ xác minh tiền ứng và tiền khách đã trả.</p>}
+    {support > 0 && <p role="status">
+      {status === 'SUPPORT_PAID' ? 'Đã xác minh khoản bù cước' : 'Khoản bù cước chờ xác minh'} {money(support)}.
+    </p>}
+    {remittance > 0 && <p role="status">
+      {status === 'APPROVED' ? 'Đã xác minh tiền nộp' : 'Tiền cước cần nộp'} {money(remittance)}
+      {status === 'REPORTED' && ' · Chờ Admin duyệt'}{status === 'REJECTED' && ' · Cần bổ sung chứng từ'}
+    </p>}
+    {freight.settled && <p role="status">Đã quyết toán cước của chuyến giao.</p>}
+    {remittanceOpen && <form onSubmit={submit}>
+      <label>Mã chứng từ đã nộp tiền<input name="reference" required minLength={6} maxLength={100}
+        pattern={'[A-Za-z0-9][A-Za-z0-9_.:\\-]{5,99}'} autoComplete="off" disabled={busy}/></label>
+      <button type="submit" className="btnAction primary" disabled={busy}>Báo chứng từ nộp tiền</button>
+    </form>}
+  </section>
+}
+
 function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
   const addr = formatDeliveryAddress(job.delivery?.address, job.delivery?.district, job.delivery?.city)
 
@@ -975,6 +1009,7 @@ export default function DriverDashboard() {
                     <div key={job.archive_id ?? job.id} className="historyCard">
                       <DriverCashForm job={job} advance onAction={run} busy={actionsBlocked} />
                       <DriverCashForm job={job} advance={false} onAction={run} busy={actionsBlocked} />
+                      <DriverRemittance job={job} onAction={run} busy={actionsBlocked} />
                       {job.status === 'DELIVERED' && <DeliveryReceipt role="DRIVER" id={job.id} />}
                       <AdvanceReturn cod={job.cod} id={job.id} status={job.status} reload={load} />
                       <div className="historyCardHead">

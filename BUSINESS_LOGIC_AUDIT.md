@@ -2076,3 +2076,27 @@ Báo giá cước nguyên VND từng bỏ proof nếu cước nhân tỷ lệ Dr
 ## BL-213 — Trang sản phẩm hiển thị lệch điểm đánh giá tại biên làm tròn (P3)
 
 Hai vị trí trên trang sản phẩm hiển thị 4,0 với 20 đánh giá hợp lệ có điểm trung bình 4,05, trong khi API trả 4,1. Helper hiển thị chung làm tròn từ tổng điểm nguyên về một chữ số thập phân theo hợp đồng Backend. Chrome và Edge xác nhận 4,1 ở cả hai vị trí tại sáu viewport trên API loopback và fixture SQLite. [Bằng chứng](output/final-defense-readiness/STRICT_PROFESSOR_AUDIT.md)
+
+## BL-283 — Mã chứng từ cước và rút tiền chưa được kiểm trùng hai chiều (P1)
+
+Lượt phản biện chỉ đọc xác định schema TEST có thể cài đối soát cước mà thiếu bảng ví Driver. Nhánh rút tiền từng thoát sớm trước khi kiểm chứng từ cước đã duyệt. Bản sửa khóa theo mã chứng từ ở cả hai hướng, kể cả khi chưa có schema ví Driver. Dữ liệu tổng hợp trên PostgreSQL kiểm từ chối cùng một mã ở lần ghi kế tiếp. [Bằng chứng](output/final-defense-readiness/STRICT_PROFESSOR_AUDIT.md)
+
+## BL-284 — Hoàn dòng miễn phí do voucher Shop có thể bỏ sót phân bổ (P2)
+
+Đơn nhiều dòng có thể thanh toán dương trong khi một dòng được Shop giảm hết. Công thức phân bổ theo giá tiền đã thu không tính được dòng giá 0. Bản sửa đối chiếu đủ số lượng dòng đã thu hồi, ghi điều chỉnh Shop riêng theo chứng từ gốc và giữ chính sách ngân sách. Xử lý một lần, không sinh giao dịch hoàn tiền Customer khi thực thu bằng 0.
+
+## BL-285 — Đảo tài trợ Seller làm thay đổi lợi nhuận gộp ban đầu trên MIS (P2)
+
+Phản biện phát hiện báo cáo dùng khoản tài trợ sau đảo ở cả cột ban đầu và cột sau điều chỉnh. Bản sửa đọc giao dịch CAPTURE cho giá trị tại quyết toán, ghi đảo tài trợ vào giá trị ròng và dùng cùng số liệu cho JSON và CSV.
+
+## BL-286 — Dừng tạo checkout mới chặn xử lý nghĩa vụ nội thành đang mở (P2)
+
+Tài xế và Admin cần tiếp tục xác minh tiền nộp, tiền bù và hồ sơ đảo tài trợ của đơn TEST đã giao trong lúc tạm ngừng checkout mới. Bản sửa kiểm lại TEST, quyền tài chính, chế độ khôi phục và chứng từ theo kiện hiện có. Cổng tạo checkout mới giữ các điều kiện riêng.
+
+## BL-287 — Tên truy cập của trường phương thức phát hành voucher cước (P3)
+
+Chrome tái hiện tên truy cập gồm cả nội dung các option khi label bọc select. Gắn label theo ID và xác minh lại bằng selector theo tên truy cập trên cả hai trình duyệt.
+
+## BL-288 — MIS đếm dòng Shop miễn phí đã hoàn vào số lượng bán (P2)
+
+Lượt đối chiếu độc lập phát hiện đơn COD thu đủ vẫn giữ trạng thái PAID khi dòng hoàn có giá 0 VND. MIS chỉ xét số tiền hoặc `unit_allocation`, nên bỏ sót dòng miễn phí nội thành đã có chứng từ. Ca PostgreSQL giao thành công, quyết toán rồi hoàn cả dòng tái hiện `refund_has_item_units=false`. MIS nay dựa thêm vào bút toán điều chỉnh voucher Shop gắn với FinancialCase đã áp dụng trên TEST. Hồi quy kiểm số lượng trước và sau khi hoàn 0 VND, cùng ca chỉ đảo tài trợ cước trước đó. Ca Seller cũng đối chiếu phần cước giảm từ 8.703 xuống 8.303 VND sau đảo và lợi nhuận gộp ban đầu giữ nguyên.

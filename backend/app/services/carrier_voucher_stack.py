@@ -111,16 +111,21 @@ class Stack:
 def price(db, payload, customer_id, subtotals, lines, net_freight, price_one, *, lock=False):
     if not available(db):
         raise HTTPException(409, "Chưa mở đặt đơn giao qua hãng với hai voucher tiền hàng.")
-    shop_id = payload.mixed_shop_id
+    return price_goods(db, customer_id, payload.mixed_shop_id, payload.voucher_code, payload.platform_voucher_code,
+                       subtotals, lines, net_freight, price_one, payment_method="PAYOS", lock=lock)
+
+
+def price_goods(db, customer_id, shop_id, shop_code, platform_code, subtotals, lines, net_freight, price_one, *,
+                payment_method, lock=False):
     if set(subtotals) != {shop_id}:
         raise HTTPException(409, "Hai voucher tiền hàng cần đúng một nhóm Shop.")
     if lock:
-        codes = [payload.voucher_code.strip().upper(), payload.platform_voucher_code.strip().upper()]
+        codes = [shop_code.strip().upper(), platform_code.strip().upper()]
         db.scalars(select(Voucher.id).where(func.upper(Voucher.code).in_(codes))
                    .order_by(Voucher.id).with_for_update()).all()
     shop, discount, _, eligible, shop_adjusted = price_one(
-        db, customer_id, payload.voucher_code, subtotals, lines=lines, mixed_shop_id=shop_id,
-        net_freight=net_freight, payment_method="PAYOS")
+        db, customer_id, shop_code, subtotals, lines=lines, mixed_shop_id=shop_id,
+        net_freight=net_freight, payment_method=payment_method)
     shop_policy = commercial_vouchers.funding_policy(db, shop)
     shop_terms = commercial_vouchers.get_terms(db, shop.id)
     if ((shop_policy and shop_policy["platform_bps"] != 0)
@@ -132,8 +137,8 @@ def price(db, payload, customer_id, subtotals, lines, net_freight, price_one, *,
     shop_lines = commercial_money.allocate_discount(covered.items(), sum(covered.values()), discount, commercial_money.VND)
     remaining = [(item, gross - shop_lines.get(item.id, 0)) for item, gross in lines]
     primary = price_one(
-        db, customer_id, payload.platform_voucher_code, {shop_id: subtotals[shop_id] - discount},
-        lines=remaining, platform_preview=True, net_freight=net_freight, payment_method="PAYOS")
+        db, customer_id, platform_code, {shop_id: subtotals[shop_id] - discount},
+        lines=remaining, platform_preview=True, net_freight=net_freight, payment_method=payment_method)
     platform, amount, _, _, platform_adjusted = primary
     funding = commercial_vouchers.funding_policy(db, platform)
     if not amount or not funding or funding["funded_by"] != "PLATFORM" or funding["platform_bps"] != 10000:

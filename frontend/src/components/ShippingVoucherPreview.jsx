@@ -6,7 +6,7 @@ import { mixedMoney } from '../utils/mixedCheckout'
 const vnd = amount => `${amount.toLocaleString('vi-VN')} ₫`
 const methods = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
 
-export default function ShippingVoucherPreview({ groups, quotes, now, enabled, hold, pendingId, onHold, anyCheckout, anyOrder }) {
+export default function ShippingVoucherPreview({ groups, quotes, now, enabled, localEnabled, hold, pendingId, onHold, anyCheckout, anyOrder }) {
   const [code, setCode] = useState('')
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -14,7 +14,8 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
   const request = useRef(null)
   const holdRequest = useRef(false)
   useEffect(() => () => request.current?.abort(), [])
-  const proofs = groups.filter(group => !enabled || group.method === 'EXTERNAL').map(group => quotes[group.key]).filter(quote => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now)
+  const proofs = groups.filter(group => !enabled || group.method === 'EXTERNAL' ||
+    (localEnabled && quotes[group.key]?.method === 'COD')).map(group => quotes[group.key]).filter(quote => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now)
     .map(quote => quote.shippingVoucherProof).filter(Boolean)
   const key = JSON.stringify([code, ...proofs.map(proof => proof.token)])
   const current = state?.key === key ? state : null
@@ -82,7 +83,7 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
       {hold?.status === 'HELD' && Date.parse(hold.expires_at)>now && mixedMoney(hold.total_shipping_discount_vnd)!=null &&
         <p>Giảm cước <strong>{vnd(mixedMoney(hold.total_shipping_discount_vnd))}</strong></p>}
       {hold && <p role="status">{Date.parse(hold.expires_at) > now && hold.status === 'HELD'
-        ? 'Đã giữ voucher cước. Lấy lại báo giá cho từng nhóm giao qua hãng để áp dụng.' : 'Phiên giữ voucher cước đã hết hiệu lực.'}</p>}
+        ? 'Đã giữ voucher cước. Kiểm tra báo giá mới của nhóm trước khi đặt.' : 'Phiên giữ voucher cước đã hết hiệu lực.'}</p>}
       {pendingId && <button type="button" className="secondary" disabled={busy}
         onClick={() => runHold(async () => acceptHold(await api.readShippingVoucherHold(pendingId),pendingId))}>Tra cứu voucher cước</button>}
       <button type="button" className="secondary" disabled={busy || anyCheckout}
@@ -90,7 +91,7 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, h
         Bỏ ưu đãi cước cho nhóm chưa đặt
       </button>
     </> : <>
-    <p>{!proofs.length ? 'Lấy báo giá giao qua hãng còn hiệu lực để kiểm tra mã giảm cước.' :
+    <p>{!proofs.length ? 'Lấy báo giá nhóm giao còn hiệu lực để kiểm tra mã giảm cước.' :
       `Có ${proofs.length} nhóm đủ báo giá để kiểm tra mã giảm cước.`}</p>
     <form onSubmit={preview}>
       <label className="mixedChoice">Mã voucher giảm cước

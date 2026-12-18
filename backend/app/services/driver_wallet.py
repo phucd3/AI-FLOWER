@@ -184,13 +184,13 @@ def withdrawals(db, driver_id=None, *, offset=0):
 
 
 def reserve_payout_evidence(db, reference, *, driver: bool):
-    if not schema_exists(db):
-        return
-    if cod_failed_advance.enabled(db):
+    driver_wallet_schema = schema_exists(db)
+    failed_advance = driver_wallet_schema and cod_failed_advance.enabled(db)
+    if (cod_failed_advance.local_freight_references_active(db) or failed_advance
+            or driver_wallet_schema and settings.financial_ledger_w03_test_enabled):
         cod_failed_advance.exclude_duplicate_reference(db, reference, payout=True)
+    if not driver_wallet_schema or failed_advance:
         return
-    if settings.financial_ledger_w03_test_enabled:
-        cod_failed_advance.exclude_duplicate_reference(db, reference, payout=True)
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:ref, 0))"), {'ref': 'payout:' + reference})
     other_table = 'seller_withdrawals' if driver else 'driver_withdrawals'
     if db.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.{other_table} WHERE payout_reference = :ref)"),

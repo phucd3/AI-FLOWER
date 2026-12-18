@@ -89,8 +89,9 @@ def effective_usage(db, voucher, customer_id):
     reserved, personal = (mixed_voucher_reservations.quota(db, voucher.id, customer_id)
                           if voucher.scope == 'PLATFORM' and mixed_voucher_reservations.schema_present(db) else (0, 0))
     if voucher.scope == "SHOP":
-        from app.services import carrier_voucher_stack
+        from app.services import carrier_voucher_stack, local_goods_vouchers
         used += carrier_voucher_stack.active_customer_uses(db, voucher.id, customer_id)
+        used += local_goods_vouchers.active_customer_uses(db, voucher.id, customer_id)
     return voucher.used_count + reserved, used + personal
 
 
@@ -108,8 +109,8 @@ def validate_budget(db, voucher_id, amount, budget):
         FROM public.voucher_redemptions r WHERE r.voucher_id = :id
     """), {"id": voucher_id})
     mixed = mixed_voucher_reservations.exposure(db, voucher_id) if mixed_voucher_reservations.schema_present(db) else 0
-    from app.services import carrier_voucher_stack
-    shop_exposure = carrier_voucher_stack.active_budget(db, voucher_id)
+    from app.services import carrier_voucher_stack, local_goods_vouchers
+    shop_exposure = carrier_voucher_stack.active_budget(db, voucher_id) + local_goods_vouchers.active_budget(db, voucher_id)
     if Decimal(reserved) + Decimal(mixed) + Decimal(shop_exposure) + amount > budget:
         raise HTTPException(409, "Voucher không còn đủ ngân sách cho giỏ hàng này")
 
@@ -210,7 +211,7 @@ def refund_lines(db, parcel, excluding=None):
     if not available(db):
         return []
     return db.execute(text("""
-        SELECT i.id, i.product_name, i.variant_name, i.line_total AS cash, f.seller_vnd, f.platform_vnd,
+        SELECT i.id, i.product_name, i.variant_name, i.quantity, i.line_total AS cash, f.seller_vnd, f.platform_vnd,
                f.terms->>'refund_budget' AS policy,
                COALESCE(adjusted.goods_vnd, 0) AS prior,
                COALESCE(adjusted.reversed, FALSE) AS funding_reversed
@@ -225,9 +226,12 @@ def refund_lines(db, parcel, excluding=None):
 
 
 def _refund_plan(db, parcel, details, excluding):
+    from app.services import local_goods_vouchers
+
     supplied = details.get("refund_lines") or []
     lines = refund_lines(db, parcel, excluding)
-    if not any(line["policy"] == "PRORATE_VERIFIED_LINES" for line in lines):
+    local_free, _ = local_goods_vouchers.free_refund_items(db, parcel, details, excluding)
+    if not local_free and not any(line["policy"] == "PRORATE_VERIFIED_LINES" for line in lines):
         if not supplied:return []
         if getattr(parcel,"fulfillment_method","INTERNAL")!="EXTERNAL":
             raise HTTPException(422, "Kiện không có chính sách hoàn ngân sách theo dòng hàng")
@@ -249,7 +253,7 @@ def _refund_plan(db, parcel, details, excluding):
         allocation = {row["item_id"]: row["goods_vnd"] for row in supplied}
         if (len(allocation) != len(supplied) or sum(allocation.values()) != goods or
                 any(item not in remaining or amount < 0 or amount > remaining[item]
-                    or (amount == 0 and item not in free_lines) for item, amount in allocation.items())):
+                    or (amount == 0 and item not in free_lines and item not in local_free) for item, amount in allocation.items())):
             raise HTTPException(422, "Phân bổ hoàn phải khớp tiền hàng, đúng dòng trong kiện và số tiền còn lại")
     elif full_goods:
         allocation = {key: value for key, value in remaining.items() if value}

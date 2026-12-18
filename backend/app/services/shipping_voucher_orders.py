@@ -26,10 +26,15 @@ def require_orders(db):
 
 
 def issue(db, user, payload, *, expected_source):
+    from app.services import local_shipping_vouchers
     from app.services.financial_reconciliation import can_review
     from app.services.seller_finance_service import event
 
     require_orders(db)
+    if payload.fulfillment == ['INTERNAL']:
+        local_shipping_vouchers.require_checkout(db)
+    elif payload.fulfillment != ['EXTERNAL']:
+        raise HTTPException(409, 'Chọn một phương thức giao hàng cho voucher cước.')
     identity = db.execute(select(User.role, User.status, User.session_version)
                            .where(User.id == user.id).with_for_update()).one_or_none()
     expected_role = 'ADMIN' if expected_source == 'PLATFORM_FUNDED' else 'SELLER'
@@ -84,6 +89,7 @@ def issue(db, user, payload, *, expected_source):
 
 
 def financial_summary(db, user, code):
+    from app.services import local_shipping_vouchers
     from app.services.financial_reconciliation import can_review
 
     require_orders(db)
@@ -91,6 +97,7 @@ def financial_summary(db, user, code):
         raise HTTPException(403, 'Cần quyền Admin tài chính.')
     row = db.execute(text("""
         SELECT p.code,p.funding_source,p.budget_vnd,e.active_uses,e.reserved_vnd,e.used_vnd,
+               p.fulfillment=ARRAY['INTERNAL'] AS internal,
                coalesce(g.released_vnd,0) released_vnd,
                coalesce(g.awaiting_payment_vnd,0) awaiting_payment_vnd,
                coalesce(g.awaiting_settlement_vnd,0) awaiting_settlement_vnd,
@@ -104,7 +111,7 @@ def financial_summary(db, user, code):
                        AND pay.status NOT IN ('PAID','PARTIALLY_REFUNDED','REFUNDED')) awaiting_payment_vnd,
                    sum(a.discount_vnd) FILTER (WHERE NOT a.released AND st.seller_order_id IS NULL
                        AND pay.status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED')) awaiting_settlement_vnd,
-                   sum(a.discount_vnd) FILTER (WHERE st.seller_order_id IS NOT NULL) settled_vnd
+                   sum(a.discount_vnd) FILTER (WHERE NOT a.released AND st.seller_order_id IS NOT NULL) settled_vnd
             FROM public.shipping_voucher_effective_groups a
             LEFT JOIN public.payments pay ON pay.order_id=a.order_id
             LEFT JOIN public.seller_settlements st ON st.seller_order_id=a.parcel_id
@@ -114,7 +121,38 @@ def financial_summary(db, user, code):
     """), {'code': code}).mappings().one_or_none()
     if row is None:
         raise HTTPException(404, 'Không tìm thấy voucher cước đã phát hành.')
-    return dict(row)
+    summary = dict(row)
+    if summary.pop('internal') and local_shipping_vouchers.installed(db):
+        local_funding = db.execute(text("""
+            WITH used AS (
+                SELECT a.parcel_id, (a.snapshot->>'shipping_discount_vnd')::bigint AS discount_vnd,
+                       a.snapshot->>'funding_source' AS source
+                FROM public.local_shipping_voucher_allocations a
+                JOIN public.shipping_voucher_holds h ON h.id=a.hold_id
+                LEFT JOIN public.local_shipping_voucher_releases release ON release.order_id=a.order_id
+                WHERE h.code=:code AND release.order_id IS NULL
+            ), confirmed AS (
+                SELECT coalesce(sum(CASE WHEN u.source='PLATFORM_FUNDED'
+                           AND c.outcome->>'local_shipping_platform_reversed_vnd' =
+                               c.details->>'local_shipping_platform_reversed_vnd'
+                           AND c.outcome->>'local_shipping_platform_reversed_vnd' ~ '^[0-9]{1,12}$'
+                           THEN (c.outcome->>'local_shipping_platform_reversed_vnd')::bigint ELSE 0 END),0)
+                           AS platform_reversed_vnd,
+                       coalesce(sum(e.amount_vnd) FILTER (WHERE u.source='SELLER_FUNDED'),0)
+                           AS seller_reversed_vnd
+                FROM used u JOIN public.financial_cases c ON c.parcel_id=u.parcel_id
+                    AND c.kind='REFUND' AND c.status='APPLIED' AND c.reviewed_by IS NOT NULL
+                LEFT JOIN public.local_shipping_funding_events e ON e.parcel_id=u.parcel_id
+                    AND e.case_id=c.id AND e.kind='REVERSAL'
+            )
+            SELECT platform_reversed_vnd AS local_platform_reversed_vnd,
+                   seller_reversed_vnd AS local_seller_reversed_vnd,
+                   (SELECT coalesce(sum(discount_vnd),0) FROM used) -
+                       platform_reversed_vnd - seller_reversed_vnd AS local_net_funding_vnd
+            FROM confirmed
+        """), {'code': code}).mappings().one()
+        summary.update(local_funding)
+    return summary
 
 
 def allocation(db, payload, customer_id, lines, gross_goods, gross_fee, *, lock=False):

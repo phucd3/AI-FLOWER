@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
+import { useStore } from '../context/StoreContext'
 import { api } from '../services/api'
 import { voucherError } from '../utils/voucherForm'
 
@@ -26,6 +27,9 @@ function Amount({ name, label, required, length = 10 }) {
 }
 
 export default function ShippingVoucherIssue({ role, shops }) {
+  const { storefrontMode, storefrontModeStatus } = useStore()
+  const localEnabled = storefrontModeStatus === 'ready' && storefrontMode?.local_shipping_voucher_checkout_enabled === true
+  const fulfillmentLabel = useId()
   const [mode, setMode] = useState('fixed')
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
@@ -54,7 +58,7 @@ export default function ShippingVoucherIssue({ role, shops }) {
       const payload = {
         code,
         funding_source: isAdmin ? 'PLATFORM_FUNDED' : 'SELLER_FUNDED',
-        fulfillment: ['EXTERNAL'],
+        fulfillment: [localEnabled && form.get('fulfillment') === 'INTERNAL' ? 'INTERNAL' : 'EXTERNAL'],
         shop_id: number(form, 'shop', 1, 2147483647, isAdmin ? null : undefined),
         destination_codes: provinces,
         starts_at: start.toISOString(),
@@ -87,8 +91,13 @@ export default function ShippingVoucherIssue({ role, shops }) {
   return <details className="voucherEntry">
     <summary>Voucher vận chuyển</summary>
     <form onSubmit={submit}>
-      <p>{isAdmin ? 'AI FLOWER tài trợ' : 'Shop tài trợ'} · Giao toàn quốc qua hãng</p>
+      <p>{isAdmin ? 'AI FLOWER tài trợ' : 'Shop tài trợ'}{!localEnabled && ' · Giao toàn quốc qua hãng'}</p>
       <fieldset className="voucherFields" disabled={busy}>
+        {localEnabled && <label><span id={fulfillmentLabel}>Phương thức giao</span>
+          <select name="fulfillment" aria-labelledby={fulfillmentLabel} defaultValue="EXTERNAL">
+          <option value="EXTERNAL">Giao qua hãng</option>
+          <option value="INTERNAL">Giao nội thành (COD)</option>
+        </select></label>}
         <label>Mã voucher<input name="code" type="text" maxLength={40} required autoCapitalize="characters" /></label>
         <label>Shop áp dụng<select name="shop" required={!isAdmin}>
           <option value="">{isAdmin ? 'Tất cả Shop' : 'Chọn Shop'}</option>
@@ -117,6 +126,11 @@ export default function ShippingVoucherIssue({ role, shops }) {
         ['Đơn chờ xác minh thanh toán', budget.awaiting_payment_vnd],
         ['Tài trợ đã xác minh, chờ quyết toán', budget.awaiting_settlement_vnd],
         ['Tài trợ đã quyết toán', budget.settled_vnd],
+        ...(budget.local_net_funding_vnd == null ? [] : [
+          ['Tài trợ sàn đã đảo', budget.local_platform_reversed_vnd],
+          ['Tài trợ Shop đã đảo', budget.local_seller_reversed_vnd],
+          ['Tài trợ sau đảo', budget.local_net_funding_vnd],
+        ]),
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{currency.format(value)} đ</dd></div>)}
     </dl>}
     {feedback && <p role="status">{feedback}</p>}

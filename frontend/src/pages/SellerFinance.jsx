@@ -23,6 +23,10 @@ const labels = {
   PAID: 'Đã chi', APPLIED: 'Đã áp dụng', REJECTED: 'Từ chối', FAILED: 'Thất bại',
   SELLER_SETTLEMENT: 'Ghi có quyết toán', SELLER_WITHDRAWAL_HOLD: 'Giữ tiền rút',
   SELLER_PAYOS_TOPUP: 'Nạp tiền qua payOS',
+  SELLER_LOCAL_SHIP_HOLD: 'Giữ tài trợ cước nội thành',
+  SELLER_LOCAL_SHIP_CAPTURE: 'Quyết toán tài trợ cước nội thành',
+  SELLER_LOCAL_SHIP_RELEASE: 'Giải phóng tài trợ cước nội thành',
+  SELLER_LOCAL_SHIP_REVERSAL: 'Đảo tài trợ cước nội thành',
   BENEFICIARY_VIEWED: 'Đã xem thông tin chuyển khoản',
   PAYOS_INTENT: 'Đã ghi nhận ý định chi payOS',
   PAYOS_SENT: 'Đã gửi lệnh chi payOS',
@@ -274,6 +278,8 @@ export function DriverWallet() {
       <dl className="financeMetrics">
         <div className="financeAvailable"><dt>Khả dụng để rút</dt><dd>{money(summary.available)}</dd></div>
         <div><dt>Đang giữ để rút</dt><dd>{money(summary.reserved)}</dd></div>
+        {summary.shipping_funding_reserved != null && <div><dt>Đang giữ tài trợ cước</dt><dd>{money(summary.shipping_funding_reserved)}</dd></div>}
+        {summary.shipping_funding_spent != null && <div><dt>Tài trợ cước đã quyết toán</dt><dd>{money(summary.shipping_funding_spent)}</dd></div>}
         <div><dt>Đã rút</dt><dd>{money(summary.withdrawn)}</dd></div>
       </dl>
       {summary.cod_custody && <dl className="financeMetrics">
@@ -573,7 +579,8 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const amount = amounts.amount
   const amountReady = amounts.complete
   const money = reconciliationMoney
-  const freightReversal = Number(data.platform_freight_reversal_vnd)||0
+  const freightReversal = Number(data.platform_freight_reversal_vnd || 0) +
+    Number(data.local_shipping_platform_reversed_vnd || 0) + Number(data.local_shipping_seller_reversed_vnd || 0)
   const fundingOnly = refund && amount === 0 && Boolean(data.refund_lines?.length || freightReversal)
   const fundingAdjustment = freightReversal>0 && fundingOnly
   const budget = row.funding_return
@@ -605,6 +612,8 @@ function ReconciliationCase({ row, policy, state, refresh }) {
       {data.seller_share != null && <div><dt>Phần nhà bán chịu</dt><dd>{money(data.seller_share)}</dd></div>}
       {data.seller_freight_share!=null&&Number(data.seller_freight_share)>0&&<div><dt>Cước thu hồi Nhà bán</dt><dd>{money(data.seller_freight_share)}</dd></div>}
       {Number(data.platform_freight_reversal_vnd)>0&&<div><dt>Đảo tài trợ cước của sàn</dt><dd>{money(data.platform_freight_reversal_vnd)}</dd></div>}
+      {data.local_shipping_platform_reversed_vnd > 0 && <div><dt>Đảo tài trợ cước nội thành của sàn</dt><dd>{money(data.local_shipping_platform_reversed_vnd)}</dd></div>}
+      {data.local_shipping_seller_reversed_vnd > 0 && <div><dt>Đảo tài trợ cước nội thành của Seller</dt><dd>{money(data.local_shipping_seller_reversed_vnd)}</dd></div>}
       {data.external_resolution_id&&<div><dt>Kết luận hồ sơ kiện</dt><dd>#{data.external_resolution_id}</dd></div>}
       {data.cancel_unfulfilled&&<div><dt>Phạm vi hoàn</dt><dd>Hủy trước bàn giao · toàn bộ tiền hàng và cước</dd></div>}
       {fundingAdjustment
@@ -689,7 +698,8 @@ function CarrierInvoice({parcelId,busy}) {
 }
 
 export function AdminSellerFinance() {
-  const { user } = useStore()
+  const { user, storefrontMode, storefrontModeStatus } = useStore()
+  const localShipping = storefrontModeStatus === 'ready' && storefrontMode?.local_shipping_voucher_checkout_enabled
   const submitCase = async (parcel, body) => {
     if(!Number.isSafeInteger(user?.id))throw new Error('Chưa xác minh được phiên Admin. Hãy tải lại trang trước khi lập hồ sơ.')
     const result=await (COMMERCIAL_LIVE
@@ -796,8 +806,14 @@ export function AdminSellerFinance() {
           {row.settlement_blocked_reason?<p role="status">{row.settlement_blocked_reason}</p>:!['PAID', 'PARTIALLY_REFUNDED'].includes(row.payment_status) ? <p>Kiểm tra chứng từ thu tiền trước khi quyết toán.</p> :
           <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => api.adminSettleParcel(row.seller_order_id, fields,
             {title: 'Quyết toán đơn #' + row.order_id, recipient: row.shop_name, amount: fields.confirmed_amount}))}>
-            <label>Luồng tiền<select name="custody"><option value="PLATFORM">Nền tảng thực giữ</option>{row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}</select></label>
-            <label>Chi phí giao đã xác minh (VND)<input name="shipping_cost" type="number" min="0" step="0.01" required /></label>
+            <label>Luồng tiền<select name="custody" defaultValue={row.local_freight ? 'DIRECT' : 'PLATFORM'}>
+              {!row.local_freight && <option value="PLATFORM">Nền tảng thực giữ</option>}
+              {row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}
+            </select></label>
+            <label>{row.local_freight ? 'Quyền lợi Driver theo cước gốc (VND)' : 'Chi phí giao đã xác minh (VND)'}
+              <input name="shipping_cost" type="number" min="0" step="0.01" required readOnly={Boolean(row.local_freight)}
+                defaultValue={row.local_freight?.driver_entitlement_vnd} />
+            </label>
             <label>Số tiền xác minh (VND)<input name="confirmed_amount" type="number" min="0" step="0.01" defaultValue={Number(row.goods) + Number(row.shipping_charge)} required /></label>
             {row.fulfillment_method==='EXTERNAL'?<CarrierInvoice parcelId={row.seller_order_id} busy={state.busy}/>:<ReferenceField/>}<button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>
           </form></FinancialActionBoundary>}
@@ -891,9 +907,13 @@ export function AdminSellerFinance() {
                   cancel_unfulfilled:!!carrierContext&&carrierCancel,
                   ...(carrierContext&&!carrierCancel&&Number(fields.platform_freight_reversal_vnd)>0
                     ?{platform_freight_reversal_vnd:Number(fields.platform_freight_reversal_vnd)}:{}),
+                  ...(localShipping && !carrierContext && Number(fields.local_shipping_reversal_vnd) > 0
+                    ? { [fields.local_shipping_source === 'SELLER' ? 'local_shipping_seller_reversed_vnd'
+                      : 'local_shipping_platform_reversed_vnd']: Number(fields.local_shipping_reversal_vnd) } : {}),
                   ...(carrierContext ? (!carrierCancel&&currentUnitQuote?{refund_lines:currentUnitQuote.refund_lines}:{}) : refundLines.length ? { refund_lines: refundLines.filter(line =>
                     line.fully_funded ? fields['returned_' + line.id] === 'on' : Number(fields['line_' + line.id]) > 0)
-                    .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]) })) } : {}) } : {}),
+                    .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]),
+                      ...(line.fully_funded && line.quantity != null ? { quantity: line.quantity } : {}) })) } : {}) } : {}),
                 ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
               })})}>
               <label>Mã kiện<input name="parcel_id" type="number" min="1" required value={refundParcel} onChange={event => setRefundParcel(event.target.value)} /></label>
@@ -909,7 +929,7 @@ export function AdminSellerFinance() {
               {carrierContext&&!carrierCancel&&refundLines.map(line=><label key={refundParcel+'-units-'+line.id}>Số lượng hoàn {line.name} · đang giữ {line.reserved_quantity}, đã hoàn {line.refunded_quantity}, còn {line.remaining_quantity}<input aria-label={'Số lượng hoàn '+line.name} type="number" min="0" max={line.remaining_quantity} step="1" value={refundQuantities[line.id]||''} onChange={event=>{setUnitQuote(null);setRefundQuantities(value=>({...value,[line.id]:event.target.value}))}}/></label>)}
               {quotePending&&<p role="status">Đang xác minh phân bổ theo checkout…</p>}{quoteError&&<p role="alert">{quoteError}</p>}
               {!carrierContext&&refundLines.map(line => line.fully_funded ? <label key={refundParcel + '-' + line.id}>
-                <input name={'returned_' + line.id} type="checkbox" />Chứng từ xác nhận đã thu hồi {line.name} · {line.variant} (khách trả 0đ)
+                <input name={'returned_' + line.id} type="checkbox" />Chứng từ xác nhận đã thu hồi {line.quantity ? `đủ ${line.quantity} × ` : ''}{line.name} · {line.variant} (khách trả 0đ)
               </label> : <label key={refundParcel + '-' + line.id}>
                 Hoàn cho {line.name} · {line.variant} (tối đa {money(line.remaining_vnd)})
                 <input name={'line_' + line.id} type="number" min="0" max={line.remaining_vnd} step="1" />
@@ -929,6 +949,13 @@ export function AdminSellerFinance() {
                     <small>Nhập phần được phép đảo theo kết luận đã chọn. Khoản này tách khỏi tiền hoàn khách.</small>
                   </label>}
                 <small>Sau bàn giao, cước hoàn giảm đúng khoản phải trả Nhà bán; không chuyển chi phí hãng sang nền tảng hoặc thu thêm của Khách. Trước bàn giao, Nhà bán chưa được quyết toán.</small>
+              </fieldset>}
+              {caseKind === 'REFUND' && localShipping && !carrierContext && <fieldset className="carrierRefund">
+                <legend>Đảo tài trợ cước nội thành</legend>
+                <label>Nguồn tài trợ cước<select name="local_shipping_source">
+                  <option value="PLATFORM">Nền tảng</option><option value="SELLER">Nhà bán</option>
+                </select></label>
+                <label>Số tiền đảo tài trợ (VND)<input type="number" name="local_shipping_reversal_vnd" min="0" max="100000000" step="1" /></label>
               </fieldset>}
               <label>Kênh hoàn<select name="channel" aria-label="Kênh hoàn" key={carrierContext?.parcel_id||'internal'} defaultValue={carrierContext?'PAYOS':'WALLET'}>{!carrierContext&&<><option value="WALLET">Ví AI FLOWER</option><option value="COD">Thu tiền khi giao</option></>}<option value="PAYOS">payOS</option></select></label>
               <label>Bên đã tài trợ<select name="funded_by" aria-label="Bên đã tài trợ"><option value="PLATFORM">Nền tảng</option>{!carrierContext&&<option value="SELLER">Nhà bán</option>}</select></label>

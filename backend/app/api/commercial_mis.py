@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Numeric, and_, case, cast, column, distinct, func, literal, or_, select, text
+from sqlalchemy import Numeric, and_, case, cast, column, distinct, func, literal, or_, select, table, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
@@ -245,7 +245,14 @@ def _refund_has_item_units(db):
         item = case((entries.c.type == "object", entries.c.value), else_="{}")
         positive_quantity = and_(func.json_type(item, "$.quantity") == "integer",
                                  func.json_extract(item, "$.quantity") > 0)
-    return select(1).select_from(entries).where(positive_quantity).exists()
+    unit_allocation = select(1).select_from(entries).where(positive_quantity).exists()
+    if (db.get_bind().dialect.name == "postgresql" and settings.commercial_data_mode == "TEST"
+            and db.scalar(text("SELECT to_regclass('public.local_shop_voucher_adjustments') IS NOT NULL"))):
+        # The ledger links to a verified refund line even when the buyer paid 0 VND for it.
+        adjustments = table("local_shop_voucher_adjustments", column("case_id"), schema="public")
+        shop_return = select(1).where(adjustments.c.case_id == FinancialCase.id).exists()
+        return or_(unit_allocation, shop_return)
+    return unit_allocation
 
 
 def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_status=None, payment_method=None, seller_id=None):
@@ -305,6 +312,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     carrier_ids={row[0].id for row in found if row[0].fulfillment_method=="EXTERNAL"}
     carrier_recovery={}
     shipping_funding_returns={}
+    seller_shipping_returns={}
     funding_by_parcel = commercial_subsidies.for_parcels(db, parcel_ids)
     subsidy_returns = {}
     subsidy_commission_relief = {}
@@ -337,6 +345,12 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
                 if case_row.parcel_id in carrier_ids:
                     grant_return = Decimal(str(details.get('platform_freight_reversal_vnd',0)))
                     shipping_funding_returns[case_row.parcel_id] = shipping_funding_returns.get(case_row.parcel_id, Decimal(0)) + grant_return
+                else:
+                    outcome = case_row.outcome or {}
+                    for field, totals in (("local_shipping_platform_reversed_vnd", shipping_funding_returns),
+                                          ("local_shipping_seller_reversed_vnd", seller_shipping_returns)):
+                        value = Decimal(outcome.get(field, 0))
+                        totals[case_row.parcel_id] = totals.get(case_row.parcel_id, Decimal(0)) + value
                 refund["margin_adjustment"] += goods + freight - share - freight_recovery
                 refund["seller_share"] += share
             except (ArithmeticError, TypeError, ValueError):
@@ -356,8 +370,21 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
     # Payment allocation uses the complete order, including shops hidden by the
     # requested output filter. Missing a sibling carrier fee changes every ratio.
     external_ids=[row[0].id for row in allocation_rows if row[0].fulfillment_method=="EXTERNAL"]
-    from app.services import shipping_voucher_orders
+    from app.services import local_shipping_vouchers, shipping_voucher_orders
     shipping_vouchers = shipping_voucher_orders.snapshots_by_parcel(db, external_ids)
+    local_vouchers = local_shipping_vouchers.snapshots_by_parcel(
+        db, [row[0].id for row in allocation_rows if row[0].fulfillment_method == "INTERNAL"])
+    local_cash = {}
+    if local_vouchers and db.scalar(text("SELECT to_regclass('public.local_shipping_cod_accounting') IS NOT NULL")):
+        local_cash = {row.parcel_id: row for row in db.execute(text("""
+            SELECT cash.parcel_id, cash.advance_vnd, cash.driver_income_vnd, cash.remittance_vnd, cash.support_vnd,
+                   coalesce(sponsor.amount_vnd,0) AS seller_captured_vnd
+            FROM public.local_shipping_cod_accounting cash
+            LEFT JOIN public.local_shipping_funding_events sponsor
+              ON sponsor.parcel_id=cash.parcel_id AND sponsor.kind='CAPTURE'
+            WHERE cash.parcel_id=ANY(:ids)
+        """), {"ids": list(local_vouchers)})}
+    shipping_vouchers.update(local_vouchers)
     if external_ids:
         carrier_freight.update({row.parcel_id:Decimal(row.freight_vnd) for row in db.scalars(select(ExternalShipment).where(ExternalShipment.parcel_id.in_(external_ids)))})
     parcel_goods = {}
@@ -417,6 +444,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         shipping_funding_return = shipping_funding_returns.get(parcel.id, Decimal(0))
         net_shipping_grant = shipping_grant - shipping_funding_return
         shipping_seller_discount = Decimal(voucher_freight.get('seller_funded_vnd', 0))
+        local = parcel.id in local_vouchers
+        cash = local_cash.get(parcel.id)
+        seller_shipping_reversed = seller_shipping_returns.get(parcel.id, Decimal(0))
+        seller_local_cost = shipping_seller_discount - seller_shipping_reversed if local and cash else Decimal(0)
         shipping_cost = Decimal(settlement.shipping_cost) if settlement else None
         seller_net = Decimal(settlement.seller_net if settlement else parcel.seller_payout or 0)
         refund = refunds.get(parcel.id, {"goods": Decimal("0"), "total": Decimal("0"), "margin_adjustment": Decimal("0"), "seller_share": Decimal("0")})
@@ -448,6 +479,15 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         seller_freight=shipping_charge+net_shipping_grant-carrier_recovery.get(parcel.id,Decimal(0)) if carrier else Decimal(0)
         platform_shipping=Decimal(0) if carrier else shipping_charge
         platform_shipping_cost=Decimal(0) if carrier else shipping_cost
+        gross_platform_shipping = platform_shipping
+        if local:
+            # Customer freight belongs to the COD cash split. Only proven remittance and
+            # captured Seller sponsorship enter platform freight proceeds.
+            platform_shipping = Decimal(cash.remittance_vnd) + seller_local_cost if cash else Decimal(0)
+            gross_platform_shipping = Decimal(cash.remittance_vnd + cash.seller_captured_vnd) if cash else Decimal(0)
+            platform_shipping_cost = Decimal(cash.support_vnd) if cash else None
+        platform_margin_grant = Decimal(0) if local else net_shipping_grant
+        platform_initial_grant = Decimal(0) if local else shipping_grant
         sla = parcel_sla(delivery, parcel.status, now)
         ledger = db.get(WalletTransaction, settlement.ledger_id) if settlement and settlement.ledger_id else None
         ledger_status = None
@@ -514,7 +554,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "cod_unconfirmed_vnd": str(cod_unconfirmed), "cod_pending_vnd": str(pending_cod),
             **sla,
             "sla_on_time": sla["sla_status"] == "ON_TIME" if sla["sla_status"] in SLA_COMPLETED else None,
-            "gross_profit_after_refunds_vnd": str(commission - commission_relief + platform_shipping - platform_shipping_cost - refund["margin_adjustment"] - marketing_net - net_shipping_grant) if settlement and has_refund_allocation else None,
+            "gross_profit_after_refunds_vnd": str(commission - commission_relief + platform_shipping - platform_shipping_cost - refund["margin_adjustment"] - marketing_net - platform_margin_grant) if settlement and platform_shipping_cost is not None and has_refund_allocation else None,
             "platform_marketing_cost_vnd": str(marketing_net + net_shipping_grant) if settlement else None,
             "platform_voucher_vnd": str(funding.voucher_platform),
             "seller_voucher_vnd": str(funding.voucher_seller),
@@ -532,14 +572,20 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "platform_shipping_funding_reversed_vnd": str(shipping_funding_return),
             "platform_shipping_funding_net_vnd": str(net_shipping_grant),
             "seller_shipping_voucher_vnd": str(shipping_seller_discount),
+            "seller_shipping_funding_reversed_vnd": str(seller_shipping_reversed) if local else None,
+            "local_cod_driver_entitlement_vnd": str(voucher_freight["driver_entitlement_vnd"]) if local else None,
+            "local_cod_advance_vnd": str(cash.advance_vnd) if cash else None,
+            "local_cod_remittance_vnd": str(cash.remittance_vnd) if cash else None,
+            "local_cod_driver_support_vnd": str(cash.support_vnd) if cash else None,
             "shipping_cost_vnd": str(shipping_cost) if shipping_cost is not None else None,
             "discount_vnd": str(discount), "refund_vnd": str(refund["total"]),
             "refund_goods_vnd": str(refund["goods"]),
             "refund_has_item_units": parcel.id in refunded_item_parcels,
-            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"]) + seller_freight) if settlement and has_refund_allocation else None,
-            "seller_revenue_vnd": str(seller_net + (settlement.credit-settlement.seller_net if carrier and settlement else seller_freight)), "seller_revenue_estimated": settlement is None,
+            "seller_revenue_after_refunds_vnd": str(max(Decimal(0), goods + marketing_net - commission + commission_relief - refund["seller_share"]) + seller_freight - seller_local_cost) if settlement and has_refund_allocation else None,
+            "seller_revenue_vnd": str(seller_net + (settlement.credit-settlement.seller_net if carrier and settlement else seller_freight)
+                                      - (cash.seller_captured_vnd if cash else 0)), "seller_revenue_estimated": settlement is None,
             "collected_allocated_vnd": str(collected),
-            "gross_platform_profit_vnd": str(commission + platform_shipping - platform_shipping_cost - funding.platform - shipping_grant) if settlement else None,
+            "gross_platform_profit_vnd": str(commission + gross_platform_shipping - platform_shipping_cost - funding.platform - platform_initial_grant) if settlement and platform_shipping_cost is not None else None,
             "settlement_status": "SETTLED" if settlement else "PENDING",
             "settlement_custody": settlement.custody if settlement else None,
         })
@@ -822,6 +868,11 @@ def _finance_csv(rows, response, filename, date_basis):
         ("Seller tài trợ cước VND", "seller_shipping_voucher_vnd"),
         ("Đã đảo tài trợ cước sàn VND", "platform_shipping_funding_reversed_vnd"),
         ("Tài trợ cước sàn sau điều chỉnh VND", "platform_shipping_funding_net_vnd"),
+        ("Đã đảo tài trợ cước Seller VND", "seller_shipping_funding_reversed_vnd"),
+        ("Quyền lợi Driver nội thành VND", "local_cod_driver_entitlement_vnd"),
+        ("Driver đã ứng VND", "local_cod_advance_vnd"),
+        ("Driver đã nộp VND", "local_cod_remittance_vnd"),
+        ("Bù cước cho Driver VND", "local_cod_driver_support_vnd"),
     )
     writer.writerow([label for label, _ in columns] + ["Mốc lọc"])
     for row in rows:
@@ -2080,7 +2131,7 @@ def pause_crm_campaign(campaign_id: int, user: User = Depends(current_user), db:
 
 @router.get("/admin/crm/campaigns/{campaign_id}/report")
 def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    from app.services import carrier_voucher_stack, mixed_voucher_reservations
+    from app.services import carrier_voucher_stack, local_goods_vouchers, mixed_voucher_reservations
 
     if user.role != "ADMIN":
         raise HTTPException(403, "Admin role required")
@@ -2094,10 +2145,13 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
     active_window = [VoucherRedemption.created_at >= campaign.approved_at]
     if campaign.paused_at:
         active_window.append(VoucherRedemption.created_at < campaign.paused_at)
-    stack_installed = carrier_voucher_stack.installed(db)
-    if stack_installed:
-        active_window.append(text("""
-            NOT EXISTS (SELECT FROM public.carrier_shop_vouchers stacked
+    stack_prefixes = [
+        prefix for prefix, stack in (("carrier", carrier_voucher_stack), ("local", local_goods_vouchers))
+        if stack.installed(db)
+    ]
+    for prefix in stack_prefixes:
+        active_window.append(text(f"""
+            NOT EXISTS (SELECT FROM public.{prefix}_shop_vouchers stacked
                         WHERE stacked.order_id=voucher_redemptions.order_id
                           AND stacked.voucher_id=voucher_redemptions.voucher_id)
         """))
@@ -2142,10 +2196,10 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
         count += shared_count
         discount += shared_discount
         goods += shared_goods
-    if stack_installed:
-        stacked_count, stacked_discount, stacked_goods = db.execute(text("""
+    for prefix in stack_prefixes:
+        stacked_count, stacked_discount, stacked_goods = db.execute(text(f"""
             SELECT count(*), coalesce(sum(stacked.discount_vnd), 0), coalesce(sum(parcel.subtotal), 0)
-            FROM public.carrier_shop_vouchers stacked
+            FROM public.{prefix}_shop_vouchers stacked
             JOIN public.orders o ON o.id=stacked.order_id
             JOIN public.payments payment ON payment.order_id=o.id
             JOIN public.seller_orders parcel ON parcel.id=stacked.parcel_id AND parcel.order_id=o.id
@@ -2155,7 +2209,7 @@ def report_crm_campaign(campaign_id: int, user: User = Depends(current_user), db
                 AND payment.status='PAID' AND payment.paid_at IS NOT NULL
                 AND stacked.created_at AT TIME ZONE 'UTC'>=:approved_at
                 AND (CAST(:paused_at AS timestamp) IS NULL OR stacked.created_at AT TIME ZONE 'UTC'<:paused_at)
-                AND NOT EXISTS (SELECT FROM public.carrier_shop_voucher_releases release
+                AND NOT EXISTS (SELECT FROM public.{prefix}_shop_voucher_releases release
                                 WHERE release.order_id=stacked.order_id)
         """), {"shop_id": campaign.shop_id, "voucher_id": campaign.voucher_id,
                "approved_at": campaign.approved_at, "paused_at": campaign.paused_at}).one()

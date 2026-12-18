@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.services import commercial_money, commercial_subsidies, finance_approval, payment_policy
+from app.services import commercial_money, commercial_subsidies, finance_approval, local_shipping_funding, payment_policy
 from app.models import (
     Order, User, Seller, SellerBankAccount, SellerFinanceEvent, SellerOrder, SellerSettlement,
     SellerWithdrawal, Wallet, WalletTransaction,
@@ -25,7 +25,10 @@ PAYOUT = "SELLER_WITHDRAWAL_PAID"
 REFUND_RECOVERY = "SELLER_REFUND_RECOVERY"
 COMMISSION_REFUND = "SELLER_COMMISSION_REFUND"
 PAYOS_FUNDING = "SELLER_PAYOS_TOPUP"
-SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY, PAYOS_FUNDING, COMMISSION_REFUND)
+SELLER_MOVEMENTS = (CREDIT, HOLD, RELEASE, PAYOUT, REFUND_RECOVERY, PAYOS_FUNDING, COMMISSION_REFUND,
+                    *local_shipping_funding.MOVEMENTS)
+AVAILABLE_CREDITS = (CREDIT, RELEASE, COMMISSION_REFUND, local_shipping_funding.RELEASE, local_shipping_funding.REVERSAL)
+AVAILABLE_DEBITS = (HOLD, REFUND_RECOVERY, local_shipping_funding.HOLD)
 RESERVED = ("PENDING", "APPROVED", "PROCESSING")
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -43,8 +46,8 @@ def event(db, actor, subject, subject_id, action, *, evidence=None, reason=None)
 
 def available_amount(wallet_id):
     movements = case(
-        (WalletTransaction.tx_type.in_((CREDIT, RELEASE, COMMISSION_REFUND)), WalletTransaction.amount),
-        (WalletTransaction.tx_type.in_((HOLD, REFUND_RECOVERY)), -WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_(AVAILABLE_CREDITS), WalletTransaction.amount),
+        (WalletTransaction.tx_type.in_(AVAILABLE_DEBITS), -WalletTransaction.amount),
         else_=ZERO,
     )
     return select(func.coalesce(func.sum(movements), ZERO)).where(
@@ -90,7 +93,7 @@ def credit_payos_funding(db, user_id, amount, funding_id):
 
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
     # Same parent lock as cancellation and failed-return refund.
-    from app.services import external_finance
+    from app.services import external_finance, local_shipping_remittance, local_shipping_vouchers
     candidate=db.get(SellerOrder,parcel_id)
     carrier=candidate is not None and external_finance.external(candidate)
     if carrier:external_finance.operator(db,actor)
@@ -104,6 +107,13 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             raise HTTPException(403, 'Cần Financial Admin đang hoạt động để đối soát COD.')
         finance_approval.enforce_limit(confirmed_amount)
     order, parcel = reconciliation.lock_parcel(db, parcel_id)
+    local_shipping = local_shipping_vouchers.snapshot(db, parcel_id) if not carrier else None
+    if local_shipping:
+        operator = db.get(User, actor)
+        if not operator or operator.status != "ACTIVE" or not reconciliation.can_review(operator):
+            raise HTTPException(403, "Cần Financial Admin đang hoạt động để quyết toán cước nội thành.")
+        if custody != "DIRECT" or shipping_cost != local_shipping["driver_entitlement_vnd"]:
+            raise HTTPException(409, "Quyết toán trực tiếp phải khớp quyền lợi Driver theo cước gốc.")
     prior = db.get(SellerSettlement, parcel_id)
     if prior:
         if custody == "DIRECT":
@@ -123,7 +133,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             or not delivery.job or delivery.job.status != "DELIVERED" or not delivery.job.delivered_at):
         raise HTTPException(409, "Chưa có bằng chứng giao hàng hoàn tất")
     hardening = reconciliation.enabled()
-    if (not payment or payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if carrier else {"PAID", "PARTIALLY_REFUNDED"} if hardening else {"PAID"})
+    if (not payment or payment.status not in ({"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if (carrier or local_shipping) else {"PAID", "PARTIALLY_REFUNDED"} if hardening else {"PAID"})
             or order.payment_status != payment.status
             or not payment.paid_at or not payment.transaction_code or payment.method not in {"COD", "WALLET", "PAYOS"}):
         raise HTTPException(409, "Đơn chưa có thanh toán đủ đã xác minh hoặc cần đối soát hoàn tiền")
@@ -134,7 +144,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
     if carrier:external_finance.carrier_cost_proof(db,parcel,actor,evidence,shipping_cost)
     funding = commercial_subsidies.for_parcels(db, [parcel_id]).get(parcel_id, commercial_subsidies.Funding())
     if not (goods + funding.platform >= commission >= ZERO and shipping_charge >= ZERO
-            and (carrier or reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost))):
+            and (carrier or local_shipping or reconciliation.approved_shipping(db, parcel_id, shipping_charge, shipping_cost))):
         raise HTTPException(409, "Chi phí giao thực tế hoặc phân bổ phí cần được đối soát riêng")
     seller_net = goods + funding.platform - commission
     if abs(seller_net - parcel.seller_payout) > (ZERO if funding.platform else CENT):
@@ -149,6 +159,15 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         seller_net -= reconciliation.sum_detail(refunds, "seller_share") + reversed_subsidy
         if retained_subsidy < ZERO or seller_net < ZERO:
             raise HTTPException(409, "Phân bổ hoàn tiền vượt quyền lợi Seller đã xác minh")
+    local_accounting = None
+    if local_shipping:
+        if payment.method != "COD" or not hardening:
+            raise HTTPException(409, "Cước nội thành cần thanh toán COD và điều kiện quyết toán TEST.")
+        local_accounting = local_shipping_remittance.ready_to_settle(db, delivery.job)
+        if payment.status == "REFUNDED" and (
+                reconciliation.sum_detail(refunds, "goods") + reconciliation.sum_detail(refunds, "freight")
+                != goods + shipping_charge):
+            raise HTTPException(409, "Hồ sơ hoàn toàn bộ phải khớp tiền khách đã thu.")
     if payment.method == "COD":
         if guarded() and not cod.matched_full_advance(delivery.job, goods):
             raise HTTPException(409, 'Cần chứng từ ứng tiền của Driver và nhận tiền của Seller đã được duyệt.')
@@ -207,6 +226,11 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         reconciliation.post_obligation(db, parcel_id, "COMMISSION", commission_debt, f"settlement:{parcel_id}", actor)
     event(db, actor, "SETTLEMENT", parcel_id, "RECONCILED", evidence=evidence)
     db.flush()
+    if local_accounting:
+        from app.services import local_shipping_funding
+
+        local_shipping_remittance.record_settlement(db, row, local_accounting)
+        local_shipping_funding.capture(db, parcel_id)
     return row
 
 
@@ -365,6 +389,7 @@ def seller_summary(db, seller):
 
         classified = seller_capital_w03.verified_capital(db, seller.user_id)
         restricted = classified - seller_capital_w03.spent_capital(db, seller.user_id)
+    shipping_reserved, shipping_spent = local_shipping_funding.balance_breakdown(db, seller.user_id)
     return {key: str(value) for key, value in {
         "recognized_net": total, "recognized_outside_platform": total - held, "pending_estimate": pending,
         "available": max(ZERO, balance), "reserved": reserved, "withdrawn": paid,
@@ -372,7 +397,11 @@ def seller_summary(db, seller):
         **({"commission_refunded":fee_refunds} if settings.finance_closure_w041_test_enabled or fee_refunds else {}),
         "funded": funded,
         "restricted_funding": restricted, "legacy_funding_unclassified": funded - classified,
-        "reconciliation_difference": held + fee_refunds - (max(ZERO, balance) + reserved + paid + recovered),
+        **({"shipping_funding_reserved": shipping_reserved, "shipping_funding_spent": shipping_spent}
+           if shipping_reserved or shipping_spent else {}),
+        "reconciliation_difference": held + fee_refunds - (
+            max(ZERO, balance) + reserved + paid + recovered + shipping_reserved + shipping_spent
+        ),
     }.items()}
 
 

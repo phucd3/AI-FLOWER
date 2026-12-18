@@ -49,6 +49,8 @@ from app.services.catalog_search import matches as catalog_matches, parse_query 
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
 from app.services import carrier_voucher_stack, commercial_subsidies, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
+from app.services import local_goods_vouchers, local_shipping_vouchers
+from app.api.local_shipping_finance import router as local_shipping_finance_router
 from app.api.receipts import router as receipt_router
 from app.api.review_management import router as review_management_router
 from app.services.order_state_service import InvalidOrderTransitionError, aggregate_order_status, update_order_status
@@ -130,6 +132,7 @@ router = APIRouter()
 router.include_router(review_management_router)
 router.include_router(receipt_router)
 router.include_router(payos_router)
+router.include_router(local_shipping_finance_router)
 _demo_otp_sink: dict[tuple[str, str], tuple[str, datetime]] = {}
 logger = logging.getLogger(__name__)
 
@@ -322,12 +325,22 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
     share_location = not settings.commercial_live or (active and job.driver and job.driver.status in {"AVAILABLE", "BUSY"})
     share_recipient = not (settings.commercial_live and driver_view and not active)
     sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
+    cod_data = cod.job_cod(job)
+    if driver_view and cod_data and job.status == "DELIVERED" and settings.commercial_live:
+        from sqlalchemy.orm import object_session
+        from app.services import local_shipping_remittance
+
+        db = object_session(job)
+        if db is not None:
+            commerce = local_shipping_remittance.projection(db, job)
+            if commerce is not None:
+                cod_data["local_freight"] = commerce
     return {
         "attempt": 1 + sum(event.event_type == attempts.RETRY_EVENT for event in job.events),
         "id": job.id, "status": job.status, "delivery_id": job.delivery_id,
         "order_id": order.id if order else None, "order_code": order.order_code if order else None,
         "seller_order_id": seller_order.id if seller_order else None,
-        "cod": cod.job_cod(job),
+        "cod": cod_data,
         "driver_id": job.driver_id, "assigned_at": job.assigned_at, "accepted_at": job.accepted_at,
         "picked_up_at": job.picked_up_at, "delivered_at": job.delivered_at,
         "delivery": {
@@ -1445,6 +1458,9 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
         DeliveryEvent.event_type == "COD_COLLECTION_REVIEWED"
     )).all()
     review_by_report = {int((event.metadata_json or {}).get("report_event_id", 0)): event for event in reviews}
+    from app.services import local_shipping_remittance
+
+    local_freight_enabled = finance_reconciliation.can_review(user) and local_shipping_remittance.available(db)
     result = []
     for event in reports:
         metadata = event.metadata_json or {}
@@ -1464,8 +1480,14 @@ def admin_cod_collection_reports(user: User = Depends(current_user), db: Session
               and payment.paid_at and payment.transaction_code
               and cod.confirmed_collections(db, seller_order.order_id).get(seller_order.id, Decimal(0)) == seller_order.subtotal + delivery.delivery_fee
             and cod.matched_full_advance(job, seller_order.subtotal))
+        freight = (local_shipping_remittance.projection(db, job, admin=True)
+                   if local_freight_enabled and event.event_type == cod.COLLECTION and job
+                   and review_metadata.get("approved") is True else None)
+        if freight is not None:
+            direct_allowed = freight["can_settle"]
         result.append({
             "can_direct_settle": direct_allowed,
+            **({"local_freight": freight} if freight is not None else {}),
             "shipping_charge": str(delivery.delivery_fee) if delivery else None,
             "direct_settled": bool(settlement and settlement.custody == "DIRECT"),
             "report_id": event.id,
@@ -6624,6 +6646,12 @@ def _require_mixed_shop(shop_id, shops):
         raise HTTPException(409, "Nhóm thanh toán phải chứa dòng hàng của đúng một Shop.")
 
 
+def _local_quote_voucher_terms(freight, stack):
+    if not freight:
+        return None
+    return {"freight": freight, **({"shop": stack.quote_binding()} if stack else {})}
+
+
 class MixedVoucherGroupIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shop_id: CartPositiveInteger
@@ -6707,8 +6735,10 @@ def _create_shipping_voucher(db, user, payload, funding_source):
             or len(set(payload.destination_codes)) != len(payload.destination_codes)
             or payload.per_customer_limit > payload.usage_limit):
         raise HTTPException(422, 'Kiểm tra thời hạn, phạm vi, lượt và hình thức giảm cước.')
-    if payload.fulfillment != ['EXTERNAL']:
-        raise HTTPException(409, 'Chỉ phát hành voucher cước cho nhóm giao qua hãng trên TEST.')
+    if len(payload.fulfillment) != 1:
+        raise HTTPException(409, 'Chọn đúng một phương thức giao cho mã voucher cước.')
+    if payload.fulfillment == ['INTERNAL'] and not local_goods_vouchers.available(db):
+        raise HTTPException(409, 'Chưa mở voucher cước COD nội thành trên TEST.')
     issued = shipping_voucher_orders.issue(db, user, payload, expected_source=funding_source)
     db.commit()
     return issued
@@ -7664,6 +7694,8 @@ def delivery_quote(
     loyalty_points: int = 0,
     mixed_shop_id: Annotated[int | None, Query(gt=0, le=2_147_483_647)] = None,
     mixed_voucher_plan_id: Annotated[MixedVoucherPlanId | None, Query()] = None,
+    shipping_voucher_hold_id: Annotated[MixedVoucherPlanId | None, Query()] = None,
+    platform_voucher_code: Annotated[str | None, Query(min_length=3, max_length=40)] = None,
     payment_method: Literal["COD", "WALLET", "PAYOS", "DEMO", "QR_BANKING"] | None = None,
 ):
     if user.role != "CUSTOMER":
@@ -7691,6 +7723,10 @@ def delivery_quote(
     wanted = _parse_cart_item_ids(cart_item_ids)
     if mixed_voucher_plan_id and (mixed_shop_id is None or voucher_code is not None):
         raise HTTPException(422, 'Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
+    if platform_voucher_code and not (shipping_voucher_hold_id and voucher_code):
+        raise HTTPException(422, 'Chọn đủ mã Shop và voucher cước cho tổ hợp COD nội thành.')
+    if shipping_voucher_hold_id and (mixed_shop_id is None or payment_method != "COD" or saved_address is None or loyalty_points):
+        raise HTTPException(422, 'Chọn nhóm COD nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
     _require_mixed_checkout(mixed_shop_id, customer_id, wanted)
     cart_items, shops = _quote_cart(db, customer_id, wanted)
     _require_mixed_shop(mixed_shop_id, shops)
@@ -7831,8 +7867,10 @@ def delivery_quote(
     known_etas = [x["estimated_minutes"] for x in details if x["estimated_minutes"] is not None]
     fee_values = [row["fee"] for row in details]
     total_fee = sum(fee_values) if eligible else None
+    original_fee = total_fee
     subtotal = discount = total = None
     voucher = None
+    local_freight = stack = None
     voucher_adjusted = False
     redemption = loyalty_checkout.Redemption()
     if eligible:
@@ -7842,12 +7880,34 @@ def delivery_quote(
             line_amounts[item.id] = _checkout_line(db, item)[2]
             shop_subtotals[item.product.shop.id] += line_amounts[item.id]
         subtotal = sum(shop_subtotals.values(), Decimal("0"))
-        voucher, discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
-            db, customer_id, voucher_code, shop_subtotals, lines=((item, line_amounts[item.id]) for item in cart_items),
-            mixed_shop_id=mixed_shop_id, mixed_voucher_plan_id=mixed_voucher_plan_id, fulfillment='INTERNAL',
-            net_freight=total_fee, payment_method=payment_method)
-        _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, line_amounts,
-                                           voucher_line_ids, discount, mixed_voucher=mixed_voucher)
+        lines = [(item, line_amounts[item.id]) for item in cart_items]
+        if shipping_voucher_hold_id:
+            if not local_goods_vouchers.available(db):
+                raise HTTPException(409, 'Chưa mở voucher cước COD nội thành trên TEST.')
+            local_freight = local_shipping_vouchers.allocation(
+                db, hold_id=shipping_voucher_hold_id, customer_id=customer_id, shop_id=mixed_shop_id,
+                lines=cart_items, gross_goods=subtotal, gross_fee=original_fee, city=saved_address.city,
+                service_date=delivery_date)
+            total_fee = Decimal(local_freight['customer_shipping_vnd'])
+            details[0]['fee'] = total_fee
+        if platform_voucher_code:
+            stack = local_goods_vouchers.price(
+                db, customer_id, mixed_shop_id, voucher_code, platform_voucher_code, shop_subtotals,
+                lines, total_fee, _price_checkout_voucher)
+            voucher, primary_discount, _, voucher_line_ids, _ = stack.primary
+            discount, voucher_adjusted = primary_discount + stack.shop_discount, stack.adjusted
+            mixed_voucher = None
+        else:
+            voucher, primary_discount, voucher_line_ids, mixed_voucher, voucher_adjusted = _checkout_group_voucher(
+                db, customer_id, voucher_code, shop_subtotals, lines=lines,
+                mixed_shop_id=mixed_shop_id, mixed_voucher_plan_id=mixed_voucher_plan_id, fulfillment='INTERNAL',
+                net_freight=total_fee, payment_method=payment_method)
+            discount = primary_discount
+        priced_amounts = {item.id: gross - (stack.shop_lines.get(item.id, 0) if stack else 0) for item, gross in lines}
+        _, redemption = _checkout_discounts(db, customer_id, loyalty_points, cart_items, priced_amounts,
+                                           voucher_line_ids, primary_discount, mixed_voucher=mixed_voucher)
+        if local_freight and subtotal - discount <= 0:
+            raise HTTPException(409, 'COD nội thành cần số tiền hàng thực thu dương cho mỗi kiện.')
         total = _checkout_total(subtotal, total_fee, discount + redemption.discount, payment_method=payment_method)
     quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
@@ -7867,6 +7927,7 @@ def delivery_quote(
             loyalty_points=redemption.points, loyalty_rate=redemption.rate,
             mixed_shop_id=mixed_shop_id,
             mixed_voucher_plan_id=mixed_voucher_plan_id,
+            local_voucher_terms=_local_quote_voucher_terms(local_freight, stack),
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
@@ -7878,7 +7939,7 @@ def delivery_quote(
                 net_freight=total_fee, payment_method=payment_method)
         if saved_address is not None:
             shipping_voucher_proof = shipping_voucher_preview.quote_proof(db, customer_id, mixed_shop_id,
-                'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, total_fee, quote_expires_at)
+                'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, original_fee, quote_expires_at)
     return {"delivery_type": requested_type,
             "tariff_type": tariff_type,
             "delivery_date": delivery_date,
@@ -7912,6 +7973,8 @@ def delivery_quote(
             "quote_expires_at": quote_expires_at,
             **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),
             **({'shipping_voucher_proof': shipping_voucher_proof} if shipping_voucher_proof else {}),
+            **({'shipping_voucher': local_freight} if local_freight else {}),
+            **({'goods_vouchers': stack.quote_vouchers()} if stack else {}),
             "eta_min": min(known_etas) if known_etas and eligible else None,
             "eta_max": max(known_etas) if known_etas and eligible else None,
             "shops": details}
@@ -7994,8 +8057,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if settings.commercial_live and idempotency_key is None:
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
     _require_mixed_checkout(payload.mixed_shop_id, user.id, payload.cart_item_ids)
-    if payload.shipping_voucher_hold_id is not None and not is_external:
-        raise HTTPException(409, 'Voucher cước nội thành chưa được nghiệm thu đối soát COD và Driver.')
+    local_freight_requested = payload.shipping_voucher_hold_id is not None and not is_external
+    if local_freight_requested and (payload.payment_method != "COD" or not payload.address_id or payload.loyalty_points):
+        raise HTTPException(422, 'Chọn nhóm COD nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
     hash_exclusions = {"delivery_quote_token", "expected_total"}
     if payload.mixed_shop_id is None:
         hash_exclusions.add("mixed_shop_id")
@@ -8018,6 +8082,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     prior = _checkout_replay(db, user, idempotency_key, request_hash, response)
     if prior is not None:
         return prior
+    if local_freight_requested and not local_goods_vouchers.available(db):
+        raise HTTPException(409, 'Chưa mở voucher cước COD nội thành trên TEST.')
     is_payos = payload.payment_method == "PAYOS"
     is_demo = payload.payment_method == "DEMO"
     is_cod = payload.payment_method == "COD"
@@ -8264,14 +8330,25 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if payload.shipping_voucher_hold_id:
         active_shop = payload.mixed_shop_id
         gross_shipping_fee = shop_delivery_fees[active_shop]
-        shipping_voucher = shipping_voucher_orders.allocation(
-            db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee)
+        if is_external:
+            shipping_voucher = shipping_voucher_orders.allocation(
+                db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee)
+        else:
+            shipping_voucher = local_shipping_vouchers.allocation(
+                db, hold_id=payload.shipping_voucher_hold_id, customer_id=customer_id, shop_id=active_shop,
+                lines=checkout_items, gross_goods=subtotal, gross_fee=gross_shipping_fee, city=payload.shipping_city,
+                service_date=payload.requested_delivery_date)
         total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
     lines = [(item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows]
     stack = None
     if payload.platform_voucher_code:
-        stack = carrier_voucher_stack.price(
-            db, payload, customer_id, shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, lock=True)
+        if is_external:
+            stack = carrier_voucher_stack.price(
+                db, payload, customer_id, shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, lock=True)
+        else:
+            stack = local_goods_vouchers.price(
+                db, customer_id, payload.mixed_shop_id, payload.voucher_code, payload.platform_voucher_code,
+                shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, lock=True)
         voucher, primary_discount, _, voucher_line_ids, _ = stack.primary
         mixed_voucher, voucher_adjusted = None, stack.adjusted
     else:
@@ -8285,14 +8362,23 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     discount = primary_discount + (stack.shop_discount if stack else 0)
     if shipping_voucher:
         # Cancellation takes the goods-voucher lock before the shipping-voucher lock.
-        locked_shipping_voucher = shipping_voucher_orders.allocation(
-            db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee, lock=True)
+        if is_external:
+            locked_shipping_voucher = shipping_voucher_orders.allocation(
+                db, payload, customer_id, checkout_items, subtotal, gross_shipping_fee, lock=True)
+        else:
+            locked_shipping_voucher = local_shipping_vouchers.allocation(
+                db, hold_id=payload.shipping_voucher_hold_id, customer_id=customer_id, shop_id=active_shop,
+                lines=checkout_items, gross_goods=subtotal, gross_fee=gross_shipping_fee, city=payload.shipping_city,
+                service_date=payload.requested_delivery_date, lock=True)
+            if subtotal - discount <= 0:
+                raise HTTPException(409, 'COD nội thành cần số tiền hàng thực thu dương cho mỗi kiện.')
         if locked_shipping_voucher != shipping_voucher:
             raise HTTPException(409, 'DELIVERY_QUOTE_CHANGED')
         shop_delivery_fees[active_shop] = total_delivery_fee
-        packing_by_shop[active_shop] = packing_by_shop[active_shop] | {
-            'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
-    if stack:
+        if is_external:
+            packing_by_shop[active_shop] = packing_by_shop[active_shop] | {
+                'fee_vnd': shipping_voucher['customer_shipping_vnd'], 'shipping_voucher': shipping_voucher}
+    if stack and is_external:
         packing_by_shop[payload.mixed_shop_id] = packing_by_shop[payload.mixed_shop_id] | {
             'stacked_shop_voucher': stack.quote_binding()}
     priced_amounts = {item.id: gross - shop_lines.get(item.id, 0) for item, gross in lines}
@@ -8327,6 +8413,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             loyalty_points=redemption.points, loyalty_rate=redemption.rate,
             mixed_shop_id=payload.mixed_shop_id,
             mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
+            local_voucher_terms=_local_quote_voucher_terms(shipping_voucher, stack),
         )
         quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
@@ -8520,6 +8607,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             external.snapshot(db,order,so,quote_id,packing_by_shop[shop.id],refund_pricing=refund_pricing)
             if shipping_voucher:
                 shipping_voucher_orders.attach(db, shipping_voucher, order, so)
+        elif local_freight_requested:
+            local_shipping_vouchers.attach(db, shipping_voucher, order, so)
+            if stack:
+                local_goods_vouchers.snapshot(db, stack, order, so, loyalty_items)
     if voucher and primary_discount:
         commercial_vouchers.snapshot_funding(db, voucher, funded_items, voucher_policy)
     loyalty_checkout.reserve(db, order, redemption, loyalty_parcels, loyalty_items, capture=is_wallet)
@@ -8548,6 +8639,8 @@ def get_order(order_id:int,user:User,db:Session):
     if not order: raise HTTPException(404,"Order not found")
     if settings.commercial_live and order.delivery_type == 'EXTERNAL':
         order.applied_vouchers = carrier_voucher_stack.order_vouchers(db, order)
+    elif settings.commercial_live and settings.commercial_data_mode == 'TEST':
+        order.applied_vouchers = local_goods_vouchers.order_vouchers(db, order)
     return order
 
 @router.get("/orders",response_model=list[OrderOut])
@@ -8701,13 +8794,14 @@ def _release_cancelled_voucher(db: Session, order: Order) -> None:
         mixed_voucher_reservations.release_cancelled_order(db, order.id)
         redemption = db.scalar(select(VoucherRedemption).where(
             VoucherRedemption.order_id == order.id, VoucherRedemption.customer_id == order.customer_id))
-        shop_voucher_id = carrier_voucher_stack.active_shop(db, order.id) if order.delivery_type == 'EXTERNAL' else None
+        stack_store = carrier_voucher_stack if order.delivery_type == 'EXTERNAL' else local_goods_vouchers
+        shop_voucher_id = stack_store.active_shop(db, order.id)
         voucher_ids = {value for value in (redemption.voucher_id if redemption else None, shop_voucher_id) if value is not None}
         if voucher_ids:
             for voucher in db.scalars(select(Voucher).where(Voucher.id.in_(voucher_ids))
                                       .order_by(Voucher.id).with_for_update()):
                 if voucher.id == shop_voucher_id:
-                    carrier_voucher_stack.release_shop(db, order.id, voucher)
+                    stack_store.release_shop(db, order.id, voucher)
                 elif voucher.used_count > 0:
                     voucher.used_count -= 1
             if redemption:
@@ -8716,6 +8810,9 @@ def _release_cancelled_voucher(db: Session, order: Order) -> None:
     if order.delivery_type == 'EXTERNAL' and shipping_voucher_orders.installed(db):
         db.flush()
         shipping_voucher_orders.release_pre_handoff(db, order)
+    elif order.delivery_type != 'EXTERNAL' and local_shipping_vouchers.order_snapshot(db, order.id):
+        db.flush()
+        local_shipping_vouchers.release_pre_handoff(db, order)
 
 
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)

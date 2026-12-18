@@ -26,7 +26,13 @@ def available(db):
 
 
 def _quote_digest(customer_id, details):
+    if details['group']['fulfillment'] == 'INTERNAL':
+        return stable_hash(['shipping-voucher-preview-local-v1', customer_id, details, driver_rate_snapshot()])
     return stable_hash(['shipping-voucher-preview-v1', customer_id, details])
+
+
+def driver_rate_snapshot():
+    return format(settings.driver_earning_rate.normalize(), 'f')
 
 
 def quote_proof(db, customer_id, shop_id, fulfillment, city, cart_item_ids, service_date, subtotal, freight, expires_at):
@@ -181,6 +187,8 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     for row in rows:
         proof = proof_by_group[row['shop_id'], row['fulfillment']]
         row.update(cart_item_ids=sorted(proof.cart_item_ids), service_date=proof.service_date.isoformat())
+        if row['fulfillment'] == 'INTERNAL':
+            row['driver_earning_rate'] = driver_rate_snapshot()
     amounts = {f"{row['shop_id']}:{row['fulfillment']}": row['shipping_discount_vnd'] for row in rows}
     if amounts != payload.expected_discounts_vnd:
         raise HTTPException(409, 'Phần giảm cước đã thay đổi. Hãy kiểm tra lại báo giá.')
@@ -192,7 +200,7 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     """), {'code': code, 'customer_id': customer_id, 'now': now}).one()
     if total >= limits[0] or personal >= limits[1]:
         raise HTTPException(409, 'Voucher cước đã hết lượt giữ chỗ.')
-    from app.services import shipping_voucher_orders
+    from app.services import local_shipping_vouchers, shipping_voucher_orders
     order_schema = shipping_voucher_orders.installed(db)
     if order_schema:
         budget = db.execute(text("""
@@ -200,8 +208,8 @@ def create_hold(db, customer_id, payload, *, verify_cart):
             FROM public.shipping_voucher_preview_policies p
             CROSS JOIN LATERAL public.shipping_voucher_exposure(p.code,:customer_id) e WHERE p.code=:code
         """), {'code': code, 'customer_id': customer_id}).one()
-        if budget.budget_vnd is not None and any(row['fulfillment'] != 'EXTERNAL' for row in rows):
-            raise HTTPException(409, 'Chỉ giữ voucher cước đã phát hành cho nhóm giao qua hãng trên TEST.')
+        if budget.budget_vnd is not None and any(row['fulfillment'] == 'INTERNAL' for row in rows):
+            local_shipping_vouchers.require_checkout(db)
         if budget.active_uses >= limits[0] or budget.customer_uses >= limits[1]:
             raise HTTPException(409, 'Voucher cước đã hết lượt giữ chỗ.')
         if budget.budget_vnd is not None and budget.exposure + calculated['total_shipping_discount_vnd'] > budget.budget_vnd:

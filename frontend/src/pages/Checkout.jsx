@@ -45,6 +45,10 @@ function InternalCheckout({ group } = {}) {
   const location = useLocation()
   const [voucherCode, setVoucherCode] = useState(() => String(location.state?.voucherCode || '').slice(0, VOUCHER_LENGTH))
   const [voucherPreview, setVoucherPreview] = useState(null)
+  const [platformVoucherInput, setPlatformVoucherInput] = useState('')
+  const shippingHoldId = group?.shippingHoldId
+  const code = (group?.voucher ?? voucherCode).trim()
+  const platformVoucherCode = shippingHoldId && code && !group?.voucherPlanId ? platformVoucherInput.trim() : ''
   const nav = useNavigate()
   const scope = group?.scope
   const container = group ? 'section' : 'main'
@@ -116,7 +120,8 @@ function InternalCheckout({ group } = {}) {
   const [district, setDistrict] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
   const [slot, setSlot] = useState(COMMERCIAL_LIVE ? '' : '17:00-18:00')
-  const [method, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
+  const [selectedMethod, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
+  const method = shippingHoldId ? 'COD' : selectedMethod
   useEffect(() => { if (!walletAllowed) setMethod(value => value === 'WALLET' ? 'COD' : value) }, [walletAllowed])
   const [note, setNote] = useState('')
   const [message, setMessage] = useState('')
@@ -253,15 +258,17 @@ function InternalCheckout({ group } = {}) {
   const deliveryParams = useMemo(() => ({
     delivery_type: deliveryType, delivery_date: deliveryDate, time_slot: slot,
     ...(COMMERCIAL_LIVE ? { payment_method: method } : {}),
-    ...(COMMERCIAL_LIVE && Number(loyaltyPoints) > 0 ? { loyalty_points: Number(loyaltyPoints) } : {}),
+    ...(COMMERCIAL_LIVE && !shippingHoldId && Number(loyaltyPoints) > 0 ? { loyalty_points: Number(loyaltyPoints) } : {}),
     ...(addressId ? { address_id: addressId } : {}),
     ...(!COMMERCIAL_LIVE ? { shipping_city: city, shipping_district: district,
       ...(latitude !== '' && longitude !== '' ? { latitude, longitude } : {}) } : {}),
     ...(itemsParam ? { cart_item_ids: itemsParam } : {}),
     ...(group ? { mixed_shop_id: group.shopId } : {}),
-    ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {})
+    ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {}),
+    ...(shippingHoldId ? { shipping_voucher_hold_id: shippingHoldId, ...(code ? { voucher_code: code } : {}),
+      ...(platformVoucherCode ? { platform_voucher_code: platformVoucherCode } : {}) } : {})
   }), [deliveryType, deliveryDate, slot, city, district, addressId, latitude, longitude, itemsParam, loyaltyPoints, method,
-    group?.shopId, group?.voucherPlanId])
+    group?.shopId, group?.voucherPlanId, shippingHoldId, shippingHoldId ? code : '', platformVoucherCode])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
   const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
@@ -291,10 +298,14 @@ function InternalCheckout({ group } = {}) {
     return () => { live = false }
   }, [quoteKey, slotAvailable, quoteAddressReady, selectionReady, cartNeedsReview])
 
-  const code = (group?.voucher ?? voucherCode).trim()
   const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
   const currentPreview = !editingAddress && voucherPreview?.key === previewKey ? voucherPreview : null
-  const voucher = currentPreview?.result
+  const shopLayer = baseQuote?.goods_vouchers?.find(layer => layer.scope === 'SHOP')
+  const platformLayer = baseQuote?.goods_vouchers?.find(layer => layer.scope === 'PLATFORM')
+  const localShopVoucher = shippingHoldId && code && baseQuote?.eligible
+    ? { code: shopLayer?.code ?? baseQuote.voucher_code, discount_amount: shopLayer?.discount_vnd ?? baseQuote.voucher_discount_vnd,
+      total: baseQuote.total_amount } : null
+  const voucher = shippingHoldId ? localShopVoucher : currentPreview?.result
   const quote = voucher?.delivery_quote ?? baseQuote
   const quoteDeadline = Date.parse(quote?.quote_expires_at)
   const quoteExpired = Number.isFinite(quoteDeadline) && quoteDeadline <= now
@@ -306,7 +317,7 @@ function InternalCheckout({ group } = {}) {
     }
   }, [quoteExpired])
   useEffect(() => {
-    if (!code || code.length > VOUCHER_LENGTH || !baseQuote?.eligible || !cartKey || !user) return
+    if (shippingHoldId || !code || code.length > VOUCHER_LENGTH || !baseQuote?.eligible || !cartKey || !user) return
     let live = true
     const timer = setTimeout(async () => {
       try {
@@ -317,7 +328,7 @@ function InternalCheckout({ group } = {}) {
       }
     }, 250)
     return () => { live = false; clearTimeout(timer) }
-  }, [code, deliveryParams, baseQuote, cartKey, user, previewKey])
+  }, [code, deliveryParams, baseQuote, cartKey, user, previewKey, shippingHoldId])
 
   useEffect(() => {
     if (COMMERCIAL_LIVE) {
@@ -523,8 +534,10 @@ function InternalCheckout({ group } = {}) {
   useEffect(() => {
     onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
       ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof, shippingVoucherProof,
-        ...(shopVoucherCode ? { goodsVoucher: { scope: 'SHOP', code: shopVoucherCode, discount_vnd: shopVoucherDiscount } } : {}) } : null)
-  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof, shopVoucherCode, shopVoucherDiscount])
+        ...(shopVoucherCode ? { goodsVoucher: { scope: 'SHOP', code: shopVoucherCode, discount_vnd: shopVoucherDiscount } } : {}),
+        ...(platformLayer ? { stackedPlatformVoucher: platformLayer } : {}) } : null)
+  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof,
+    shopVoucherCode, shopVoucherDiscount, platformLayer])
 
   const placeOrder = async () => {
     if (submitting.current || recoveringRef.current || orderActionDisabled || group?.voucherBlocked) return
@@ -588,6 +601,8 @@ function InternalCheckout({ group } = {}) {
       ...(deliveryParams.loyalty_points ? { loyalty_points: deliveryParams.loyalty_points } : {}),
       ...(group ? { mixed_shop_id: group.shopId } : {}),
       ...(group?.voucherPlanId ? { mixed_voucher_plan_id: group.voucherPlanId } : {}),
+      ...(shippingHoldId ? { shipping_voucher_hold_id: shippingHoldId } : {}),
+      ...(platformVoucherCode ? { platform_voucher_code: platformVoucherCode } : {}),
       cart_item_ids: checkoutIds
     }
 
@@ -1027,7 +1042,7 @@ function InternalCheckout({ group } = {}) {
                     background: method === opt.id ? 'var(--c-primary-light)' : 'var(--c-canvas)',
                     cursor: opt.disabled ? 'not-allowed' : 'pointer', display: 'flex', gap: 14, alignItems: 'flex-start', transition: 'all 0.2s'
                   }}>
-                    <input type="radio" name="payMethod" disabled={opt.disabled} checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
+                    <input type="radio" name={fieldId('payMethod')} disabled={opt.disabled || Boolean(shippingHoldId && opt.id !== 'COD')} checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         {opt.icon}
@@ -1117,7 +1132,11 @@ function InternalCheckout({ group } = {}) {
                 {!group && <label className="checkoutVoucher">Mã ưu đãi
                   <input value={voucherCode} placeholder="Nhập mã nếu có" maxLength={VOUCHER_LENGTH} autoComplete="off" onChange={e => setVoucherCode(e.target.value)} />
                 </label>}
-                {COMMERCIAL_LIVE && walletAllowed && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
+                {shippingHoldId && code && !group?.voucherPlanId && <label className="checkoutVoucher">Voucher toàn sàn của nhóm
+                  <input value={platformVoucherInput} maxLength={VOUCHER_LENGTH} autoComplete="off"
+                    onChange={e => setPlatformVoucherInput(e.target.value)} />
+                </label>}
+                {COMMERCIAL_LIVE && !shippingHoldId && walletAllowed && (quote?.loyalty_rate_vnd > 0 || loyaltyPoints) && (
                   <div className="checkoutVoucher">
                     <label htmlFor={fieldId('checkout-loyalty-points')}>Điểm thưởng muốn đổi</label>
                     <input id={fieldId('checkout-loyalty-points')} inputMode="numeric" value={loyaltyPoints} placeholder="0" maxLength={10}
@@ -1136,6 +1155,12 @@ function InternalCheckout({ group } = {}) {
                     <b>-{money(voucher.discount_amount)}</b>
                   </div>
                 )}
+                {(platformLayer || quote?.shipping_voucher) && <ul className="checkout-parcels" aria-label="Ưu đãi của nhóm">
+                  {platformLayer && <li><span>Voucher toàn sàn ({platformLayer.code})</span>
+                    <strong>−{money(platformLayer.discount_vnd)}</strong></li>}
+                  {quote?.shipping_voucher && <li><span>Voucher cước ({quote.shipping_voucher.voucher_code})</span>
+                    <strong>−{money(quote.shipping_voucher.shipping_discount_vnd)}</strong></li>}
+                </ul>}
               </div>
 
               <div style={{ borderTop: '2px solid var(--c-border)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>

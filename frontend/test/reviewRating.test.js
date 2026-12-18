@@ -26,3 +26,10 @@ test('verified reviews use the same half-up rating as the catalog and summary', 
   assert.equal(reviewRating(product, []), null)
   assert.equal(reviewRating(product, null), 4.1)
 })
+
+test('rounds the exact average once at the top of the rating scale', () => {
+  const reviews = [...Array.from({ length: 19 }, () => ({ rating: 5 })), { rating: 4 }]
+  const product = { rating: '5.0', review_count: reviews.length }
+  assert.equal(reviewRating(product, reviews).toFixed(1), '5.0')
+  assert.equal(reviewRating(product, []), null)
+})
