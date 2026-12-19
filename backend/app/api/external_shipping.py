@@ -296,6 +296,11 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
                          or payload.shipping_voucher_hold_id or payload.loyalty_points)
     total = routes._checkout_total(subtotal, net_freight, discount + redemption.discount,
                                   payment_method='PAYOS', initial_quote=initial_quote)
+    from app.services import payos_orders
+    if payos_orders.isolated_pilot_enabled():
+        payos_orders.require_pilot_skus(item.variant_id for item in items)
+        if payos_orders.pilot_slot_used(db):
+            raise HTTPException(409, 'PAYOS_PILOT_SLOT_USED')
     pilot_amount = routes.minimum_order_payable.exact_payos_pilot_amount()
     pilot_amount_conflict = pilot_amount is not None and total != pilot_amount
     if not pilot_amount_conflict and not routes.checkout_amount_allowed(total):

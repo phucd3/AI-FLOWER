@@ -22,8 +22,8 @@ from app.services.payment_providers import PaymentProtocolError
 from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, decode_payload, order_code
 from app.services.payos_description import ORDER_PREFIX, PaymentDescriptionRangeError, payment_lookup_fields
 from app.services.payos_orders import (
-    apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of, lock_order, payment_view,
-    reconciliation_available, reserve_attempt, store_hosted_link,
+    apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of,
+    isolated_pilot_order_allowed, lock_order, payment_view, reconciliation_available, reserve_attempt, store_hosted_link,
 )
 
 
@@ -284,6 +284,9 @@ def _receive_notification(raw: bytes, db: Session):
         order_code(str(code))
         hint = None if mock and not settings.financial_ledger_w03_test_enabled else payos_attempt_by_code(db, str(code))
         if hint is None:
+            if operational_guard():
+                from app.commercial_cod import require_finance_closed
+                require_finance_closed()
             if (mock or settings.commercial_live) and funding.schema_exists(db):
                 row = funding.funding_by_code(db, code)
                 if row is not None:
@@ -302,6 +305,9 @@ def _receive_notification(raw: bytes, db: Session):
                 raise HTTPException(503, 'PAYMENT_REFERENCE_NOT_FOUND', headers={'Retry-After': '60'})
             return  # Preserve the deployed provider's sample protocol outside W02.
         order = _payos_order(db, hint['order_id'])
+        if operational_guard() and not isolated_pilot_order_allowed(db, order):
+            from app.commercial_cod import require_finance_closed
+            require_finance_closed()
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
             _keep_early_callback(db, adapter, body, data, intent_of(attempt))

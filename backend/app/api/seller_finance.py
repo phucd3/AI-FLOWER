@@ -1034,10 +1034,16 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
     local_payos = case.kind == 'REFUND' and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
     if payload.status in {'PROCESSING','UNKNOWN','FAILED_VERIFIED'}:
         if Decimal(case.details.get('goods',0))+Decimal(case.details.get('freight',0))<=0:raise HTTPException(409,'Đảo ưu đãi không có giao dịch tiền mặt để chuyển sang trạng thái ngân hàng.')
-        if not (carrier or local_payos) or case.status!='PENDING' or not approved or payload.movement_ref or amount is not None or payload.transfer_image:raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
+        if not (carrier or local_payos) or case.status!='PENDING' or not approved:
+            raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
+        if payload.status != 'FAILED_VERIFIED' or carrier:
+            if payload.movement_ref or amount is not None or payload.transfer_image:
+                raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
         state=workflow.execution_state(db,case)
         allowed={'PROCESSING':{'APPROVED','PROCESSING'},'UNKNOWN':{'PROCESSING','UNKNOWN'},'FAILED_VERIFIED':{'PROCESSING','UNKNOWN','FAILED_VERIFIED'}}
         if state not in allowed[payload.status]:raise HTTPException(409,'Trạng thái thực thi không hợp lệ; giữ nguyên hồ sơ.')
+        event_evidence = payload.evidence_ref
+        failed_artifact = None
         if payload.status=='FAILED_VERIFIED':
             if payload.reason!='NOT_EXECUTED':raise HTTPException(422,'Cần chứng từ xác minh giao dịch chưa chi trước khi giải phóng giữ chỗ.')
             if carrier:
@@ -1047,10 +1053,68 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
                 document=db.get(ExternalDocument,reference)
                 if not document or document.parcel_id!=parcel.id:raise HTTPException(409,'Cần ảnh chứng từ xác minh chưa chi của đúng kiện.')
                 external_claims.document(db,db.get(User,actor),parcel.id,reference)
+            else:
+                gross = Decimal(case.details['goods']) + Decimal(case.details['freight'])
+                if not payload.transfer_image or not payload.movement_ref or amount != gross:
+                    raise HTTPException(422,'Cần ảnh chứng từ ngân hàng, mã tham chiếu giao dịch và đúng số tiền để xác minh chưa chi.')
+                try:
+                    data = b64decode(payload.transfer_image, validate=True)
+                except (BinasciiError, ValueError):
+                    raise HTTPException(422,'Ảnh chứng từ xác minh chưa chi không hợp lệ.') from None
+                media_type, extension = _validated_photo(data, '', '')
+                digest = sha256(data).hexdigest()
+                event_evidence = f'failed-proof:{digest}'
+                failed_artifact = (data, media_type, extension, digest, gross, payload.movement_ref.strip())
         prior=db.scalar(select(SellerFinanceEvent).where(SellerFinanceEvent.subject_type=='RECONCILE',SellerFinanceEvent.subject_id==case.id,SellerFinanceEvent.action==payload.status))
         if prior:
-            if prior.actor_id!=actor or prior.evidence_ref!=payload.evidence_ref or prior.reason_code!=payload.reason:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
-        else:finance.event(db,actor,'RECONCILE',case.id,payload.status,evidence=payload.evidence_ref,reason=payload.reason)
+            if prior.actor_id!=actor or prior.evidence_ref!=event_evidence or prior.reason_code!=payload.reason:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
+            if failed_artifact is not None:
+                _, _, _, digest, gross, bank_ref = failed_artifact
+                meta_path = (_MEDIA_DIR / f"finance_failed_{case.id}_{digest}.json").resolve()
+                if meta_path.parent != _MEDIA_DIR.resolve() or not meta_path.is_file():
+                    raise HTTPException(409,'Chứng từ xác minh chưa chi bị thiếu; cần đối soát.')
+                existing_meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                if existing_meta.get('movement_ref') != bank_ref or existing_meta.get('verified_amount_vnd') != str(gross):
+                    raise HTTPException(409,'Trạng thái đã có mã giao dịch hoặc số tiền khác.')
+            return case
+        finance.event(db,actor,'RECONCILE',case.id,payload.status,evidence=event_evidence,reason=payload.reason)
+        db.flush()  # Ensure DB trigger validates before writing immutable proof files.
+        if failed_artifact is not None:
+            data, media_type, extension, digest, gross, bank_ref = failed_artifact
+            media_root = _MEDIA_DIR.resolve()
+            proof_path = (media_root / f"finance_failed_{case.id}_{digest}{extension}").resolve()
+            meta_path = (media_root / f"finance_failed_{case.id}_{digest}.json").resolve()
+            if proof_path.parent != media_root or meta_path.parent != media_root:
+                raise HTTPException(409, 'Đường dẫn chứng từ không hợp lệ.')
+            metadata = json.dumps({
+                'case_id': case.id,
+                'parcel_id': parcel.id,
+                'movement_ref': bank_ref,
+                'verified_amount_vnd': str(gross),
+                'outcome': 'NOT_EXECUTED',
+                'verified_by': actor,
+                'proof_sha256': digest,
+                'proof_type': media_type,
+                'proof_extension': extension,
+            }, sort_keys=True).encode('utf-8')
+            for target_path, content in ((proof_path, data), (meta_path, metadata)):
+                if target_path.is_file():
+                    if sha256(target_path.read_bytes()).hexdigest() != sha256(content).hexdigest():
+                        raise HTTPException(409, 'Nội dung chứng từ xác minh chưa chi không khớp hồ sơ.')
+                else:
+                    temp = None
+                    try:
+                        with tempfile.NamedTemporaryFile(dir=media_root, delete=False) as output:
+                            temp = Path(output.name)
+                            output.write(content)
+                            output.flush()
+                            os.fsync(output.fileno())
+                        os.link(temp, target_path)
+                    except OSError:
+                        raise HTTPException(503, 'Chưa lưu được chứng từ xác minh chưa chi.') from None
+                    finally:
+                        if temp:
+                            temp.unlink(missing_ok=True)
         return case
     if payload.status == "NEEDS_EVIDENCE":
         if (case.status != "PENDING" or approved or payload.movement_ref or amount is not None
@@ -1155,6 +1219,37 @@ def reconciliation_evidence(case_id: str, user: User = Depends(current_user), db
     if sha256(path.read_bytes()).hexdigest() != digest:
         raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
     return FileResponse(path, media_type=outcome["proof_type"],
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/admin/finance/reconciliation/{case_id}/failed-evidence")
+def reconciliation_failed_evidence(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    reconciliation_actor(user)
+    event = db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == "RECONCILE",
+        SellerFinanceEvent.subject_id == case_id,
+        SellerFinanceEvent.action == "FAILED_VERIFIED",
+    ))
+    if not event or not (event.evidence_ref or "").startswith("failed-proof:"):
+        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
+    digest = event.evidence_ref.removeprefix("failed-proof:")
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
+    meta_path = (_MEDIA_DIR / f"finance_failed_{case_id}_{digest}.json").resolve()
+    if meta_path.parent != _MEDIA_DIR.resolve() or not meta_path.is_file():
+        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    extension = meta.get("proof_extension")
+    proof_type = meta.get("proof_type")
+    if (extension not in {".jpg", ".png", ".webp"} or proof_type not in {"image/jpeg", "image/png", "image/webp"}
+            or meta.get("proof_sha256") != digest):
+        raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
+    path = (_MEDIA_DIR / f"finance_failed_{case_id}_{digest}{extension}").resolve()
+    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+        raise HTTPException(404, "Không tìm thấy ảnh chứng từ xác minh chưa chi")
+    if sha256(path.read_bytes()).hexdigest() != digest:
+        raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
+    return FileResponse(path, media_type=proof_type,
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 

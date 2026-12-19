@@ -98,8 +98,8 @@ BEGIN
             THEN
                 RAISE EXCEPTION 'Unexecuted refund requires private failure evidence and no successful verification';
             END IF;
-        ELSIF length(btrim(coalesce(NEW.evidence_ref, ''))) < 6 THEN
-            RAISE EXCEPTION 'Unexecuted local payOS refund requires an evidence reference';
+        ELSIF coalesce(NEW.evidence_ref, '') !~ '^failed-proof:[0-9a-f]{64}$' THEN
+            RAISE EXCEPTION 'Unexecuted local payOS refund requires a verified proof hash reference';
         END IF;
     END IF;
     RETURN NEW;

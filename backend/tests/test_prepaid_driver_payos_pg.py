@@ -564,8 +564,29 @@ def check_refund_after_funding_reversal(target, form_url, original, reversal_fie
         json={'status': 'FAILED_VERIFIED', 'reason': 'NOT_EXECUTED', 'evidence_ref': 'TEST-BANK-FAIL'},
     ).status_code == 403
     actor[0] = 1
-    # FAILED_VERIFIED requires NOT_EXECUTED, blocks APPLIED, and unlocks REJECTED to release reservation
+    # FAILED_VERIFIED requires NOT_EXECUTED, immutable proof image + bank ref + exact amount, blocks APPLIED, unlocks REJECTED
+    from test_external_finance import image as proof_image
+    proof_b64 = proof_image()
     assert decision(target, case_id, 'FAILED_VERIFIED', None, reason='EVIDENCE_REJECTED', evidence_ref='TEST-BANK-FAIL')[0].status_code == 422
-    assert decision(target, case_id, 'FAILED_VERIFIED', None, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL')[0].status_code == 200
+    # Arbitrary evidence_ref without proof image/ref/amount must be rejected (BL-317)
+    assert decision(target, case_id, 'FAILED_VERIFIED', None, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL')[0].status_code == 422
+    # Wrong amount must be rejected
+    assert decision(target, case_id, 'FAILED_VERIFIED', 800, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
+                    movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0].status_code == 422
+    verified = decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
+                        movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0]
+    assert verified.status_code == 200, verified.text
+    # Idempotent replay with same proof succeeds; conflicting bank ref or proof image fails 409
+    assert decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
+                    movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0].status_code == 200
+    assert decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
+                    movement_ref='bank-fail-ref-other', transfer_image=proof_b64)[0].status_code == 409
+    from base64 import b64encode
+    other_buf = BytesIO()
+    Image.new('RGB', (3, 3), color='blue').save(other_buf, format='PNG')
+    other_b64 = b64encode(other_buf.getvalue()).decode('ascii')
+    assert decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
+                    movement_ref='bank-fail-ref-1', transfer_image=other_b64)[0].status_code == 409
+    assert client.get(f'/api/v1/admin/finance/reconciliation/{case_id}/failed-evidence').status_code == 200
     assert decision(target, case_id, 'APPLIED', 801, reason='EVIDENCE_VERIFIED', evidence_ref='TEST-BANK-RETRY')[0].status_code == 409
     assert decision(target, case_id, 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200

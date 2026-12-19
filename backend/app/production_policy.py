@@ -116,8 +116,23 @@ class ProductionWritePolicy:
                 demo_read_transaction.reset(token)
         elif any(re.fullmatch(methods, method) and re.fullmatch(pattern, path) for methods, pattern in SAFE_WRITES):
             return await self.app(scope, receive, send)
+        elif method == 'POST' and path == '/payments/payos/webhook':
+            from app.services import payos_orders
+            if payos_orders.isolated_pilot_enabled():
+                return await self.app(scope, receive, send)
+        elif (match := re.fullmatch(r'/(?:admin/)?orders/(?P<order>[1-9][0-9]*)/payments/payos(?:/reconcile)?', path)) and method == 'POST':
+            from app.services import payos_orders
+            if payos_orders.isolated_pilot_enabled():
+                order_id = int(match.group('order'))
+                from starlette.concurrency import run_in_threadpool
+                def pilot_eligible():
+                    from app.database import SessionLocal
+                    with SessionLocal() as db:
+                        return payos_orders.isolated_pilot_order_id_allowed(db, order_id)
+                if await run_in_threadpool(pilot_eligible):
+                    return await self.app(scope, receive, send)
         elif commercial_cod.enabled():
-            if method == 'POST' and path in {'/orders/checkout', '/delivery-estimate', '/delivery-quote', '/drivers/status', '/drivers/location', '/admin/finance/confirmation'}:
+            if method == 'POST' and path in {'/orders/checkout', '/delivery-estimate', '/delivery-quote', '/orders/external/quote', '/drivers/status', '/drivers/location', '/admin/finance/confirmation'}:
                 return await self.app(scope, receive, send)
             for methods, pattern in COD_WRITES:
                 match = re.fullmatch(pattern, path)

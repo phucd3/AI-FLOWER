@@ -44,6 +44,70 @@ def reconciliation_available() -> bool:
     return True
 
 
+def isolated_pilot_enabled() -> bool:
+    return bool(
+        settings.commercial_live and settings.commercial_data_mode == 'TEST'
+        and settings.payos_isolated_pilot_test_enabled
+        and settings.commercial_operational_guard_enabled
+        and not settings.recovery_mode and not settings.demo_read_only
+    )
+
+
+def lock_pilot_slot(db: Session) -> None:
+    if isolated_pilot_enabled() and db.get_bind().dialect.name == 'postgresql':
+        from sqlalchemy import text
+        db.execute(text('SELECT pg_advisory_xact_lock(414914059, 2000)'))
+
+
+def pilot_slot_used(db: Session) -> bool:
+    if not isolated_pilot_enabled() or db.get_bind().dialect.name != 'postgresql':
+        return False
+    floor = settings.commercial_cod_after_order_id
+    if floor is None:
+        return True
+    from sqlalchemy import text
+    return bool(db.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM public.orders o
+            JOIN public.payments p ON p.order_id = o.id
+            JOIN public.commercial_order_origin x ON x.order_id = o.id
+            WHERE o.id > :floor
+              AND p.method = 'PAYOS'
+              AND x.data_mode = 'TEST'
+              AND x.source = 'TEST'
+              AND x.money_version = 1
+        )
+    """), {'floor': floor}))
+
+
+def isolated_pilot_order_allowed(db: Session, order) -> bool:
+    if not isolated_pilot_enabled() or order is None or db.get_bind().dialect.name != 'postgresql':
+        return False
+    floor = settings.commercial_cod_after_order_id
+    payment = getattr(order, 'payment', None)
+    if (floor is None or order.id is None or order.id <= floor or not payment or payment.method != 'PAYOS'
+            or order.total_amount != 2000 or payment.amount != 2000
+            or order.customer_id not in settings.payos_pilot_customer_ids
+            or not pilot_sku_allowed(item.variant_id for item in order.items)):
+        return False
+    from sqlalchemy import text
+    return bool(db.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM public.commercial_order_origin x
+            WHERE x.order_id = :order_id
+              AND x.data_mode = 'TEST'
+              AND x.source = 'TEST'
+              AND x.money_version = 1
+        )
+    """), {'order_id': order.id}))
+
+
+def isolated_pilot_order_id_allowed(db: Session, order_id: int) -> bool:
+    if not isolated_pilot_enabled() or order_id is None:
+        return False
+    return isolated_pilot_order_allowed(db, db.get(Order, order_id))
+
+
 def checkout_available(db: Session, user_id: int) -> bool:
     public_payos = settings.commercial_live and settings.commercial_public_payos_enabled
     return (settings.payos_enabled and reconciliation_available() and not settings.recovery_mode
@@ -200,7 +264,8 @@ def store_hosted_link(db: Session, order, hosted):
 
 def apply_observation(db: Session, order, attempt, observation):
     from app.commercial_cod import require_finance_closed
-    require_finance_closed()
+    if not isolated_pilot_order_allowed(db, order):
+        require_finance_closed()
     if observation.provider_link_id:
         bind_payos_link(db, attempt, observation.provider_link_id)
     if observation.status != PaymentStatus.PAID:

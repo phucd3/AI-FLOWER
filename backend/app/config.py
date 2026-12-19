@@ -430,12 +430,13 @@ class Settings(BaseSettings):
         if self.payos_isolated_pilot_test_enabled:
             if (not self.commercial_live or self.commercial_data_mode != "TEST"
                     or not self.commercial_operational_guard_enabled
+                    or self.commercial_cod_after_order_id is None
                     or not self.payos_enabled or not self.payos_reconciliation_enabled
                     or self.commercial_public_payos_enabled or self.payos_payout_enabled
                     or self.commercial_payos_wallet_funding_enabled or self.commercial_payos_seller_funding_enabled
                     or self.payos_verified_min_order_vnd != 2000 or self.commercial_payos_max_order_vnd != 2000
                     or not self.payos_pilot_customer_ids or not self.payos_pilot_sku_ids):
-                raise ValueError("Isolated payOS pilot guard is TEST-only, exact 2000 VND, with customer and SKU allowlists")
+                raise ValueError("Isolated payOS pilot guard is TEST-only, exact 2000 VND, with watermark, customer and SKU allowlists")
         if self.commercial_operational_guard_enabled:
             if not self.commercial_live:
                 raise ValueError("Commercial operational guard requires Commercial environment")

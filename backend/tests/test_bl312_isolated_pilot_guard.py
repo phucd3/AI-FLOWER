@@ -71,6 +71,7 @@ def test_bl312_allows_isolated_pilot_on_test_with_operational_guard_on():
     ({"payos_verified_min_order_vnd": 1000}, "Isolated payOS pilot guard is TEST-only"),
     ({"commercial_payos_max_order_vnd": 2001}, "Isolated payOS pilot guard is TEST-only"),
     ({"payos_pilot_sku_ids": []}, "Isolated payOS pilot guard is TEST-only"),
+    ({"commercial_cod_after_order_id": None}, "Guarded COD requires Commercial, checkout, UTC cohort, watermark and reconciliation guards"),
     ({"payos_pilot_sku_ids": [0]}, "payOS pilot SKU allowlist must contain positive variant IDs"),
 ])
 def test_bl312_rejects_unsafe_pilot_guard_combinations(overrides, expected_error):
@@ -88,3 +89,48 @@ def test_bl312_sku_allowlist_guard(monkeypatch):
         payos_orders.require_pilot_skus([999])
     assert exc.value.status_code == 409
     assert exc.value.detail == "PAYOS_PILOT_SKU_NOT_ALLOWED"
+
+
+def test_bl312_production_write_policy_keeps_non_pilot_closed(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.production_policy import ProductionWritePolicy
+
+    app = FastAPI()
+    app.add_middleware(ProductionWritePolicy)
+
+    @app.post("/api/v1/orders/{order_id}/payments/payos")
+    def _create_link(order_id: int):
+        return {"ok": True, "order_id": order_id}
+
+    @app.post("/api/v1/payments/payos/webhook")
+    def _webhook():
+        return {"ok": True}
+
+    @app.post("/api/v1/wallet/topup")
+    def _wallet():
+        return {"ok": True}
+
+    @app.post("/api/v1/admin/payouts/run")
+    def _payout():
+        return {"ok": True}
+
+    monkeypatch.setattr(payos_orders.settings, "app_env", "commercial_live")
+    monkeypatch.setattr(payos_orders.settings, "commercial_data_mode", "TEST")
+    monkeypatch.setattr(payos_orders.settings, "commercial_operational_guard_enabled", True)
+    monkeypatch.setattr(payos_orders.settings, "payos_isolated_pilot_test_enabled", True)
+    monkeypatch.setattr(payos_orders.settings, "recovery_mode", False)
+    monkeypatch.setattr(payos_orders.settings, "commercial_demo_read_only", False)
+    monkeypatch.setattr(payos_orders.settings, "commercial_cod_checkout_enabled", False)
+    monkeypatch.setattr(payos_orders, "isolated_pilot_order_id_allowed", lambda db, oid: oid == 77)
+
+    client = TestClient(app)
+    assert client.post("/api/v1/orders/77/payments/payos").status_code == 200
+    assert client.post("/api/v1/orders/78/payments/payos").status_code == 403
+    assert client.post("/api/v1/payments/payos/webhook").status_code == 200
+    assert client.post("/api/v1/wallet/topup").status_code == 403
+    assert client.post("/api/v1/admin/payouts/run").status_code == 403
+
+    # Also verify webhook returns 503 when isolated pilot is disabled under operational_guard
+    monkeypatch.setattr(payos_orders.settings, "payos_isolated_pilot_test_enabled", False)
+    assert client.post("/api/v1/payments/payos/webhook").status_code == 503

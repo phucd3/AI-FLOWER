@@ -7927,6 +7927,12 @@ def delivery_quote(
         initial_quote = not (voucher_code or mixed_voucher_plan_id or shipping_voucher_hold_id or loyalty_points)
         total = _checkout_total(subtotal, total_fee, discount + redemption.discount,
                                 payment_method=payment_method, initial_quote=initial_quote)
+    if payment_method == "PAYOS":
+        from app.services import payos_orders
+        if payos_orders.isolated_pilot_enabled():
+            payos_orders.require_pilot_skus(item.variant_id for item in cart_items)
+            if payos_orders.pilot_slot_used(db):
+                raise HTTPException(409, "PAYOS_PILOT_SLOT_USED")
     pilot_amount = minimum_order_payable.exact_payos_pilot_amount() if payment_method == "PAYOS" else None
     pilot_amount_conflict = eligible and pilot_amount is not None and total != pilot_amount
     quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
@@ -8149,6 +8155,12 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         return prior
     saved_address = None
     if is_external:external.destination(db,payload,user.id)
+    if is_payos:
+        from app.services import payos_orders
+        if payos_orders.isolated_pilot_enabled():
+            payos_orders.lock_pilot_slot(db)
+            if payos_orders.pilot_slot_used(db):
+                raise HTTPException(409, "PAYOS_PILOT_SLOT_USED")
     if is_demo and db.scalar(select(Order.id).join(Payment).where(
             Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT", Payment.method == "DEMO"
     ).limit(1)) is not None:
@@ -8444,6 +8456,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
 
     if is_payos:
+        from app.services import payos_orders
+        if payos_orders.isolated_pilot_enabled():
+            payos_orders.require_pilot_skus(item.variant_id for item, _, _, _ in (row for rows in shop_groups.values() for row in rows))
         if not checkout_amount_allowed(total):
             raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
         if not is_external and len(shop_groups) != 1:
@@ -8884,7 +8899,9 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
 
 
 def _cancel_locked_order(db: Session, order: Order, actor_id: int | None, *, payment_status="CANCELLED"):
-    commercial_cod.require_order(db, order.id)
+    from app.services import payos_orders
+    if not payos_orders.isolated_pilot_order_allowed(db, order):
+        commercial_cod.require_order(db, order.id)
     # Keep Driver workload updates serialized with assignment on another order.
     driver_ids = sorted({so.delivery.job.driver_id for so in order.seller_orders
                          if so.delivery and so.delivery.job and so.delivery.job.driver_id is not None})
