@@ -2222,3 +2222,7 @@ Trigger push giữ phạm vi cũ. Chế độ full certification do Owner chọn
 ## BL-317 — Chưa có bằng chứng đóng hồ sơ payOS nội thành khi ngân hàng chưa rõ kết quả (P1, mở)
 
 Hồ sơ tiền thật đã duyệt có thể đang chờ xác nhận ngân hàng. Các trạng thái PROCESSING, UNKNOWN và FAILED_VERIFIED với bằng chứng chuyên biệt hiện thuộc luồng hãng ngoài. PayOS nội thành chưa có cổng tương đương trước khi từ chối và nhả reservation. Trong diễn tập và pilot, giữ nguyên reservation, tra soát với ngân hàng và chặn chuyển lần hai khi chưa xác định giao dịch. Cần nghiệm thu vòng đời chứng từ trước khi cho vận hành thật. [Quyết định Admin](backend/app/api/seller_finance.py)
+
+## BL-318 — Kiểm Browser giỏ hàng đọc snapshot trong lúc tải lại (P3, sửa test TEST)
+
+Ca Customer đặt các dòng qua hãng xác nhận chỉ gửi một POST và giữ dòng giao nội thành. Khi quay về giỏ ngay sau commit, test đếm bốn dòng snapshot cũ trước khi GET giỏ hoàn tất. Giao diện hiện thông báo tải và khóa bước checkout trong thời gian này. Test nay đợi thông báo tải biến mất rồi giữ đúng kiểm tra một dòng còn lại và bước vào checkout nội thành. Kiểm lại trên Chrome, HTTP thật và PostgreSQL 16 cô lập. [Ca Browser](frontend/e2e/external-mixed-real.mjs)

@@ -123,6 +123,8 @@ try{
  cases.push('One explicit checkout creates pending prepaid order without invoking a provider or recording payment')
  await page.getByRole('link',{name:'Về giỏ hàng',exact:true}).click()
  await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).waitFor()
+ // The checkout refreshes the shared cart after the order commits.
+ await page.getByText('Đang tải giỏ hàng…',{exact:true}).waitFor({state:'hidden'})
  assert.equal(await page.locator('.cartLine').count(),1,'Unselected internal line must remain in the cart')
  await page.getByRole('checkbox',{name:'Chọn '+meta.internal_name,exact:true}).check()
  await page.getByRole('button',{name:/Tiến hành thanh toán/u}).click()
