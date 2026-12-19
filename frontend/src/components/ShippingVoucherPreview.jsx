@@ -6,7 +6,7 @@ import { mixedMoney } from '../utils/mixedCheckout'
 const vnd = amount => `${amount.toLocaleString('vi-VN')} ₫`
 const methods = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
 
-export default function ShippingVoucherPreview({ groups, quotes, now, enabled, localEnabled, hold, pendingId, onHold, anyCheckout, anyOrder }) {
+export default function ShippingVoucherPreview({ groups, quotes, now, enabled, localEnabled, localPayosEnabled = false, hold, pendingId, onHold, anyCheckout, anyOrder }) {
   const [code, setCode] = useState('')
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -14,10 +14,20 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
   const request = useRef(null)
   const holdRequest = useRef(false)
   useEffect(() => () => request.current?.abort(), [])
-  const proofs = groups.filter(group => !enabled || group.method === 'EXTERNAL' ||
-    (localEnabled && quotes[group.key]?.method === 'COD')).map(group => quotes[group.key]).filter(quote => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now)
-    .map(quote => quote.shippingVoucherProof).filter(Boolean)
-  const key = JSON.stringify([code, ...proofs.map(proof => proof.token)])
+  const paymentLabels = { COD: 'Thanh toán khi nhận hàng (COD)', PAYOS: 'Thanh toán trước (payOS)' }
+  const eligibleQuotes = groups.filter(group => {
+    if (!enabled || group.method === 'EXTERNAL') return true
+    const method = quotes[group.key]?.method
+    if (method === 'COD') return localEnabled
+    if (method === 'PAYOS') return localEnabled && localPayosEnabled
+    return false
+  }).map(group => ({ group, quote: quotes[group.key] }))
+    .filter(({ quote }) => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now && quote?.shippingVoucherProof)
+  const proofs = eligibleQuotes.map(({ quote }) => quote.shippingVoucherProof)
+  const key = JSON.stringify([code, ...eligibleQuotes.map(({ quote }) => [
+    quote.shippingVoucherProof.token,
+    quote.shippingVoucherProof.payment_method ?? quote.method ?? '',
+  ])])
   const current = state?.key === key ? state : null
   if (!enabled && !proofs.length && !hold && !pendingId) return null
 
@@ -32,10 +42,15 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
       const result = await api.shippingVoucherPreview({ voucher_code: code.trim(), proofs }, controller.signal)
       if (controller.signal.aborted) return
       const rows = result.groups
-      if (result.status !== 'PREVIEW_ONLY' || !Array.isArray(rows) || !rows.length || rows.some(row =>
-        !methods[row.fulfillment] || !groups.some(group => group.shopId === row.shop_id && group.method === row.fulfillment) ||
-        ['original_shipping_vnd', 'shipping_discount_vnd', 'customer_shipping_vnd'].some(field => mixedMoney(row[field]) == null) ||
-        row.original_shipping_vnd - row.shipping_discount_vnd !== row.customer_shipping_vnd)) {
+      if (result.status !== 'PREVIEW_ONLY' || !Array.isArray(rows) || !rows.length || rows.some(row => {
+        const match = eligibleQuotes.find(({ group }) => group.shopId === row.shop_id && group.method === row.fulfillment)
+        const quoteMethod = match?.quote?.shippingVoucherProof?.payment_method ?? match?.quote?.method
+        const requiredMethod = row.payment_method ?? (row.fulfillment === 'INTERNAL' ? result.voucher?.payment_method : null)
+        return !methods[row.fulfillment] || !match ||
+          (row.fulfillment === 'INTERNAL' && requiredMethod && quoteMethod && requiredMethod !== quoteMethod) ||
+          ['original_shipping_vnd', 'shipping_discount_vnd', 'customer_shipping_vnd'].some(field => mixedMoney(row[field]) == null) ||
+          row.original_shipping_vnd - row.shipping_discount_vnd !== row.customer_shipping_vnd
+      })) {
         throw new Error('Chưa xác minh được số tiền giảm cước.')
       }
       setState({ key, rows, terms: result.voucher })
@@ -79,7 +94,11 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
   return <section className="mixedGroup" aria-labelledby="shipping-voucher-preview-heading">
     <h2 id="shipping-voucher-preview-heading">Xem trước voucher giảm cước</h2>
     {(hold || pendingId) ? <>
-      {hold?.code && <p><strong>{hold.code}</strong> · <span className="voucherSelected">Đã chọn</span></p>}
+      {hold?.code && (() => {
+        const internalHold = hold.groups?.find(row => row.fulfillment === 'INTERNAL')
+        const methodText = internalHold ? (paymentLabels[internalHold.payment_method || 'COD'] || internalHold.payment_method) : null
+        return <p><strong>{hold.code}</strong> · <span className="voucherSelected">Đã chọn</span>{methodText && <> · {methodText}</>}</p>
+      })()}
       {hold?.status === 'HELD' && Date.parse(hold.expires_at)>now && mixedMoney(hold.total_shipping_discount_vnd)!=null &&
         <p>Giảm cước <strong>{vnd(mixedMoney(hold.total_shipping_discount_vnd))}</strong></p>}
       {hold && <p role="status">{Date.parse(hold.expires_at) > now && hold.status === 'HELD'
@@ -91,8 +110,11 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
         Bỏ ưu đãi cước cho nhóm chưa đặt
       </button>
     </> : <>
-    <p>{!proofs.length ? 'Lấy báo giá nhóm giao còn hiệu lực để kiểm tra mã giảm cước.' :
-      `Có ${proofs.length} nhóm đủ báo giá để kiểm tra mã giảm cước.`}</p>
+    <p>{!proofs.length
+      ? (enabled && localEnabled && !localPayosEnabled && groups.some(group => group.method === 'INTERNAL' && quotes[group.key]?.method === 'PAYOS')
+        ? 'Voucher cước nội thành cho payOS hiện chưa được bật.'
+        : 'Lấy báo giá nhóm giao còn hiệu lực để kiểm tra mã giảm cước.')
+      : `Có ${proofs.length} nhóm đủ báo giá để kiểm tra mã giảm cước.`}</p>
     <form onSubmit={preview}>
       <label className="mixedChoice">Mã voucher giảm cước
         <input value={code} maxLength={40} autoComplete="off" onChange={event => setCode(event.target.value)} />
@@ -103,7 +125,8 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
     {current?.error && <p role="alert">{current.error}</p>}
     {current?.rows && <VoucherOfferTerms voucher={current.terms}/>}
     {current?.rows && <div role="status">{current.rows.map(row => <p key={`${row.shop_id}:${row.fulfillment}`}>
-      {groups.find(group => group.shopId === row.shop_id && group.method === row.fulfillment)?.shop} · {methods[row.fulfillment]}<br/>
+      {groups.find(group => group.shopId === row.shop_id && group.method === row.fulfillment)?.shop} · {methods[row.fulfillment]}
+      {row.fulfillment === 'INTERNAL' && (row.payment_method || current.terms?.payment_method) && <> · {paymentLabels[row.payment_method || current.terms.payment_method] || row.payment_method || current.terms.payment_method}</>}<br/>
       Cước gốc {vnd(row.original_shipping_vnd)} · Giảm {vnd(row.shipping_discount_vnd)} · Cước dự kiến {vnd(row.customer_shipping_vnd)}
     </p>)}</div>}
     {enabled && current?.rows && <button type="button" className="primary" disabled={busy || anyCheckout || anyOrder}

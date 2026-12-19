@@ -1,6 +1,7 @@
 import { vietnamDateTime } from '../utils/vietnamTime'
 
 const amount = new Intl.NumberFormat('vi-VN')
+const paymentLabels = { COD: 'Thanh toán khi nhận hàng (COD)', PAYOS: 'Thanh toán trước (payOS)' }
 
 export default function VoucherOfferTerms({ voucher }) {
   if (!voucher?.code) return null
@@ -14,5 +15,7 @@ export default function VoucherOfferTerms({ voucher }) {
     {voucher.ends_at && <div><dt>Hạn dùng</dt><dd>{vietnamDateTime(voucher.ends_at)}</dd></div>}
     {voucher.fulfillment && <div><dt>Áp dụng cho</dt>
       <dd>{voucher.fulfillment.map(method => method === 'EXTERNAL' ? 'Giao qua hãng' : 'Giao nội thành').join(', ')}</dd></div>}
+    {voucher.payment_method && paymentLabels[voucher.payment_method] && <div><dt>Thanh toán áp dụng</dt>
+      <dd>{paymentLabels[voucher.payment_method]}</dd></div>}
   </dl>
 }

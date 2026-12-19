@@ -157,6 +157,33 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
             issued = confirmed(funded_checkout, '/api/v1/admin/shipping-vouchers', policy)[0]
         assert checked(issued, 201)['version'] == 'shipping-local-prepaid-v1'
         actor[0] = 2
+        cod_quote = checked(client.get('/delivery-quote', params=quote_params | {'payment_method': 'COD'}))
+        assert cod_quote['shipping_voucher_proof']['payment_method'] == 'COD'
+        assert quote['shipping_voucher_proof']['payment_method'] == 'PAYOS'
+        preview_ok = checked(client.post('/orders/mixed/shipping-voucher-preview', json={
+            'voucher_code': policy['code'], 'proofs': [quote['shipping_voucher_proof']],
+        }))
+        assert preview_ok['voucher']['payment_method'] == 'PAYOS'
+        assert preview_ok['groups'][0]['payment_method'] == 'PAYOS'
+        assert client.post('/orders/mixed/shipping-voucher-preview', json={
+            'voucher_code': policy['code'], 'proofs': [cod_quote['shipping_voucher_proof']],
+        }).status_code == 422
+        assert client.post('/orders/mixed/shipping-voucher-holds', json={
+            'hold_id': str(uuid4()), 'voucher_code': policy['code'], 'proofs': [cod_quote['shipping_voucher_proof']],
+            'expected_discounts_vnd': {'1:INTERNAL': discount},
+        }).status_code == 422
+        stripped_proof = {k: v for k, v in quote['shipping_voucher_proof'].items() if k != 'payment_method'}
+        assert client.post('/orders/mixed/shipping-voucher-preview', json={
+            'voucher_code': policy['code'], 'proofs': [stripped_proof],
+        }).status_code == 409
+        # P2-1 & P2-2: unbound proof rejected for PAYOS policy; WALLET quote omits INTERNAL shipping proof
+        unbound_quote = checked(client.get('/delivery-quote', params={k: v for k, v in quote_params.items() if k != 'payment_method'}))
+        assert 'payment_method' not in unbound_quote['shipping_voucher_proof']
+        assert client.post('/orders/mixed/shipping-voucher-preview', json={
+            'voucher_code': policy['code'], 'proofs': [unbound_quote['shipping_voucher_proof']],
+        }).status_code == 422
+        wallet_quote = checked(client.get('/delivery-quote', params=quote_params | {'payment_method': 'WALLET'}))
+        assert wallet_quote.get('shipping_voucher_proof') is None
         hold_id = str(uuid4())
         hold = checked(client.post('/orders/mixed/shipping-voucher-holds', json={
             'hold_id': hold_id, 'voucher_code': policy['code'], 'proofs': [quote['shipping_voucher_proof']],
@@ -409,6 +436,21 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
     assert Decimal(row['cod_pending_vnd']) == Decimal(row['cod_unconfirmed_vnd']) == 0
 
     if source:
+        if discount == 2_000:
+            # BL-320: before reversing 1,000 VND subsidy, 7,003 freight + 2,000 subsidy - 7,202 Driver = 1,801 max.
+            no_reversal = {k: v for k, v in request.items() if k != reversal_field}
+            for blocked_freight, expected_shortfall in ((1_802, 1), (7_003, 5_202)):
+                blocked = client.post(case_url, json=no_reversal | {'freight': blocked_freight},
+                                      headers={'Idempotency-Key': uuid4().hex})
+                assert blocked.status_code == 409, blocked.text
+                detail = blocked.json()['detail']
+                assert detail['code'] == 'PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT'
+                assert detail['shortfall_vnd'] == expected_shortfall
+                assert detail['compensation_status'] == 'REQUIRES_OWNER_FUNDING_SOURCE'
+                assert detail['platform_ledger_available'] is False
+            allowed = checked(client.post(case_url, json=no_reversal | {'freight': 1_801},
+                                          headers={'Idempotency-Key': uuid4().hex}), 201)
+            assert decision(funded_checkout, allowed['id'], 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200
         case = checked(client.post(case_url, json=request, headers={'Idempotency-Key': uuid4().hex}), 201)
         assert decision(funded_checkout, case['id'], 'APPLIED', 0)[0].status_code == 409
         checked(decision(funded_checkout, case['id'], 'APPROVED', 0)[0])
@@ -468,14 +510,20 @@ def check_refund_after_funding_reversal(target, form_url, original, reversal_fie
     def submit(freight, key):
         return client.post(form_url, json=refund | {'freight': freight}, headers={'Idempotency-Key': key})
 
-    def denied(response):
+    def denied(response, shortfall=None):
         assert response.status_code == 409
-        assert response.json()['detail']['code'] == 'PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT'
+        detail = response.json()['detail']
+        assert detail['code'] == 'PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT'
+        assert detail['compensation_status'] == 'REQUIRES_OWNER_FUNDING_SOURCE'
+        assert detail['platform_ledger_available'] is False
+        if shortfall is not None:
+            assert detail['shortfall_vnd'] == shortfall
 
     actor[0] = 3
     assert submit(801, uuid4().hex).status_code == 403
     actor[0] = 1
-    denied(submit(802, uuid4().hex))
+    denied(submit(802, uuid4().hex), shortfall=1)
+    denied(submit(7_003, uuid4().hex), shortfall=6_202)
     start = Barrier(2)
     keys = [uuid4().hex, uuid4().hex]
 

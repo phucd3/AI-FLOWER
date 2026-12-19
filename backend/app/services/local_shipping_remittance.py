@@ -360,8 +360,29 @@ def validate_reversal(db, parcel, details, *, excluding=None):
             for key in REVERSAL_FIELDS:
                 used[key] += values.get(key, 0)
     if prepaid and job.status == 'DELIVERED':
-        _, support = _cash_split(max(0, snapshot['customer_shipping_vnd'] - freight_returned),
-                                 snapshot['driver_entitlement_vnd'])
+        retained_freight = max(0, snapshot['customer_shipping_vnd'] - freight_returned)
+        _, support = _cash_split(retained_freight, snapshot['driver_entitlement_vnd'])
+        if requested_freight_refund:
+            total_funding_remaining = sum(
+                max(0, source_amounts[key] - used[key] - amounts[key]) for key in REVERSAL_FIELDS
+            )
+            shortfall = int(max(0, support - total_funding_remaining))
+            if shortfall > 0:
+                raise HTTPException(409, {
+                    "code": "PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT",
+                    "message": (
+                        "Tài trợ còn lại không đủ bảo toàn quyền lợi Driver nếu hoàn cước này. "
+                        f"Còn thiếu {shortfall:,} VND nguồn bù. ".replace(",", ".")
+                        + "Đối chiếu hồ sơ hoàn và đảo tài trợ đang chờ hoặc đã áp dụng. "
+                        "Chuyển Owner xác nhận nguồn bù (Platform / Seller / Shared) trước khi chuyển tiền."
+                    ),
+                    "shortfall_vnd": shortfall,
+                    "driver_entitlement_vnd": int(snapshot['driver_entitlement_vnd']),
+                    "retained_freight_vnd": int(retained_freight),
+                    "retained_subsidy_vnd": int(total_funding_remaining),
+                    "compensation_status": "REQUIRES_OWNER_FUNDING_SOURCE",
+                    "platform_ledger_available": False,
+                })
     for key, amount in amounts.items():
         capacity = max(0, source_amounts[key] - support)
         if amount + used[key] > capacity:
@@ -371,6 +392,8 @@ def validate_reversal(db, parcel, details, *, excluding=None):
                     "message": "Tài trợ còn lại không đủ bảo toàn quyền lợi Driver nếu hoàn cước này. "
                                "Đối chiếu hồ sơ hoàn và đảo tài trợ đang chờ hoặc đã áp dụng. "
                                "Chuyển Owner xác nhận nguồn bù trước khi chuyển tiền.",
+                    "compensation_status": "REQUIRES_OWNER_FUNDING_SOURCE",
+                    "platform_ledger_available": False,
                 })
             raise HTTPException(409, "Đảo tài trợ vượt số tiền còn khả dụng sau quyền lợi Driver.")
     return amounts if any(amounts.values()) else {}

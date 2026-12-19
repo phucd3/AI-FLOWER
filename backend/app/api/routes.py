@@ -6707,6 +6707,7 @@ class ShippingVoucherPreviewProofIn(BaseModel):
     cart_item_ids: list[CartPositiveInteger] = Field(min_length=1, max_length=100)
     service_date: date
     token: Annotated[str, Field(min_length=1, max_length=1024)]
+    payment_method: Literal['COD', 'PAYOS'] | None = None
 
 
 class ShippingVoucherPreviewIn(BaseModel):
@@ -7957,9 +7958,10 @@ def delivery_quote(
             mixed_voucher_proof = _mixed_quote_proof(db, customer_id, mixed_shop_id, 'INTERNAL', delivery_date,
                 ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at,
                 net_freight=total_fee, payment_method=payment_method)
-        if saved_address is not None:
+        if saved_address is not None and payment_method in (None, 'COD', 'PAYOS'):
             shipping_voucher_proof = shipping_voucher_preview.quote_proof(db, customer_id, mixed_shop_id,
-                'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, original_fee, quote_expires_at)
+                'INTERNAL', saved_address.city, (item.id for item in cart_items), delivery_date, subtotal, original_fee, quote_expires_at,
+                payment_method=payment_method)
     return {"delivery_type": requested_type,
             "tariff_type": tariff_type,
             "delivery_date": delivery_date,

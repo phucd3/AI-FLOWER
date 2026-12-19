@@ -87,7 +87,7 @@ function GroupCard({ group, Panel, summary, quote, pending, failure, report, sco
   </article>
 }
 
-function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled, localShippingVoucherEnabled }) {
+function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled, localShippingVoucherEnabled, localShippingPayosVouchersEnabled }) {
   const { cart, cartStatus } = useStore()
   const [choices,setChoices] = useState({})
   const [vouchers,setVouchers] = useState({})
@@ -136,10 +136,13 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled,
   }
   const goodsReservation = plan?.reservation
   const unplaced = share => !orders[`${share.shop_id}-${share.fulfillment.toLowerCase()}`]
+  const holdGroupAllowed = share => share.fulfillment === 'EXTERNAL'
+    || (localShippingVoucherEnabled && (share.payment_method !== 'PAYOS' || localShippingPayosVouchersEnabled))
+  const activeShippingHold = shippingHold?.status === 'HELD' && Date.parse(shippingHold.expires_at) > now
   const platformShares = Date.parse(goodsReservation?.expires_at) > now
     ? (goodsReservation.groups ?? []).filter(share => !share.cancelled && !share.order_id && unplaced(share)) : []
-  const freightSavings = shippingHold?.status === 'HELD' && Date.parse(shippingHold.expires_at) > now
-    ? (shippingHold.groups ?? []).filter(unplaced)
+  const freightSavings = activeShippingHold
+    ? (shippingHold.groups ?? []).filter(share => unplaced(share) && holdGroupAllowed(share))
       .reduce((sum,share) => sum + (mixedMoney(share.shipping_discount_vnd) ?? 0),0) : 0
   const shopChoices = groups.filter(group => !orders[group.key])
   const shopVoucherCodes = shippingVoucherEnabled ? Object.fromEntries(shopChoices.flatMap(group => {
@@ -164,6 +167,7 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled,
     showUnavailable={shippingVoucherEnabled}/>
   const shippingPicker = <ShippingVoucherPreview {...offerProps} enabled={shippingVoucherEnabled}
     localEnabled={localShippingVoucherEnabled}
+    localPayosEnabled={localShippingPayosVouchersEnabled}
     hold={shippingHold} pendingId={plan?.shippingRequestId} onHold={updateShippingHold}/>
   return <main className="page mixedCheckout">
     <Link to="/cart">← Về giỏ hàng</Link>
@@ -221,8 +225,11 @@ function MixedPlan({ ids, accountId, Internal, External, shippingVoucherEnabled,
         const entry = summary[group.key] || {}
         const shared = plan.reservation?.groups.find(item => item.shop_id === group.shopId && item.fulfillment === group.method)
         const voucherPlanId = shared && !shared.cancelled ? plan.reservation.plan_id : undefined
-        const shippingShare = (group.method === 'EXTERNAL' || localShippingVoucherEnabled) && shippingHold?.status === 'HELD'
+        const shippingCandidate = activeShippingHold
           ? shippingHold.groups?.find(share => share.shop_id === group.shopId && share.fulfillment === group.method)
+          : null
+        const shippingShare = shippingCandidate && holdGroupAllowed(shippingCandidate)
+          ? shippingCandidate
           : null
         const shippingHoldId = shippingShare ? shippingHold.hold_id : undefined
         const voucher = voucherPlanId ? '' : (vouchers[group.key] || '')
@@ -253,5 +260,6 @@ export default function MixedCheckout({ Internal, External }) {
   </main>
   return <MixedPlan key={`${user.id}-${sorted.join('-')}`} ids={sorted} accountId={user.id} Internal={Internal} External={External}
     shippingVoucherEnabled={storefrontMode?.shipping_voucher_checkout_enabled === true}
-    localShippingVoucherEnabled={storefrontMode?.local_shipping_voucher_checkout_enabled === true}/>
+    localShippingVoucherEnabled={storefrontMode?.local_shipping_voucher_checkout_enabled === true}
+    localShippingPayosVouchersEnabled={storefrontMode?.local_shipping_payos_vouchers_enabled === true}/>
 }
