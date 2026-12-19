@@ -19,7 +19,7 @@ from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, Dis
 from app.services.location_service import calculate_distance_km, estimate_eta
 from app.services.driver_wallet import credit_prepaid_delivery
 from app.services.dispatch_service import dispatch_score
-from app.services import dispatch_cutoff
+from app.services import commercial_money, dispatch_cutoff
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
 from app.services.delivery_service import DELIVERY_SLA, delivery_sla_window
 from app.services.routing_location_service import (
@@ -717,9 +717,9 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
         delivery = job.delivery
         delivery.status = "DELIVERED"
         seller_order = delivery.seller_order
+        order = seller_order.order if seller_order else None
         if seller_order:
             seller_order.status = "DELIVERED"
-            order = seller_order.order
             statuses = [row.status for row in db.scalars(select(SellerOrder).where(SellerOrder.order_id == seller_order.order_id)).all()]
             aggregate = aggregate_order_status(statuses)
             if order and aggregate:
@@ -729,7 +729,12 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
         shipping = local_shipping_vouchers.snapshot(db, seller_order.id) if seller_order else None
         if shipping is None:
             fee = Decimal(delivery.delivery_fee or 0)
-            amount = (fee * settings.driver_earning_rate).quantize(Decimal("0.01"))
+            raw_amount = fee * settings.driver_earning_rate
+            payment = order.payment if order and settings.commercial_live else None
+            if payment and payment.method == "PAYOS" and commercial_money.uses_whole_vnd(db, order.id):
+                amount = commercial_money.round_amount(raw_amount, commercial_money.VND)
+            else:
+                amount = raw_amount.quantize(commercial_money.LEGACY_UNIT)
         else:
             if delivery.delivery_fee != shipping["customer_shipping_vnd"]:
                 raise DriverWorkflowError("CASH_FREIGHT_MISMATCH", "Số tiền thu hộ chưa khớp cước đã xác nhận.", 409)

@@ -145,6 +145,14 @@ def test_real_local_cod_three_vouchers_checkout_and_release(
     assert quote["shipping_voucher"]["driver_entitlement_vnd"] == entitlement
     payload = body | codes | {"expected_total": total, "delivery_quote_token": quote["delivery_quote_token"]}
     key = {"Idempotency-Key": uuid4().hex}
+    if journey == "cancel":
+        prepaid_quote = client.get("/delivery-quote", params=params | codes | {"payment_method": "PAYOS"})
+        prepaid_checkout = client.post("/orders/checkout", json=payload | {"payment_method": "PAYOS"}, headers=key)
+        assert prepaid_quote.status_code == prepaid_checkout.status_code == 422
+        with sessions() as db:
+            assert db.scalar(select(Order.id)) is None and db.scalar(select(Payment.id)) is None
+            assert db.get(CartItem, body["cart_item_ids"][0]) is not None
+            assert local_shipping_funding.balance_breakdown(db, 3) == (0, 0)
     if source == "SELLER_FUNDED":
         unsuccessful = client.post("/orders/checkout", json=payload, headers=key)
         assert unsuccessful.status_code == 409, unsuccessful.text

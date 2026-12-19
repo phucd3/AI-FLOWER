@@ -2200,3 +2200,7 @@ Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng v
 ## BL-312 — Cấu hình COD có guard của LIVE từ chối khởi động đồng thời với payOS (P1, mở)
 
 Đối chiếu source `b8c0d7c` và `dcf9a65`, yêu cầu COD đang dùng phụ thuộc operational guard, còn chính guard này chặn khởi động khi bật tạo link hoặc đối soát payOS. Public storefront báo guard có hiệu lực. Cần thiết kế pilot riêng được chứng nhận để bảo toàn đối soát và phạm vi COD. Merchant, ngưỡng, phí, cấu hình private và webhook đăng ký vẫn cần xác minh theo quyền vận hành. [Cấu hình](backend/app/config.py) · [Runbook](docs/DEPLOYMENT_RUNBOOK.md)
+
+## BL-313 — Quyền lợi Driver trả trước dùng đơn vị lẻ trên Order áp dụng VND nguyên (P2)
+
+Trên FastAPI và PostgreSQL Commercial TEST, Customer tạo đơn payOS nội thành 509.003 VND với cước 9.003 VND. Sau webhook mô phỏng hợp lệ, Driver nhận, lấy hàng và xác nhận giao bằng OTP cùng chứng từ. Driver earning ở tỷ lệ 80% lưu 7.202,40 VND, phần còn lại là 1.800,60 VND. Nhánh không có voucher dùng cách làm tròn lịch sử cho mọi đơn. Đơn Commercial PAYOS đã ghi `money_version=1` nay dùng `ROUND_HALF_UP` theo VND nguyên. Fixture đối chiếu 7.202 VND trên earning và một credit ví, phần còn lại 1.801 VND, quyết toán Seller giữ tiền tại nền tảng, MIS và không có sự kiện thu/nộp COD. Cách làm tròn lịch sử và điều kiện Shipping Financial Closure COD giữ nguyên. [Kiểm thử](backend/tests/test_prepaid_driver_payos_pg.py)
