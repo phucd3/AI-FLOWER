@@ -2208,3 +2208,17 @@ Trên FastAPI và PostgreSQL Commercial TEST, Customer tạo đơn payOS nội t
 ## BL-314 — Hoàn cước trả trước cần bằng chứng và giữ quyền lợi Driver (P1, sửa trên TEST)
 
 Review riêng xác nhận cấu hình nhiều Admin có đường áp dụng hoàn thiếu chứng từ chuyển khoản, và kiểm đảo tài trợ chưa cộng phần cước đã hoàn. Chính sách payOS nội thành mới yêu cầu mô hình một Admin. Hoàn có dòng tiền chỉ nhả reservation sau khi áp dụng kèm chứng từ. Quyết định đảo tài trợ thuần khi khách không được hoàn tiền cần phê duyệt, dùng sổ điều chỉnh và giữ credit Driver đã ghi. Ca giao thất bại yêu cầu kiểm hàng trả về. [Kiểm thử](backend/tests/test_prepaid_driver_payos_pg.py) · [Đối soát](backend/app/services/local_shipping_remittance.py)
+
+## BL-315 — Lỗi hoàn cước sau đảo tài trợ mô tả nhầm thao tác (P2, sửa trên TEST)
+
+Cước khách trả 7.003 VND, quyền lợi Driver 7.202 VND. Sau khi đảo 1.000 VND từ 2.000 VND tài trợ ban đầu, còn 1.000 VND nguồn tài trợ. Có thể hoàn tối đa 801 VND theo nguồn hiện có. Hoàn 802 VND thiếu 1 VND. Hoàn hết 7.003 VND thiếu 6.202 VND. Dùng cùng phép tính cho tài trợ Platform và Seller. Credit hoàn tài trợ Seller đã ghi, biên nhận Customer, quyền lợi Driver và quyết toán Seller có hồ sơ riêng.
+
+Lỗi API 409 nay nêu thiếu tài trợ và hướng dẫn đối chiếu hồ sơ rồi xác nhận nguồn bù với Owner. Form Admin giữ dữ liệu khi API chặn. TEST PostgreSQL kiểm mốc 801/802, phân quyền, hai yêu cầu 401 VND đồng thời, replay, từ chối hồ sơ giữ chỗ và chứng minh các bút toán đã ghi giữ nguyên. Nguồn bù khi hoàn vượt mức vẫn cần quyết định nghiệp vụ. [Kiểm thử](backend/tests/test_prepaid_driver_payos_pg.py)
+
+## BL-316 — Hosted CI cho candidate không thuộc danh sách nhánh chạy thiếu cổng (P1, sửa cấu hình cục bộ)
+
+Trigger push giữ phạm vi cũ. Chế độ full certification do Owner chọn thủ công, kiểm SHA đầy đủ và chạy các cổng bắt buộc gồm hồi quy, PostgreSQL, browser, Docker/OCI, dependency và OS trước khi seal. Publication và pull lại theo digest chỉ chạy với lựa chọn publish đã được duyệt. PostgreSQL tổng hợp kết quả theo test ID và chặn khi thiếu bằng chứng. Còn các node browser/bridge chưa có cách chạy trên runner chuẩn, độ mới cơ sở dữ liệu Go, xác nhận ngân sách artifact và hosted run trên đúng SHA. [Workflow](.github/workflows/checkout-address-release-regression.yml)
+
+## BL-317 — Chưa có bằng chứng đóng hồ sơ payOS nội thành khi ngân hàng chưa rõ kết quả (P1, mở)
+
+Hồ sơ tiền thật đã duyệt có thể đang chờ xác nhận ngân hàng. Các trạng thái PROCESSING, UNKNOWN và FAILED_VERIFIED với bằng chứng chuyên biệt hiện thuộc luồng hãng ngoài. PayOS nội thành chưa có cổng tương đương trước khi từ chối và nhả reservation. Trong diễn tập và pilot, giữ nguyên reservation, tra soát với ngân hàng và chặn chuyển lần hai khi chưa xác định giao dịch. Cần nghiệm thu vòng đời chứng từ trước khi cho vận hành thật. [Quyết định Admin](backend/app/api/seller_finance.py)

@@ -14,6 +14,19 @@ from xml.etree import ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+FULL_CERTIFICATION = "FLOWER_FULL_CERTIFICATION"
+CATALOG_GROUP = ("catalog_fixture", "catalog_upgrade_test", 5432, [])
+PAYMENT_SUITES = {
+    "test_payos_checkout": 38,
+    "test_prepaid_driver_payos_pg": 11,
+    "test_external_mixed_cart": 10,
+    "test_local_shipping_checkout_pg": 8,
+    "test_local_shipping_funding_pg": 6,
+    "test_local_shipping_settlement_pg": 8,
+    "test_minimum_order_payable_pg": 5,
+    "payos_migration_rehearsal": 2,
+}
 POSTGRES = "pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f"
 GROUPS = {
     "dispatch": ("flower_dispatch_fixture", "ai_flower_dispatch_cutoff_test", 55433,
@@ -29,25 +42,101 @@ def cases(path):
     result = {}
     for case in ET.parse(path).iter("testcase"):
         parts = case.attrib["classname"].split(".")
-        first = next(i for i, part in enumerate(parts) if part.startswith("test_"))
+        first = next(i for i, part in enumerate(parts)
+                     if part.startswith("test_") or part == "payos_migration_rehearsal")
         key = "::".join([*parts[first:], case.attrib["name"]])
-        result[key] = "SKIP" if case.find("skipped") is not None else "FAIL" if (
-            case.find("failure") is not None or case.find("error") is not None) else "PASS"
+        if key in result:
+            raise ValueError("Duplicate JUnit test node")
+        skipped = case.find("skipped")
+        result[key] = ("SKIP", skipped.attrib.get("message", "")) if skipped is not None else (
+            ("FAIL", "") if case.find("failure") is not None or case.find("error") is not None else ("PASS", ""))
+    if not result:
+        raise ValueError("Empty JUnit result")
     return result
 
 
+def full_certification():
+    if os.environ.get(FULL_CERTIFICATION) != "1":
+        return False
+    if (os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REPOSITORY"),
+            os.environ.get("GITHUB_REF_TYPE"), os.environ.get("GITHUB_ACTOR"),
+            os.environ.get("FLOWER_TRIGGERING_ACTOR")) != (
+                "workflow_dispatch", "phucd3/AI-FLOWER", "branch", "phucd3", "phucd3"):
+        raise ValueError("Full certification requires an Owner-dispatched branch")
+    revision = os.environ.get("GITHUB_SHA", "")
+    if not re.fullmatch("[a-f0-9]{40}", revision) or revision != os.environ.get("FLOWER_CERTIFICATION_SHA"):
+        raise ValueError("Invalid full certification revision")
+    return True
+
+
+def requires_browser(reason):
+    reason = reason.lower()
+    return any(browser in reason for browser in ("browser", "actual chrome", "actual edge", "playwright"))
+
+
+def sanitize_junit(source, destination):
+    """Keep test identity and outcomes without failure text or captured output."""
+    parsed = ET.parse(source)
+    for node in parsed.iter():
+        for child in list(node):
+            if child.tag in {"failure", "error", "skipped"}:
+                child.clear()
+            elif child.tag not in {"testsuite", "testcase"}:
+                node.remove(child)
+    parsed.write(destination, encoding="utf-8")
+
+
+def groups_for(skipped):
+    plans = {group: (role, db, port, list(tests)) for group, (role, db, port, tests) in GROUPS.items()}
+    plans["catalog"] = (*CATALOG_GROUP[:3], ["payos_migration_rehearsal.py"])
+    for module in PAYMENT_SUITES:
+        if module not in {"test_payos_checkout", "payos_migration_rehearsal"}:
+            plans["catalog"][3].append(module + ".py")
+    mapping = {test.removesuffix(".py"): group for group, (_, _, _, tests) in plans.items() for test in tests}
+    for node, reason in sorted(skipped.items()):
+        module, *parts = node.split("::")
+        if requires_browser(reason):
+            # Browser bridges remain an explicit blocker until their own
+            # admitted fixture produces an exact passing node receipt.
+            continue
+        if not re.fullmatch(r"test_[a-z0-9_]+", module) or not parts:
+            raise ValueError("Cannot bind skipped node to a source test")
+        group = mapping.get(module, "image-vector" if module.startswith(
+            ("test_image_", "test_standalone_visual_search")) else "catalog")
+        tests = plans[group][3]
+        filename = module + ".py"
+        if filename not in tests:
+            tests.append("::".join([filename, *parts]))
+    return plans
+
+
+def test_command(tests, junit):
+    base = ROOT / "backend/tests"
+    return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--tb=no",
+            "--junitxml=" + str(junit), *[
+                str(ROOT / ".github/scripts" / test) if test == "payos_migration_rehearsal.py"
+                else str(base / test) for test in tests
+            ]]
+
+
 def main():
-    if os.environ.get("GITHUB_REF_NAME") != "codex/business-qa":
+    full = full_certification()
+    if not full and os.environ.get("GITHUB_REF_NAME") != "codex/business-qa":
         raise ValueError("Explicit business QA branch required")
     revision = os.environ["GITHUB_SHA"]
+    if full and subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=10).strip() != revision:
+        raise ValueError("Checked-out revision differs from certification revision")
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("Full revision required")
     out = Path(os.environ["BUSINESS_PG_EVIDENCE"]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     baseline = cases(Path(os.environ["BUSINESS_UNIT_JUNIT"]))
-    if "FAIL" in baseline.values():
+    if any(status == "FAIL" for status, _ in baseline.values()):
         raise ValueError("Backend unit suite failed")
-    expected = {key for key, status in baseline.items() if status == "SKIP"}
+    skipped = {key: reason for key, (status, reason) in baseline.items() if status == "SKIP"}
+    expected = set(skipped)
+    planned = groups_for(skipped) if full else GROUPS
     if not expected:
         raise ValueError("Expected the real PostgreSQL-dependent unit inventory")
     subprocess.run(["docker", "pull", POSTGRES], check=True, timeout=120)
@@ -66,7 +155,7 @@ def main():
     def docker(args, **kwargs):
         return subprocess.run(["docker", *args], check=True, timeout=60, capture_output=True, **kwargs)
 
-    for group, (role, database, port, tests) in GROUPS.items():
+    for group, (role, database, port, tests) in planned.items():
         name = "flower-business-pg-" + run_id + "-" + group
         created = False
         try:
@@ -90,7 +179,8 @@ def main():
                 raise ValueError("PostgreSQL fixture identity mismatch")
             marker = secrets.token_hex(20)
             env = {key: value for key, value in os.environ.items() if key in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT")}
-            env.update(APP_ENV="test", DATABASE_URL="sqlite:///:memory:", PYTHONPATH=str(ROOT/"backend"),
+            env.update(APP_ENV="test", DATABASE_URL="sqlite:///:memory:",
+                       PYTHONPATH=os.pathsep.join(map(str, (ROOT/"backend", ROOT/"backend/tests"))),
                        MEDIA_ROOT=str(out/group/"media"), PYTHONDONTWRITEBYTECODE="1", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
             for secret in ("JWT_SECRET", "DELIVERY_OTP_SECRET", "DELIVERY_OTP_LEGACY_SECRET"):
                 env[secret] = secrets.token_hex(32)
@@ -103,36 +193,56 @@ def main():
                 env.update(FLOWER_PAYOS_TEST_DSN=f"postgresql://{role}@127.0.0.1:{port}/{database}", FLOWER_PAYOS_TEST_MARKER=marker)
             elif group == "image-vector":
                 env["IMAGE_VECTOR_POSTGRES_URL"] = f"postgresql+psycopg://{role}@image-vector-test-db:{port}/{database}"
+            elif group == "catalog":
+                # Fixture checks exact database/user/loopback and an empty
+                # schema before creating anything. The host publish is loopback.
+                env.update(CATALOG_UPGRADE_POSTGRES_URL=f"postgresql+psycopg://{role}@127.0.0.1:{port}/{database}",
+                           CATALOG_UPGRADE_NETWORK_NONE="1")
             else:
                 env["OPERATIONS_UPGRADE_POSTGRES_URL"] = f"postgresql+psycopg://{role}@operations-upgrade-test-db:{port}/{database}"
             directory = out/group
             directory.mkdir()
-            junit = directory/"results.xml"
+            raw_junit = directory/"raw-results.xml"
             started = datetime.now(timezone.utc).isoformat()
-            command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-vv", "-rs", "--tb=short",
-                       "--junitxml=" + str(junit), *[str(ROOT/"backend/tests"/test) for test in tests]]
-            result = subprocess.run(command, env=env, cwd=ROOT/"backend", capture_output=True, timeout=600)
-            (directory/"pytest.log").write_bytes((result.stdout+result.stderr).replace(marker.encode(), b"[fixture-marker]"))
-            actual = cases(junit)
-            if result.returncode or any(value != "PASS" for value in actual.values()):
-                raise ValueError("Every selected PostgreSQL test must actually pass")
-            completed.update(actual)
-            reports.append(dict(group=group, identity=identity, started=started, passed=len(actual), skipped=0, exit=0))
+            command = test_command(tests, raw_junit)
+            result = subprocess.run(command, env=env, cwd=ROOT/"backend", capture_output=True, timeout=1200)
+            actual = cases(raw_junit)
+            sanitize_junit(raw_junit, directory/"results.xml")
+            passed = {node for node, (value, _) in actual.items() if value == "PASS"}
+            assertions = {node: value for node, (value, _) in actual.items()}
+            reports.append(dict(group=group, identity=identity, started=started,
+                                passed=len(passed), skipped=sum(value == "SKIP" for value in assertions.values()),
+                                exit=result.returncode))
+            completed.update(assertions)
         finally:
             if created:
                 label = docker(["inspect", "--format", '{{index .Config.Labels "flower.business-pg"}}', name], text=True).stdout.strip()
                 if label != run_id:
                     raise ValueError("Refuse cleanup of a foreign PostgreSQL fixture")
                 docker(["rm", "--force", name])
-    missing = sorted(key for key in expected if completed.get(key) != "PASS")
+    missing = {key: "Requires admitted browser evidence" if requires_browser(skipped[key])
+               else "Selected PostgreSQL fixture did not pass"
+               for key in sorted(expected) if completed.get(key) != "PASS"}
+    suite_results = {module: sum(node.startswith(module + "::") and value == "PASS"
+                                 for node, value in completed.items())
+                     for module in PAYMENT_SUITES} if full else {}
+    failed = sorted(node for node, value in completed.items() if value != "PASS")
+    missing_suites = {module: minimum for module, minimum in PAYMENT_SUITES.items()
+                      if full and suite_results[module] < minimum}
     report = dict(sha=revision, postgres=POSTGRES, expected_skips=sorted(expected), groups=reports,
-                  passed_skipped_nodes=sorted(expected - set(missing)), unresolved=missing,
+                  passed_skipped_nodes=sorted(expected - set(missing)), unresolved=missing, failed_or_skipped=failed,
+                  required_payments=suite_results, missing_payment_suites=missing_suites,
                   completed_at=datetime.now(timezone.utc).isoformat())
     (out/"closure.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if missing:
-        raise ValueError("Backend SKIP node IDs remain unverified")
+    if missing or missing_suites or failed or any(report["exit"] for report in reports):
+        raise ValueError("Backend SKIP or mandatory payment proof remains unverified")
     print(f"PASS {len(expected)} Backend SKIP nodes executed on real PostgreSQL, {len(completed)} total selected tests")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--sanitize-junit":
+        sanitize_junit(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("Invalid arguments")

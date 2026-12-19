@@ -351,7 +351,8 @@ def validate_reversal(db, parcel, details, *, excluding=None):
         FinancialCase.kind == "REFUND", FinancialCase.status.in_(("PENDING", "APPLIED"))))
     source_amounts = dict(zip(REVERSAL_FIELDS, (snapshot["platform_funded_vnd"], snapshot["seller_funded_vnd"])))
     used = dict.fromkeys(REVERSAL_FIELDS, 0)
-    freight_returned = Decimal(details.get('freight', 0))
+    requested_freight_refund = Decimal(details.get('freight', 0))
+    freight_returned = requested_freight_refund
     for case in cases:
         if case.id != excluding:
             values = (case.outcome or {}) if case.status == "APPLIED" else (case.details or {})
@@ -364,6 +365,13 @@ def validate_reversal(db, parcel, details, *, excluding=None):
     for key, amount in amounts.items():
         capacity = max(0, source_amounts[key] - support)
         if amount + used[key] > capacity:
+            if prepaid and job.status == 'DELIVERED' and requested_freight_refund:
+                raise HTTPException(409, {
+                    "code": "PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT",
+                    "message": "Tài trợ còn lại không đủ bảo toàn quyền lợi Driver nếu hoàn cước này. "
+                               "Đối chiếu hồ sơ hoàn và đảo tài trợ đang chờ hoặc đã áp dụng. "
+                               "Chuyển Owner xác nhận nguồn bù trước khi chuyển tiền.",
+                })
             raise HTTPException(409, "Đảo tài trợ vượt số tiền còn khả dụng sau quyền lợi Driver.")
     return amounts if any(amounts.values()) else {}
 

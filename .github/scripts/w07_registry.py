@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from business_pg_closure import full_certification
 from demo_public_registry import fetch_manifest, inspect, loaded_config_digest, get
 from demo_public_image_audit import audit
 from w07_certification import verify_manifest, verify_pair
@@ -46,12 +47,14 @@ def verify_anonymous_blobs(repository, manifest):
 
 
 def require_publication_scope():
-    if os.environ.get("GITHUB_REF_NAME") not in {"codex/w07-security-hotfix", "codex/w07-official-commerce-test", "codex/w08-urgent-final-test", "codex/official-cod-release-candidate", "codex/business-qa"}:
+    full = full_certification()
+    if not full and os.environ.get("GITHUB_REF_NAME") not in {"codex/w07-security-hotfix", "codex/w07-official-commerce-test", "codex/w08-urgent-final-test", "codex/official-cod-release-candidate", "codex/business-qa"}:
         raise ValueError("Hotfix registry branch required")
     if (
         os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
         or os.environ.get("W07_PUBLISH_APPROVED") != "true"
         or os.environ.get("GITHUB_ACTOR") != "phucd3"
+        or os.environ.get("FLOWER_TRIGGERING_ACTOR", os.environ.get("GITHUB_ACTOR")) != "phucd3"
         or os.environ.get("GITHUB_REPOSITORY") != "phucd3/AI-FLOWER"
     ):
         raise ValueError("Owner-authorized manual publication required")
@@ -73,7 +76,13 @@ def run():
         component: "phucd3/ai-flower-demo-" + component
         for component in ("backend", "frontend")
     }
-    tag = ("functional-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/business-qa" else "cod-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/official-cod-release-candidate" else "w08-sha-" if os.environ["GITHUB_REF_NAME"] == "codex/w08-urgent-final-test" else "w07-sha-") + revision
+    tag_prefixes = {
+        "codex/business-qa": "functional-sha-",
+        "codex/official-cod-release-candidate": "cod-sha-",
+        "codex/w08-urgent-final-test": "w08-sha-",
+    }
+    prefix = "w08-sha-" if full_certification() else tag_prefixes.get(os.environ["GITHUB_REF_NAME"], "w07-sha-")
+    tag = prefix + revision
     loaded_ids = {}
     # Validate both archives before the first externally visible mutation.
     for component in repositories:

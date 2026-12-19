@@ -79,7 +79,7 @@ function useFinance(load, financial = false) {
     reload()
     return () => { request.current++ }
   }, [])
-  const submit = async (event, operation, successMessage = 'Đã lưu thay đổi.', readOnly = false) => {
+  const submit = async (event, operation, successMessage = 'Đã lưu thay đổi.', readOnly = false, reportError = setError) => {
     event.preventDefault()
     if ((financialLocked && !readOnly) || reading || inFlight.current) return
     const form = event.currentTarget
@@ -94,7 +94,7 @@ function useFinance(load, financial = false) {
       setNotice(successMessage)
       await reload()
     } catch (err) {
-      setError(err.message)
+      reportError(err.message)
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -713,6 +713,7 @@ export function AdminSellerFinance() {
   }
   const [caseReload, setCaseReload] = useState(0)
   const [refundParcel, setRefundParcel] = useState('')
+  const [caseFormError, setCaseFormError] = useState('')
   const [caseKind, setCaseKind] = useState('SHIPPING')
   const [refundLines, setRefundLines] = useState([])
   const [refundQuantities,setRefundQuantities]=useState({}),[unitQuote,setUnitQuote]=useState(null),[quoteError,setQuoteError]=useState('')
@@ -899,30 +900,34 @@ export function AdminSellerFinance() {
               </select></label>
               <button className="secondary" disabled={state.busy}>Lọc hồ sơ</button>
             </form>
-            <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, fields => {
-              if(carrierContext&&!carrierCancel&&(quotePending||quoteError||unitSelection.length&&!currentUnitQuote))throw new Error('Chưa xác minh được phân bổ của số lượng đã chọn.')
-              return submitCase(
-              Number(fields.parcel_id), {
-                kind: fields.kind, reason: fields.reason, evidence_ref: fields.evidence_ref,
-                ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
-                ...(fields.kind === 'REFUND' ? { goods: Number(fields.goods), freight: Number(fields.freight),
-                  seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by,
-                  seller_freight_share:carrierContext&&!carrierCancel?Number(fields.freight):0,
-                  external_resolution_id:fields.external_resolution_id?Number(fields.external_resolution_id):null,
-                  cancel_unfulfilled:!!carrierContext&&carrierCancel,
-                  ...(carrierContext&&!carrierCancel&&Number(fields.platform_freight_reversal_vnd)>0
-                    ?{platform_freight_reversal_vnd:Number(fields.platform_freight_reversal_vnd)}:{}),
-                  ...(localShipping && !carrierContext && Number(fields.local_shipping_reversal_vnd) > 0
-                    ? { [fields.local_shipping_source === 'SELLER' ? 'local_shipping_seller_reversed_vnd'
-                      : 'local_shipping_platform_reversed_vnd']: Number(fields.local_shipping_reversal_vnd) } : {}),
-                  ...(carrierContext ? (!carrierCancel&&currentUnitQuote?{refund_lines:currentUnitQuote.refund_lines}:{}) : refundLines.length ? { refund_lines: refundLines.filter(line =>
-                    line.fully_funded ? fields['returned_' + line.id] === 'on' : Number(fields['line_' + line.id]) > 0)
-                    .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]),
-                      ...(line.fully_funded && line.quantity != null ? { quantity: line.quantity } : {}) })) } : {}) } : {}),
-                ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
-              })})}>
-              <label>Mã kiện<input name="parcel_id" type="number" min="1" required value={refundParcel} onChange={event => setRefundParcel(event.target.value)} /></label>
-              <label>Loại hồ sơ<select name="kind" aria-label="Loại hồ sơ" value={caseKind} onChange={event => setCaseKind(event.target.value)}>
+            <FinancialActionBoundary><form className="financeForm" onSubmit={event => {
+              setCaseFormError('')
+              return state.submit(event, fields => {
+                if(carrierContext&&!carrierCancel&&(quotePending||quoteError||unitSelection.length&&!currentUnitQuote))throw new Error('Chưa xác minh được phân bổ của số lượng đã chọn.')
+                return submitCase(
+                Number(fields.parcel_id), {
+                  kind: fields.kind, reason: fields.reason, evidence_ref: fields.evidence_ref,
+                  ...(fields.kind === 'SHIPPING' ? { actual: Number(fields.actual) } : {}),
+                  ...(fields.kind === 'REFUND' ? { goods: Number(fields.goods), freight: Number(fields.freight),
+                    seller_share: Number(fields.seller_share), channel: fields.channel, funded_by: fields.funded_by,
+                    seller_freight_share:carrierContext&&!carrierCancel?Number(fields.freight):0,
+                    external_resolution_id:fields.external_resolution_id?Number(fields.external_resolution_id):null,
+                    cancel_unfulfilled:!!carrierContext&&carrierCancel,
+                    ...(carrierContext&&!carrierCancel&&Number(fields.platform_freight_reversal_vnd)>0
+                      ?{platform_freight_reversal_vnd:Number(fields.platform_freight_reversal_vnd)}:{}),
+                    ...(localShipping && !carrierContext && Number(fields.local_shipping_reversal_vnd) > 0
+                      ? { [fields.local_shipping_source === 'SELLER' ? 'local_shipping_seller_reversed_vnd'
+                        : 'local_shipping_platform_reversed_vnd']: Number(fields.local_shipping_reversal_vnd) } : {}),
+                    ...(carrierContext ? (!carrierCancel&&currentUnitQuote?{refund_lines:currentUnitQuote.refund_lines}:{}) : refundLines.length ? { refund_lines: refundLines.filter(line =>
+                      line.fully_funded ? fields['returned_' + line.id] === 'on' : Number(fields['line_' + line.id]) > 0)
+                      .map(line => ({ item_id: line.id, goods_vnd: line.fully_funded ? 0 : Number(fields['line_' + line.id]),
+                        ...(line.fully_funded && line.quantity != null ? { quantity: line.quantity } : {}) })) } : {}) } : {}),
+                  ...(['REFUND_DEBT', 'COMMISSION_DEBT'].includes(fields.kind) ? { amount: Number(fields.amount) } : {}),
+                })
+              }, 'Đã lập hồ sơ đối soát.', false, setCaseFormError)
+            }}>
+              <label>Mã kiện<input name="parcel_id" type="number" min="1" required value={refundParcel} onChange={event => { setRefundParcel(event.target.value); setCaseFormError('') }} /></label>
+              <label>Loại hồ sơ<select name="kind" aria-label="Loại hồ sơ" value={caseKind} onChange={event => { setCaseKind(event.target.value); setCaseFormError('') }}>
                 <option value="SHIPPING">Chênh lệch phí giao</option><option value="REFUND">Hoàn tiền</option>
                 <option value="REFUND_DEBT">Thu hồi công nợ hoàn tiền</option><option value="COMMISSION_DEBT">Thu hồi hoa hồng</option>
               </select></label>
@@ -965,6 +970,7 @@ export function AdminSellerFinance() {
               <label>Kênh hoàn<select name="channel" aria-label="Kênh hoàn" key={carrierContext?.parcel_id||'internal'} defaultValue={carrierContext?'PAYOS':'WALLET'}>{!carrierContext&&<><option value="WALLET">Ví AI FLOWER</option><option value="COD">Thu tiền khi giao</option></>}<option value="PAYOS">payOS</option></select></label>
               <label>Bên đã tài trợ<select name="funded_by" aria-label="Bên đã tài trợ"><option value="PLATFORM">Nền tảng</option>{!carrierContext&&<option value="SELLER">Nhà bán</option>}</select></label>
               <label>Công nợ cần thu hồi (VND)<input name="amount" type="number" min="0.01" step="0.01" /></label>
+              {caseFormError && <p role="alert">{caseFormError}</p>}
               <button className="secondary" disabled={state.busy||(caseKind==='REFUND'&&(!!lineError||quotePending||!!quoteError||['loading','error'].includes(carrierState)||carrierContext?.business_write_allowed===false))}>Lập hồ sơ đối soát</button>
             </form></FinancialActionBoundary>
             <h4>Hồ sơ chờ đối soát</h4>

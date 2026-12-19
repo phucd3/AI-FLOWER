@@ -43,7 +43,8 @@ def runs(condition, outcome):
         return outcome != "cancelled"
     if (
         condition
-        == "github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner"
+        == ("github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner"
+            " && github.triggering_actor == github.repository_owner")
     ):
         return outcome == "success"  # permitted event/input/actor in this fixture
     raise ValueError("Unexpected workflow condition; contract needs review")

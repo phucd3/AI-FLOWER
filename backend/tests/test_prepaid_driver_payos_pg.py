@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import secrets
-from threading import Event
+from threading import Barrier, Event
 from uuid import uuid4
 
 from PIL import Image
@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 from app.api import payos_routes, routes
 from app.config import settings
 from app.models import (CustomerAddress, DeliveryEvent, DriverEarning, DriverProfile, Order, Seller,
-                        SellerOrder, SellerSettlement, Shop, User, WalletTransaction)
+                        SellerOrder, SellerSettlement, Shop, User, WalletTransaction, FinancialCase)
 from app.services import driver_wallet, local_shipping_funding, seller_finance_service
 from app.services.payos import PayOSCheckout
 from app.services.routing_location_service import location_fingerprint, review_location
@@ -420,6 +420,18 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
             assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
             if seller_funded:
                 assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount - 1_000)
+        if discount == 2_000:
+            check_refund_after_funding_reversal(funded_checkout, case_url, request, reversal_field, parcel)
+            with sessions() as db:
+                assert db.get(Order, oid).payment.status == 'PAID'
+                assert db.get(SellerSettlement, parcel).credit == payable
+                assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
+                if seller_funded:
+                    assert local_shipping_funding.balance_breakdown(db, 3) == (0, 1_000)
+                cases = db.scalars(select(FinancialCase).where(FinancialCase.parcel_id == parcel)).all()
+                assert [(row.details['freight'], row.outcome[reversal_field]) for row in cases
+                        if row.status == 'APPLIED'] == [('0.00', 1_000)]
+                assert all(row.status != 'PENDING' for row in cases)
 
     actor[0] = 2
     carrier_order = checked(client.post('/orders/checkout', headers=carrier_request, json=carrier), 201)
@@ -447,3 +459,41 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
         assert dict(applied) == {oid: total, carrier_id: carrier_amount} and len(applied) == 2
         assert db.scalars(select(WalletTransaction.amount).where(WalletTransaction.reference_id == str(parcel),
                                                                  WalletTransaction.tx_type == 'SELLER_SETTLEMENT')).all() == [payable]
+
+def check_refund_after_funding_reversal(target, form_url, original, reversal_field, parcel_id):
+    client, _, _, actor, _ = target
+    # 7,003 customer freight + 1,000 retained subsidy - 7,202 Driver = 801 VND.
+    refund = {key: value for key, value in original.items() if key != reversal_field}
+
+    def submit(freight, key):
+        return client.post(form_url, json=refund | {'freight': freight}, headers={'Idempotency-Key': key})
+
+    def denied(response):
+        assert response.status_code == 409
+        assert response.json()['detail']['code'] == 'PAYOS_FREIGHT_REFUND_FUNDING_CONFLICT'
+
+    actor[0] = 3
+    assert submit(801, uuid4().hex).status_code == 403
+    actor[0] = 1
+    denied(submit(802, uuid4().hex))
+    start = Barrier(2)
+    keys = [uuid4().hex, uuid4().hex]
+
+    def compete(key):
+        start.wait(timeout=5)
+        return submit(401, key)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        attempts = list(zip(keys, workers.map(compete, keys), strict=True))
+    assert sorted(result.status_code for _, result in attempts) == [201, 409]
+    denied(next(result for _, result in attempts if result.status_code == 409))
+    key, first = next((key, result.json()) for key, result in attempts if result.status_code == 201)
+    assert first['parcel_id'] == parcel_id
+    assert submit(401, key).json()['id'] == first['id']
+    assert submit(400, key).status_code == 409
+    assert decision(target, first['id'], 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200
+
+    exact = submit(801, uuid4().hex)
+    assert exact.status_code == 201
+    denied(submit(1, uuid4().hex))
+    assert decision(target, exact.json()['id'], 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200
