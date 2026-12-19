@@ -136,7 +136,8 @@ function InternalCheckout({ group } = {}) {
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
   const [slot, setSlot] = useState(COMMERCIAL_LIVE ? '' : '17:00-18:00')
   const [selectedMethod, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
-  const method = shippingHoldId ? 'COD' : selectedMethod
+  const voucherMethod = shippingHoldId ? group?.shippingPaymentMethod ?? 'COD' : null
+  const method = voucherMethod ?? selectedMethod
   useEffect(() => { if (!walletAllowed) setMethod(value => value === 'WALLET' ? 'COD' : value) }, [walletAllowed])
   const [note, setNote] = useState('')
   const [message, setMessage] = useState('')
@@ -1058,7 +1059,7 @@ function InternalCheckout({ group } = {}) {
                     background: method === opt.id ? 'var(--c-primary-light)' : 'var(--c-canvas)',
                     cursor: opt.disabled ? 'not-allowed' : 'pointer', display: 'flex', gap: 14, alignItems: 'flex-start', transition: 'all 0.2s'
                   }}>
-                    <input type="radio" name={fieldId('payMethod')} disabled={opt.disabled || Boolean(shippingHoldId && opt.id !== 'COD')} checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
+                    <input type="radio" name={fieldId('payMethod')} disabled={opt.disabled || Boolean(voucherMethod && opt.id !== voucherMethod)} checked={method === opt.id} onChange={() => setMethod(opt.id)} style={{ accentColor: 'var(--c-primary)', marginTop: 4 }} />
                     <div style={{ flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         {opt.icon}

@@ -579,15 +579,17 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const amount = amounts.amount
   const amountReady = amounts.complete
   const money = reconciliationMoney
-  const freightReversal = Number(data.platform_freight_reversal_vnd || 0) +
-    Number(data.local_shipping_platform_reversed_vnd || 0) + Number(data.local_shipping_seller_reversed_vnd || 0)
+  const localFreightReversal = Number(data.local_shipping_platform_reversed_vnd || 0) +
+    Number(data.local_shipping_seller_reversed_vnd || 0)
+  const freightReversal = Number(data.platform_freight_reversal_vnd || 0) + localFreightReversal
   const fundingOnly = refund && amount === 0 && Boolean(data.refund_lines?.length || freightReversal)
   const fundingAdjustment = freightReversal>0 && fundingOnly
   const budget = row.funding_return
   const unitAllocation=Array.isArray(data.unit_allocation)
   const executionState=row.execution_state||(row.approved_at?'APPROVED':'REQUESTED')
   const executionLabels={REQUESTED:'Yêu cầu hoàn · Đang giữ chỗ',APPROVED:'Đã duyệt · Chưa xác nhận hoàn',PROCESSING:'Đang xử lý · Tiếp tục giữ chỗ',UNKNOWN:'Giao dịch chưa xác định · Không chi lại',FAILED_VERIFIED:'Đã xác minh chưa chi',VERIFIED_SUCCEEDED:'Hoàn đã xác minh trên TEST',REJECTED_UNEXECUTED:'Đã từ chối · Giải phóng giữ chỗ'}
-  const stagedPayos = refund && (!fundingOnly||unitAllocation) && data.channel === 'PAYOS' && (policy.single_admin || row.approved_at)
+  const stagedPayos = refund && (!fundingOnly || unitAllocation || localFreightReversal > 0)
+    && data.channel === 'PAYOS' && (policy.single_admin || row.approved_at)
   const approval = stagedPayos && !row.approved_at
   const external = refund && !fundingOnly && data.channel !== 'WALLET' || row.kind.endsWith('_DEBT')
   const positive = decision === 'APPLIED' || decision === 'APPROVED'
@@ -812,9 +814,10 @@ export function AdminSellerFinance() {
               {!row.local_freight && <option value="PLATFORM">Nền tảng thực giữ</option>}
               {row.payment_method === 'COD' && <option value="DIRECT">Đã trả trực tiếp cho Seller</option>}
             </select></label>
-            <label>{row.local_freight ? 'Quyền lợi Driver theo cước gốc (VND)' : 'Chi phí giao đã xác minh (VND)'}
-              <input name="shipping_cost" type="number" min="0" step="0.01" required readOnly={Boolean(row.local_freight)}
-                defaultValue={row.local_freight?.driver_entitlement_vnd} />
+            <label>{row.local_freight || row.prepaid_driver_entitlement_vnd != null ? 'Quyền lợi Driver theo cước gốc (VND)' : 'Chi phí giao đã xác minh (VND)'}
+              <input name="shipping_cost" type="number" min="0" step="0.01" required
+                readOnly={Boolean(row.local_freight) || row.prepaid_driver_entitlement_vnd != null}
+                defaultValue={row.local_freight?.driver_entitlement_vnd ?? row.prepaid_driver_entitlement_vnd} />
             </label>
             <label>Số tiền xác minh (VND)<input name="confirmed_amount" type="number" min="0" step="0.01" defaultValue={Number(row.goods) + Number(row.shipping_charge)} required /></label>
             {row.fulfillment_method==='EXTERNAL'?<CarrierInvoice parcelId={row.seller_order_id} busy={state.busy}/>:<ReferenceField/>}<button className="secondary" disabled={state.busy}>Ghi nhận quyết toán</button>

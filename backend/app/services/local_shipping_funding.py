@@ -153,7 +153,7 @@ def release(db, parcel_id):
 
 
 def capture(db, parcel_id):
-    """Consume the unreversed remainder once after the DIRECT settlement."""
+    """Consume the unreversed remainder once after the verified settlement."""
     return _terminal(db, parcel_id, "CAPTURE")
 
 

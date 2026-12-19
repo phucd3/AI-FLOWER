@@ -585,12 +585,12 @@ class CheckoutIn(BaseModel):
 
     @model_validator(mode='after')
     def fulfillment_fields(self):
-        local_cash_stack = self.delivery_type != "EXTERNAL" and self.payment_method == "COD" and self.shipping_voucher_hold_id
+        local_stack = self.delivery_type != "EXTERNAL" and self.payment_method in {"COD", "PAYOS"} and self.shipping_voucher_hold_id
         if self.platform_voucher_code is not None and (
-            (self.delivery_type != "EXTERNAL" and not local_cash_stack) or self.mixed_shop_id is None
+            (self.delivery_type != "EXTERNAL" and not local_stack) or self.mixed_shop_id is None
             or not self.voucher_code or self.mixed_voucher_plan_id or self.loyalty_points
         ):
-            raise ValueError("Cần nhóm giao qua hãng hoặc COD nội thành có voucher cước, mã Shop và voucher sàn. Tổ hợp này chưa hỗ trợ điểm thưởng.")
+            raise ValueError("Cần nhóm qua hãng hoặc nội thành đủ điều kiện, voucher cước, mã Shop và voucher sàn. Tổ hợp này chưa hỗ trợ điểm thưởng.")
         if self.shipping_voucher_hold_id and self.mixed_shop_id is None:
             raise ValueError('Chọn nhóm giao cho voucher cước.')
         if self.mixed_voucher_plan_id and (self.mixed_shop_id is None or self.voucher_code is not None):

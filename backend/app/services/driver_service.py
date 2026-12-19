@@ -747,7 +747,7 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
                                     driver_amount=amount, platform_amount=fee - amount, status="PENDING")
             db.add(earning)
             driver.total_earnings = Decimal(driver.total_earnings or 0) + amount
-            if settings.commercial_live and shipping is None:
+            if settings.commercial_live and (shipping is None or local_shipping_vouchers.prepaid(shipping)):
                 db.flush()
                 credit_prepaid_delivery(db, earning.id)
 

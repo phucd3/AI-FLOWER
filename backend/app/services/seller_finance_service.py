@@ -91,6 +91,16 @@ def credit_payos_funding(db, user_id, amount, funding_id):
     return movement(db, wallet, PAYOS_FUNDING, funding_id, amount, own_funding + amount)
 
 
+def verify_prepaid_local_settlement(db, parcel, terms):
+    from app.services import local_shipping_vouchers
+
+    seller = db.get(Seller, parcel.seller_id)
+    if not reconciliation.enabled() or not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
+        raise HTTPException(409, "Cần đối soát tài chính và tài khoản Seller đang hoạt động.")
+    local_shipping_vouchers.prepaid_earning(db, parcel, terms)
+    reconciliation.pre_settlement_refunds(db, parcel.order, parcel)
+
+
 def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_cost, confirmed_amount):
     # Same parent lock as cancellation and failed-return refund.
     from app.services import external_finance, local_shipping_remittance, local_shipping_vouchers
@@ -108,12 +118,13 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         finance_approval.enforce_limit(confirmed_amount)
     order, parcel = reconciliation.lock_parcel(db, parcel_id)
     local_shipping = local_shipping_vouchers.snapshot(db, parcel_id) if not carrier else None
+    prepaid_freight = local_shipping_vouchers.prepaid(local_shipping)
     if local_shipping:
         operator = db.get(User, actor)
         if not operator or operator.status != "ACTIVE" or not reconciliation.can_review(operator):
             raise HTTPException(403, "Cần Financial Admin đang hoạt động để quyết toán cước nội thành.")
-        if custody != "DIRECT" or shipping_cost != local_shipping["driver_entitlement_vnd"]:
-            raise HTTPException(409, "Quyết toán trực tiếp phải khớp quyền lợi Driver theo cước gốc.")
+        if custody != ("PLATFORM" if prepaid_freight else "DIRECT") or shipping_cost != local_shipping["driver_entitlement_vnd"]:
+            raise HTTPException(409, "Quyết toán phải khớp kênh thanh toán và quyền lợi Driver theo cước gốc.")
     prior = db.get(SellerSettlement, parcel_id)
     if prior:
         if custody == "DIRECT":
@@ -160,10 +171,16 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         if retained_subsidy < ZERO or seller_net < ZERO:
             raise HTTPException(409, "Phân bổ hoàn tiền vượt quyền lợi Seller đã xác minh")
     local_accounting = None
+    prepaid_earning = None
     if local_shipping:
-        if payment.method != "COD" or not hardening:
-            raise HTTPException(409, "Cước nội thành cần thanh toán COD và điều kiện quyết toán TEST.")
-        local_accounting = local_shipping_remittance.ready_to_settle(db, delivery.job)
+        if not hardening:
+            raise HTTPException(409, "Cần hệ thống đối soát tài chính cho cước nội thành trên TEST.")
+        if prepaid_freight:
+            prepaid_earning = local_shipping_vouchers.prepaid_earning(db, parcel, local_shipping)
+        else:
+            if payment.method != 'COD':
+                raise HTTPException(409, "Điều khoản voucher cước nội thành này yêu cầu COD.")
+            local_accounting = local_shipping_remittance.ready_to_settle(db, delivery.job)
         if payment.status == "REFUNDED" and (
                 reconciliation.sum_detail(refunds, "goods") + reconciliation.sum_detail(refunds, "freight")
                 != goods + shipping_charge):
@@ -226,10 +243,13 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
         reconciliation.post_obligation(db, parcel_id, "COMMISSION", commission_debt, f"settlement:{parcel_id}", actor)
     event(db, actor, "SETTLEMENT", parcel_id, "RECONCILED", evidence=evidence)
     db.flush()
-    if local_accounting:
+    if local_accounting or prepaid_earning:
         from app.services import local_shipping_funding
 
-        local_shipping_remittance.record_settlement(db, row, local_accounting)
+        if prepaid_earning:
+            local_shipping_vouchers.record_prepaid_settlement(db, parcel, prepaid_earning)
+        else:
+            local_shipping_remittance.record_settlement(db, row, local_accounting)
         local_shipping_funding.capture(db, parcel_id)
     return row
 

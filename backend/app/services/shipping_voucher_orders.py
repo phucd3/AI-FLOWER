@@ -33,8 +33,12 @@ def issue(db, user, payload, *, expected_source):
     require_orders(db)
     if payload.fulfillment == ['INTERNAL']:
         local_shipping_vouchers.require_checkout(db)
+        if payload.payment_method == 'PAYOS' and not local_shipping_vouchers.prepaid_available(db):
+            raise HTTPException(409, 'Voucher cước payOS nội thành chưa khả dụng trên TEST.')
     elif payload.fulfillment != ['EXTERNAL']:
         raise HTTPException(409, 'Chọn một phương thức giao hàng cho voucher cước.')
+    elif payload.payment_method is not None:
+        raise HTTPException(422, 'Điều khoản phương thức thanh toán chỉ áp dụng cho voucher nội thành.')
     identity = db.execute(select(User.role, User.status, User.session_version)
                            .where(User.id == user.id).with_for_update()).one_or_none()
     expected_role = 'ADMIN' if expected_source == 'PLATFORM_FUNDED' else 'SELLER'
@@ -58,7 +62,10 @@ def issue(db, user, payload, *, expected_source):
         raise HTTPException(422, 'Khu vực voucher cước không hợp lệ.')
     db.execute(text('SELECT pg_advisory_xact_lock(414914059,hashtext(:code))'), {'code': payload.code})
     event_key = stable_hash(payload.code)[:32]
-    fingerprint = stable_hash(payload.model_dump(mode='json'))
+    terms = payload.model_dump(mode='json')
+    if payload.payment_method in (None, 'COD'):
+        terms.pop('payment_method')
+    fingerprint = stable_hash(terms)
     previous = db.execute(text("""
         SELECT code,version,funding_source,shop_id,budget_vnd,issued_at FROM public.shipping_voucher_preview_policies
         WHERE code=:code
@@ -78,10 +85,12 @@ def issue(db, user, payload, *, expected_source):
         INSERT INTO public.shipping_voucher_preview_policies
             (code,version,funding_source,fulfillment,shop_id,customer_id,destination_codes,starts_at,ends_at,
              min_subtotal_vnd,max_discount_vnd,fixed_vnd,percentage_bps,usage_limit,per_customer_limit,issued_by,issued_at,budget_vnd)
-        VALUES (:code,'shipping-v1',:funding_source,:fulfillment,:shop_id,:customer_id,:destination_codes,:starts_at,:ends_at,
+        VALUES (:code,:version,:funding_source,:fulfillment,:shop_id,:customer_id,:destination_codes,:starts_at,:ends_at,
              :min_subtotal_vnd,:max_discount_vnd,:fixed_vnd,:percentage_bps,:usage_limit,:per_customer_limit,:actor,clock_timestamp(),:budget_vnd)
         ON CONFLICT DO NOTHING RETURNING code,version,funding_source,shop_id,budget_vnd,issued_at
-    """), data | {'actor': user.id, 'fulfillment': sorted(payload.fulfillment)}).mappings().one_or_none()
+    """), data | {'actor': user.id, 'fulfillment': sorted(payload.fulfillment), 'version': (
+        local_shipping_vouchers.PREPAID_VERSION if payload.payment_method == 'PAYOS' else 'shipping-v1'
+    )}).mappings().one_or_none()
     if result is None:
         raise HTTPException(409, 'Mã voucher cước đã tồn tại.')
     event(db, user.id, 'SHIP_VOUCHER', event_key, 'ISSUED', evidence=fingerprint, reason=expected_source)

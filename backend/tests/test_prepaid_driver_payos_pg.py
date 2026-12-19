@@ -1,9 +1,11 @@
 """Local prepaid checkout and Driver earnings on the disposable Commercial TEST database."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import secrets
+from threading import Event
 from uuid import uuid4
 
 from PIL import Image
@@ -12,20 +14,21 @@ from sqlalchemy import select, text
 
 from app.api import payos_routes, routes
 from app.config import settings
-from app.models import (CustomerAddress, DeliveryEvent, DriverEarning, DriverProfile, Order,
+from app.models import (CustomerAddress, DeliveryEvent, DriverEarning, DriverProfile, Order, Seller,
                         SellerOrder, SellerSettlement, Shop, User, WalletTransaction)
-from app.services import driver_wallet
+from app.services import driver_wallet, local_shipping_funding, seller_finance_service
 from app.services.payos import PayOSCheckout
 from app.services.routing_location_service import location_fingerprint, review_location
 from test_catalog_verified_sales_search import catalog
 from test_external_checkout import checkout
 from test_external_claims import claims
-from test_external_finance import carrier_finance, confirmed
+from test_external_finance import carrier_finance, confirmed, decision, apply
 from test_external_lifecycle import lifecycle
 from test_external_refund_postgres import funded_checkout
 from test_external_shipping_tariffs import freight
 from test_external_stock_issue import stock
 from test_local_shipping_checkout_pg import local_target
+from test_local_shipping_funding_pg import beneficiary, proceeds
 from test_marketplace_postgres_migrations import script
 from test_mixed_voucher_reservations_pg import admin_decision_windows, internal_params, mixed_voucher_target, shipping_order_target, shipping_voucher_target
 from test_payos_checkout import FixtureRoad, LINK, create_response, signed
@@ -49,6 +52,57 @@ def prepaid_driver_target(local_target):
 
 def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
         prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path):
+    exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def prepaid_voucher_target(prepaid_driver_target):
+    _, sessions, _, _ = prepaid_driver_target
+    with sessions.begin() as db:
+        db.execute(text('GRANT UPDATE ON public.deliveries, public.delivery_jobs TO flower_commercial_api'))
+        db.execute(text('GRANT INSERT ON public.delivery_events TO flower_commercial_api'))
+        script(db, '20261220_local_shipping_payos_test.up.sql')
+    try:
+        yield prepaid_driver_target
+    finally:
+        with sessions.begin() as db:
+            db.execute(text('DROP TRIGGER local_shipping_payos_accounting_required ON public.seller_settlements'))
+            db.execute(text('DROP TABLE public.local_shipping_payos_accounting'))
+            db.execute(text('DROP FUNCTION public.require_local_shipping_payos_accounting()'))
+            # Only this fixture owns these new policy terms. The migration down preserves issued history.
+            db.execute(text('DROP FUNCTION public.local_shipping_voucher_method(jsonb)'))
+
+
+@pytest.mark.parametrize(('source', 'discount'), [('PLATFORM_FUNDED', 9_003), ('PLATFORM_FUNDED', 2_000),
+                                                 ('SELLER_FUNDED', 9_003), ('SELLER_FUNDED', 2_000)])
+def test_prepaid_shipping_voucher_delivers_and_settles(prepaid_voucher_target, shipping_order_target, funded_checkout,
+                                                      monkeypatch, tmp_path, source, discount):
+    exercise_prepaid_delivery(prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              source=source, discount=discount)
+
+
+@pytest.mark.parametrize('ending', ['CANCELLED', 'EXPIRED', 'REFUNDED'])
+def test_prepaid_shipping_releases_seller_reservation_once(prepaid_voucher_target, shipping_order_target, funded_checkout,
+                                                          monkeypatch, tmp_path, ending):
+    exercise_prepaid_delivery(prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              source='SELLER_FUNDED', discount=9_003, ending=ending)
+
+
+@pytest.mark.parametrize('source', ['PLATFORM_FUNDED', 'SELLER_FUNDED'])
+def test_prepaid_shipping_failed_delivery_refunds_and_reverses_funding(
+        prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path, source):
+    exercise_prepaid_delivery(prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              source=source, discount=9_003, ending='FAILED_RETURN')
+
+
+def test_prepaid_shipping_checkout_serializes_with_seller_withdrawal(
+        prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path):
+    exercise_prepaid_delivery(prepaid_voucher_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              source='SELLER_FUNDED', discount=9_003, ending='WITHDRAWAL_WINS')
+
+
+def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              *, source=None, discount=0, ending='DELIVERED'):
     client, sessions, actor, order_request = prepaid_driver_target
     monkeypatch.setattr(settings, 'road_distance_provider', 'vietmap')
     monkeypatch.setattr(routes, '_road_distance_provider', FixtureRoad)
@@ -79,18 +133,102 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
 
     actor[0] = 2
     body = order_request | {'payment_method': 'PAYOS'}
-    quote = checked(client.get('/delivery-quote', params=internal_params(body) | {'payment_method': 'PAYOS'}))
-    assert Decimal(quote['total_fee']) == 9_003
+    quote_params = internal_params(body) | {'payment_method': 'PAYOS'}
+    quote = checked(client.get('/delivery-quote', params=quote_params))
+    net_freight = 9_003 - discount
+    seller_funded = source == 'SELLER_FUNDED'
+    if source:
+        now = datetime.now(timezone.utc)
+        policy = {'code': 'LOCAL-PAYOS-FREIGHT', 'fulfillment': ['INTERNAL'], 'payment_method': 'PAYOS', 'shop_id': 1,
+                  'funding_source': source, 'starts_at': (now - timedelta(minutes=1)).isoformat(),
+                  'ends_at': (now + timedelta(hours=1)).isoformat(), 'fixed_vnd': discount, 'budget_vnd': discount,
+                  'usage_limit': 1, 'per_customer_limit': 1}
+        if not seller_funded and discount == 9_003:
+            from app.services import local_shipping_vouchers
+
+            with monkeypatch.context() as other_profile, sessions() as db:
+                other_profile.setattr(settings, 'commercial_finance_approval_mode', 'MULTI_ADMIN')
+                assert not local_shipping_vouchers.prepaid_available(db)
+        if seller_funded:
+            actor[0] = 3
+            issued = client.post('/seller/shipping-vouchers', json=policy)
+        else:
+            actor[0] = 1
+            issued = confirmed(funded_checkout, '/api/v1/admin/shipping-vouchers', policy)[0]
+        assert checked(issued, 201)['version'] == 'shipping-local-prepaid-v1'
+        actor[0] = 2
+        hold_id = str(uuid4())
+        hold = checked(client.post('/orders/mixed/shipping-voucher-holds', json={
+            'hold_id': hold_id, 'voucher_code': policy['code'], 'proofs': [quote['shipping_voucher_proof']],
+            'expected_discounts_vnd': {'1:INTERNAL': discount},
+        }), 201)
+        assert hold['groups'][0]['payment_method'] == 'PAYOS'
+        discounts = {'shipping_voucher_hold_id': hold_id, 'voucher_code': 'LOCAL-TEST-SHOP', 'platform_voucher_code': 'TEST-M2-FUND'}
+        assert client.get('/delivery-quote', params=quote_params | discounts | {'payment_method': 'COD'}).status_code == 422
+        body |= discounts
+        quote = checked(client.get('/delivery-quote', params=quote_params | discounts))
+        if seller_funded:
+            no_funds = client.post('/orders/checkout', headers={'Idempotency-Key': uuid4().hex}, json=body | {
+                'delivery_quote_token': quote['delivery_quote_token'], 'expected_total': quote['total_amount'],
+            })
+            assert no_funds.status_code == 409, no_funds.text
+            with sessions.begin() as db:
+                assert db.scalar(select(Order.id)) is None
+                proceeds(db, 55_000 if ending == 'WITHDRAWAL_WINS' else 20_000)
+    if ending == 'WITHDRAWAL_WINS':
+        with sessions.begin() as db:
+            bank_id = beneficiary(db).id
+        reached = Event()
+
+        def checkout_while_withdrawal_pending():
+            reached.set()
+            return client.post('/orders/checkout', headers={'Idempotency-Key': uuid4().hex}, json=body | {
+                'delivery_quote_token': quote['delivery_quote_token'], 'expected_total': quote['total_amount'],
+            })
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with sessions.begin() as db:
+                seller_finance_service.request_withdrawal(db, db.get(Seller, 1), bank_id, Decimal(50_000), 'test-prepaid-withdrawal')
+                pending = workers.submit(checkout_while_withdrawal_pending)
+                assert reached.wait(5) and not pending.done()
+            rejected = pending.result(timeout=15)
+        assert rejected.status_code == 409, rejected.text
+        with sessions() as db:
+            assert local_shipping_funding.balance_breakdown(db, 3) == (0, 0)
+            assert db.scalar(text("SELECT count(*) FROM orders WHERE status='PENDING_PAYMENT'")) == 0
+            assert db.scalar(text("SELECT count(*) FROM wallet_transactions WHERE tx_type='SELLER_WITHDRAWAL_HOLD'")) == 1
+        return
+    assert Decimal(quote['total_fee']) == net_freight
     order = checked(client.post('/orders/checkout', headers={'Idempotency-Key': uuid4().hex}, json=body | {
         'delivery_quote_token': quote['delivery_quote_token'], 'expected_total': quote['total_amount'],
     }), 201)
     oid, parcel = order['id'], order['seller_orders'][0]['id']
-    payable = 450_000
+    goods = 360_000 if source else 500_000
+    payable = 405_000 if source else 450_000
+    total = goods + net_freight
     assert Decimal(order['seller_orders'][0]['seller_payout']) == payable
-    assert Decimal(order['total_amount']) == 509_003
+    assert Decimal(order['total_amount']) == total
     assert order['payment']['status'] == 'PENDING'
     with sessions() as db:
         assert db.get(SellerOrder, parcel).delivery.job is None
+        if seller_funded:
+            assert local_shipping_funding.balance_breakdown(db, 3) == (discount, 0)
+
+    def check_released(expected):
+        with sessions() as db:
+            current = db.get(Order, oid)
+            assert (current.status, current.payment.status) == ('CANCELLED', expected)
+            assert current.items[0].inventory_reservation['released']
+            assert local_shipping_funding.balance_breakdown(db, 3) == (0, 0)
+            assert db.scalar(text('SELECT count(*) FROM public.local_shipping_voucher_releases')) == 1
+            assert db.scalar(text("SELECT count(*) FROM public.local_shipping_funding_events WHERE kind='RELEASE'")) == 1
+            assert db.get(SellerSettlement, parcel) is None
+
+    if ending == 'CANCELLED':
+        checked(client.post(f'/orders/{oid}/cancel'))
+        assert client.post(f'/orders/{oid}/cancel').status_code == 409
+        check_released('CANCELLED')
+        return
 
     # The carrier group remains in the cart while the local prepaid group is pending.
     carrier = shipping_order_target[4]
@@ -106,6 +244,9 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
     carrier_link = uuid4().hex
 
     def transport(method, path, data, headers):
+        if ending == 'EXPIRED' and method == 'GET':
+            return signed(key, dict(id=LINK, orderCode=link_requests[0]['orderCode'], amount=total, amountPaid=0,
+                                    amountRemaining=total, status='EXPIRED', transactions=[]))
         assert (method, path) == ('POST', '/v2/payment-requests')
         link_requests.append(data)
         return create_response(key, data, LINK if len(link_requests) == 1 else carrier_link)
@@ -113,14 +254,36 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
     monkeypatch.setattr(payos_routes, 'gateway', lambda order_id=None: PayOSCheckout(
         'fixture', 'fixture', key, f'https://frontend.example.com/orders/{order_id}/payment' if order_id else '', transport))
     assert checked(client.post(f'/orders/{oid}/payments/payos'))['status'] == 'PENDING'
-    assert link_requests[0]['amount'] == 509_003
+    assert link_requests[0]['amount'] == total
     assert link_requests[0]['returnUrl'] == link_requests[0]['cancelUrl'] == f'https://frontend.example.com/orders/{oid}/payment'
-    notice = signed(key, dict(orderCode=link_requests[0]['orderCode'], amount=509_003, currency='VND',
+    if ending == 'EXPIRED':
+        assert client.post(f'/orders/{oid}/cancel').status_code == 409
+        actor[0] = 1
+        expired = confirmed(funded_checkout, f'/api/v1/admin/orders/{oid}/payments/payos/reconcile', {})[0]
+        checked(expired)
+        check_released('CANCELLED')
+        return
+    notice = signed(key, dict(orderCode=link_requests[0]['orderCode'], amount=total, currency='VND',
                                paymentLinkId=LINK, code='00', reference='TEST-DRIVER-PREPAID-FLOW'))
     assert client.post('/payments/payos/webhook', json=notice).status_code == 204
+    assert client.post('/payments/payos/webhook', json=notice).status_code == 204
+    if ending == 'REFUNDED':
+        assert client.post(f'/orders/{oid}/cancel').status_code == 409
+        actor[0] = 1
+        request = {'kind': 'REFUND', 'reason': 'CUSTOMER_RETURN', 'evidence_ref': 'TEST-local-paid-cancel',
+                   'goods': goods, 'freight': net_freight, 'seller_share': 0, 'channel': 'PAYOS',
+                   'funded_by': 'PLATFORM', 'cancel_unfulfilled': True}
+        refund = checked(client.post(f'/api/v1/admin/finance/parcels/{parcel}/reconciliation', json=request,
+                                     headers={'Idempotency-Key': uuid4().hex}), 201)
+        assert decision(funded_checkout, refund['id'], 'APPLIED', total)[0].status_code == 409
+        applied, raw, headers = apply(funded_checkout, refund['id'], total)
+        assert Decimal(applied.json()['outcome']['amount']) == total
+        checked(client.post(f'/api/v1/admin/finance/reconciliation/{refund["id"]}/decision', content=raw, headers=headers))
+        check_released('REFUNDED')
+        return
     settle_url = f'/api/v1/admin/finance/settlements/{parcel}'
     settlement = {'custody': 'PLATFORM', 'evidence_ref': 'TEST-prepaid-driver-reconciled',
-                  'shipping_cost': 7_202, 'confirmed_amount': 509_003}
+                  'shipping_cost': 7_202, 'confirmed_amount': total}
     actor[0] = 1
     assert confirmed(funded_checkout, settle_url, settlement)[0].status_code == 409
     actor[0] = 3
@@ -144,6 +307,36 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
     assert client.post(route + '/cod-advance', data={'amount': 500_000}, files={'evidence_file': evidence}).status_code == 409
     checked(client.post(route + '/picked-up'))
     checked(client.post(route + '/arrived-customer'))
+    if ending == 'FAILED_RETURN':
+        checked(client.post(route + '/photos', data={'phase': 'FAILED_CALL', 'latitude': '21.04', 'longitude': '105.86'},
+                            files={'file': evidence}), 201)
+        checked(client.post(route + '/failed-attempt', json={'reason_code': 'RECIPIENT_UNAVAILABLE', 'contact_outcome': 'NO_ANSWER'}))
+        photo = checked(client.post(route + '/photos', data={'phase': 'RETURN_TO_SHOP', 'latitude': '21.03', 'longitude': '105.85'},
+                                    files={'file': evidence}), 201)
+        checked(client.post(route + '/complete-return'))
+        assert client.post(route + '/cod-collection', data={'amount': total}, files={'evidence_file': evidence}).status_code == 409
+        actor[0] = 3
+        incident = f'/delivery-incidents/{parcel}'
+        request = checked(client.post(incident + '/request', json={'kind': 'CANCEL_REFUND', 'reason': 'Fixture hàng đã hoàn về Shop'}))
+        refund = {'request_id': request['id'], 'goods': goods, 'freight': net_freight,
+                  'reason': 'CUSTOMER_RETURN', 'evidence': 'TEST-return-inspection'}
+        actor[0] = 1
+        assert client.post(incident + '/failed-refund', json=refund).status_code == 409
+        actor[0] = 3
+        checked(client.post(incident + '/return-inspection', json={'photo_id': photo['id'], 'condition': 'GOOD', 'reason': 'Fixture đã kiểm hàng'}))
+        actor[0] = 1
+        case = checked(client.post(incident + '/failed-refund', json=refund))
+        applied, _, _ = apply(funded_checkout, case['id'], total)
+        reversal_field = 'local_shipping_seller_reversed_vnd' if seller_funded else 'local_shipping_platform_reversed_vnd'
+        assert applied.json()['outcome'][reversal_field] == discount
+        with sessions() as db:
+            current = db.get(Order, oid)
+            assert (current.status, current.payment.status) == ('FAILED', 'REFUNDED')
+            assert driver_wallet.summary(db, driver_id)['credited'] == 0
+            assert db.scalar(select(DriverEarning.id).where(DriverEarning.delivery_job_id == job_id)) is None
+            assert db.get(SellerSettlement, parcel) is None
+            assert local_shipping_funding.balance_breakdown(db, 3) == (0, 0)
+        return
     actor[0] = 2
     otp = checked(client.get(f'/orders/{oid}/delivery-otp'))['jobs'][0]['otp_code']
     actor[0] = 4
@@ -153,11 +346,11 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
     completion = {'otp': otp, 'latitude': 21.04, 'longitude': 105.86}
     assert checked(client.post(route + '/complete', json=completion))['cod'] is None
     assert client.post(route + '/complete', json=completion).status_code == 409
-    assert client.post(route + '/cod-collection', data={'amount': 509_003}, files={'evidence_file': evidence}).status_code == 409
+    assert client.post(route + '/cod-collection', data={'amount': total}, files={'evidence_file': evidence}).status_code == 409
 
     with sessions() as db:
         observed = db.get(Order, oid)
-        assert (observed.status, observed.payment.status, observed.payment.amount) == ('DELIVERED', 'PAID', 509_003)
+        assert (observed.status, observed.payment.status, observed.payment.amount) == ('DELIVERED', 'PAID', total)
         earning = db.scalars(select(DriverEarning).where(DriverEarning.delivery_job_id == job_id)).one()
         assert (earning.delivery_fee, earning.driver_amount, earning.platform_amount) == (9_003, 7_202, 1_801)
         assert db.get(DriverProfile, driver_id).total_earnings == 7_202
@@ -168,30 +361,65 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
 
     actor[0] = 1
     assert confirmed(funded_checkout, settle_url, settlement | {'custody': 'DIRECT'})[0].status_code == 409
-    ship_case = checked(client.post(f'/api/v1/admin/finance/parcels/{parcel}/reconciliation',
+    today = datetime.now(timezone.utc).date()
+    report_query = {'start': (today - timedelta(days=1)).isoformat(), 'end': (today + timedelta(days=1)).isoformat()}
+    if source:
+        candidates = checked(client.get('/api/v1/admin/finance/settlements'))
+        candidate = next(row for row in candidates if row['seller_order_id'] == parcel)
+        assert candidate['can_settle'] and candidate['prepaid_driver_entitlement_vnd'] == 7_202
+        reversal_field = 'local_shipping_seller_reversed_vnd' if seller_funded else 'local_shipping_platform_reversed_vnd'
+        request = {'kind': 'REFUND', 'reason': 'CUSTOMER_RETURN', 'evidence_ref': 'TEST-freight-funding-only',
+                   'goods': 0, 'freight': 0, 'seller_share': 0, 'channel': 'PAYOS', 'funded_by': 'PLATFORM', reversal_field: 1_000}
+        case_url = f'/api/v1/admin/finance/parcels/{parcel}/reconciliation'
+        pending = checked(client.post(case_url, json=request, headers={'Idempotency-Key': uuid4().hex}), 201)
+        candidate = next(row for row in checked(client.get('/api/v1/admin/finance/settlements'))
+                         if row['seller_order_id'] == parcel)
+        report = checked(client.get('/api/v1/admin/mis/finance', params=report_query))
+        row, = (row for row in report['rows'] if row['order_id'] == oid)
+        assert not candidate['can_settle'] and row['revenue_stage'] == 'RECONCILIATION'
+        assert row['settlement_blocked_reason'] == candidate['settlement_blocked_reason']
+        assert confirmed(funded_checkout, settle_url, settlement)[0].status_code == 409
+        checked(decision(funded_checkout, pending['id'], 'REJECTED', None, reason='EVIDENCE_REJECTED')[0])
+    if not source:
+        ship_case = checked(client.post(f'/api/v1/admin/finance/parcels/{parcel}/reconciliation',
                                     headers={'Idempotency-Key': uuid4().hex}, json={
         'kind': 'SHIPPING', 'reason': 'CARRIER_INVOICE', 'evidence_ref': 'TEST-local-prepaid-driver-cost', 'actual': 7_202,
     }), 201)
-    decision, _, _ = confirmed(funded_checkout, f'/api/v1/admin/finance/reconciliation/{ship_case["id"]}/decision', {
-        'status': 'APPLIED', 'reason': 'EVIDENCE_VERIFIED', 'evidence_ref': 'TEST-driver-cost-verified',
-    })
-    checked(decision)
+        shipping_decision, _, _ = confirmed(funded_checkout, f'/api/v1/admin/finance/reconciliation/{ship_case["id"]}/decision', {
+            'status': 'APPLIED', 'reason': 'EVIDENCE_VERIFIED', 'evidence_ref': 'TEST-driver-cost-verified',
+        })
+        checked(shipping_decision)
     result, raw, headers = confirmed(funded_checkout, settle_url, settlement)
     assert Decimal(checked(result)['credit']) == payable
     assert Decimal(checked(client.post(settle_url, content=raw, headers=headers))['credit']) == payable
     with sessions() as db:
         settled = db.get(SellerSettlement, parcel)
-        assert (settled.custody, settled.shipping_charge, settled.shipping_cost) == ('PLATFORM', 9_003, 7_202)
-        assert (settled.goods, settled.commission, settled.credit) == (500_000, 50_000, payable)
-        assert db.scalars(select(WalletTransaction.amount)).all() == [payable]
+        assert (settled.custody, settled.shipping_charge, settled.shipping_cost) == ('PLATFORM', net_freight, 7_202)
+        assert (settled.goods, settled.commission, settled.credit) == (goods, 45_000 if source else 50_000, payable)
+        assert db.scalars(select(WalletTransaction.amount).where(WalletTransaction.reference_id == str(parcel),
+                                                                 WalletTransaction.tx_type == 'SELLER_SETTLEMENT')).all() == [payable]
+        if seller_funded:
+            assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount)
         assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
-    today = datetime.now(timezone.utc).date()
-    report = checked(client.get('/api/v1/admin/mis/finance', params={'start': (today - timedelta(days=1)).isoformat(),
-                                                                    'end': (today + timedelta(days=1)).isoformat()}))
-    row, = report['rows']
-    assert (Decimal(row['collected_allocated_vnd']), Decimal(row['shipping_cost_vnd'])) == (509_003, 7_202)
-    assert Decimal(row['platform_shipping_revenue_vnd']) - Decimal(row['platform_shipping_cost_vnd']) == 1_801
+    report = checked(client.get('/api/v1/admin/mis/finance', params=report_query))
+    row, = (row for row in report['rows'] if row['order_id'] == oid)
+    assert (Decimal(row['collected_allocated_vnd']), Decimal(row['shipping_cost_vnd'])) == (total, 7_202)
+    assert Decimal(row['platform_shipping_revenue_vnd']) - Decimal(row['platform_shipping_cost_vnd']) == (
+        net_freight + (discount if seller_funded else 0) - 7_202)
     assert Decimal(row['cod_pending_vnd']) == Decimal(row['cod_unconfirmed_vnd']) == 0
+
+    if source:
+        case = checked(client.post(case_url, json=request, headers={'Idempotency-Key': uuid4().hex}), 201)
+        assert decision(funded_checkout, case['id'], 'APPLIED', 0)[0].status_code == 409
+        checked(decision(funded_checkout, case['id'], 'APPROVED', 0)[0])
+        applied, raw, headers = decision(funded_checkout, case['id'], 'APPLIED', 0)
+        assert checked(applied)['outcome'][reversal_field] == 1_000
+        checked(client.post(f'/api/v1/admin/finance/reconciliation/{case["id"]}/decision', content=raw, headers=headers))
+        with sessions() as db:
+            assert db.get(Order, oid).payment.status == 'PAID'
+            assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
+            if seller_funded:
+                assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount - 1_000)
 
     actor[0] = 2
     carrier_order = checked(client.post('/orders/checkout', headers=carrier_request, json=carrier), 201)
@@ -207,7 +435,7 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
     for event in (carrier_receipt, notice, carrier_receipt):
         assert client.post('/payments/payos/webhook', json=event).status_code == 204
     with sessions() as db:
-        assert db.get(Order, oid).payment.amount == 509_003
+        assert db.get(Order, oid).payment.amount == total
         assert db.get(Order, carrier_id).payment.status == 'PAID'
         assert db.get(Order, carrier_id).seller_orders[0].delivery is None
         applied = db.execute(text("""
@@ -216,5 +444,6 @@ def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
             JOIN public.external_payment_receipts receipt ON receipt.attempt_id=attempt.id
             WHERE receipt.disposition='APPLIED'
         """)).all()
-        assert dict(applied) == {oid: 509_003, carrier_id: carrier_amount} and len(applied) == 2
-        assert db.scalars(select(WalletTransaction.amount)).all() == [payable]
+        assert dict(applied) == {oid: total, carrier_id: carrier_amount} and len(applied) == 2
+        assert db.scalars(select(WalletTransaction.amount).where(WalletTransaction.reference_id == str(parcel),
+                                                                 WalletTransaction.tx_type == 'SELLER_SETTLEMENT')).all() == [payable]

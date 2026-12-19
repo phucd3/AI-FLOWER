@@ -29,6 +29,7 @@ function Amount({ name, label, required, length = 10 }) {
 export default function ShippingVoucherIssue({ role, shops }) {
   const { storefrontMode, storefrontModeStatus } = useStore()
   const localEnabled = storefrontModeStatus === 'ready' && storefrontMode?.local_shipping_voucher_checkout_enabled === true
+  const prepaidEnabled = localEnabled && storefrontMode?.local_shipping_payos_vouchers_enabled === true
   const fulfillmentLabel = useId()
   const [mode, setMode] = useState('fixed')
   const [busy, setBusy] = useState(false)
@@ -55,10 +56,13 @@ export default function ShippingVoucherIssue({ role, shops }) {
         throw new Error('Nhập danh sách mã tỉnh hoặc thành phố gồm hai chữ số, mỗi mã chỉ xuất hiện một lần.')
       const code = form.get('code').trim().toUpperCase()
       if (!/^[A-Z0-9][A-Z0-9_-]{2,39}$/.test(code)) throw new Error('Mã voucher cần từ 3 đến 40 ký tự hợp lệ.')
+      const selectedFulfillment = form.get('fulfillment')
+      const prepaid = prepaidEnabled && selectedFulfillment === 'INTERNAL_PAYOS'
       const payload = {
         code,
         funding_source: isAdmin ? 'PLATFORM_FUNDED' : 'SELLER_FUNDED',
-        fulfillment: [localEnabled && form.get('fulfillment') === 'INTERNAL' ? 'INTERNAL' : 'EXTERNAL'],
+        fulfillment: [prepaid || (localEnabled && selectedFulfillment === 'INTERNAL') ? 'INTERNAL' : 'EXTERNAL'],
+        ...(prepaid ? { payment_method: 'PAYOS' } : {}),
         shop_id: number(form, 'shop', 1, 2147483647, isAdmin ? null : undefined),
         destination_codes: provinces,
         starts_at: start.toISOString(),
@@ -97,6 +101,7 @@ export default function ShippingVoucherIssue({ role, shops }) {
           <select name="fulfillment" aria-labelledby={fulfillmentLabel} defaultValue="EXTERNAL">
           <option value="EXTERNAL">Giao qua hãng</option>
           <option value="INTERNAL">Giao nội thành (COD)</option>
+          {prepaidEnabled && <option value="INTERNAL_PAYOS">Giao nội thành (payOS)</option>}
         </select></label>}
         <label>Mã voucher<input name="code" type="text" maxLength={40} required autoCapitalize="characters" /></label>
         <label>Shop áp dụng<select name="shop" required={!isAdmin}>

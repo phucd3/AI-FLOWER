@@ -147,8 +147,13 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
     from app.services import external_finance
-    from app.services import local_goods_vouchers, local_shipping_remittance
+    from app.services import local_goods_vouchers, local_shipping_remittance, local_shipping_vouchers
     carrier=external_finance.external(parcel)
+    prepaid_freight = not carrier and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
+    if prepaid_freight:
+        if payment is None or payment.method != 'PAYOS' or details['channel'] != 'PAYOS':
+            raise HTTPException(409, 'Cần dùng đúng kênh payOS ban đầu cho voucher cước trả trước.')
+        order_refund_w03.validate_payos_receipt(db, order)
     shipping_charge=Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else parcel.delivery.delivery_fee if parcel.delivery else ZERO
     if carrier:external_finance.validate_refund_evidence(db,order,parcel,details,excluding)
     elif Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id') or details.get('platform_freight_reversal_vnd'):
@@ -174,7 +179,7 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
     local_reversal = local_shipping_remittance.validate_reversal(db, parcel, details, excluding=excluding)
     if local_reversal:
         finance_approval.enforce_limit(sum(local_reversal.values()))
-        if job.status == "FAILED":
+        if job.status == "FAILED" and not prepaid_freight:
             if (payment is None or payment.method != "COD" or details["channel"] != "COD"
                     or details.get("refund_lines") or any(Decimal(details[key]) for key in ("goods", "freight", "seller_share"))):
                 raise HTTPException(409, "Kiện COD trả hàng chỉ đảo tài trợ khi chưa thu tiền khách.")
@@ -522,9 +527,11 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     finance.event(db, actor, "RECONCILE", row.id, target, evidence=evidence, reason=reason)
     db.flush()
     if target == "APPLIED" and row.kind == "REFUND":
-        from app.services import local_shipping_remittance
+        from app.services import local_shipping_remittance, local_shipping_vouchers
 
         local_shipping_remittance.record_reversal(db, order, parcel, row, actor)
+        if row.details.get('cancel_unfulfilled') and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id)):
+            local_shipping_vouchers.release_pre_handoff(db, order)
         if candidate is not None and external_finance.external(candidate):db.refresh(row)
         commercial_loyalty.sync_order_award(db, order)
     return row

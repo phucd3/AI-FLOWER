@@ -15,20 +15,21 @@ from test_external_shipping_tariffs import freight
 from test_catalog_verified_sales_search import catalog
 
 
-@pytest.mark.parametrize('outcome', ['PAID', 'EXPIRED'])
-def test_two_carrier_payos_groups_keep_separate_payments_after_recovery(checkout, monkeypatch, outcome):
+@pytest.mark.parametrize('outcome', ['PAID', 'EXPIRED', 'FAILED', 'CANCELLED', 'REFUND_AND_SETTLE'])
+def test_two_carrier_payos_groups_keep_separate_payments_after_recovery(carrier_finance, monkeypatch, outcome):
     from datetime import datetime, timedelta, timezone
 
     from app.api import payos_routes
     from app.config import settings
-    from app.models import Cart, CartItem, Payment, ProductVariant, Shop
+    from app.models import Cart, CartItem, InventoryBatch, Payment, ProductVariant, Shop
     from app.services import payos_orders
     from app.services.payment_attempts import payos_attempt
     from app.services.payos import PayOSCheckout
     from test_external_shipping_tariffs import body
     from test_payos_checkout import create_response, signed
 
-    client, sessions, _, actor, base = checkout
+    target, first_batch = carrier_finance
+    client, sessions, _, actor, base = target
     monkeypatch.setattr(settings, 'mixed_checkout_enabled', True)
     monkeypatch.setattr(payos_routes, 'checkout_available', lambda db, user_id: user_id == 2)
     monkeypatch.setattr(payos_routes, 'reconciliation_available', lambda: True)
@@ -39,13 +40,23 @@ def test_two_carrier_payos_groups_keep_separate_payments_after_recovery(checkout
         db.flush()
         db.get(Shop, 2).seller_id = 2
         db.get(ProductVariant, 3).shipping_method = 'EXTERNAL'
+        batch = InventoryBatch(variant_id=3, batch_code='TEST-MIXED-PAYOS-LOT', quantity=20, available_quantity=20,
+                               status='ACTIVE', expires_at=db.get(InventoryBatch, first_batch).expires_at)
+        db.add(batch)
+        db.flush()
+        second_batch = batch.id
+        supplier = db.scalar(text("INSERT INTO inventory_suppliers(shop_id,code,name) "
+                                  "VALUES(2,'TEST_MIXED_PAYOS','Nhà cung cấp TEST') RETURNING id"))
+        db.execute(text("INSERT INTO inventory_lot_details(batch_id,supplier_id,receipt_ref,unit_cost,shelf_policy) "
+                        "VALUES(:batch,:supplier,'TEST-MIXED-PAYOS-RECEIPT',25000,'FEFO')"),
+                   {'batch': second_batch, 'supplier': supplier})
         cart_id = db.scalar(select(Cart.id).where(Cart.user_id == 2))
         db.add(CartItem(cart_id=cart_id, product_id=2, variant_id=3, quantity=1))
         db.flush()
         first_line, second_line = db.scalars(select(CartItem.id).order_by(CartItem.variant_id)).all()
 
     actor[0] = 4
-    rate = client.post('/seller/shops/2/external-tariffs', json=body(origin_code='79', destination_code='79'))
+    rate = client.post('/seller/shops/2/external-tariffs', json=body(origin_code='79', destination_code='79', carrier='GHN'))
     assert rate.status_code == 200, rate.text
     actor[0] = 2
     requests = []
@@ -100,6 +111,8 @@ def test_two_carrier_payos_groups_keep_separate_payments_after_recovery(checkout
     second = client.post('/orders/checkout', json=second_request[0], headers=second_request[1])
     assert second.status_code == 201, second.text
     second_id = second.json()['id']
+    first_parcel = client.get(f'/orders/{first_id}').json()['seller_orders'][0]['id']
+    second_parcel = second.json()['seller_orders'][0]['id']
     assert second_id != first_id
     assert client.post('/orders/checkout', json=second_request[0], headers=second_request[1]).json()['id'] == second_id
     assert client.post(first_link_path).json()['status'] == 'PAID'
@@ -109,45 +122,80 @@ def test_two_carrier_payos_groups_keep_separate_payments_after_recovery(checkout
     assert len(created_links) == 2
     second_code = next(code for code in created_links if code != first_code)
     second_link, second_amount = created_links[second_code]
-    if outcome == 'PAID':
+    second_paid = outcome in ('PAID', 'REFUND_AND_SETTLE')
+    if second_paid:
         second_capture = signed(key, dict(orderCode=second_code, amount=second_amount, currency='VND',
                                           paymentLinkId=second_link, code='00', reference='TEST-MIXED-PREPAID-2'))
         for event in (second_capture, captured, second_capture):
             assert client.post('/payments/payos/webhook', json=event).status_code == 204
     else:
-        query_outcomes[second_code] = 'EXPIRED'
-        with sessions.begin() as db:
+        query_outcomes[second_code] = outcome
+        with sessions() as db:
             order = payos_orders.lock_order(db, second_id)
             attempt = payos_attempt(db, second_id, lock=True)
-            expires = attempt['expires_at']
+            if outcome == 'EXPIRED':
+                expires = attempt['expires_at']
 
-            class AfterExpiry(datetime):
-                @classmethod
-                def now(cls, tz=None):
-                    return (expires + timedelta(seconds=1)).astimezone(tz or timezone.utc)
+                class AfterExpiry(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return (expires + timedelta(seconds=1)).astimezone(tz or timezone.utc)
 
-            with monkeypatch.context() as clock:
-                clock.setattr(payos_orders, 'datetime', AfterExpiry)
-                view = payos_orders.payment_view(db, order, attempt, can_create=True)
-                assert view['status'] == 'EXPIRED' and not view['can_create'] and view['qr_payload'] is None
+                with monkeypatch.context() as clock:
+                    clock.setattr(payos_orders, 'datetime', AfterExpiry)
+                    view = payos_orders.payment_view(db, order, attempt, can_create=True)
+                    assert view['status'] == 'EXPIRED' and not view['can_create'] and view['qr_payload'] is None
             assert order.status == 'PENDING_PAYMENT'
-            provider = PayOSCheckout('fixture', 'fixture', key, transport=transport)
-            payos_orders.apply_observation(db, order, attempt, provider.query(payos_orders.intent_of(attempt)))
+        reconcile_url = f'/api/v1/admin/orders/{second_id}/payments/payos/reconcile'
+        actor[0] = 1
+        client.app.include_router(payos_routes.router, prefix='/api/v1')
+        result, _, _ = confirmed(target, reconcile_url, {})
+        assert result.status_code == 200, result.text
+        actor[0] = 2
+
+    if outcome == 'REFUND_AND_SETTLE':
+        opened, _, _ = submit(target, first_parcel)
+        assert opened.status_code == 201, opened.text
+        assert Decimal(apply(target, opened.json()['id'], first_amount)[0].json()['outcome']['amount']) == first_amount
+        actor[0] = 4
+        for step in ('CONFIRM', 'PREPARE', 'PACK'):
+            assert action(client, second_parcel, step)[0].status_code == 200
+        tracking = 'TEST-MIXED-PAID-' + uuid4().hex[:10].upper()
+        handed, _ = action(client, second_parcel, 'HANDOFF', carrier='GHN', tracking_code=tracking)
+        assert handed.status_code == 200, handed.text
+        actor[0] = 2
+        receipt = client.get(path(second_parcel)).json()
+        assert action(client, second_parcel, 'RECEIVE', handoff_event_id=receipt['handoff_event_id'],
+                      receipt_lines=receipt['receipt_lines'])[0].status_code == 200
+        actor[0] = 4
+        doc, _ = upload(target, second_parcel)
+        actor[0] = 1
+        result, data, headers = confirmed(target, f'/api/v1/admin/finance/settlements/{second_parcel}', {
+            'custody': 'PLATFORM', 'evidence_ref': 'external-doc:' + doc['id'], 'shipping_cost': 55_000,
+            'confirmed_amount': second_amount,
+        })
+        assert result.status_code == 200, result.text
+        assert client.post(f'/api/v1/admin/finance/settlements/{second_parcel}', content=data, headers=headers).status_code == 200
 
     with sessions() as db:
-        assert db.get(Order, first_id).payment.status == 'PAID'
+        assert db.get(Order, first_id).payment.status == ('REFUNDED' if outcome == 'REFUND_AND_SETTLE' else 'PAID')
         assert db.get(Order, first_id).total_amount == first_amount
         other = db.get(Order, second_id)
-        assert other.payment.status == ('PAID' if outcome == 'PAID' else 'CANCELLED')
+        assert other.payment.status == ('PAID' if second_paid else 'FAILED' if outcome == 'FAILED' else 'CANCELLED')
         assert other.total_amount == second_amount
-        assert bool(other.items[0].inventory_reservation.get('released')) == (outcome == 'EXPIRED')
-        assert db.get(ProductVariant, 1).stock_quantity == 19
-        assert db.get(ProductVariant, 3).stock_quantity == (19 if outcome == 'PAID' else 20)
+        assert bool(other.items[0].inventory_reservation.get('released')) == (not second_paid)
+        assert db.get(InventoryBatch, first_batch).available_quantity == (20 if outcome == 'REFUND_AND_SETTLE' else 19)
+        assert db.get(InventoryBatch, second_batch).available_quantity == (19 if second_paid else 20)
         receipts = db.execute(text('SELECT amount_vnd, disposition FROM external_payment_receipts ORDER BY amount_vnd')).all()
         expected = [(first_amount, 'APPLIED')]
-        if outcome == 'PAID':
+        if second_paid:
             expected.append((second_amount, 'APPLIED'))
         assert receipts == sorted(expected)
+        if outcome == 'REFUND_AND_SETTLE':
+            assert db.get(SellerSettlement, first_parcel) is None
+            assert db.get(SellerSettlement, second_parcel).credit == second_amount - 40_000
+            assert db.scalar(select(func.count(WalletTransaction.id))) == 1
+            assert db.scalar(text('SELECT count(*) FROM public.external_refund_verifications')) == 1
 
 def test_mixed_cart_explicit_external_group_finance_then_internal_checkout(carrier_finance,monkeypatch):
     from app.models import Shop,Cart,CartItem,ProductVariant,DeliveryJob

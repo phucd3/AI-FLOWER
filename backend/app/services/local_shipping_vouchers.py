@@ -1,16 +1,65 @@
-"""Immutable Commercial TEST shipping voucher allocation for internal COD."""
+"""Immutable Commercial TEST shipping voucher allocation for domestic Orders."""
 
 from decimal import Decimal
 from json import dumps
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.config import settings
 from app.services import shipping_voucher_preview
 from app.services.commercial_money import VND, round_amount
 from app.services.shipping_regions import province_code
 
+PREPAID_VERSION = 'shipping-local-prepaid-v1'
+
+
+def prepaid(snapshot):
+    return bool(snapshot and snapshot.get('policy_version') == PREPAID_VERSION)
+
+
+def prepaid_available(db):
+    from app.services import finance_approval, financial_reconciliation
+
+    return (available(db) and finance_approval.single_admin() and financial_reconciliation.enabled()
+            and bool(db.scalar(text("""
+        SELECT to_regclass('public.local_shipping_payos_accounting') IS NOT NULL
+           AND to_regclass('public.driver_wallet_credits') IS NOT NULL
+           AND to_regclass('public.external_payment_receipts') IS NOT NULL
+           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.seller_settlements')
+                AND tgname='local_shipping_payos_accounting_required' AND tgenabled IN ('O','A')
+                AND tgdeferrable AND tginitdeferred)
+    """))))
+
+
+def prepaid_earning(db, parcel, terms):
+    from app.models import DriverEarning
+    from app.services.order_refund_w03 import validate_payos_receipt
+
+    order = parcel.order
+    job = parcel.delivery.job if parcel.delivery else None
+    payment = order.payment
+    if (not job or job.status != 'DELIVERED' or not job.delivered_at or not payment or payment.method != 'PAYOS'
+            or payment.status not in {'PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'} or payment.amount != order.total_amount
+            or order.payment_status != payment.status or not payment.paid_at or not payment.transaction_code):
+        raise HTTPException(409, 'Cần chứng từ giao hàng và thanh toán payOS để quyết toán cước.')
+    validate_payos_receipt(db, order)
+    earning = db.scalar(select(DriverEarning).where(DriverEarning.delivery_job_id == job.id))
+    if (not earning or earning.driver_id != job.driver_id or earning.driver_amount != terms['driver_entitlement_vnd']
+            or earning.delivery_fee != terms['original_shipping_vnd']):
+        raise HTTPException(409, 'Quyền lợi Driver chưa khớp cước gốc.')
+    credit = db.execute(text("""
+        SELECT driver_id,amount,payment_method FROM public.driver_wallet_credits WHERE earning_id=:earning
+    """), {'earning': earning.id}).one_or_none()
+    if earning.driver_amount and credit != (earning.driver_id, earning.driver_amount, 'PAYOS'):
+        raise HTTPException(409, 'Chưa ghi nhận đúng quyền lợi Driver theo chứng từ payOS.')
+    return earning
+
+
+def record_prepaid_settlement(db, parcel, earning):
+    db.execute(text("""
+        INSERT INTO public.local_shipping_payos_accounting(parcel_id,earning_id) VALUES (:parcel,:earning)
+    """), {'parcel': parcel.id, 'earning': earning.id})
 
 def installed(db):
     if (not settings.commercial_live or settings.commercial_data_mode != 'TEST'
@@ -42,7 +91,8 @@ def _lock_code(db, code):
     db.execute(text('SELECT pg_advisory_xact_lock(414914059,hashtext(:code))'), {'code': code})
 
 
-def allocation(db, *, hold_id, customer_id, shop_id, lines, gross_goods, gross_fee, city, service_date, lock=False):
+def allocation(db, *, hold_id, customer_id, shop_id, lines, gross_goods, gross_fee, city, service_date,
+               payment_method='COD', lock=False):
     if hold_id is None:
         return None
     require_checkout(db)
@@ -65,6 +115,9 @@ def allocation(db, *, hold_id, customer_id, shop_id, lines, gross_goods, gross_f
                   if row['shop_id'] == shop_id and row['fulfillment'] == 'INTERNAL'), None)
     if group is None:
         raise HTTPException(409, 'Voucher cước không áp dụng cho nhóm này.')
+    required_method = 'PAYOS' if prepaid(group) else 'COD'
+    if required_method != payment_method or (required_method == 'PAYOS' and not prepaid_available(db)):
+        raise HTTPException(422, f'Voucher cước nội thành này yêu cầu thanh toán {required_method}.')
     rate = settings.driver_earning_rate
     if (group['cart_item_ids'] != sorted(item.id for item in lines)
             or group['gross_goods_vnd'] != gross_goods or group['original_shipping_vnd'] != gross_fee

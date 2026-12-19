@@ -2373,10 +2373,19 @@ def submit_failed_incident_refund(parcel_id: int, request_id: Annotated[int, Bod
         raise HTTPException(409, "Cần kiểm hàng và đóng phương án giao lại hoặc hoàn đang xung đột")
     if len(reason.strip()) < 5 or len(evidence.strip()) < 5:
         raise HTTPException(422, "Nhập lý do và mã chứng từ")
-    case = finance_reconciliation.submit_case(db, parcel.id, "REFUND", user.id, f"incident:{request_id}",
-        reason.strip(), evidence.strip(), {"goods": str(goods.quantize(Decimal(".01"))),
+    details = {"goods": str(goods.quantize(Decimal(".01"))),
         "freight": str(freight.quantize(Decimal(".01"))), "seller_share": "0", "channel": order.payment.method,
-        "funded_by": "PLATFORM", "failed_return": True, "return_check_id": inspection.id})
+        "funded_by": "PLATFORM", "failed_return": True, "return_check_id": inspection.id}
+    local_freight = local_shipping_vouchers.snapshot(db, parcel.id)
+    if (local_shipping_vouchers.prepaid(local_freight) and goods == parcel.subtotal and freight == parcel.delivery.delivery_fee):
+        from app.services import local_shipping_remittance
+
+        for key, source in ((local_shipping_remittance.PLATFORM_REVERSED, 'platform_funded_vnd'),
+                            (local_shipping_remittance.SELLER_REVERSED, 'seller_funded_vnd')):
+            if local_freight[source]:
+                details[key] = local_freight[source]
+    case = finance_reconciliation.submit_case(db, parcel.id, "REFUND", user.id, f"incident:{request_id}",
+        reason.strip(), evidence.strip(), details)
     result = {"id": case.id, "status": case.status}
     db.commit()
     return result
@@ -6717,6 +6726,7 @@ class ShippingVoucherIssueIn(BaseModel):
     code: Annotated[str, Field(pattern=r'^[A-Z0-9][A-Z0-9_-]{2,39}$')]
     funding_source: Literal['PLATFORM_FUNDED', 'SELLER_FUNDED']
     fulfillment: list[Literal['INTERNAL', 'EXTERNAL']] = Field(min_length=1, max_length=2)
+    payment_method: Literal['COD', 'PAYOS'] | None = None
     shop_id: CartPositiveInteger | None = None
     customer_id: CartPositiveInteger | None = None
     destination_codes: list[Annotated[str, Field(pattern=r'^[0-9]{2}$')]] = Field(default_factory=list, max_length=34)
@@ -7727,9 +7737,9 @@ def delivery_quote(
     if mixed_voucher_plan_id and (mixed_shop_id is None or voucher_code is not None):
         raise HTTPException(422, 'Phiên voucher cần đúng nhóm và không kết hợp mã Shop của nhóm.')
     if platform_voucher_code and not (shipping_voucher_hold_id and voucher_code):
-        raise HTTPException(422, 'Chọn đủ mã Shop và voucher cước cho tổ hợp COD nội thành.')
-    if shipping_voucher_hold_id and (mixed_shop_id is None or payment_method != "COD" or saved_address is None or loyalty_points):
-        raise HTTPException(422, 'Chọn nhóm COD nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
+        raise HTTPException(422, 'Chọn đủ mã Shop và voucher cước cho tổ hợp nội thành.')
+    if shipping_voucher_hold_id and (mixed_shop_id is None or payment_method not in {"COD", "PAYOS"} or saved_address is None or loyalty_points):
+        raise HTTPException(422, 'Chọn nhóm nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
     _require_mixed_checkout(mixed_shop_id, customer_id, wanted)
     cart_items, shops = _quote_cart(db, customer_id, wanted)
     _require_mixed_shop(mixed_shop_id, shops)
@@ -7890,13 +7900,13 @@ def delivery_quote(
             local_freight = local_shipping_vouchers.allocation(
                 db, hold_id=shipping_voucher_hold_id, customer_id=customer_id, shop_id=mixed_shop_id,
                 lines=cart_items, gross_goods=subtotal, gross_fee=original_fee, city=saved_address.city,
-                service_date=delivery_date)
+                service_date=delivery_date, payment_method=payment_method)
             total_fee = Decimal(local_freight['customer_shipping_vnd'])
             details[0]['fee'] = total_fee
         if platform_voucher_code:
             stack = local_goods_vouchers.price(
                 db, customer_id, mixed_shop_id, voucher_code, platform_voucher_code, shop_subtotals,
-                lines, total_fee, _price_checkout_voucher)
+                lines, total_fee, _price_checkout_voucher, payment_method=payment_method)
             voucher, primary_discount, _, voucher_line_ids, _ = stack.primary
             discount, voucher_adjusted = primary_discount + stack.shop_discount, stack.adjusted
             mixed_voucher = None
@@ -8061,8 +8071,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         raise HTTPException(400, "COMMERCIAL_IDEMPOTENCY_KEY_REQUIRED")
     _require_mixed_checkout(payload.mixed_shop_id, user.id, payload.cart_item_ids)
     local_freight_requested = payload.shipping_voucher_hold_id is not None and not is_external
-    if local_freight_requested and (payload.payment_method != "COD" or not payload.address_id or payload.loyalty_points):
-        raise HTTPException(422, 'Chọn nhóm COD nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
+    if local_freight_requested and (payload.payment_method not in {"COD", "PAYOS"} or not payload.address_id or payload.loyalty_points):
+        raise HTTPException(422, 'Chọn nhóm nội thành và địa chỉ đã lưu. Tổ hợp này chưa hỗ trợ điểm thưởng.')
     hash_exclusions = {"delivery_quote_token", "expected_total"}
     if payload.mixed_shop_id is None:
         hash_exclusions.add("mixed_shop_id")
@@ -8340,7 +8350,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             shipping_voucher = local_shipping_vouchers.allocation(
                 db, hold_id=payload.shipping_voucher_hold_id, customer_id=customer_id, shop_id=active_shop,
                 lines=checkout_items, gross_goods=subtotal, gross_fee=gross_shipping_fee, city=payload.shipping_city,
-                service_date=payload.requested_delivery_date)
+                service_date=payload.requested_delivery_date, payment_method=payload.payment_method)
         total_delivery_fee = Decimal(shipping_voucher['customer_shipping_vnd'])
     lines = [(item, gross) for rows in shop_groups.values() for item, _, gross, _ in rows]
     stack = None
@@ -8351,7 +8361,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         else:
             stack = local_goods_vouchers.price(
                 db, customer_id, payload.mixed_shop_id, payload.voucher_code, payload.platform_voucher_code,
-                shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, lock=True)
+                shop_subtotals, lines, total_delivery_fee, _price_checkout_voucher, payment_method=payload.payment_method, lock=True)
         voucher, primary_discount, _, voucher_line_ids, _ = stack.primary
         mixed_voucher, voucher_adjusted = None, stack.adjusted
     else:
@@ -8372,9 +8382,10 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             locked_shipping_voucher = local_shipping_vouchers.allocation(
                 db, hold_id=payload.shipping_voucher_hold_id, customer_id=customer_id, shop_id=active_shop,
                 lines=checkout_items, gross_goods=subtotal, gross_fee=gross_shipping_fee, city=payload.shipping_city,
-                service_date=payload.requested_delivery_date, lock=True)
+                service_date=payload.requested_delivery_date, payment_method=payload.payment_method, lock=True)
             if subtotal - discount <= 0:
-                raise HTTPException(409, 'COD nội thành cần số tiền hàng thực thu dương cho mỗi kiện.')
+                method = 'COD' if payload.payment_method == 'COD' else 'payOS'
+                raise HTTPException(409, f'{method} nội thành cần số tiền hàng thực thu dương cho mỗi kiện.')
         if locked_shipping_voucher != shipping_voucher:
             raise HTTPException(409, 'DELIVERY_QUOTE_CHANGED')
         shop_delivery_fees[active_shop] = total_delivery_fee
@@ -8851,7 +8862,8 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
         external_voucher = order.delivery_type == 'EXTERNAL' and (
             shipping_voucher_orders.order_snapshot(db, order.id) or carrier_voucher_stack.active_shop(db, order.id))
         held_goods_voucher = order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
-        if (held_goods_voucher or external_voucher) and payos_attempt(db, order.id, lock=True):
+        domestic_voucher = local_shipping_vouchers.prepaid(local_shipping_vouchers.order_snapshot(db, order.id))
+        if (held_goods_voucher or external_voucher or domestic_voucher) and payos_attempt(db, order.id, lock=True):
             raise HTTPException(409, "Cần xác minh thu tiền payOS trước khi hủy nhóm dùng voucher.")
         if loyalty_checkout.has_redemption(db, order.id) and payos_attempt(db, order.id, lock=True):
             raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")

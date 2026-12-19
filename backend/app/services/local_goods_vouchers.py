@@ -51,12 +51,13 @@ def available(db):
     """))
 
 
-def price(db, customer_id, shop_id, shop_code, platform_code, subtotals, lines, net_freight, price_one, *, lock=False):
+def price(db, customer_id, shop_id, shop_code, platform_code, subtotals, lines, net_freight, price_one, *,
+          payment_method='COD', lock=False):
     if not available(db):
         raise HTTPException(409, "Chưa mở tổ hợp voucher COD nội thành trên TEST.")
     return carrier_voucher_stack.price_goods(
         db, customer_id, shop_id, shop_code, platform_code, subtotals, lines, net_freight, price_one,
-        payment_method="COD", lock=lock,
+        payment_method=payment_method, lock=lock,
     )
 
 

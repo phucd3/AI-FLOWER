@@ -818,7 +818,9 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
     for row in rows:
         carrier=external_finance.external(row);reason=None;fee=str(row.delivery.delivery_fee) if row.delivery else None
         local_freight = None
-        local = not carrier and local_shipping_vouchers.snapshot(db, row.id) is not None
+        prepaid_entitlement = None
+        local_terms = local_shipping_vouchers.snapshot(db, row.id) if not carrier else None
+        local = local_terms is not None
         if carrier:
             try:
                 fee=str(external_finance.manifest(db,row).freight_vnd)
@@ -828,14 +830,19 @@ def settlement_candidates(offset: Annotated[int, Query(ge=0)] = 0, user: User = 
             job = row.delivery.job if row.delivery else None
             try:
                 if job is None:
-                    raise HTTPException(409, "Thiếu chuyến giao COD nội thành.")
-                reason = local_shipping_remittance.settlement_blocked_reason(db, job)
-                local_freight = local_shipping_remittance.projection(db, job, admin=True)
+                    raise HTTPException(409, "Thiếu chuyến giao nội thành.")
+                if local_shipping_vouchers.prepaid(local_terms):
+                    finance.verify_prepaid_local_settlement(db, row, local_terms)
+                    prepaid_entitlement = local_terms['driver_entitlement_vnd']
+                else:
+                    reason = local_shipping_remittance.settlement_blocked_reason(db, job)
+                    local_freight = local_shipping_remittance.projection(db, job, admin=True)
             except HTTPException as error:
                 reason = error.detail
         payment_status = row.order.payment_status
         settled_payment_statuses = {"PAID", "PARTIALLY_REFUNDED", "REFUNDED"} if carrier or local else {"PAID", "PARTIALLY_REFUNDED"}
         result.append(dict(seller_order_id=row.id,seller_id=row.seller_id,order_id=row.order_id,shop_name=row.shop_name,
+            **({'prepaid_driver_entitlement_vnd': prepaid_entitlement} if prepaid_entitlement is not None else {}),
             goods=str(row.subtotal),commission=str(row.commission_amount),shipping_charge=fee,
             fulfillment_method=row.fulfillment_method,settlement_blocked_reason=reason,
             payment_method=row.order.payment.method if row.order.payment else None,payment_status=payment_status,
@@ -1058,9 +1065,14 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         finance.event(db, actor, "RECONCILE", case.id, "NEEDS_EVIDENCE",
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
+    from app.services import local_shipping_remittance, local_shipping_vouchers
+
+    local_payos = case.kind == 'REFUND' and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
+    local_payos_reversal = local_payos and any(case.details.get(field) for field in local_shipping_remittance.REVERSAL_FIELDS)
     manual_payos = (case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
                     and reconciliation.order_refund_w03.destination(db, case.details, case.id) == "ORIGINAL"
-                    and (not reconciliation.funding_only(case.details) or carrier and workflow.economic(case.details)))
+                    and (not reconciliation.funding_only(case.details) or carrier and workflow.economic(case.details)
+                         or local_payos_reversal))
     if payload.status == "APPROVED":
         if not finance_approval.single_admin() or not manual_payos or case.status != "PENDING":
             raise HTTPException(409, "Hồ sơ chưa thể duyệt chuyển khoản thủ công")
@@ -1078,9 +1090,9 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         finance.event(db, actor, "RECONCILE", case.id, "APPROVED",
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
-    if payload.status == "APPLIED" and manual_payos and (finance_approval.single_admin() or approved):
+    if payload.status == "APPLIED" and manual_payos and (local_payos or finance_approval.single_admin() or approved):
         gross=Decimal(case.details['goods'])+Decimal(case.details['freight'])
-        if carrier and gross==0:
+        if (carrier or local_payos_reversal) and gross == 0:
             if not approved or amount!=0 or payload.movement_ref or payload.transfer_image:raise HTTPException(409,'Đảo ưu đãi không thu tiền cần duyệt đúng số lượng, không lập giao dịch ngân hàng giả.')
             return reconciliation.decide_case(db,case_id,actor,payload.status,payload.reason,payload.evidence_ref,None,amount)
         if not approved or not payload.transfer_image or not payload.movement_ref:

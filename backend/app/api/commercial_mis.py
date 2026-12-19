@@ -420,9 +420,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         net_shipping_grant = shipping_grant - shipping_funding_return
         shipping_seller_discount = Decimal(voucher_freight.get('seller_funded_vnd', 0))
         local = parcel.id in local_vouchers
+        prepaid_local = local_shipping_vouchers.prepaid(local_vouchers.get(parcel.id))
         cash = local_cash.get(parcel.id)
         seller_shipping_reversed = seller_shipping_returns.get(parcel.id, Decimal(0))
-        seller_local_cost = shipping_seller_discount - seller_shipping_reversed if local and cash else Decimal(0)
+        seller_local_cost = shipping_seller_discount - seller_shipping_reversed if local and (cash or (prepaid_local and settlement)) else Decimal(0)
         shipping_cost = Decimal(settlement.shipping_cost) if settlement else None
         seller_net = Decimal(settlement.seller_net if settlement else parcel.seller_payout or 0)
         refund = refunds.get(parcel.id, {"goods": Decimal("0"), "total": Decimal("0"), "margin_adjustment": Decimal("0"), "seller_share": Decimal("0")})
@@ -451,7 +452,13 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         else:
             stage = "ELIGIBLE"
         if local and stage == "ELIGIBLE":
-            settlement_blocked_reason = local_shipping_remittance.settlement_blocked_reason(db, delivery.job if delivery else None)
+            if prepaid_local:
+                try:
+                    seller_finance_service.verify_prepaid_local_settlement(db, parcel, voucher_freight)
+                except HTTPException as exc:
+                    settlement_blocked_reason = exc.detail
+            else:
+                settlement_blocked_reason = local_shipping_remittance.settlement_blocked_reason(db, delivery.job if delivery else None)
             if settlement_blocked_reason:
                 stage = "RECONCILIATION"
         if carrier and stage not in {"SETTLED","NOT_DELIVERED","NOT_PAID"} and parcel.status not in {"CANCELLED","FAILED"}:
@@ -462,7 +469,10 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
         platform_shipping=Decimal(0) if carrier else shipping_charge
         platform_shipping_cost=Decimal(0) if carrier else shipping_cost
         gross_platform_shipping = platform_shipping
-        if local:
+        if prepaid_local and settlement:
+            platform_shipping += seller_local_cost
+            gross_platform_shipping += shipping_seller_discount
+        elif local:
             # Customer freight belongs to the COD cash split. Only proven remittance and
             # captured Seller sponsorship enter platform freight proceeds.
             platform_shipping = Decimal(cash.remittance_vnd) + seller_local_cost if cash else Decimal(0)
@@ -556,7 +566,7 @@ def _finance_rows(db, start, end, *, date_basis="created", shop_id=None, parcel_
             "platform_shipping_funding_net_vnd": str(net_shipping_grant),
             "seller_shipping_voucher_vnd": str(shipping_seller_discount),
             "seller_shipping_funding_reversed_vnd": str(seller_shipping_reversed) if local else None,
-            "local_cod_driver_entitlement_vnd": str(voucher_freight["driver_entitlement_vnd"]) if local else None,
+            "local_cod_driver_entitlement_vnd": str(voucher_freight["driver_entitlement_vnd"]) if local and not prepaid_local else None,
             "local_cod_advance_vnd": str(cash.advance_vnd) if cash else None,
             "local_cod_remittance_vnd": str(cash.remittance_vnd) if cash else None,
             "local_cod_driver_support_vnd": str(cash.support_vnd) if cash else None,

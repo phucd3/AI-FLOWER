@@ -285,3 +285,9 @@ Image rejection adds a pinned local semantic prototype/policy namespace with no 
 M3 is opt-in Commercial TEST only; default flagFalse and LIVE/Academic activation is rejected. This note grants no deployment, maintenance or migration permission. The old7aa6 candidate/image pair and LIVEb8 stay unchanged.
 
 Turning the flagOFF on NEW code preserves schema/guard footprints and refuses follower-only codes503; it does not erase audience/follow/save history. Older code such as7aa6 lacks that enforcement, so an image-only rollback against a TEST DB containing active follower publications is NOT qualified. Do not drop the new tables/guards or reinterpret codes as ordinary to achieve rollback. A future shared-TEST rollout must first qualify a coherent DB/media checkpoint/isolated restore or another reviewed compatibility plan while the older writer remains disconnected. Disposable-fixture teardown remains restricted to its exactly verified owned target. Immutable order/refund/ledger/funding history must never be rewritten. Production rollback/cutover still requires the existing release gates and separate Owner operational approval; none was requested or performed here.
+
+### Voucher cước nội thành payOS trên Commercial TEST
+
+Áp dụng cặp migration `20261220_local_shipping_payos_test` sau chuỗi migration Commercial TEST hiện có. Chức năng chỉ hiện khi có bảng và trigger kiểm chứng, luồng tài chính một Admin và đối soát được bật. Chứng nhận trên PostgreSQL 16 phải kiểm receipt, quyết toán, bút toán ví, Driver earning, hủy/hết hạn, hoàn và đảo tài trợ. Các ca hiện dùng fixture và provider mô phỏng trong mạng cô lập.
+
+Down migration từ chối xóa khi đã phát hành chính sách mới. Khi dữ liệu mới tồn tại, diễn tập rollback trên bản restore cô lập với checkpoint và bảo toàn lịch sử trước khi đề xuất thay đổi vận hành. Quy trình thay đổi Production vẫn cần BL-173, readiness, freeze/drain, chứng nhận đúng image digest và chấp thuận riêng của Owner.

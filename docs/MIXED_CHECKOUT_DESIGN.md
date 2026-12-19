@@ -124,3 +124,9 @@ Nhóm giao qua hãng độc lập hỗ trợ mã Shop Seller tài trợ, mã ti�
 Đơn giữ một redemption toàn sàn và chứng từ Shop riêng theo từng OrderItem. Chứng từ cước dùng nguồn, lượt dùng và đường đảo tài trợ hiện hành. Refund theo số lượng cộng dồn làm tròn nguyên đồng trên từng nguồn. Hoàn ngân sách Shop phụ thuộc policy đóng băng tại checkout. Quyết toán, số dư và MIS chỉ ghi khoản thu hồi hoặc chi phí thuộc đúng nguồn. Không tự kết hợp mã theo nhóm này với mã toàn sàn giữ chung xuyên nhiều Order hoặc điểm thưởng. Giá tổng mới không được tự áp dụng khi thiếu báo giá và xác nhận lại.
 
 Migration `20261218_carrier_voucher_stack_test` chỉ dành cho schema PostgreSQL đã xác minh Commercial TEST; cần guard đối chiếu, quyền runtime và ledger hiện hữu. Down chỉ áp dụng khi chưa có chứng từ. Gỡ quyền ghi hoặc chỉnh sửa SQL ngoài quy trình cần nghiệm thu trước khi mở nguồn ghi. Thanh toán provider thật, Seller freight hold và COD nội thành vẫn ở các cổng riêng.
+
+### Voucher cước nội thành trả trước trên Commercial TEST
+
+Hợp đồng phát hành dùng `payment_method=PAYOS` cho phạm vi giao nội thành và điều khoản `shipping-local-prepaid-v1`. Mã COD hiện hữu giữ nội dung và luồng xác nhận tiền mặt. Checkout ràng buộc điều khoản vào mỗi nhóm, dùng số tiền do backend báo giá và lưu payment link riêng. Tổ hợp ba voucher gồm mã Shop, mã cước và mã Sàn khi thỏa điều kiện của từng mã.
+
+Fixture PostgreSQL kiểm một nhóm đã thu với nhóm còn lại thất bại, hết hạn hoặc hủy, thứ tự callback ngược, callback trùng, lấy lại thông tin sau khi mất phản hồi, và hoàn nhóm thứ nhất khi nhóm còn lại vẫn có thể giao và quyết toán. Receipt và tổng tiền của từng nhóm được đối chiếu riêng. Ca mất phản hồi bỏ kết quả đầu tiên rồi đọc lại theo khóa yêu cầu.

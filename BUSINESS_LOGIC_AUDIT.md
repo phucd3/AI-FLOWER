@@ -2193,9 +2193,9 @@ API nay trả thời hạn hiệu lực khi link còn thanh toán được. Tran
 
 Báo giá đã trả ngưỡng hiệu lực. Checkout nội thành và giao qua hãng nay hiển thị ngưỡng cao hơn của payOS trước khi tạo đơn, kể cả khi tổng tiền không cần điều chỉnh voucher. [Kiểm thử thông báo](frontend/test/minimumOrderPayable.test.js)
 
-## BL-311 — Tổ hợp voucher cước nội thành với payOS còn thiếu luồng quyết toán trả trước (P1, mở)
+## BL-311 — Tổ hợp voucher cước nội thành với payOS còn thiếu luồng quyết toán trả trước (P1, sửa trên TEST)
 
-Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng voucher cước nội thành hiện gắn với allocation, dòng tiền Driver và bằng chứng nộp COD. Router, frontend và các ràng buộc SQL cùng giới hạn tổ hợp này ở COD. Cần hợp đồng thu hộ trả trước riêng và oracle settlement, hoàn tiền, đảo tài trợ và MIS trước khi mở. Giữ nguyên phạm vi Shipping Financial Closure trên TEST. [Checkout](backend/app/api/routes.py) · [Đối soát COD nội thành](backend/app/services/local_shipping_remittance.py)
+Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng voucher cước nội thành hiện gắn với allocation, dòng tiền Driver và bằng chứng nộp COD. Router, frontend và các ràng buộc SQL cùng giới hạn tổ hợp này ở COD. Bản sửa Commercial TEST thêm chính sách phát hành riêng cho payOS. Mã COD đã phát hành giữ điều khoản. Bằng chứng quyết toán trả trước liên kết receipt, số tiền cước, quyền lợi Driver và chuyển động ví Seller. PostgreSQL kiểm voucher toàn phần và một phần của hai nguồn, đảo tài trợ, MIS và đường hủy/hết hạn. Release và provider thật còn chờ. [Checkout](backend/app/api/routes.py) · [Đối soát COD nội thành](backend/app/services/local_shipping_remittance.py)
 
 ## BL-312 — Cấu hình COD có guard của LIVE từ chối khởi động đồng thời với payOS (P1, mở)
 
@@ -2204,3 +2204,7 @@ Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng v
 ## BL-313 — Quyền lợi Driver trả trước dùng đơn vị lẻ trên Order áp dụng VND nguyên (P2)
 
 Trên FastAPI và PostgreSQL Commercial TEST, Customer tạo đơn payOS nội thành 509.003 VND với cước 9.003 VND. Sau webhook mô phỏng hợp lệ, Driver nhận, lấy hàng và xác nhận giao bằng OTP cùng chứng từ. Driver earning ở tỷ lệ 80% lưu 7.202,40 VND, phần còn lại là 1.800,60 VND. Nhánh không có voucher dùng cách làm tròn lịch sử cho mọi đơn. Đơn Commercial PAYOS đã ghi `money_version=1` nay dùng `ROUND_HALF_UP` theo VND nguyên. Fixture đối chiếu 7.202 VND trên earning và một credit ví, phần còn lại 1.801 VND, quyết toán Seller giữ tiền tại nền tảng, MIS và không có sự kiện thu/nộp COD. Cách làm tròn lịch sử và điều kiện Shipping Financial Closure COD giữ nguyên. [Kiểm thử](backend/tests/test_prepaid_driver_payos_pg.py)
+
+## BL-314 — Hoàn cước trả trước cần bằng chứng và giữ quyền lợi Driver (P1, sửa trên TEST)
+
+Review riêng xác nhận cấu hình nhiều Admin có đường áp dụng hoàn thiếu chứng từ chuyển khoản, và kiểm đảo tài trợ chưa cộng phần cước đã hoàn. Chính sách payOS nội thành mới yêu cầu mô hình một Admin. Hoàn có dòng tiền chỉ nhả reservation sau khi áp dụng kèm chứng từ. Quyết định đảo tài trợ thuần khi khách không được hoàn tiền cần phê duyệt, dùng sổ điều chỉnh và giữ credit Driver đã ghi. Ca giao thất bại yêu cầu kiểm hàng trả về. [Kiểm thử](backend/tests/test_prepaid_driver_payos_pg.py) · [Đối soát](backend/app/services/local_shipping_remittance.py)

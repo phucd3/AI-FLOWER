@@ -72,7 +72,7 @@ def _cash_split(net_freight, driver_income):
 def terms(db, job):
     parcel = job.delivery.seller_order if job and job.delivery else None
     snapshot = local_shipping_vouchers.snapshot(db, parcel.id) if parcel else None
-    if snapshot is None:
+    if snapshot is None or local_shipping_vouchers.prepaid(snapshot):
         return None
     order = parcel.order
     payment = order.payment
@@ -319,15 +319,20 @@ def validate_reversal(db, parcel, details, *, excluding=None):
     amounts = {key: details.get(key, 0) for key in REVERSAL_FIELDS}
     if any(type(value) is not int or value < 0 for value in amounts.values()):
         raise HTTPException(422, "Số tiền đảo tài trợ cước phải là VND nguyên không âm.")
-    if not any(amounts.values()):
+    snapshot = local_shipping_vouchers.snapshot(db, parcel.id)
+    prepaid = local_shipping_vouchers.prepaid(snapshot)
+    if not any(amounts.values()) and not (prepaid and Decimal(details.get('freight', 0)) and not details.get('cancel_unfulfilled')):
         return {}
     _require(db)
-    snapshot = local_shipping_vouchers.snapshot(db, parcel.id)
     job = parcel.delivery.job if parcel.delivery else None
     if not snapshot or not job or details.get("cancel_unfulfilled"):
         raise HTTPException(409, "Kiện chưa có chứng từ giao để đảo tài trợ cước.")
     _, support = _cash_split(snapshot["customer_shipping_vnd"], snapshot["driver_entitlement_vnd"])
-    if job.status == "FAILED":
+    if prepaid and job.status == 'FAILED':
+        if not details.get('failed_return') or not details.get('return_check_id'):
+            raise HTTPException(409, 'Cần kiểm hàng trả về trước khi đảo tài trợ cước payOS.')
+        support = 0
+    elif job.status == "FAILED":
         from app.services.delivery_attempts import attempt_marker
 
         marker = attempt_marker(job)
@@ -338,22 +343,29 @@ def validate_reversal(db, parcel, details, *, excluding=None):
                 or cod.confirmed_collections(db, parcel.order_id).get(parcel.id, 0)):
             raise HTTPException(409, "Cần xác minh trả hàng và xử lý khoản ứng của chuyến giao thất bại.")
         support = 0
+    elif prepaid:
+        local_shipping_vouchers.prepaid_earning(db, parcel, snapshot)
     elif job.status != "DELIVERED" or not job.delivered_at or terms(db, job)["customer_cash_verified_vnd"] is None:
         raise HTTPException(409, "Cần xác minh kết quả giao trước khi đảo tài trợ cước.")
     cases = db.scalars(select(FinancialCase).where(FinancialCase.parcel_id == parcel.id,
         FinancialCase.kind == "REFUND", FinancialCase.status.in_(("PENDING", "APPLIED"))))
     source_amounts = dict(zip(REVERSAL_FIELDS, (snapshot["platform_funded_vnd"], snapshot["seller_funded_vnd"])))
     used = dict.fromkeys(REVERSAL_FIELDS, 0)
+    freight_returned = Decimal(details.get('freight', 0))
     for case in cases:
         if case.id != excluding:
             values = (case.outcome or {}) if case.status == "APPLIED" else (case.details or {})
+            freight_returned += Decimal(case.details.get('freight', 0))
             for key in REVERSAL_FIELDS:
                 used[key] += values.get(key, 0)
+    if prepaid and job.status == 'DELIVERED':
+        _, support = _cash_split(max(0, snapshot['customer_shipping_vnd'] - freight_returned),
+                                 snapshot['driver_entitlement_vnd'])
     for key, amount in amounts.items():
         capacity = max(0, source_amounts[key] - support)
         if amount + used[key] > capacity:
             raise HTTPException(409, "Đảo tài trợ vượt số tiền còn khả dụng sau quyền lợi Driver.")
-    return amounts
+    return amounts if any(amounts.values()) else {}
 
 
 def record_reversal(db, order, parcel, row, actor):
