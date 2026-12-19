@@ -148,7 +148,7 @@ export async function verifyCheckoutExperience(browser, origin) {
       await page.getByText('Số dư: 0đ', { exact: true }).waitFor()
       await page.locator('#checkout-date').fill(new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10))
       await page.getByRole('button', { name: /19:00-20:00/ }).click()
-      await page.getByRole('radio', { name: /Chuyển khoản VietQR qua payOS/ }).check()
+      await page.getByRole('radio', { name: /Chuyển khoản ngân hàng — payOS/ }).check()
       const submit = page.getByRole('button', { name: /Xác nhận đặt hàng/ })
       await page.getByText(/Đơn cần tổng thanh toán dương/).waitFor()
       assert(await submit.isDisabled())

@@ -130,6 +130,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         except HTTPException:external_deadline=now;has_review=True
     pending_order = order.status == 'PENDING_PAYMENT' and order.payment.status == 'PENDING'
     payable = False
+    payable_until = None
     status = order.payment_status
     eligible_window = False
     if pending_order:
@@ -138,7 +139,8 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         if attempt:
             status = attempt['status']
             if status == 'PENDING':
-                payable = not has_review and now < min(attempt['expires_at'], deadline)
+                payable_until = min(attempt['expires_at'], deadline)
+                payable = not has_review and now < payable_until
                 if not payable and not has_review:
                     status = 'EXPIRED'
         elif not eligible_window:
@@ -160,6 +162,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         'can_create': can_create_link and (external or len(order.seller_orders) == 1) and not routing_review,
         'checkout_url': attempt['checkout_url'] if payable and can_create else None,
         'qr_payload': attempt['qr_payload'] if payable and can_create else None,
+        **({'expires_at': payable_until} if payable and can_create else {}),
         'requires_review': has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN'),
         'routing_review': routing_review,
         **(payment_lookup_fields(attempt['reference'], ORDER_PREFIX, attempt.get('qr_payload')) if attempt else {}),

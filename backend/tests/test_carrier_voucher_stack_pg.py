@@ -1,19 +1,21 @@
 """Actual checkout, Payment and refund for three independent voucher layers."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import secrets
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.api import routes
+from app.api import payos_routes, routes
 from app.crm_models import CRMCampaign
 from app.models import CartItem, InventoryBatch, Order, Payment, ProductVariant, SellerSettlement, Voucher, VoucherRedemption, WalletTransaction
 from app.services import carrier_voucher_stack, commercial_subsidies, payos_orders
 from app.services.payment_attempts import payos_attempt
 from app.services.payment_providers import PaymentObservation, PaymentStatus
+from app.services.payos import PayOSCheckout
 from test_catalog_verified_sales_search import catalog
 from test_external_checkout import checkout
 from test_external_claims import append, claims, upload
@@ -24,6 +26,7 @@ from test_external_shipping_tariffs import freight
 from test_external_stock_issue import stock
 from test_marketplace_postgres_migrations import script
 from test_mixed_voucher_reservations_pg import mixed_voucher_target, shipping_order_target, shipping_voucher_target
+from test_payos_checkout import LINK, fixture_qr, signed
 
 
 @pytest.fixture
@@ -164,15 +167,66 @@ def test_unresolved_payos_attempt_blocks_cancel_when_only_goods_vouchers_are_sta
         assert db.scalar(text("SELECT count(*) FROM carrier_shop_voucher_releases")) == 0
 
 
-def test_three_layer_carrier_paid_cancellation_refunds_cash_and_tracks_original_shop_discount(stack_target, funded_checkout):
-    client, sessions, *_ = stack_target
+def test_three_layer_carrier_paid_cancellation_refunds_cash_and_tracks_original_shop_discount(stack_target, funded_checkout, monkeypatch):
+    client, sessions, actor, _, gross_shipping, _ = stack_target
+    assert gross_shipping == 35_000
     oid, pid = place_stack(stack_target)
-    with sessions.begin() as db:
-        payos_orders.reserve_attempt(db, payos_orders.lock_order(db, oid))
-    with sessions.begin() as db:
-        order = payos_orders.lock_order(db, oid)
-        payos_orders.apply_observation(db, order, payos_attempt(db, oid, lock=True),
-                                       PaymentObservation(PaymentStatus.PAID, "TEST-CARRIER-STACK"))
+    client.app.include_router(payos_routes.router, prefix="/api/v1")
+    monkeypatch.setattr(payos_routes, "checkout_available", lambda db, user_id: user_id == 2)
+    monkeypatch.setattr(payos_routes, "reconciliation_available", lambda: True)
+    key = secrets.token_hex(32)
+    order_payment = f"/api/v1/orders/{oid}/payments/payos"
+    return_url = f"https://frontend.example.com/orders/{oid}/payment"
+    calls = []
+
+    def transport(method, path, data, headers):
+        assert (method, path) == ("POST", "/v2/payment-requests")
+        assert data["amount"] == 360_000
+        assert data["returnUrl"] == data["cancelUrl"] == return_url
+        calls.append(data)
+        return signed(key, dict(orderCode=data["orderCode"], amount=data["amount"], status="PENDING", currency="VND",
+                                paymentLinkId=LINK, checkoutUrl=f"https://pay.payos.vn/web/{LINK}",
+                                qrCode=fixture_qr(data["description"], data["amount"])))
+
+    monkeypatch.setattr(payos_routes, "gateway", lambda order_id=None:
+                        PayOSCheckout("fixture", "fixture", key, return_url, transport))
+    actor[0] = 3
+    assert client.get(order_payment).status_code == 403
+    assert client.post(order_payment).status_code == 403
+    actor[0] = 2
+    status = client.get(order_payment)
+    assert status.status_code == 200 and status.json()["can_create"]
+    link = client.post(order_payment)
+    assert link.status_code == 200, link.text
+    assert link.json()["status"] == "PENDING" and link.json()["checkout_url"].endswith(LINK)
+    assert link.json()["qr_payload"] == fixture_qr(calls[0]["description"], 360_000)
+    assert datetime.fromisoformat(link.json()["expires_at"]).timestamp() == pytest.approx(calls[0]["expiredAt"], abs=1)
+    assert client.get(order_payment).json() == client.post(order_payment).json() == link.json()
+    with sessions() as db:
+        assert db.get(Order, oid).status == "PENDING_PAYMENT"
+        assert db.scalar(select(Payment.status).where(Payment.order_id == oid)) == "PENDING"
+
+    event = signed(key, dict(orderCode=calls[0]["orderCode"], amount=360_000, currency="VND", paymentLinkId=LINK,
+                             code="00", reference="TEST-CARRIER-STACK"))
+    for _ in range(2):
+        assert client.post("/api/v1/payments/payos/webhook", json=event).status_code == 204
+    status = client.get(order_payment).json()
+    assert status["status"] == "PAID" and not status["can_create"]
+    assert "expires_at" not in status and status["qr_payload"] is status["checkout_url"] is None
+    assert client.post(order_payment).json() == status and len(calls) == 1
+    with sessions() as db:
+        assert db.get(Order, oid).status == "CONFIRMED"
+        assert db.execute(select(Payment.amount, Payment.status).where(Payment.order_id == oid)).one() == (360_000, "PAID")
+        assert db.execute(text("SELECT amount_vnd,disposition FROM external_payment_receipts")).one() == (360_000, "APPLIED")
+        assert db.scalar(select(InventoryBatch.available_quantity).where(InventoryBatch.variant_id == 1)) == 19
+        assert db.scalars(select(Voucher.used_count).where(Voucher.code.in_(["SHOP-STACK", "TEST-M2-FUND"]))).all() == [1, 1]
+        assert db.scalar(select(WalletTransaction.id)) is None
+    actor[0] = 1
+    today = date.today()
+    mis = client.get("/api/v1/admin/mis/finance", params={"start": (today - timedelta(days=1)).isoformat(),
+                                                          "end": (today + timedelta(days=1)).isoformat()})
+    assert mis.status_code == 200, mis.text
+    assert Decimal(mis.json()["summary"]["collected_vnd"]) == 360_000
     proposed, _, _ = submit(funded_checkout, pid, goods=360_000, freight=0)
     assert proposed.status_code == 201, proposed.text
     cid = proposed.json()["id"]

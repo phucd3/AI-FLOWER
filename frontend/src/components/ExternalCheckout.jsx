@@ -155,7 +155,9 @@ function Content({group}){
      <div key={voucher.scope}><dt>{voucher.scope==='SHOP'?'Voucher Shop':'Voucher tiền hàng toàn sàn'}{quote.goods_vouchers&&' ('+voucher.code+')'}</dt>
        <dd>{money(voucher.discount_vnd)}</dd></div>)}
    {Number(quote.discount_amount)>goodsVoucherTotal(quote)&&
-     <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-goodsVoucherTotal(quote))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl>{quote.voucher_discount_adjusted&&<p role="status">{voucherMinimumNotice(quote)}</p>}<p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
+     <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-goodsVoucherTotal(quote))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl>
+   {(quote.voucher_discount_adjusted || quote.minimum_payable_vnd > 1000) && <p role="status">{voucherMinimumNotice(quote, 'PAYOS')}</p>}
+   <p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
  </Container>
 }
 export default function ExternalCheckout({group}={}){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id} group={group}/>}

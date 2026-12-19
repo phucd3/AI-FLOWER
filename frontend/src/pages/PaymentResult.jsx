@@ -23,11 +23,16 @@ const demoLabels = {
   CANCELED: 'Đã hủy thanh toán mô phỏng',
 }
 
+const vietnamTime = new Intl.DateTimeFormat('vi-VN', {
+  dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+})
+
 export default function PaymentResult() {
   const { id } = useParams()
   const [revision, refresh] = useState(0)
   const [result, setResult] = useState(null)
   const [creating, setCreating] = useState(false)
+  const [expiredLink, setExpiredLink] = useState(null)
   const requestInFlight = useRef(false)
   const current = result?.id === id && result?.revision === revision ? result : null
 
@@ -77,11 +82,23 @@ export default function PaymentResult() {
   }
 
   const status = current?.payos?.status ?? current?.order?.payment_status
-  const hostedUrl = current?.payos?.checkout_url
-  const qrCode = status === 'PENDING' && typeof current?.payos?.qr_payload === 'string'
+  const expiresAt = current?.payos?.expires_at
+  const expiry = expiresAt ? Date.parse(expiresAt) : NaN
+  const deadlineReached = Number.isFinite(expiry) && (expiredLink === expiresAt || expiry <= Date.now())
+  useEffect(() => {
+    const delay = expiry - Date.now()
+    if (!Number.isFinite(delay)) return
+    const timer = setTimeout(() => setExpiredLink(expiresAt), Math.max(0, delay))
+    return () => clearTimeout(timer)
+  }, [expiresAt, expiry])
+
+  const hostedUrl = deadlineReached ? null : current?.payos?.checkout_url
+  const qrCode = status === 'PENDING' && !deadlineReached && typeof current?.payos?.qr_payload === 'string'
     ? qrSvgPath(current.payos.qr_payload)
     : null
-  const [title, description] = Object.hasOwn(labels, status) ? labels[status] : labels.UNKNOWN
+  const [title, description] = current?.payos && status === 'UNPAID'
+    ? [labels.UNPAID[0], 'Tạo link VietQR để thanh toán đơn hàng qua payOS.']
+    : (Object.hasOwn(labels, status) ? labels[status] : labels.UNKNOWN)
   return <main className="page">
     <div className="pageHeader"><h1>Kết quả thanh toán</h1></div>
     <section className="formCard">
@@ -89,10 +106,19 @@ export default function PaymentResult() {
         {!current ? <p>Đang kiểm tra thanh toán…</p> : current.loadError === 'not_found' ? <p>Không tìm thấy đơn hàng của bạn.</p>
           : current.loadError ? <p>Chưa tải được thông tin đơn hàng. Hãy kiểm tra lại.</p> : <>
           {current.order?.order_code && <p>Đơn {current.order.order_code}</p>}
+          {current.payos && current.order?.total_amount != null && <p>
+            Số tiền <strong>{Number(current.order.total_amount).toLocaleString('vi-VN')} ₫</strong>
+          </p>}
           {current.demo ? <>
             <h2>{demoLabels[current.demo.status] || 'Đang kiểm tra thanh toán mô phỏng'}</h2>
             <p>Giao dịch thử nghiệm. Không có tiền được chuyển.</p>
           </> : <><h2>{title}</h2><p>{description}</p></>}
+          {current.payos && status === 'PENDING' && <p>Nếu đã chuyển khoản, hãy kiểm tra lại trạng thái và liên hệ hỗ trợ nếu tiền đã bị trừ mà đơn vẫn đang chờ.</p>}
+          {status === 'PENDING' && Number.isFinite(expiry) && <p>
+            {deadlineReached ? 'Mã VietQR đã đến hạn. Hãy kiểm tra lại trạng thái.' : <>
+              Thanh toán trước <time dateTime={expiresAt}>{vietnamTime.format(expiry)} (giờ Việt Nam)</time>
+            </>}
+          </p>}
           {current.payos?.routing_review && <p>Đơn hàng đang chờ xác minh lại điểm giao nhận. Bộ phận vận hành sẽ kiểm tra trước khi phân công tài xế.</p>}
         </>}
       </div>
@@ -103,11 +129,10 @@ export default function PaymentResult() {
           <rect width={qrCode.viewBoxSize} height={qrCode.viewBoxSize} fill="#fff" />
           <path d={qrCode.path} fill="#000" />
         </svg>
-        {current?.order?.total_amount != null && <p style={{ margin: '10px 0 0', fontWeight: 700, color: 'var(--c-primary)' }}>
-          Số tiền: {Number(current.order.total_amount).toLocaleString('vi-VN')} ₫
-        </p>}
       </div>}
-      <PayOSPaymentDetails key={current?.payos?.transaction_code || id} payment={current?.payos} />
+      <PayOSPaymentDetails key={current?.payos?.transaction_code || id} payment={deadlineReached
+        ? { ...current.payos, qr_payload: null, checkout_url: null }
+        : current?.payos} />
       <div className="quick">
         {current?.demo?.status === 'PENDING' && <>
           <button type="button" className="primary" disabled={creating} onClick={() => finishDemo('SUCCESS')}>Mô phỏng thành công</button>

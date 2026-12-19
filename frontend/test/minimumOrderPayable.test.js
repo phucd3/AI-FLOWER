@@ -13,4 +13,5 @@ test('checkout explains actual discount only when it was adjusted', () => {
   assert.equal(voucherMinimumNotice({ voucher_discount_adjusted: true, minimum_payable_vnd: 1000 }),
     'Mức giảm đã được điều chỉnh để bảo đảm giá trị thanh toán tối thiểu 1.000 ₫.')
   assert.equal(voucherMinimumNotice({ voucher_discount_adjusted: false, minimum_payable_vnd: 1000 }), '')
+  assert.match(voucherMinimumNotice({ minimum_payable_vnd: 2000 }, 'PAYOS'), /payOS.*2\.000 ₫/)
 })

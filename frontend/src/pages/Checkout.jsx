@@ -534,6 +534,7 @@ function InternalCheckout({ group } = {}) {
   const walletBadge = walletStatus === 'ready' ? 'Số dư: ' + money(wallet.balance)
     : walletStatus === 'error' ? 'Chưa tải được số dư' : 'Đang tải số dư…'
   const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal >= (quote?.minimum_payable_vnd ?? 0.01) && (!code || Boolean(voucher))
+  const minimumNotice = voucherMinimumNotice(quote, method)
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
@@ -1045,7 +1046,7 @@ function InternalCheckout({ group } = {}) {
                     desc: 'Trả tiền hoa và phí giao hàng cho tài xế một lần khi nhận hoa.',
                     icon: <Truck size={18} style={{ color: 'var(--c-sage)' }} />
                   },
-                  { id: 'PAYOS', title: 'Chuyển khoản VietQR qua payOS', desc: 'Quét mã QR dành riêng cho đơn hàng trên trang payOS.', disabled: !payosAvailable },
+                  { id: 'PAYOS', title: 'Chuyển khoản ngân hàng — payOS', desc: 'Quét mã VietQR dành riêng cho đơn hàng.', disabled: !payosAvailable },
                   ...(!COMMERCIAL_LIVE ? [
                     { id: 'MOMO', title: 'Ví MoMo', disabled: true },
                     { id: 'CARD', title: 'Thẻ ngân hàng', disabled: true },
@@ -1163,7 +1164,7 @@ function InternalCheckout({ group } = {}) {
                 {Number(quote?.loyalty_discount_vnd) > 0 && <div>Giảm từ điểm thưởng <b>−{money(quote.loyalty_discount_vnd)}</b></div>}
                 {code && !voucher && <small role="status">{currentPreview?.error || (quote?.eligible
                   ? 'Đang kiểm tra mã ưu đãi…' : 'Mã sẽ được kiểm tra khi có báo giá giao hàng.')}</small>}
-                {quote?.voucher_discount_adjusted && <small role="status">{voucherMinimumNotice(quote)}</small>}
+                {minimumNotice && <small role="status">{minimumNotice}</small>}
                 {voucher && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', color: '#276749' }}>
                     <span>Giảm giá voucher ({voucher.code})</span>

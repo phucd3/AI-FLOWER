@@ -90,7 +90,7 @@ def test_payos_link_and_reconciliation_wire_contract(prefix):
     assert api_key not in repr(adapter) and key not in repr(adapter)
 
 
-def fixture_qr(purpose):
+def fixture_qr(purpose, amount_vnd=None):
     from binascii import crc_hqx
 
     def tlv(tag, value):
@@ -98,7 +98,8 @@ def fixture_qr(purpose):
 
     account = tlv('01', '0123456789')
     merchant = tlv('00', 'A000000727') + tlv('01', account)
-    qr = tlv('00', '01') + tlv('38', merchant) + tlv('62', tlv('08', purpose)) + '6304'
+    amount = tlv('53', '704') + tlv('54', str(amount_vnd)) if amount_vnd is not None else ''
+    qr = tlv('00', '01') + tlv('38', merchant) + amount + tlv('62', tlv('08', purpose)) + '6304'
     return qr + f'{crc_hqx(qr.encode(), 0xFFFF):04X}'
 
 

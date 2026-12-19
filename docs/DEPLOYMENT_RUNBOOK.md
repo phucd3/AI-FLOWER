@@ -79,7 +79,7 @@ Frontend build dùng `VITE_API_BASE=/api/v1`. Caddy chuyển `/api`, `/media`, `
 
 - [ ] CI cục bộ đạt backend, frontend, PostgreSQL, payOS mock, Playwright, hai Docker production build và Gitleaks.
 - [ ] Kiểm tra revision dự kiến, backup/restore và ACL migration theo các bước trên. Thực hiện smoke OTP, đăng nhập, shop, biến thể, COD, Wallet và theo dõi giao.
-- [ ] Giữ payOS, đối soát payOS, MoMo và thẻ khóa. Trước khi duyệt một pilot riêng, chuẩn bị fixture Vietmap có bằng chứng lấy/giao, credential sandbox được duyệt và người phụ trách đối soát/refund.
+- [ ] Giữ payOS, đối soát payOS, MoMo và thẻ khóa. Kiểm thử payOS bằng provider mô phỏng trên TEST cô lập. Chuẩn bị fixture Vietmap có bằng chứng lấy/giao và người phụ trách đối soát, hoàn tiền. payOS chỉ cung cấp API thật. Dùng kênh merchant đã xác minh sau khi pilot thật được phê duyệt riêng. [Môi trường test payOS](https://payos.vn/docs/moi-truong-test/)
 
 ### Email OTP trên Railway Trial
 

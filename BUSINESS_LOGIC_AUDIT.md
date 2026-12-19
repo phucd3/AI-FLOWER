@@ -2184,3 +2184,19 @@ Admin tạo thông báo thật trên PostgreSQL TEST. Chrome build `424c907` gi�
 ## BL-308 — Thẻ sản phẩm che nút phân trang của Shop (P2)
 
 Chrome mở Shop có 28 sản phẩm công khai trên PostgreSQL TEST. Nút Trang sau hiện và enabled ở 320 px, nhưng link phủ thẻ sản phẩm nhận click vì thanh phân trang dùng lề trên âm của đoạn gợi ý tìm kiếm. Shop nay dùng khoảng cách dương từ kiểu phân trang danh mục đã có. Ca `shop-pagination-travel-and-hidden-storefront` kiểm qua lại hai trang, giữ trang sau tải lại, 404 cho Shop bị ẩn và điều hướng về danh sách Shop.
+
+## BL-309 — Trang payOS thiếu thời hạn và giữ QR qua thời hạn ở tab mở (P2)
+
+API nay trả thời hạn hiệu lực khi link còn thanh toán được. Trang thanh toán hiển thị giờ Việt Nam, giữ số tiền trong phần trạng thái và ẩn QR cùng link sau thời hạn tại tab đang mở. Kết quả `PAID` vẫn đến từ kết quả đối soát backend. Hợp đồng trạng thái đã hết hạn và đã thanh toán giữ phản hồi không có link. [API](backend/app/services/payos_orders.py) · [Trang thanh toán](frontend/src/pages/PaymentResult.jsx) · [Ca đối soát](backend/tests/test_carrier_voucher_stack_pg.py)
+
+## BL-310 — Checkout chưa thông báo trước ngưỡng payOS cấu hình cao hơn 1.000 VND (P3)
+
+Báo giá đã trả ngưỡng hiệu lực. Checkout nội thành và giao qua hãng nay hiển thị ngưỡng cao hơn của payOS trước khi tạo đơn, kể cả khi tổng tiền không cần điều chỉnh voucher. [Kiểm thử thông báo](frontend/test/minimumOrderPayable.test.js)
+
+## BL-311 — Tổ hợp voucher cước nội thành với payOS còn thiếu luồng quyết toán trả trước (P1, mở)
+
+Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng voucher cước nội thành hiện gắn với allocation, dòng tiền Driver và bằng chứng nộp COD. Router, frontend và các ràng buộc SQL cùng giới hạn tổ hợp này ở COD. Cần hợp đồng thu hộ trả trước riêng và oracle settlement, hoàn tiền, đảo tài trợ và MIS trước khi mở. Giữ nguyên phạm vi Shipping Financial Closure trên TEST. [Checkout](backend/app/api/routes.py) · [Đối soát COD nội thành](backend/app/services/local_shipping_remittance.py)
+
+## BL-312 — Cấu hình COD có guard của LIVE từ chối khởi động đồng thời với payOS (P1, mở)
+
+Đối chiếu source `b8c0d7c` và `dcf9a65`, yêu cầu COD đang dùng phụ thuộc operational guard, còn chính guard này chặn khởi động khi bật tạo link hoặc đối soát payOS. Public storefront báo guard có hiệu lực. Cần thiết kế pilot riêng được chứng nhận để bảo toàn đối soát và phạm vi COD. Merchant, ngưỡng, phí, cấu hình private và webhook đăng ký vẫn cần xác minh theo quyền vận hành. [Cấu hình](backend/app/config.py) · [Runbook](docs/DEPLOYMENT_RUNBOOK.md)

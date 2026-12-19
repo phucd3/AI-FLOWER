@@ -68,10 +68,14 @@ function minimumPayableLabel(minimum = 1000) {
   return `${minimum.toLocaleString('vi-VN')} ₫`
 }
 
-export function voucherMinimumNotice(quote) {
-  return quote?.voucher_discount_adjusted
-    ? `Mức giảm đã được điều chỉnh để bảo đảm giá trị thanh toán tối thiểu ${minimumPayableLabel(quote.minimum_payable_vnd)}.`
-    : ''
+export function voucherMinimumNotice(quote, method) {
+  if (quote?.voucher_discount_adjusted) {
+    return `Mức giảm đã được điều chỉnh để bảo đảm giá trị thanh toán tối thiểu ${minimumPayableLabel(quote.minimum_payable_vnd)}.`
+  }
+  if (method === 'PAYOS' && quote?.minimum_payable_vnd > 1000) {
+    return `Thanh toán qua payOS yêu cầu tối thiểu ${minimumPayableLabel(quote.minimum_payable_vnd)} mỗi đơn.`
+  }
+  return ''
 }
 
 export function checkoutErrorMessage(error) {
