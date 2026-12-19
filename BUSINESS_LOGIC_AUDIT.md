@@ -2197,9 +2197,9 @@ Báo giá đã trả ngưỡng hiệu lực. Checkout nội thành và giao qua 
 
 Checkout nội thành hỗ trợ payOS khi đủ điều kiện. Hợp đồng voucher cước nội thành hiện gắn với allocation, dòng tiền Driver và bằng chứng nộp COD. Router, frontend và các ràng buộc SQL cùng giới hạn tổ hợp này ở COD. Bản sửa Commercial TEST thêm chính sách phát hành riêng cho payOS. Mã COD đã phát hành giữ điều khoản. Bằng chứng quyết toán trả trước liên kết receipt, số tiền cước, quyền lợi Driver và chuyển động ví Seller. PostgreSQL kiểm voucher toàn phần và một phần của hai nguồn, đảo tài trợ, MIS và đường hủy/hết hạn. Release và provider thật còn chờ. [Checkout](backend/app/api/routes.py) · [Đối soát COD nội thành](backend/app/services/local_shipping_remittance.py)
 
-## BL-312 — Cấu hình COD có guard của LIVE từ chối khởi động đồng thời với payOS (P1, mở)
+## BL-312 — Cấu hình COD có guard của LIVE từ chối khởi động đồng thời với payOS (P1, mở — đã thêm scaffolding TEST-only)
 
-Đối chiếu source `b8c0d7c` và `dcf9a65`, yêu cầu COD đang dùng phụ thuộc operational guard, còn chính guard này chặn khởi động khi bật tạo link hoặc đối soát payOS. Public storefront báo guard có hiệu lực. Cần thiết kế pilot riêng được chứng nhận để bảo toàn đối soát và phạm vi COD. Merchant, ngưỡng, phí, cấu hình private và webhook đăng ký vẫn cần xác minh theo quyền vận hành. [Cấu hình](backend/app/config.py) · [Runbook](docs/DEPLOYMENT_RUNBOOK.md)
+Đối chiếu source `b8c0d7c` và `dcf9a65`, yêu cầu COD đang dùng phụ thuộc operational guard, còn chính guard này chặn khởi động khi bật tạo link hoặc đối soát payOS. Public storefront báo guard có hiệu lực. Bản sửa TEST-only thêm `payos_isolated_pilot_test_enabled` và `payos_pilot_sku_ids` (chặn `LIVE`, khóa đúng `2.000 VND`, bắt buộc allowlist customer + SKU, giữ `public_payos`/`payout`/`wallet_funding`/`seller_funding` tắt và giữ `operational_guard=true`). `payos_routes.py` và `payment_view()` kiểm allowlist SKU mà không chặn `webhook`, `reconcile`, đơn lịch sử hay hoàn tiền. **Còn mở (P1 runtime):** `ProductionWritePolicy` và `payos_orders.apply_observation()` vẫn chặn ghi payOS khi `operational_guard=true`; chưa chạy được pilot E2E qua guard cho tới khi thiết kế write-policy TEST-only riêng và kiểm `delivery_quote`/checkout sớm. [Cấu hình](backend/app/config.py) · [Kiểm thử](backend/tests/test_bl312_isolated_pilot_guard.py)
 
 ## BL-313 — Quyền lợi Driver trả trước dùng đơn vị lẻ trên Order áp dụng VND nguyên (P2)
 
@@ -2219,9 +2219,9 @@ Lỗi API 409 nay nêu thiếu tài trợ và hướng dẫn đối chiếu hồ
 
 Trigger push giữ phạm vi cũ. Chế độ full certification do Owner chọn thủ công, kiểm SHA đầy đủ và chạy các cổng bắt buộc gồm hồi quy, PostgreSQL, browser, Docker/OCI, dependency và OS trước khi seal. Publication và pull lại theo digest chỉ chạy với lựa chọn publish đã được duyệt. PostgreSQL tổng hợp kết quả theo test ID và chặn khi thiếu bằng chứng. Còn các node browser/bridge chưa có cách chạy trên runner chuẩn, độ mới cơ sở dữ liệu Go, xác nhận ngân sách artifact và hosted run trên đúng SHA. [Workflow](.github/workflows/checkout-address-release-regression.yml)
 
-## BL-317 — Chưa có bằng chứng đóng hồ sơ payOS nội thành khi ngân hàng chưa rõ kết quả (P1, mở)
+## BL-317 — Chưa có bằng chứng đóng hồ sơ payOS nội thành khi ngân hàng chưa rõ kết quả (P1, PARTIAL — đã nối state machine TEST)
 
-Hồ sơ tiền thật đã duyệt có thể đang chờ xác nhận ngân hàng. Các trạng thái PROCESSING, UNKNOWN và FAILED_VERIFIED với bằng chứng chuyên biệt hiện thuộc luồng hãng ngoài. PayOS nội thành chưa có cổng tương đương trước khi từ chối và nhả reservation. Trong diễn tập và pilot, giữ nguyên reservation, tra soát với ngân hàng và chặn chuyển lần hai khi chưa xác định giao dịch. Cần nghiệm thu vòng đời chứng từ trước khi cho vận hành thật. [Quyết định Admin](backend/app/api/seller_finance.py)
+Đã tái sử dụng nguyên state machine `external_refund_workflow.execution_state()` (`APPROVED -> PROCESSING -> UNKNOWN -> FAILED_VERIFIED -> REJECTED`) cho hồ sơ hoàn tiền mặt `local_payos`: giữ nguyên reservation khi `PROCESSING`/`UNKNOWN`, chặn `REJECTED`, chặn lập yêu cầu hoàn tiền mặt trùng, chặn `APPLIED` sau `FAILED_VERIFIED`, ép `reason='NOT_EXECUTED'`, idempotent theo `(actor_id, evidence_ref, reason_code)` và `RBAC` Admin. **Còn mở trước tiền thật (P2):** `FAILED_VERIFIED` cho `local_payos` hiện mới lưu mã `evidence_ref` + audit, chưa bắt buộc gắn file/hash chứng từ ngân hàng như `ExternalDocument` ở luồng hãng ngoài. [Quyết định Admin](backend/app/api/seller_finance.py) · [Đối soát](backend/app/services/financial_reconciliation.py)
 
 ## BL-318 — Kiểm Browser giỏ hàng đọc snapshot trong lúc tải lại (P3, sửa test TEST)
 

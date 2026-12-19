@@ -62,6 +62,7 @@ def prepaid_voucher_target(prepaid_driver_target):
         db.execute(text('GRANT UPDATE ON public.deliveries, public.delivery_jobs TO flower_commercial_api'))
         db.execute(text('GRANT INSERT ON public.delivery_events TO flower_commercial_api'))
         script(db, '20261220_local_shipping_payos_test.up.sql')
+        script(db, '20261221_local_payos_refund_execution_test.up.sql')
     try:
         yield prepaid_driver_target
     finally:
@@ -544,4 +545,27 @@ def check_refund_after_funding_reversal(target, form_url, original, reversal_fie
     exact = submit(801, uuid4().hex)
     assert exact.status_code == 201
     denied(submit(1, uuid4().hex))
-    assert decision(target, exact.json()['id'], 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200
+    # BL-317: bank execution state machine for local prepaid payOS refunds
+    case_id = exact.json()['id']
+    assert decision(target, case_id, 'APPROVED', 801)[0].status_code == 200
+    # Duplicate PROCESSING with same actor+evidence+reason is idempotent; conflicting evidence or reason fails 409
+    assert decision(target, case_id, 'PROCESSING', None, reason='EVIDENCE_INCOMPLETE', evidence_ref='TEST-BANK-PROC-1')[0].status_code == 200
+    assert decision(target, case_id, 'PROCESSING', None, reason='EVIDENCE_INCOMPLETE', evidence_ref='TEST-BANK-PROC-1')[0].status_code == 200
+    assert decision(target, case_id, 'PROCESSING', None, reason='EVIDENCE_INCOMPLETE', evidence_ref='TEST-BANK-PROC-OTHER')[0].status_code == 409
+    assert decision(target, case_id, 'PROCESSING', None, reason='EVIDENCE_REJECTED', evidence_ref='TEST-BANK-PROC-1')[0].status_code == 409
+    # UNKNOWN keeps reservation held, blocks rejection and duplicate cash refund requests
+    assert decision(target, case_id, 'UNKNOWN', None, reason='EVIDENCE_INCOMPLETE', evidence_ref='TEST-BANK-TIMEOUT')[0].status_code == 200
+    assert decision(target, case_id, 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 409
+    assert submit(1, uuid4().hex).status_code == 409
+    # RBAC: Seller cannot transition bank state
+    actor[0] = 3
+    assert client.post(
+        f'/api/v1/admin/finance/reconciliation/{case_id}/decision',
+        json={'status': 'FAILED_VERIFIED', 'reason': 'NOT_EXECUTED', 'evidence_ref': 'TEST-BANK-FAIL'},
+    ).status_code == 403
+    actor[0] = 1
+    # FAILED_VERIFIED requires NOT_EXECUTED, blocks APPLIED, and unlocks REJECTED to release reservation
+    assert decision(target, case_id, 'FAILED_VERIFIED', None, reason='EVIDENCE_REJECTED', evidence_ref='TEST-BANK-FAIL')[0].status_code == 422
+    assert decision(target, case_id, 'FAILED_VERIFIED', None, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL')[0].status_code == 200
+    assert decision(target, case_id, 'APPLIED', 801, reason='EVIDENCE_VERIFIED', evidence_ref='TEST-BANK-RETRY')[0].status_code == 409
+    assert decision(target, case_id, 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200

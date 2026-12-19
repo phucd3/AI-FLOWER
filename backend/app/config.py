@@ -146,6 +146,8 @@ class Settings(BaseSettings):
     seller_withdrawal_max_vnd: int = Field(default=10_000_000, gt=0, le=999_999_999_999)
     payos_reconciliation_enabled: bool = False
     payos_pilot_customer_ids: list[int] = Field(default_factory=list)
+    payos_pilot_sku_ids: list[int] = Field(default_factory=list)
+    payos_isolated_pilot_test_enabled: bool = False
     payos_client_id: SecretStr = SecretStr("")
     payos_api_key: SecretStr = SecretStr("")
     payos_checksum_key: SecretStr = SecretStr("")
@@ -423,14 +425,30 @@ class Settings(BaseSettings):
                     or self.commercial_cod_after_order_id is None
                     or not self.seller_finance_enabled or not self.financial_reconciliation_enabled):
                 raise ValueError("Guarded COD requires Commercial, checkout, UTC cohort, watermark and reconciliation guards")
+        if any(sku_id <= 0 for sku_id in self.payos_pilot_sku_ids):
+            raise ValueError("payOS pilot SKU allowlist must contain positive variant IDs")
+        if self.payos_isolated_pilot_test_enabled:
+            if (not self.commercial_live or self.commercial_data_mode != "TEST"
+                    or not self.commercial_operational_guard_enabled
+                    or not self.payos_enabled or not self.payos_reconciliation_enabled
+                    or self.commercial_public_payos_enabled or self.payos_payout_enabled
+                    or self.commercial_payos_wallet_funding_enabled or self.commercial_payos_seller_funding_enabled
+                    or self.payos_verified_min_order_vnd != 2000 or self.commercial_payos_max_order_vnd != 2000
+                    or not self.payos_pilot_customer_ids or not self.payos_pilot_sku_ids):
+                raise ValueError("Isolated payOS pilot guard is TEST-only, exact 2000 VND, with customer and SKU allowlists")
         if self.commercial_operational_guard_enabled:
             if not self.commercial_live:
                 raise ValueError("Commercial operational guard requires Commercial environment")
             if not self.commercial_cod_checkout_enabled and (self.commercial_checkout_enabled or self.commercial_public_checkout_enabled):
                 raise ValueError("Nonfinancial operational launch: checkout requires separately qualified guarded COD")
-            if any((self.payos_enabled, self.payos_reconciliation_enabled, self.payos_payout_enabled,
-                    self.commercial_public_payos_enabled, self.commercial_payos_wallet_funding_enabled,
-                    self.commercial_payos_seller_funding_enabled)):
+            forbidden_payos = (
+                self.payos_payout_enabled,
+                self.commercial_public_payos_enabled,
+                self.commercial_payos_wallet_funding_enabled,
+                self.commercial_payos_seller_funding_enabled,
+                *([] if self.payos_isolated_pilot_test_enabled else [self.payos_enabled, self.payos_reconciliation_enabled]),
+            )
+            if any(forbidden_payos):
                 raise ValueError("Nonfinancial operational launch keeps checkout, provider and wallet financial writes closed")
         if not self.commercial_live:
             if self.commercial_public_email_signup_enabled:

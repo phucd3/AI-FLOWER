@@ -222,12 +222,13 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
         raise _offline()
     order = _payos_order(db, order_id, customer_id)
     response.headers['Cache-Control'] = 'no-store'
-    from app.services import minimum_order_payable
+    from app.services import minimum_order_payable, payos_orders
 
     minimum_order_payable.require_exact_payos_pilot_amount(order.total_amount)
     attempt = payos_attempt(db, order_id, lock=True)
     if attempt:
         return payment_view(db, order, attempt, can_create=True)
+    payos_orders.require_pilot_skus(item.variant_id for item in order.items)
     minimum_order_payable.require_minimum(order.total_amount, minimum_order_payable.minimum_for("PAYOS"))
     if not checkout_amount_allowed(order.total_amount):
         raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")

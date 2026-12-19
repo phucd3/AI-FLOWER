@@ -157,3 +157,22 @@ def test_internal_quote_binds_payment_method_and_enforces_policy_compatibility(m
         preview._require_policy_payment_method(None, prepaid_payos, [payos_model])
     assert exc.value.status_code == 409
     assert preview._require_policy_payment_method(None, external_only, [payos_model]) is None
+
+
+def test_hold_view_shape_matches_preview_for_cod_and_payos():
+    now = datetime.now(timezone.utc)
+    cod_row = {
+        'code': 'COD-V1', 'status': 'HELD', 'expires_at': now + timedelta(minutes=10), 'discount_vnd': 2000,
+        'allocation': [{'shop_id': 1, 'fulfillment': 'INTERNAL', 'policy_version': 'shipping-local-v1', 'shipping_discount_vnd': 2000}],
+    }
+    payos_row = {
+        'code': 'PAYOS-V1', 'status': 'HELD', 'expires_at': now + timedelta(minutes=10), 'discount_vnd': 2000,
+        'allocation': [{'shop_id': 1, 'fulfillment': 'INTERNAL', 'policy_version': 'shipping-local-prepaid-v1', 'shipping_discount_vnd': 2000}],
+    }
+    ext_row = {
+        'code': 'EXT-V1', 'status': 'HELD', 'expires_at': now + timedelta(minutes=10), 'discount_vnd': 2000,
+        'allocation': [{'shop_id': 1, 'fulfillment': 'EXTERNAL', 'policy_version': 'shipping-ext-v1', 'shipping_discount_vnd': 2000}],
+    }
+    assert preview._view('h1', cod_row)['groups'][0]['payment_method'] == 'COD'
+    assert preview._view('h2', payos_row)['groups'][0]['payment_method'] == 'PAYOS'
+    assert 'payment_method' not in preview._view('h3', ext_row)['groups'][0]

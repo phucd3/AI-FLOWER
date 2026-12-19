@@ -154,6 +154,17 @@ def validate_refund(db, order, parcel, details, *, excluding=None):
         if payment is None or payment.method != 'PAYOS' or details['channel'] != 'PAYOS':
             raise HTTPException(409, 'Cần dùng đúng kênh payOS ban đầu cho voucher cước trả trước.')
         order_refund_w03.validate_payos_receipt(db, order)
+        if Decimal(details.get('goods', 0)) + Decimal(details.get('freight', 0)) > ZERO:
+            from app.services.external_refund_workflow import execution_state
+            query = select(FinancialCase).where(
+                FinancialCase.parcel_id == parcel.id, FinancialCase.kind == "REFUND",
+                FinancialCase.status == "PENDING",
+            )
+            if excluding:
+                query = query.where(FinancialCase.id != excluding)
+            for other in db.scalars(query):
+                if execution_state(db, other) in {"PROCESSING", "UNKNOWN"}:
+                    raise HTTPException(409, "Kiện còn hồ sơ chuyển tiền đang xử lý hoặc chưa xác định kết quả ngân hàng; đối soát trước khi lập yêu cầu mới.")
     shipping_charge=Decimal(external_finance.manifest(db,parcel).freight_vnd) if carrier else parcel.delivery.delivery_fee if parcel.delivery else ZERO
     if carrier:external_finance.validate_refund_evidence(db,order,parcel,details,excluding)
     elif Decimal(details.get('seller_freight_share',0)) or details.get('external_resolution_id') or details.get('platform_freight_reversal_vnd'):
@@ -481,7 +492,11 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
     cod_failed_advance.exclude_duplicate_reference(db, movement_ref, row.id)
     outcome = {"decision": decision, **(transfer_proof or {})}
     if target == "REJECTED":
-        if candidate is not None and external_finance.external(candidate):
+        from app.services import local_shipping_vouchers
+        is_local_payos = candidate is not None and row.kind == "REFUND" and local_shipping_vouchers.prepaid(
+            local_shipping_vouchers.snapshot(db, candidate.id)
+        )
+        if candidate is not None and (external_finance.external(candidate) or is_local_payos):
             from app.services.external_refund_workflow import reject_allowed
             reject_allowed(db,row)
         if movement_ref or verified_amount is not None:

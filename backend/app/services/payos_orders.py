@@ -58,6 +58,20 @@ def checkout_amount_allowed(amount: Decimal) -> bool:
     return not settings.commercial_live or (cap is not None and 0 < amount <= cap)
 
 
+def pilot_sku_allowed(variant_ids) -> bool:
+    allowlist = settings.payos_pilot_sku_ids
+    if not allowlist:
+        return True
+    ids = list(variant_ids)
+    return bool(ids) and all(vid in allowlist for vid in ids)
+
+
+def require_pilot_skus(variant_ids) -> None:
+    if not pilot_sku_allowed(variant_ids):
+        from fastapi import HTTPException
+        raise HTTPException(409, "PAYOS_PILOT_SKU_NOT_ALLOWED")
+
+
 def gateway(order_id: int | None = None) -> PayOSCheckout:
     url = f'{settings.payos_frontend_origin}/orders/{order_id}/payment' if order_id is not None else ''
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
@@ -154,6 +168,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
     pilot_amount_conflict = pending_order and exact_amount is not None and order.total_amount != exact_amount
     can_create_link = (can_create and attempt is None and pending_order and eligible_window and not dispatch_review
                        and not pilot_amount_conflict and checkout_amount_allowed(order.total_amount)
+                       and pilot_sku_allowed(item.variant_id for item in order.items)
                        and (minimum is None or order.total_amount >= minimum))
     payable = payable and not pilot_amount_conflict
     if can_create_link and not external and len(order.seller_orders) == 1:

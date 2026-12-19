@@ -1029,24 +1029,27 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
     case = db.get(FinancialCase, case_id, populate_existing=True)
     approved = _approved_finance_case(db, case_id)
     from app.services import external_refund_workflow as workflow
+    from app.services import local_shipping_remittance, local_shipping_vouchers
     carrier=candidate is not None and external_finance.external(candidate)
+    local_payos = case.kind == 'REFUND' and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
     if payload.status in {'PROCESSING','UNKNOWN','FAILED_VERIFIED'}:
         if Decimal(case.details.get('goods',0))+Decimal(case.details.get('freight',0))<=0:raise HTTPException(409,'Đảo ưu đãi không có giao dịch tiền mặt để chuyển sang trạng thái ngân hàng.')
-        if not carrier or case.status!='PENDING' or not approved or payload.movement_ref or amount is not None or payload.transfer_image:raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
+        if not (carrier or local_payos) or case.status!='PENDING' or not approved or payload.movement_ref or amount is not None or payload.transfer_image:raise HTTPException(409,'Chỉ cập nhật trạng thái thực thi của hồ sơ đã duyệt đang giữ chỗ.')
         state=workflow.execution_state(db,case)
         allowed={'PROCESSING':{'APPROVED','PROCESSING'},'UNKNOWN':{'PROCESSING','UNKNOWN'},'FAILED_VERIFIED':{'PROCESSING','UNKNOWN','FAILED_VERIFIED'}}
         if state not in allowed[payload.status]:raise HTTPException(409,'Trạng thái thực thi không hợp lệ; giữ nguyên hồ sơ.')
         if payload.status=='FAILED_VERIFIED':
-            from app.services import external_claims
-            from app.external_shipping_models import ExternalDocument
-            reference=payload.evidence_ref.removeprefix('external-doc:')
-            document=db.get(ExternalDocument,reference)
-            if not document or document.parcel_id!=parcel.id:raise HTTPException(409,'Cần ảnh chứng từ xác minh chưa chi của đúng kiện.')
-            external_claims.document(db,db.get(User,actor),parcel.id,reference)
-        if payload.status=='FAILED_VERIFIED' and payload.reason!='NOT_EXECUTED':raise HTTPException(422,'Cần chứng từ xác minh giao dịch chưa chi trước khi giải phóng giữ chỗ.')
+            if payload.reason!='NOT_EXECUTED':raise HTTPException(422,'Cần chứng từ xác minh giao dịch chưa chi trước khi giải phóng giữ chỗ.')
+            if carrier:
+                from app.services import external_claims
+                from app.external_shipping_models import ExternalDocument
+                reference=payload.evidence_ref.removeprefix('external-doc:')
+                document=db.get(ExternalDocument,reference)
+                if not document or document.parcel_id!=parcel.id:raise HTTPException(409,'Cần ảnh chứng từ xác minh chưa chi của đúng kiện.')
+                external_claims.document(db,db.get(User,actor),parcel.id,reference)
         prior=db.scalar(select(SellerFinanceEvent).where(SellerFinanceEvent.subject_type=='RECONCILE',SellerFinanceEvent.subject_id==case.id,SellerFinanceEvent.action==payload.status))
         if prior:
-            if prior.actor_id!=actor or prior.evidence_ref!=payload.evidence_ref:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
+            if prior.actor_id!=actor or prior.evidence_ref!=payload.evidence_ref or prior.reason_code!=payload.reason:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
         else:finance.event(db,actor,'RECONCILE',case.id,payload.status,evidence=payload.evidence_ref,reason=payload.reason)
         return case
     if payload.status == "NEEDS_EVIDENCE":
@@ -1065,9 +1068,6 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         finance.event(db, actor, "RECONCILE", case.id, "NEEDS_EVIDENCE",
                       evidence=payload.evidence_ref, reason=payload.reason)
         return case
-    from app.services import local_shipping_remittance, local_shipping_vouchers
-
-    local_payos = case.kind == 'REFUND' and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
     local_payos_reversal = local_payos and any(case.details.get(field) for field in local_shipping_remittance.REVERSAL_FIELDS)
     manual_payos = (case.kind == "REFUND" and case.details.get("channel") == "PAYOS"
                     and reconciliation.order_refund_w03.destination(db, case.details, case.id) == "ORIGINAL"
@@ -1108,6 +1108,8 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
         path = _MEDIA_DIR / f"finance_refund_{case.id}_{digest}{extension}"
         proof = {"proof_sha256": digest, "proof_type": media_type, "proof_extension": extension,**({"verification_kind":"MANUALLY_VERIFIED_TEST"} if carrier else {})}
         if carrier:workflow.verify_transfer(db,order,case,actor,payload.movement_ref,amount,proof)
+        elif local_payos and workflow.execution_state(db,case)=='FAILED_VERIFIED':
+            raise HTTPException(409,'Giao dịch đã xác minh chưa chi; đóng hồ sơ trước khi lập yêu cầu mới.')
         record = reconciliation.decide_case(db, case_id, actor, payload.status, payload.reason,
                                             payload.evidence_ref, payload.movement_ref, amount, transfer_proof=proof)
         db.flush()

@@ -189,8 +189,11 @@ def _closed(db, customer_id, hold_id):
 def _view(hold_id, row):
     from app.services import local_shipping_vouchers
 
-    groups = [group | {'payment_method': 'PAYOS'} if local_shipping_vouchers.prepaid(group) else group
-              for group in row['allocation']]
+    groups = [
+        group | {'payment_method': 'PAYOS' if local_shipping_vouchers.prepaid(group) else 'COD'}
+        if group.get('fulfillment') == 'INTERNAL' else group
+        for group in row['allocation']
+    ]
     return {'hold_id': hold_id, 'code': row['code'], 'status': row['status'], 'expires_at': row['expires_at'],
             'total_shipping_discount_vnd': row['discount_vnd'], 'groups': groups}
 
