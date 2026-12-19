@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {Link,useNavigate,useSearchParams} from 'react-router-dom'
 import {api} from '../services/api'
 import {useStore} from '../context/StoreContext'
-import {businessDate,checkoutErrorMessage,voucherMinimumNotice} from '../utils/checkoutSchedule'
+import {businessDate,checkoutErrorMessage,exactPayosPilotNotice,voucherMinimumNotice} from '../utils/checkoutSchedule'
 import {cartSelectionSignature,checkoutSelection,checkoutFingerprint,readCheckoutAttempt,saveCheckoutAttempt} from '../utils/cartCheckout'
 import {maskPhone} from '../utils/privacy'
 import './external-checkout.css'
@@ -51,7 +51,7 @@ function Content({group}){
   if(!group)return
   invalidate(true)
   setEligibility(prior=>prior?{shippingVoucherProof:prior.shippingVoucherProof,
-    shippingVoucherProofExpiresAt:prior.shippingVoucherProofExpiresAt}:null)
+    shippingProofExpiresAt:prior.shippingProofExpiresAt}:null)
  },[shippingHoldId])
  const body=()=>{
   const target=addresses.find(row=>row.id===Number(address))
@@ -67,7 +67,7 @@ function Content({group}){
  const reportQuote=group?.onQuote
  useEffect(()=>{
   const expiresAt=Date.parse(quote?.quote_expires_at)
-  const priced=quote&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt,
+  const priced=quote?.delivery_quote_token&&Number.isFinite(expiresAt)?{amount:Number(quote.total_amount),method:'PAYOS',expiresAt,
     goodsVoucher:quote.goods_vouchers?.find(voucher=>voucher.scope==='SHOP') ?? quote.goods_voucher,
     stackedPlatformVoucher:quote.goods_vouchers?.find(voucher=>voucher.scope==='PLATFORM')}:null
   reportQuote?.(ready&&(priced||eligibility)?{...priced,...eligibility}:null)
@@ -78,8 +78,10 @@ function Content({group}){
   try{
    const result=await api.externalOrderQuote(body())
    if(request!==generation.current)return
-   if(!result||result.eligible!==true||typeof result.delivery_quote_token!=='string'||!['total_amount','subtotal','delivery_fee','discount_amount'].every(key=>(typeof result[key]==='number'||typeof result[key]==='string'&&result[key].trim())&&Number.isSafeInteger(Number(result[key]))&&Number(result[key])>=0)||Number(result.total_amount)<=0||Number(result.subtotal)+Number(result.delivery_fee)-Number(result.discount_amount)!==Number(result.total_amount))throw Error('Báo giá chưa đầy đủ. Chưa thể tạo đơn.')
-   if(result.minimum_payable_vnd!=null&&(!Number.isSafeInteger(result.minimum_payable_vnd)||Number(result.total_amount)<result.minimum_payable_vnd))
+   const preview = result?.delivery_quote_token === null && Number.isSafeInteger(result?.pilot_amount_required_vnd)
+     && result.pilot_amount_required_vnd > 0
+   if(!result||result.eligible!==true||(!preview&&typeof result.delivery_quote_token!=='string')||!['total_amount','subtotal','delivery_fee','discount_amount'].every(key=>(typeof result[key]==='number'||typeof result[key]==='string'&&result[key].trim())&&Number.isSafeInteger(Number(result[key]))&&Number(result[key])>=0)||Number(result.total_amount)<=0||Number(result.subtotal)+Number(result.delivery_fee)-Number(result.discount_amount)!==Number(result.total_amount))throw Error('Báo giá chưa đầy đủ. Chưa thể tạo đơn.')
+   if(result.minimum_payable_vnd!=null&&(!Number.isSafeInteger(result.minimum_payable_vnd)||(!preview&&Number(result.total_amount)<result.minimum_payable_vnd)))
     throw Error('Báo giá chưa đáp ứng giá trị thanh toán tối thiểu của đơn.')
    if(result.goods_vouchers!==undefined&&(!Array.isArray(result.goods_vouchers)||
       result.goods_vouchers.length!==2||result.goods_vouchers.some((voucher,index)=>
@@ -107,7 +109,7 @@ function Content({group}){
   finally{inFlight.current=false;setBusy(false)}
  }
  const submit=async()=>{
-  if(inFlight.current||!ready||!quote||(group&&(group.voucherBlocked||quote.voucherForGroup!==groupVoucher||quote.voucherPlanId!==voucherPlanId||quote.shippingHoldId!==shippingHoldId||quote.appliedPlatformVoucher!==appliedPlatformVoucher)))return
+  if(inFlight.current||!ready||!quote?.delivery_quote_token||(group&&(group.voucherBlocked||quote.voucherForGroup!==groupVoucher||quote.voucherPlanId!==voucherPlanId||quote.shippingHoldId!==shippingHoldId||quote.appliedPlatformVoucher!==appliedPlatformVoucher)))return
   if(group&&Date.parse(quote.quote_expires_at)<=Date.now()){setQuote(null);setError('Báo giá đã hết hạn. Hãy xem báo giá mới trước khi thử lại.');return}
   inFlight.current=true;setBusy(true);setError('');let retried=false
   try{
@@ -156,8 +158,9 @@ function Content({group}){
        <dd>{money(voucher.discount_vnd)}</dd></div>)}
    {Number(quote.discount_amount)>goodsVoucherTotal(quote)&&
      <div><dt>Giảm tiền hàng khác</dt><dd>{money(Number(quote.discount_amount)-goodsVoucherTotal(quote))}</dd></div>}<div><dt>Tổng thanh toán trước</dt><dd>{money(quote.total_amount)}</dd></div></dl>
-   {(quote.voucher_discount_adjusted || quote.minimum_payable_vnd > 1000) && <p role="status">{voucherMinimumNotice(quote, 'PAYOS')}</p>}
-   <p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
+   {quote.pilot_amount_required_vnd ? <p role="status">{exactPayosPilotNotice(quote.pilot_amount_required_vnd)}</p>
+     : (quote.voucher_discount_adjusted || quote.minimum_payable_vnd > 1000) && <p role="status">{voucherMinimumNotice(quote, 'PAYOS')}</p>}
+   <p>Chưa thanh toán. Tạo đơn sẽ giữ tồn kho để chờ xác minh tiền từ payOS.</p><button type="button" className="primary" disabled={!ready||busy||!quote.delivery_quote_token||group?.voucherBlocked} onClick={submit}>{group?'Tạo đơn nhóm trả trước':'Tạo đơn và sang thanh toán payOS'}</button></section>}
  </Container>
 }
 export default function ExternalCheckout({group}={}){const {user}=useStore();if(!user)return <main className="page"><Link to="/login">Đăng nhập để đặt hàng</Link></main>;if(user.role!=='CUSTOMER')return <main className="page">Chỉ Customer được tạo đơn mua.</main>;return <Content key={user.id} group={group}/>}

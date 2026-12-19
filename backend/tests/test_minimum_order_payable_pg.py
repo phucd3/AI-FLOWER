@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.models import CartItem, Order, Payment, ProductVariant, Voucher, VoucherRedemption
+from app.models import Cart, CartItem, Order, Payment, ProductVariant, Voucher, VoucherRedemption
 from app.services.minimum_order_payable import snapshot, verify_schema_ready
 from test_catalog_verified_sales_search import catalog
 from test_external_checkout import checkout, quote_and_checkout
@@ -133,3 +133,137 @@ def test_funded_voucher_uses_actual_discount_at_verified_method_floor(funded_che
             db.execute(text("DROP TRIGGER commercial_order_minimum_payable_insert ON commercial_order_origin"))
             db.execute(text("DROP TABLE commercial_order_minimum_payable"))
             db.execute(text("DROP FUNCTION verify_commercial_order_minimum_payable(), preserve_commercial_order_minimum_payable()"))
+
+@pytest.mark.parametrize(('amount', 'expected_error'), [
+    (999, 'CHECKOUT_MINIMUM_PAYABLE'),
+    (1000, 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'),
+    (1999, 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'),
+    (2000, None),
+    (2001, 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'),
+])
+def test_fixed_payos_pilot_keeps_authoritative_amount_at_checkout(minimum_schema, monkeypatch, amount, expected_error):
+    from app.api import payos_routes
+    from test_external_shipping_tariffs import body
+    from test_payos_checkout import LINK, create_response, signed
+    from app.services.payos import PayOSCheckout
+
+    client, sessions, _, actor, base = minimum_schema
+    for name in ('payos_verified_min_order_vnd', 'commercial_payos_max_order_vnd',
+                 'commercial_pilot_total_vnd', 'commercial_pilot_customer_daily_vnd'):
+        monkeypatch.setattr(settings, name, 2000)
+    actor[0] = 3
+    tariff = client.post('/seller/shops/1/external-tariffs', json=body(carrier='GHN', base_fee_vnd=1, step_fee_vnd=0))
+    assert tariff.status_code == 200, tariff.text
+    actor[0] = 2
+    with sessions.begin() as db:
+        db.get(ProductVariant, 1).price = amount - 1
+    request = base | {'external_tariffs': {'1': tariff.json()['id']}}
+    quote = client.post('/orders/external/quote', json=request)
+    if expected_error:
+        if amount < 1000:
+            assert quote.status_code == 409, quote.text
+            assert quote.json()['detail']['message'] == expected_error
+        else:
+            assert quote.status_code == 200, quote.text
+            preview = quote.json()
+            assert Decimal(preview['total_amount']) == amount
+            assert preview['pilot_amount_required_vnd'] == 2000 and preview['delivery_quote_token'] is None
+        bypass = client.post('/orders/checkout', json=request | {'expected_total':2000, 'delivery_quote_token':'x' * 100},
+                             headers={'Idempotency-Key':uuid4().hex})
+        assert bypass.status_code == 409, bypass.text
+        assert bypass.json()['detail']['message'] == expected_error
+        with sessions() as db:
+            assert db.scalar(select(func.count()).select_from(Order)) == db.scalar(select(func.count()).select_from(Payment)) == 0
+            assert db.get(ProductVariant, 1).stock_quantity == 20
+        return
+
+    assert quote.status_code == 200, quote.text
+    quoted = quote.json()
+    assert (Decimal(quoted['total_amount']), quoted['minimum_payable_vnd']) == (2000, 2000)
+    request = request | {'expected_total':2000, 'delivery_quote_token':quoted['delivery_quote_token']}
+    headers = {'Idempotency-Key':uuid4().hex}
+    created = client.post('/orders/checkout', json=request, headers=headers)
+    assert created.status_code == 201, created.text
+    oid = created.json()['id']
+    response = client.post('/orders/checkout', json=request, headers=headers)
+    assert response.status_code in (200, 201) and response.json()['id'] == oid
+
+    signing_key = uuid4().hex
+    calls = []
+
+    def transport(method, path, data, headers):
+        assert method == 'POST'
+        calls.append(data)
+        assert data['amount'] == 2000
+        return create_response(signing_key, data)
+
+    client.app.include_router(payos_routes.router)
+    monkeypatch.setattr(payos_routes, 'checkout_available', lambda db, uid: uid == 2)
+    monkeypatch.setattr(payos_routes, 'reconciliation_available', lambda: True)
+    monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout(
+        'fixture', 'fixture', signing_key, f'https://frontend.example.com/orders/{oid}/payment', transport))
+    path = f'/orders/{oid}/payments/payos'
+    with monkeypatch.context() as changed:
+        changed.setattr(settings, 'payos_verified_min_order_vnd', 2001)
+        changed.setattr(settings, 'commercial_payos_max_order_vnd', 2001)
+        projection = client.get(path).json()
+        assert projection['pilot_amount_required_vnd'] == 2001 and not projection['can_create']
+        assert projection['checkout_url'] is None and projection['qr_payload'] is None
+        rejected = client.post(path)
+        assert rejected.status_code == 409
+        assert rejected.json()['detail']['message'] == 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'
+        assert calls == []
+    assert client.post(path).status_code == 200
+    assert client.post(path).status_code == 200
+    assert len(calls) == 1
+    with monkeypatch.context() as changed:
+        changed.setattr(settings, 'payos_verified_min_order_vnd', 2001)
+        changed.setattr(settings, 'commercial_payos_max_order_vnd', 2001)
+        projection = client.get(path).json()
+        assert projection['requires_review'] and projection['status'] == 'PENDING'
+        assert not projection['can_create'] and projection['checkout_url'] is None
+        assert projection['qr_payload'] is None
+    notice = signed(signing_key, dict(orderCode=calls[0]['orderCode'], amount=2000, currency='VND',
+                                     paymentLinkId=LINK, code='00', reference='TEST-FIXED-PILOT-2000'))
+    for _ in range(2):
+        assert client.post('/payments/payos/webhook', json=notice).status_code == 204
+    with sessions() as db:
+        order = db.scalars(select(Order)).one()
+        assert (order.id, order.total_amount, order.payment.amount, order.payment.method, order.payment.status) == (
+            oid, 2000, 2000, 'PAYOS', 'PAID')
+        assert db.scalar(select(func.count()).select_from(Payment)) == 1
+        assert db.execute(text('SELECT amount_vnd, provider_link_id FROM external_payment_attempts')).all() == [(2000, LINK)]
+        assert db.execute(text('SELECT amount_vnd, disposition FROM external_payment_receipts')).all() == [(2000, 'APPLIED')]
+    with sessions.begin() as db:
+        cart = db.scalar(select(Cart).where(Cart.user_id == 2))
+        db.add(CartItem(cart_id=cart.id, product_id=1, variant_id=1, quantity=1))
+    quote_request = {key: value for key, value in request.items() if key not in {'delivery_quote_token', 'expected_total'}}
+    second_quote = client.post('/orders/external/quote', json=quote_request)
+    assert second_quote.status_code == 200, second_quote.text
+    blocked = client.post('/orders/checkout', json=request | {'delivery_quote_token':second_quote.json()['delivery_quote_token']},
+                          headers={'Idempotency-Key':uuid4().hex})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()['detail'] == 'COMMERCIAL_PILOT_EXPOSURE_LIMIT'
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        assert db.scalar(select(func.count()).select_from(Payment)) == 1
+        assert db.scalar(select(func.count()).select_from(CartItem)) == 1
+
+
+def test_fixed_payos_pilot_preserves_discount_pricing():
+    from app.api import routes
+    from app.services import minimum_order_payable as minimum
+
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in {
+            'app_env':'commercial_live', 'commercial_public_payos_enabled':False,
+            'payos_verified_min_order_vnd':2000, 'commercial_payos_max_order_vnd':2000,
+        }.items():
+            patch.setattr(settings, name, value)
+        discount = minimum.limit_goods_discount(2500, 0, 501, minimum.voucher_minimum_for('PAYOS'))
+        assert discount == 501
+        with pytest.raises(HTTPException) as conflict:
+            routes._checkout_total(Decimal(2500), Decimal(0), Decimal(discount), payment_method='PAYOS')
+        assert conflict.value.detail['message'] == 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'
+        assert routes._checkout_total(Decimal(2500), Decimal(0), Decimal(discount), payment_method='COD') == 1999
+        assert routes._checkout_total(Decimal(2500), Decimal(0), Decimal(500), payment_method='PAYOS') == 2000

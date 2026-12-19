@@ -6906,7 +6906,7 @@ def _mixed_voucher_group_budgets(payload, user_id, db, lines, line_groups, *, lo
                             for item, _ in group_lines):
                 raise HTTPException(409, 'Một nhóm đã thay đổi tồn kho hoặc công suất. Vui lòng lấy lại báo giá.')
         payment_method = 'PAYOS' if method == 'EXTERNAL' else proof.payment_method if pricing else None
-        minimum = minimum_order_payable.minimum_for(payment_method)
+        minimum = minimum_order_payable.voucher_minimum_for(payment_method)
         gross = sum(amount for _, amount in group_lines)
         freight = pricing['net_freight_vnd'] if pricing else 0
         budgets[key] = int(minimum_order_payable.limit_goods_discount(gross, freight, gross, minimum))
@@ -7142,7 +7142,7 @@ def _price_checkout_voucher(db, customer_id, code, shop_subtotals, *, lines=(), 
     if net_freight is not None:
         discount = minimum_order_payable.limit_goods_discount(
             sum(shop_subtotals.values(), Decimal(0)), net_freight, discount,
-            minimum_order_payable.minimum_for(payment_method),
+            minimum_order_payable.voucher_minimum_for(payment_method),
             allow_partial=bool(terms and terms["allow_partial_discount"]),
         )
     if terms:
@@ -7174,7 +7174,7 @@ def _checkout_group_voucher(db, customer_id, code, shop_subtotals, *, lines, mix
 
 
 def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal,
-                    *, payment_method=None) -> Decimal:
+                    *, payment_method=None, initial_quote=False) -> Decimal:
     amounts = tuple(Decimal(value) for value in (subtotal, freight, discount))
     if any(not value.is_finite() for value in amounts):
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
@@ -7186,7 +7186,9 @@ def _checkout_total(subtotal: Decimal, freight: Decimal, discount: Decimal,
     total = subtotal + freight - discount
     if freight < 0 or not 0 <= discount <= subtotal <= maximum or not 0 <= total <= maximum:
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
-    minimum_order_payable.require_minimum(total, minimum_order_payable.minimum_for(payment_method))
+    minimum_order_payable.require_minimum(total, minimum_order_payable.voucher_minimum_for(payment_method))
+    if payment_method == "PAYOS" and not initial_quote:
+        minimum_order_payable.require_exact_payos_pilot_amount(total)
     if not total:
         raise HTTPException(409, "CHECKOUT_TOTAL_INVALID")
     return total
@@ -7921,7 +7923,11 @@ def delivery_quote(
                                            voucher_line_ids, primary_discount, mixed_voucher=mixed_voucher)
         if local_freight and subtotal - discount <= 0:
             raise HTTPException(409, 'COD nội thành cần số tiền hàng thực thu dương cho mỗi kiện.')
-        total = _checkout_total(subtotal, total_fee, discount + redemption.discount, payment_method=payment_method)
+        initial_quote = not (voucher_code or mixed_voucher_plan_id or shipping_voucher_hold_id or loyalty_points)
+        total = _checkout_total(subtotal, total_fee, discount + redemption.discount,
+                                payment_method=payment_method, initial_quote=initial_quote)
+    pilot_amount = minimum_order_payable.exact_payos_pilot_amount() if payment_method == "PAYOS" else None
+    pilot_amount_conflict = eligible and pilot_amount is not None and total != pilot_amount
     quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
         voucher_policy = commercial_vouchers.funding_policy(db, voucher)
@@ -7944,8 +7950,9 @@ def delivery_quote(
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
-        quote_token = issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(),
-                                           quote_id=quote_id, expires_at=quote_expires_at)
+        if not pilot_amount_conflict:
+            quote_token = issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(),
+                                               quote_id=quote_id, expires_at=quote_expires_at)
         if not voucher and not loyalty_points:
             mixed_voucher_proof = _mixed_quote_proof(db, customer_id, mixed_shop_id, 'INTERNAL', delivery_date,
                 ((item, line_amounts[item.id]) for item in cart_items), quote_expires_at,
@@ -7975,6 +7982,7 @@ def delivery_quote(
             "subtotal": subtotal,
             "discount_amount": discount + redemption.discount if discount is not None else None,
             "voucher_discount_vnd": discount,
+            **({"pilot_amount_required_vnd": pilot_amount} if pilot_amount_conflict else {}),
             **minimum_order_payable.quote_fields(payment_method, adjusted=voucher_adjusted),
             "loyalty_discount_vnd": redemption.discount,
             "loyalty_limit_points": redemption.limit,

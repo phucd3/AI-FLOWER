@@ -4,6 +4,11 @@ import { api } from '../services/api'
 import { qrSvgPath } from '../utils/qrSvg'
 import PayOSPaymentDetails from '../components/PayOSPaymentDetails'
 
+function payosOrderAmountNotice(amount) {
+  const limit = Number(amount).toLocaleString('vi-VN')
+  return `Đơn này nằm ngoài phạm vi payOS thử nghiệm (${limit} ₫). Nếu đã chuyển tiền, hãy giữ chứng từ và liên hệ hỗ trợ để đối soát đơn này.`
+}
+
 const labels = {
   PENDING: ['Đang chờ thanh toán', 'Hãy kiểm tra lại trước khi thanh toán lần nữa.'],
   UNPAID: ['Chưa thanh toán', 'Nếu chọn COD, hãy thanh toán khi nhận đơn hàng.'],
@@ -57,9 +62,11 @@ export default function PaymentResult() {
       const payos = await api.createPayosLink(encodeURIComponent(id))
       setResult(previous => previous === current ? { ...previous, payos, linkError: null } : previous)
     } catch (error) {
-      setResult(previous => previous === current ? { ...previous, payos: { status: 'UNKNOWN', can_create: false }, linkError: error.status === 409
-        ? 'Khung giao không còn phù hợp. Hãy kiểm tra chi tiết đơn hàng.'
-        : 'Chưa lấy được link VietQR. Hãy kiểm tra lại trạng thái.' } : previous)
+      const linkError = error.message === 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'
+        ? payosOrderAmountNotice(error.minimumPayableVnd)
+        : error.status === 409 ? 'Khung giao không còn phù hợp. Hãy kiểm tra chi tiết đơn hàng.'
+          : 'Chưa lấy được link VietQR. Hãy kiểm tra lại trạng thái.'
+      setResult(previous => previous === current ? { ...previous, payos: { status: 'UNKNOWN', can_create: false }, linkError } : previous)
     } finally {
       requestInFlight.current = false
       setCreating(false)
@@ -119,6 +126,7 @@ export default function PaymentResult() {
               Thanh toán trước <time dateTime={expiresAt}>{vietnamTime.format(expiry)} (giờ Việt Nam)</time>
             </>}
           </p>}
+          {current.payos?.pilot_amount_required_vnd > 0 && <p>{payosOrderAmountNotice(current.payos.pilot_amount_required_vnd)}</p>}
           {current.payos?.routing_review && <p>Đơn hàng đang chờ xác minh lại điểm giao nhận. Bộ phận vận hành sẽ kiểm tra trước khi phân công tài xế.</p>}
         </>}
       </div>

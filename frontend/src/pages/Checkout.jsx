@@ -12,7 +12,7 @@ import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
 import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
-import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, voucherMinimumNotice } from '../utils/checkoutSchedule'
+import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, exactPayosPilotNotice, voucherMinimumNotice } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
 import {
   cartLineStatus, cartSelectionSignature, checkoutFingerprint, checkoutSelection, DELIVERY_NOTE_LENGTH,
@@ -535,14 +535,16 @@ function InternalCheckout({ group } = {}) {
   const walletBadge = walletStatus === 'ready' ? 'Số dư: ' + money(wallet.balance)
     : walletStatus === 'error' ? 'Chưa tải được số dư' : 'Đang tải số dư…'
   const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal >= (quote?.minimum_payable_vnd ?? 0.01) && (!code || Boolean(voucher))
-  const minimumNotice = voucherMinimumNotice(quote, method)
+  const payosPilotMismatch = method === 'PAYOS' && quote?.pilot_amount_required_vnd > 0
+  const minimumNotice = payosPilotMismatch ? exactPayosPilotNotice(quote.pilot_amount_required_vnd)
+    : voucherMinimumNotice(quote, method)
   const isWalletInsufficient = totalReady && method === 'WALLET' && walletStatus === 'ready' && Number(wallet.balance) < finalTotal
   const noteInvalid = Array.from(note).length > DELIVERY_NOTE_LENGTH || note.includes('\0')
   const orderActionDisabled = busy || recovering || !selectionReady || cartNeedsReview || quoteNeedsReview
     || group?.voucherConflict
     || !checkoutAllowed || !slotAvailable || (method === 'COD' && !codAllowed) || (method === 'PAYOS' && !payosAvailable) || (method === 'WALLET' && !walletAllowed)
     || (method === 'WALLET' && walletStatus !== 'ready') || (COMMERCIAL_LIVE && addressStatus !== 'ready')
-    || !checkoutCart.length || !quote?.eligible || !totalReady || isWalletInsufficient || noteInvalid
+    || !checkoutCart.length || !quote?.eligible || !totalReady || payosPilotMismatch || isWalletInsufficient || noteInvalid
   const onGroupQuote = group?.onQuote
   const voucherProof = quote?.mixed_voucher_proof
   const shippingVoucherProof = quote?.shipping_voucher_proof
@@ -552,8 +554,12 @@ function InternalCheckout({ group } = {}) {
     onGroupQuote?.(!orderActionDisabled && Number.isFinite(quoteDeadline)
       ? { amount: finalTotal, method, expiresAt: quoteDeadline - clockOffset, voucherProof, shippingVoucherProof,
         ...(shopVoucherCode ? { goodsVoucher: { scope: 'SHOP', code: shopVoucherCode, discount_vnd: shopVoucherDiscount } } : {}),
-        ...(platformLayer ? { stackedPlatformVoucher: platformLayer } : {}) } : null)
-  }, [onGroupQuote, orderActionDisabled, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof,
+        ...(platformLayer ? { stackedPlatformVoucher: platformLayer } : {}) }
+      : payosPilotMismatch && Number.isFinite(quoteDeadline) ? {
+        method, voucherProof, voucherProofExpiresAt: quoteDeadline - clockOffset,
+        shippingVoucherProof, shippingProofExpiresAt: quoteDeadline - clockOffset,
+      } : null)
+  }, [onGroupQuote, orderActionDisabled, payosPilotMismatch, finalTotal, method, quoteDeadline, clockOffset, voucherProof, shippingVoucherProof,
     shopVoucherCode, shopVoucherDiscount, platformLayer])
 
   const placeOrder = async () => {

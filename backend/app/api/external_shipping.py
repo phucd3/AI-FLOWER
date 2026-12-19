@@ -292,8 +292,14 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     _,redemption=routes._checkout_discounts(db,user.id,payload.loyalty_points,items,post_shop,line_ids,primary_discount,
         mixed_voucher=mixed_voucher)
     policy=commercial_vouchers.funding_policy(db,voucher)
-    total=routes._checkout_total(subtotal,net_freight,discount+redemption.discount,payment_method='PAYOS')
-    if not routes.checkout_amount_allowed(total):raise HTTPException(409,'PAYOS_PILOT_AMOUNT_LIMIT')
+    initial_quote = not (payload.voucher_code or payload.mixed_voucher_plan_id
+                         or payload.shipping_voucher_hold_id or payload.loyalty_points)
+    total = routes._checkout_total(subtotal, net_freight, discount + redemption.discount,
+                                  payment_method='PAYOS', initial_quote=initial_quote)
+    pilot_amount = routes.minimum_order_payable.exact_payos_pilot_amount()
+    pilot_amount_conflict = pilot_amount is not None and total != pilot_amount
+    if not pilot_amount_conflict and not routes.checkout_amount_allowed(total):
+        raise HTTPException(409, 'PAYOS_PILOT_AMOUNT_LIMIT')
     if datetime.now(timezone.utc)+routes.LINK_LIFETIME>=external.dispatch_deadline(payload.external_dispatch_date):
         raise HTTPException(409,'Không còn đủ thời gian thanh toán trước ngày bàn giao; chọn ngày khác.')
     digest=external.digest(payload,user.id,items,fees,packing,subtotal,voucher,discount,amounts,line_ids,policy,redemption)
@@ -306,12 +312,15 @@ def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_u
     shipping_voucher_proof = None if shipping_voucher else routes.shipping_voucher_preview.quote_proof(db,user.id,
         payload.mixed_shop_id,'EXTERNAL',payload.shipping_city,(item.id for item in items),payload.external_dispatch_date,
         subtotal,sum(fees.values(),Decimal(0)),expires_at)
-    return dict(eligible=True,delivery_quote_token=issue_delivery_quote(digest,settings.jwt_secret.get_secret_value(),expires_at=expires_at),
+    token = None if pilot_amount_conflict else issue_delivery_quote(
+        digest, settings.jwt_secret.get_secret_value(), expires_at=expires_at)
+    return dict(eligible=True,delivery_quote_token=token,
         quote_expires_at=expires_at,
         total_amount=total,subtotal=subtotal,discount_amount=discount+redemption.discount,delivery_fee=sum(fees.values(),Decimal(0)),
         parcels={shop:{**value,'tariff':{key:item for key,item in value['tariff'].items() if key!='reason'}} for shop,value in packing.items()},
         payment_method='PAYOS',payment_status='NOT_VERIFIED',carrier_api_integrated=False,
         **routes.minimum_order_payable.quote_fields('PAYOS', adjusted=adjusted),
+        **({'pilot_amount_required_vnd': pilot_amount} if pilot_amount_conflict else {}),
         **({'goods_vouchers': stack.quote_vouchers()} if stack else
            {'goods_voucher': {'code': voucher.code, 'scope': voucher.scope, 'discount_vnd': discount}} if voucher else {}),
         **({'mixed_voucher_proof': mixed_voucher_proof} if mixed_voucher_proof else {}),

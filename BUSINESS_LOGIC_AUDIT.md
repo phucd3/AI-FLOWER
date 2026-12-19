@@ -2226,3 +2226,11 @@ Hồ sơ tiền thật đã duyệt có thể đang chờ xác nhận ngân hàn
 ## BL-318 — Kiểm Browser giỏ hàng đọc snapshot trong lúc tải lại (P3, sửa test TEST)
 
 Ca Customer đặt các dòng qua hãng xác nhận chỉ gửi một POST và giữ dòng giao nội thành. Khi quay về giỏ ngay sau commit, test đếm bốn dòng snapshot cũ trước khi GET giỏ hoàn tất. Giao diện hiện thông báo tải và khóa bước checkout trong thời gian này. Test nay đợi thông báo tải biến mất rồi giữ đúng kiểm tra một dòng còn lại và bước vào checkout nội thành. Kiểm lại trên Chrome, HTTP thật và PostgreSQL 16 cô lập. [Ca Browser](frontend/e2e/external-mixed-real.mjs)
+
+## BL-319 — Pilot payOS có thể điều chỉnh voucher theo ngưỡng QR và báo sai khả năng tạo link (P2, sửa TEST)
+
+Khi pilot riêng có cùng sàn QR đã xác nhận và trần, voucher chỉ dùng ngưỡng đơn chung khi tính giảm. Sau khi áp dụng đúng điều khoản, checkout chỉ chấp nhận đúng số tiền pilot. Báo giá đầu có thể trả số tiền tham khảo để khách chọn ưu đãi, phương thức khác hợp lệ hoặc quay lại giỏ. Báo giá này chưa cấp token nếu giá trị chưa đạt. API tạo link và màn trạng thái kiểm cùng số tiền. Giữ nguyên giá, phương thức đã chọn và bằng chứng các link cũ. [Ngưỡng](backend/app/services/minimum_order_payable.py) · [Kiểm thử](backend/tests/test_minimum_order_payable_pg.py)
+
+## BL-320 — Hoàn cước trả trước chưa xác định bên chịu phần thiếu trước khi đảo tài trợ (P1, mở)
+
+Review độc lập trên SHA db8d015 tái hiện ở hàm kiểm tài trợ rằng yêu cầu hoàn toàn bộ cước 7.003 VND có thể qua kiểm khi chưa đảo tài trợ, dù phần còn lại chỉ cho phép giữ đủ cước Driver tới mức hoàn 1.801 VND. Ca hoàn toàn bộ thiếu 5.202 VND. Nếu đã đảo 1.000 VND thì giới hạn 801/802 giữ đúng và thiếu 6.202 VND nếu hoàn toàn bộ. MIS ghi giảm biên lợi nhuận Platform đối với tiền hoàn đã áp dụng. Chưa có phê duyệt riêng để quy trách nhiệm phần bù. Giữ cổng pilot và không cập nhật chính sách tài trợ trước khi Owner quyết định. [Đối soát](backend/app/services/local_shipping_remittance.py)

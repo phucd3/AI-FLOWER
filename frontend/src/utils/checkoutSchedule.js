@@ -78,7 +78,14 @@ export function voucherMinimumNotice(quote, method) {
   return ''
 }
 
+export function exactPayosPilotNotice(amount) {
+  return `Đợt thử payOS chỉ nhận đơn đúng ${minimumPayableLabel(amount)}. Bạn có thể chọn phương thức khác nếu được hỗ trợ hoặc quay về giỏ để đổi lựa chọn.`
+}
+
 export function checkoutErrorMessage(error) {
+  if (error?.message === 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED') {
+    return exactPayosPilotNotice(error.minimumPayableVnd)
+  }
   if (error?.message === 'CHECKOUT_MINIMUM_PAYABLE') {
     return `Giá trị thanh toán tối thiểu cho mỗi đơn hàng là ${minimumPayableLabel(error.minimumPayableVnd)}. Vui lòng điều chỉnh giỏ hàng hoặc ưu đãi.`
   }

@@ -37,6 +37,28 @@ def minimum_for(payment_method):
     return MIN_ORDER_PAYABLE_VND
 
 
+def exact_payos_pilot_amount():
+    floor = minimum_for("PAYOS")
+    if (not settings.commercial_public_payos_enabled and floor is not None
+            and floor > MIN_ORDER_PAYABLE_VND and settings.commercial_payos_max_order_vnd == floor):
+        return floor
+    return None
+
+
+def voucher_minimum_for(payment_method):
+    if payment_method == "PAYOS" and exact_payos_pilot_amount() is not None:
+        return MIN_ORDER_PAYABLE_VND
+    return minimum_for(payment_method)
+
+
+def require_exact_payos_pilot_amount(total):
+    expected = exact_payos_pilot_amount()
+    if expected is not None and total != expected:
+        raise HTTPException(409, {
+            "message": "PAYOS_PILOT_EXACT_AMOUNT_REQUIRED", "minimum_payable_vnd": expected,
+        })
+
+
 def require_minimum(total, minimum):
     if minimum is not None and total < minimum:
         raise HTTPException(409, {"message": "CHECKOUT_MINIMUM_PAYABLE", "minimum_payable_vnd": minimum})

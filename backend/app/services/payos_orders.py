@@ -150,8 +150,12 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
     if dispatch_review:
         payable = False
     minimum = minimum_order_payable.minimum_for("PAYOS")
+    exact_amount = minimum_order_payable.exact_payos_pilot_amount()
+    pilot_amount_conflict = pending_order and exact_amount is not None and order.total_amount != exact_amount
     can_create_link = (can_create and attempt is None and pending_order and eligible_window and not dispatch_review
+                       and not pilot_amount_conflict and checkout_amount_allowed(order.total_amount)
                        and (minimum is None or order.total_amount >= minimum))
+    payable = payable and not pilot_amount_conflict
     if can_create_link and not external and len(order.seller_orders) == 1:
         delivery = order.seller_orders[0].delivery
         routing_review = not delivery or not verified_payos_route(
@@ -163,8 +167,10 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
         'checkout_url': attempt['checkout_url'] if payable and can_create else None,
         'qr_payload': attempt['qr_payload'] if payable and can_create else None,
         **({'expires_at': payable_until} if payable and can_create else {}),
-        'requires_review': has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN'),
+        'requires_review': (has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN')
+                            or (pilot_amount_conflict and attempt is not None)),
         'routing_review': routing_review,
+        **({'pilot_amount_required_vnd': exact_amount} if can_create and pilot_amount_conflict else {}),
         **(payment_lookup_fields(attempt['reference'], ORDER_PREFIX, attempt.get('qr_payload')) if attempt else {}),
     }
 

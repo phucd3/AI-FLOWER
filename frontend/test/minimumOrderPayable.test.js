@@ -15,3 +15,9 @@ test('checkout explains actual discount only when it was adjusted', () => {
   assert.equal(voucherMinimumNotice({ voucher_discount_adjusted: false, minimum_payable_vnd: 1000 }), '')
   assert.match(voucherMinimumNotice({ minimum_payable_vnd: 2000 }, 'PAYOS'), /payOS.*2\.000 ₫/)
 })
+
+test('the fixed pilot gives a payment-method choice without inflating the total', () => {
+  const message = checkoutErrorMessage({ message: 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED', minimumPayableVnd: 2000 })
+  assert.match(message, /payOS chỉ nhận đơn đúng 2\.000 ₫/)
+  assert.match(message, /nếu được hỗ trợ hoặc quay về giỏ/)
+})
