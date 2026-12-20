@@ -729,3 +729,10 @@ Migration `20261217_z_minimum_order_payable` thêm snapshot và guard đối chi
 ## Pilot payOS theo báo giá và địa chỉ lấy hàng Seller
 
 Pilot giữ một suất dưới operational guard. Giá 2.000 VND là mức tối thiểu. Tổng được kiểm bằng báo giá được Owner duyệt và giá, cước, địa chỉ, tồn kho và khung giao hiện hành. Webhook và đối soát tiếp tục đọc số tiền bất biến khi đã có giao dịch. Seller có thể xác nhận địa chỉ lấy hàng của Shop, giữ khóa 168 giờ và lịch sử phiên bản. Mỗi đơn mới lưu phiên bản địa chỉ đã dùng. Pilot tiền thật chờ báo giá được duyệt cùng các cổng Go DB tối đa 48 giờ, Hosted CI, GHCR/post-pull, checkpoint Production, BL-173, worker drain và rollback. LIVE giữ COD và chỉ quan sát. [Runbook](DEPLOYMENT_RUNBOOK.md) · [Rà soát](../BUSINESS_LOGIC_AUDIT.md)
+
+
+## Quote cự ly ngắn và tiếp tục pilot Owner
+
+SKU 9 trên LIVE niêm yết 59.000 VND. Phiên Customer xác minh tuyến 0,22 km nhưng bản LIVE đang từ chối sau khi làm tròn 0 km. Candidate kế tiếp áp dụng bậc cước thấp nhất của biểu phí hiện hành cho tuyến hợp lệ. Báo giá kỳ vọng không voucher và không phụ phí là 66.200 VND Standard và 71.000 VND Express. Đối chiếu bằng quote thật cùng địa chỉ sau cutover được duyệt trước khi duyệt tổng pilot.
+
+Phiên bản trước đã được push riêng lên nhánh không deploy. Phê duyệt Hosted CI gắn SHA đó. Thay đổi BL-327 cần chốt bằng chứng và trình phiếu mới cho SHA đã sửa. Go DB, quy trình migration và rollback qua minimum payable, checkpoint Production, BL-173, GHCR và pilot LIVE vẫn chờ. [Audit](../BUSINESS_LOGIC_AUDIT.md) · [Runbook](DEPLOYMENT_RUNBOOK.md)

@@ -29,6 +29,7 @@ from test_external_shipping_tariffs import freight
 from test_marketplace_postgres_migrations import script
 from test_minimum_order_payable_pg import minimum_schema
 from test_payos_checkout import FixtureRoad, LINK, create_response, signed
+from test_vietmap_road_distance import MockTransport, _provider as vietmap_fixture, _response as vietmap_response
 
 
 MIGRATION = '20261222_limited_live_payos_pilot'
@@ -488,6 +489,72 @@ def test_guarded_live_quote_uses_current_tariff_and_preserves_bound_amount(limit
     monkeypatch.setattr(settings, 'payos_limited_live_create_enabled', True)
     assert create(client, payload | {'expected_total': 11_000}).status_code == 409
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('meters', 'snapshot_km', 'method', 'shipping_fee', 'total', 'payment_method'), [
+    (220, '0.22', 'STANDARD', 7_200, 66_200, 'COD'),
+    (220, '0.22', 'STANDARD', 7_200, 66_200, 'PAYOS'),
+    (220, '0.22', 'EXPRESS', 12_000, 71_000, 'PAYOS'),
+    (0, '0.00', 'STANDARD', 7_200, 66_200, 'PAYOS'),
+    (4, '0.00', 'STANDARD', 7_200, 66_200, 'COD'),
+    (5, '0.01', 'STANDARD', 7_200, 66_200, 'COD'),
+])
+def test_verified_short_route_uses_actual_tariff_and_keeps_the_confirmed_payment(
+        limited_live_payos, monkeypatch, meters, snapshot_km, method, shipping_fee, total, payment_method):
+    client_for, sessions, request, old_id, key, calls, _ = limited_live_payos
+    request |= {'delivery_type': method, 'payment_method': payment_method}
+    with sessions.begin() as db:
+        db.get(ProductVariant, 1).price = 59_000
+        if meters == 0:
+            shop = db.get(Shop, 1)
+            address = db.get(CustomerAddress, request['address_id'])
+            address.latitude, address.longitude = shop.latitude, shop.longitude
+    if meters == 0:
+        with sessions() as db:
+            address = db.get(CustomerAddress, request['address_id'])
+            review_location(db, db.get(User, 1), 'customer-address', address.id,
+                            confirmation=(location_fingerprint('customer-address', address), 'Same pickup TEST'))
+    with sessions() as db:
+        destination_revision = db.get(RoutingLocationApproval, ('customer-address', request['address_id'])).revision
+    monkeypatch.setattr(routes, 'quote_delivery_fee', REAL_TARIFF)
+    monkeypatch.setattr(routes, 'quote_parcel_fees', REAL_PARCEL_FARES)
+    response = vietmap_response({'code': 'OK', 'paths': [{'distance': meters, 'time': 60_000}]})
+    transport = MockTransport(response, response, response, response)
+    monkeypatch.setattr(routes, '_road_distance_provider', lambda: vietmap_fixture(transport))
+    if payment_method == 'PAYOS':
+        set_approved_quote(monkeypatch, request, goods_vnd=59_000, freight_vnd=shipping_fee,
+                           destination_revision=destination_revision)
+    else:
+        monkeypatch.setattr(settings, 'commercial_pilot_total_vnd', 5_000_000)
+        monkeypatch.setattr(settings, 'commercial_pilot_customer_daily_vnd', 5_000_000)
+    client = client_for()
+    observed = quote(client, request)
+    assert observed['eligible'], observed
+    distance = Decimal(snapshot_km)
+    assert Decimal(str(observed['distance_km'])) == distance
+    assert Decimal(observed['total_fee']) == shipping_fee
+    assert Decimal(observed['total_amount']) == total
+    assert Decimal(observed['rounded_distance_km']) == 0
+    created = create(client, request | {'expected_total': total, 'delivery_quote_token': observed['delivery_quote_token']})
+    assert created.status_code == 201, created.text
+    order_id = created.json()['id']
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        delivery = order.seller_orders[0].delivery
+        assert (delivery.distance_km, delivery.delivery_fee, delivery.distance_source) == (distance, shipping_fee, 'ROAD')
+        assert (order.payment.amount, order.payment.method) == (total, payment_method)
+        assert db.get(Order, old_id).payment.amount == 50_000
+    if payment_method == 'PAYOS':
+        response = client.post(f'orders/{order_id}/payments/payos')
+        assert response.status_code == 200, response.text
+        assert len(calls) == 1 and calls[0]['amount'] == total
+        monkeypatch.setattr(settings, 'payos_limited_live_create_enabled', False)
+        for _ in range(2):
+            assert client.post('payments/payos/webhook', json=webhook(key, calls)).status_code == 204
+        assert receipts(sessions) == [(total, 'APPLIED')]
+        verify_one(sessions, order_id, old_id, 'PAID', total)
+    if meters == 0:
+        assert not transport.calls
 
 
 @pytest.mark.parametrize('change', ['price', 'freight', 'stock', 'expired-token', 'shop', 'method', 'window'])

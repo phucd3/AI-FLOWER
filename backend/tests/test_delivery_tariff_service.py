@@ -25,7 +25,7 @@ def test_express_owner_supplied_rate_table(distance, expected):
 
 
 @pytest.mark.parametrize("distance,expected", [
-    ("1.2", 1), ("1.49", 1), ("1.5", 2), ("2.49", 2), ("2.5", 3),
+    ("1.2", 1), ("1.499", 1), ("1.500", 2), ("2.49", 2), ("2.5", 3),
     ("5.49", 5), ("5.5", 6), ("6.5", 7),
 ])
 def test_nearest_rounding_half_up_boundaries(distance, expected):
@@ -33,14 +33,34 @@ def test_nearest_rounding_half_up_boundaries(distance, expected):
 
 
 @pytest.mark.parametrize("distance,code", [
-    ("0", "INVALID_DISTANCE"), ("-0.1", "INVALID_DISTANCE"),
-    ("NaN", "INVALID_DISTANCE"), ("Infinity", "INVALID_DISTANCE"),
-    ("0.49", "DISTANCE_ROUNDED_TO_ZERO"), (None, "DISTANCE_UNAVAILABLE"),
+    ("-0.1", "INVALID_DISTANCE"), ("NaN", "INVALID_DISTANCE"),
+    ("Infinity", "INVALID_DISTANCE"), (None, "DISTANCE_UNAVAILABLE"),
 ])
-def test_invalid_and_zero_rounded_distances_fail_closed(distance, code):
+def test_invalid_tariff_distances_fail_closed(distance, code):
     with pytest.raises(DeliveryTariffError) as error:
         quote_delivery_fee("EXPRESS", None if distance is None else Decimal(distance))
     assert error.value.code == code
+
+
+@pytest.mark.parametrize("distance,rounded", [
+    ("0", 0), ("0.001", 0), ("0.01", 0), ("0.22", 0), ("0.49", 0),
+    ("0.5", 1), ("0.51", 1), ("1", 1),
+])
+@pytest.mark.parametrize("method,expected", [("STANDARD", 7_200), ("EXPRESS", 12_000)])
+def test_verified_short_routes_use_existing_first_rate(distance, rounded, method, expected):
+    quote = quote_delivery_fee(method, Decimal(distance))
+    assert quote.road_distance_km == Decimal(distance)
+    assert quote.rounded_distance_km == rounded
+    assert quote.fee_vnd == expected
+
+
+def test_confirmed_same_point_preserves_zero_road_distance():
+    class Provider:
+        def route_distance_km(self, *coordinates):
+            return Decimal("-0")
+
+    km = get_road_distance_km(Decimal("21"), Decimal("105"), Decimal("21"), Decimal("105"), provider=Provider())
+    assert km == 0 and not km.is_signed()
 
 
 def test_standard_is_sixty_percent_of_express_per_parcel():
@@ -70,7 +90,7 @@ def test_missing_provider_is_not_replaced_with_straight_line_distance():
     assert error.value.code == "DISTANCE_UNAVAILABLE"
 
 
-@pytest.mark.parametrize("distance,code", [("0", "INVALID_DISTANCE"), ("-1", "INVALID_DISTANCE"), ("NaN", "INVALID_DISTANCE")])
+@pytest.mark.parametrize("distance,code", [("0", "INVALID_DISTANCE"), ("-1", "INVALID_DISTANCE"), ("NaN", "INVALID_DISTANCE"), ("Infinity", "INVALID_DISTANCE")])
 def test_invalid_provider_distance_is_rejected(distance, code):
     class Provider:
         def route_distance_km(self, *coordinates):

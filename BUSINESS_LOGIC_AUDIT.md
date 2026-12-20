@@ -2279,3 +2279,8 @@ Bản đầu đọc thuộc tính tọa độ trên model Delivery và làm bả
 ## BL-326 — Checkbox bị áp kích thước của ô nhập trong modal Seller (P3, sửa cục bộ)
 
 Ảnh TEST cho thấy checkbox xác nhận địa chỉ nhận viền rộng từ CSS biểu mẫu. Các luồng dùng checkbox HTML nay dùng cùng kích thước, trạng thái chưa chọn, đã chọn, chọn một phần, vô hiệu hóa và focus bàn phím. Các xác nhận quan trọng đặt ô chọn cạnh nội dung và cho phép bấm cả vùng nhãn. Giữ ngữ nghĩa, yêu cầu bắt buộc, quyền và hành vi gửi form hiện có. [Kiểu dùng chung](frontend/src/checkbox.css)
+
+
+## BL-327 — Checkout từ chối tuyến giao ngắn của SKU 9 (P1, sửa cục bộ)
+
+LIVE xác minh điểm nhận và trả tuyến VIETMAP 0,22 km. Hàm cước làm tròn về 0 rồi báo không có phí. Quyết định của Owner áp dụng bậc cước 1 km cho tuyến hợp lệ có quãng đường tính cước dưới bậc thấp nhất. Với tuyến cùng điểm đã xác minh, adapter tạo tuyến 0 km không gọi API mạng. Provider trả 0 giữa hai điểm khác nhau hoặc trả lỗi vẫn bị chặn. Bán kính dùng số gốc, ETA dùng thời gian tuyến và snapshot, biểu phí, công thức ví Driver giữ hợp đồng hiện có. [Cước](backend/app/services/delivery_tariff_service.py) · [VIETMAP](backend/app/services/vietmap_road_distance.py) · [Kiểm thử](backend/tests/test_limited_live_payos_pg.py)

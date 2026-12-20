@@ -6,7 +6,7 @@ Rules verified:
 - Select the smallest eligible radius among active matching zones.
 - Fail closed with 'zone_not_configured' when no active zones are configured.
 - pricing_modifier is metadata only.
-- Real road distance is required (must be positive, non-zero, finite).
+- Real road distance is required (finite and nonnegative).
 """
 
 from decimal import Decimal
@@ -147,9 +147,18 @@ class TestDeliveryZoneEligibility:
         assert matched is not None
         assert matched.pricing_modifier == Decimal("1.50")
 
+    def test_confirmed_zero_distance_is_inside_an_active_zone(self):
+        zone = _make_zone(1, 10, "Standard", radius_km=10.0, is_active=True)
+        assert evaluate_zone_eligibility([zone], Decimal("0")) == (True, zone, None)
+        assert evaluate_zone_eligibility([], Decimal("0")) == (False, None, "zone_not_configured")
+
+    def test_short_route_validates_original_distance_against_the_zone_bound(self):
+        zone = _make_zone(1, 10, "Short", radius_km="0.20", is_active=True)
+        assert evaluate_zone_eligibility([zone], Decimal("0.20")) == (True, zone, None)
+        assert evaluate_zone_eligibility([zone], Decimal("0.21")) == (False, None, "outside_radius")
+
     @pytest.mark.parametrize("invalid_distance,expected_reason", [
         (None, "LOCATION_UNAVAILABLE"),
-        (0, "INVALID_DISTANCE"),
         (-1, "INVALID_DISTANCE"),
         ("-0.5", "INVALID_DISTANCE"),
         ("not-a-number", "INVALID_DISTANCE"),

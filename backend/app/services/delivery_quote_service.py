@@ -26,11 +26,7 @@ def quote_delivery_fee_from_route(
     *,
     provider: RoadDistanceProvider | None = None,
 ) -> DeliveryFeeQuote:
-    """Compose backend coordinates -> road distance -> existing calculator.
-
-    This helper is not wired into HTTP quote or checkout routes. Distances
-    rounding to zero remain unavailable.
-    """
+    """Price a validated road route with the shared delivery tariff."""
     normalized = tariff_type.strip().upper() if isinstance(tariff_type, str) else ""
     if normalized not in {"STANDARD", "EXPRESS"}:
         return quote_delivery_fee(normalized, None)

@@ -38,22 +38,19 @@ class DeliveryFeeQuote:
 
 
 def round_road_distance_nearest_km(distance_km: Decimal | int | str | None) -> int:
-    """Round positive road kilometres to nearest whole km; halves round up."""
+    """Round nonnegative road kilometres to nearest whole km, with halves rounded up."""
     if distance_km is None:
         raise DeliveryTariffError("DISTANCE_UNAVAILABLE", "Road distance is unavailable")
     try:
         distance = Decimal(str(distance_km))
     except (InvalidOperation, ValueError, TypeError):
         raise DeliveryTariffError("INVALID_DISTANCE", "Road distance is invalid") from None
-    if not distance.is_finite() or distance <= 0:
-        raise DeliveryTariffError("INVALID_DISTANCE", "Road distance must be finite and greater than zero")
-    rounded = int(distance.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    if rounded == 0:
-        raise DeliveryTariffError(
-            "DISTANCE_ROUNDED_TO_ZERO",
-            "Positive distance rounds to zero; minimum billable distance requires Owner confirmation",
-        )
-    return rounded
+    if not distance.is_finite() or distance < 0:
+        raise DeliveryTariffError("INVALID_DISTANCE", "Road distance must be finite and nonnegative")
+    try:
+        return int(distance.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        raise DeliveryTariffError("INVALID_DISTANCE", "Road distance cannot be rounded") from None
 
 
 def quote_delivery_fee(tariff_type: str, road_distance_km: Decimal | int | str | None) -> DeliveryFeeQuote:
@@ -64,9 +61,10 @@ def quote_delivery_fee(tariff_type: str, road_distance_km: Decimal | int | str |
 
     rounded = round_road_distance_nearest_km(road_distance_km)
     distance = Decimal(str(road_distance_km))
-    fee = EXPRESS_FIXED_RATES_VND.get(rounded)
+    billable_km = max(rounded, min(EXPRESS_FIXED_RATES_VND))
+    fee = EXPRESS_FIXED_RATES_VND.get(billable_km)
     if fee is None:
-        fee = EXPRESS_FIXED_RATES_VND[5] + (rounded - 5) * EXPRESS_INCREMENT_AFTER_5_KM_VND
+        fee = EXPRESS_FIXED_RATES_VND[5] + (billable_km - 5) * EXPRESS_INCREMENT_AFTER_5_KM_VND
     if normalized == "STANDARD":
         fee = int((Decimal(fee) * Decimal("0.60")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     return DeliveryFeeQuote(

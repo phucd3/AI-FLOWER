@@ -95,6 +95,7 @@ def get_road_distance_km(
         # Provider adapters must map provider-specific failures to a stable
         # unavailable result; no error body or credential data is propagated.
         raise RoadDistanceError("DISTANCE_UNAVAILABLE") from None
-    if not result.is_finite() or result <= 0:
+    if (not result.is_finite() or result < 0
+            or (result == 0 and (values[:2] != values[2:] or values[:2] == (0, 0)))):
         raise RoadDistanceError("INVALID_DISTANCE")
-    return result
+    return Decimal(0) if result == 0 else result

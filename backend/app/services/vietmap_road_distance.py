@@ -184,7 +184,16 @@ class VietmapRoadDistanceProvider:
         origin = (origin_lat, origin_lng)
         destination = (destination_lat, destination_lng)
         if origin == destination:
-            raise RoadDistanceError("SAME_LOCATION")
+            if origin == (0, 0):
+                raise RoadDistanceError("INVALID_LOCATION")
+            return MotorcycleRoute(
+                origin=origin,
+                destination=destination,
+                distance_meters=Decimal(0),
+                duration_seconds=Decimal(0),
+                provider=self.provider_id,
+                calculated_at=datetime.now(timezone.utc),
+            )
         params = [
             ("apikey", self._api_key),
             ("point", f"{origin_lat},{origin_lng}"),

@@ -42,7 +42,7 @@ def evaluate_zone_eligibility(
     except (InvalidOperation, ValueError, TypeError):
         return False, None, "INVALID_DISTANCE"
     
-    if not distance.is_finite() or distance <= 0:
+    if not distance.is_finite() or distance < 0:
         return False, None, "INVALID_DISTANCE"
 
     # Rule 1: Active zones only (strictly is_active is True, never default missing to True)

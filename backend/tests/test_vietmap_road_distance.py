@@ -267,13 +267,14 @@ def test_tariff_composition_stays_offline_with_standard_rate():
         provider=_provider(MockTransport(_response({"code": "OK", "paths": [{"distance": 1500, "time": 120000}]}))),
     )
     assert standard.fee_vnd == 9_000
-    zero_distance_transport = MockTransport(_response({"code": "OK", "paths": [{"distance": 400, "time": 120000}]}))
-    with pytest.raises(ValueError) as below_half_km:
-        quote_delivery_fee_from_route(
-            "EXPRESS", Decimal("21"), Decimal("105"), Decimal("21.1"), Decimal("105.1"),
-            provider=_provider(zero_distance_transport),
-        )
-    assert getattr(below_half_km.value, "code", None) == "DISTANCE_ROUNDED_TO_ZERO"
+    short_transport = MockTransport(_response({"code": "OK", "paths": [{"distance": 220, "time": 120000}]}))
+    short_quote = quote_delivery_fee_from_route(
+        "EXPRESS", Decimal("21"), Decimal("105"), Decimal("21.1"), Decimal("105.1"),
+        provider=_provider(short_transport),
+    )
+    assert (short_quote.road_distance_km, short_quote.rounded_distance_km, short_quote.fee_vnd) == (
+        Decimal("0.22"), 0, 12_000,
+    )
 
 
 
@@ -295,13 +296,29 @@ def test_motorcycle_response_preserves_real_units_and_provenance():
     assert result.calculated_at.utcoffset().total_seconds() == 0
 
 
-def test_identical_pickup_and_destination_requires_location_review():
+def test_identical_valid_points_are_a_zero_length_route_without_a_provider_call():
     transport = MockTransport()
     provider = _provider(transport)
     point = (Decimal("21.0285"), Decimal("105.8542"))
-    with pytest.raises(RoadDistanceError, match="SAME_LOCATION"):
-        provider.route(*point, *point)
+    route = provider.route(*point, *point)
+    assert route.origin == route.destination == point
+    assert (route.distance_km, route.duration_seconds, route.route_status) == (0, 0, "AVAILABLE")
     assert transport.calls == []
+
+
+def test_same_null_island_pins_do_not_create_a_route():
+    transport = MockTransport()
+    provider = _provider(transport)
+    zeros = (Decimal(0), Decimal(0))
+    with pytest.raises(RoadDistanceError, match="INVALID_LOCATION"):
+        provider.route(*zeros, *zeros)
+    assert transport.calls == []
+
+
+def test_unverified_zero_distance_between_different_points_remains_invalid():
+    transport = MockTransport(_response({"code": "OK", "paths": [{"distance": 0, "time": 120000}]}))
+    with pytest.raises(RoadDistanceError, match="INVALID_PROVIDER_RESPONSE"):
+        _coords(_provider(transport))
 
 
 def test_runtime_opt_in_uses_provider_eta_for_quote_and_dispatch(monkeypatch):

@@ -39,9 +39,10 @@ def test_missing_shop_distance_fails_before_any_reservation_wiring():
     assert fee_start < first_reservation
 
 
-def test_tariff_failure_is_before_reservation_wiring():
-    with pytest.raises(DeliveryTariffError):
-        quote_express_fees({11: Decimal("0.49")})
+def test_invalid_distance_tariff_failure_is_before_reservation_wiring():
+    with pytest.raises(DeliveryTariffError) as error:
+        quote_express_fees({11: Decimal("-0.49")})
+    assert error.value.code == "INVALID_DISTANCE"
 
     source = _checkout_function_source()
     fee_start = source.index("quote_parcel_fees(tariff_type, shop_distances)")

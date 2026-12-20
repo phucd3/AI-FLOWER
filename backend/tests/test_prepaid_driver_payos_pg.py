@@ -1,6 +1,7 @@
 """Local prepaid checkout and Driver earnings on the disposable Commercial TEST database."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -50,9 +51,15 @@ def prepaid_driver_target(local_target):
                             'public.driver_wallet_credits, public.payos_routing_quotes'))
 
 
+@pytest.mark.parametrize(('route_meters', 'gross_fee', 'driver_entitlement'), [
+    pytest.param(2_000, 9_003, 7_202, id='normal-route'),
+    pytest.param(220, 7_203, 5_762, id='short-route'),
+])
 def test_local_payos_delivery_posts_one_whole_vnd_driver_credit(
-        prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path):
-    exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path)
+        prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+        route_meters, gross_fee, driver_entitlement):
+    exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
+                              route_meters=route_meters, gross_fee=gross_fee, driver_entitlement=driver_entitlement)
 
 
 @pytest.fixture
@@ -103,10 +110,16 @@ def test_prepaid_shipping_checkout_serializes_with_seller_withdrawal(
 
 
 def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, funded_checkout, monkeypatch, tmp_path,
-                              *, source=None, discount=0, ending='DELIVERED'):
+                              *, source=None, discount=0, ending='DELIVERED', route_meters=2_000,
+                              gross_fee=9_003, driver_entitlement=7_202):
     client, sessions, actor, order_request = prepaid_driver_target
     monkeypatch.setattr(settings, 'road_distance_provider', 'vietmap')
-    monkeypatch.setattr(routes, '_road_distance_provider', FixtureRoad)
+    class PricedRoute(FixtureRoad):
+        def route(self, *coordinates, departure_at=None):
+            route = super().route(*coordinates, departure_at=departure_at)
+            return replace(route, distance_meters=Decimal(route_meters))
+
+    monkeypatch.setattr(routes, '_road_distance_provider', PricedRoute)
     monkeypatch.setattr(payos_routes, 'checkout_available', lambda db, user_id: user_id == 2)
     monkeypatch.setattr(payos_routes, 'reconciliation_available', lambda: True)
     photos = tmp_path / 'delivery_photos'
@@ -136,7 +149,8 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
     body = order_request | {'payment_method': 'PAYOS'}
     quote_params = internal_params(body) | {'payment_method': 'PAYOS'}
     quote = checked(client.get('/delivery-quote', params=quote_params))
-    net_freight = 9_003 - discount
+    assert Decimal(quote['total_fee']) == gross_fee
+    net_freight = gross_fee - discount
     seller_funded = source == 'SELLER_FUNDED'
     if source:
         now = datetime.now(timezone.utc)
@@ -311,7 +325,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
         return
     settle_url = f'/api/v1/admin/finance/settlements/{parcel}'
     settlement = {'custody': 'PLATFORM', 'evidence_ref': 'TEST-prepaid-driver-reconciled',
-                  'shipping_cost': 7_202, 'confirmed_amount': total}
+                  'shipping_cost': driver_entitlement, 'confirmed_amount': total}
     actor[0] = 1
     assert confirmed(funded_checkout, settle_url, settlement)[0].status_code == 409
     actor[0] = 3
@@ -380,10 +394,10 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
         observed = db.get(Order, oid)
         assert (observed.status, observed.payment.status, observed.payment.amount) == ('DELIVERED', 'PAID', total)
         earning = db.scalars(select(DriverEarning).where(DriverEarning.delivery_job_id == job_id)).one()
-        assert (earning.delivery_fee, earning.driver_amount, earning.platform_amount) == (9_003, 7_202, 1_801)
-        assert db.get(DriverProfile, driver_id).total_earnings == 7_202
-        assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
-        assert db.execute(text('SELECT amount,payment_method FROM public.driver_wallet_credits')).one() == (7_202, 'PAYOS')
+        assert (earning.delivery_fee, earning.driver_amount, earning.platform_amount) == (gross_fee, driver_entitlement, gross_fee - driver_entitlement)
+        assert db.get(DriverProfile, driver_id).total_earnings == driver_entitlement
+        assert driver_wallet.summary(db, driver_id)['credited'] == driver_entitlement
+        assert db.execute(text('SELECT amount,payment_method FROM public.driver_wallet_credits')).one() == (driver_entitlement, 'PAYOS')
         assert not db.scalars(select(DeliveryEvent.id).where(DeliveryEvent.delivery_job_id == job_id,
                                                              DeliveryEvent.event_type.like('COD_%'))).all()
 
@@ -394,7 +408,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
     if source:
         candidates = checked(client.get('/api/v1/admin/finance/settlements'))
         candidate = next(row for row in candidates if row['seller_order_id'] == parcel)
-        assert candidate['can_settle'] and candidate['prepaid_driver_entitlement_vnd'] == 7_202
+        assert candidate['can_settle'] and candidate['prepaid_driver_entitlement_vnd'] == driver_entitlement
         reversal_field = 'local_shipping_seller_reversed_vnd' if seller_funded else 'local_shipping_platform_reversed_vnd'
         request = {'kind': 'REFUND', 'reason': 'CUSTOMER_RETURN', 'evidence_ref': 'TEST-freight-funding-only',
                    'goods': 0, 'freight': 0, 'seller_share': 0, 'channel': 'PAYOS', 'funded_by': 'PLATFORM', reversal_field: 1_000}
@@ -411,7 +425,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
     if not source:
         ship_case = checked(client.post(f'/api/v1/admin/finance/parcels/{parcel}/reconciliation',
                                     headers={'Idempotency-Key': uuid4().hex}, json={
-        'kind': 'SHIPPING', 'reason': 'CARRIER_INVOICE', 'evidence_ref': 'TEST-local-prepaid-driver-cost', 'actual': 7_202,
+        'kind': 'SHIPPING', 'reason': 'CARRIER_INVOICE', 'evidence_ref': 'TEST-local-prepaid-driver-cost', 'actual': driver_entitlement,
     }), 201)
         shipping_decision, _, _ = confirmed(funded_checkout, f'/api/v1/admin/finance/reconciliation/{ship_case["id"]}/decision', {
             'status': 'APPLIED', 'reason': 'EVIDENCE_VERIFIED', 'evidence_ref': 'TEST-driver-cost-verified',
@@ -422,18 +436,18 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
     assert Decimal(checked(client.post(settle_url, content=raw, headers=headers))['credit']) == payable
     with sessions() as db:
         settled = db.get(SellerSettlement, parcel)
-        assert (settled.custody, settled.shipping_charge, settled.shipping_cost) == ('PLATFORM', net_freight, 7_202)
+        assert (settled.custody, settled.shipping_charge, settled.shipping_cost) == ('PLATFORM', net_freight, driver_entitlement)
         assert (settled.goods, settled.commission, settled.credit) == (goods, 45_000 if source else 50_000, payable)
         assert db.scalars(select(WalletTransaction.amount).where(WalletTransaction.reference_id == str(parcel),
                                                                  WalletTransaction.tx_type == 'SELLER_SETTLEMENT')).all() == [payable]
         if seller_funded:
             assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount)
-        assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
+        assert driver_wallet.summary(db, driver_id)['credited'] == driver_entitlement
     report = checked(client.get('/api/v1/admin/mis/finance', params=report_query))
     row, = (row for row in report['rows'] if row['order_id'] == oid)
-    assert (Decimal(row['collected_allocated_vnd']), Decimal(row['shipping_cost_vnd'])) == (total, 7_202)
+    assert (Decimal(row['collected_allocated_vnd']), Decimal(row['shipping_cost_vnd'])) == (total, driver_entitlement)
     assert Decimal(row['platform_shipping_revenue_vnd']) - Decimal(row['platform_shipping_cost_vnd']) == (
-        net_freight + (discount if seller_funded else 0) - 7_202)
+        net_freight + (discount if seller_funded else 0) - driver_entitlement)
     assert Decimal(row['cod_pending_vnd']) == Decimal(row['cod_unconfirmed_vnd']) == 0
 
     if source:
@@ -460,7 +474,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
         checked(client.post(f'/api/v1/admin/finance/reconciliation/{case["id"]}/decision', content=raw, headers=headers))
         with sessions() as db:
             assert db.get(Order, oid).payment.status == 'PAID'
-            assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
+            assert driver_wallet.summary(db, driver_id)['credited'] == driver_entitlement
             if seller_funded:
                 assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount - 1_000)
         if discount == 2_000:
@@ -469,7 +483,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
             with sessions() as db:
                 assert db.get(Order, oid).payment.status == 'PAID'
                 assert db.get(SellerSettlement, parcel).credit == payable
-                assert driver_wallet.summary(db, driver_id)['credited'] == 7_202
+                assert driver_wallet.summary(db, driver_id)['credited'] == driver_entitlement
                 if seller_funded:
                     assert local_shipping_funding.balance_breakdown(db, 3) == (0, 1_000)
                 cases = db.scalars(select(FinancialCase).where(FinancialCase.parcel_id == parcel)).all()
