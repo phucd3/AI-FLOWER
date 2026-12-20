@@ -657,12 +657,6 @@ footer { min-height: 105px; padding-inline: 6%; background: #fffdfb; }
 .authSpin { animation: spin 1s linear infinite; }
 .authMeta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 2px; }
 .authRemember { position: relative; display: inline-flex; align-items: center; gap: 8px; color: #7d716a; font-size: 11.5px; cursor: pointer; }
-.authRemember input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.authTick { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid #ddcfc7; border-radius: 6px; background: #fff; color: #fff; transition: background .22s ease, border-color .22s ease, transform .22s ease; }
-.authTick svg { opacity: 0; transition: opacity .18s ease; }
-.authRemember input:checked + .authTick { border-color: #9d5c65; background: #9d5c65; transform: scale(1.06); }
-.authRemember input:checked + .authTick svg { opacity: 1; }
-.authRemember input:focus-visible + .authTick { outline: 2px solid #cf9ea5; outline-offset: 2px; }
 .authLink { color: #9d5c65; font-size: 12px; font-weight: 700; }
 .authLink:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .authLink:disabled { color: #bcaea7; cursor: not-allowed; }

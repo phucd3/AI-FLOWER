@@ -212,7 +212,7 @@ export default function CommercialLocationPicker({
         ? 'Đã ghim vị trí. Bạn có thể sửa địa chỉ chi tiết và kiểm tra lại ghim trước khi lưu.'
         : 'Tìm địa chỉ hoặc ghim chính xác điểm giao nhận.')}
     </div>
-    {pin && !confirmOnSave && <label className="commercialLocationConfirm" htmlFor={`${inputId}-confirm`}>
+    {pin && !confirmOnSave && <label className="commercialLocationConfirm check-card" htmlFor={`${inputId}-confirm`}>
       <input id={`${inputId}-confirm`} type="checkbox" checked={Boolean(locationVerificationConfirmed)} disabled={disabled || Boolean(busy)}
         onChange={event => onConfirmLocation(event.target.checked)}/>
       <span>Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận/giao hàng.</span>

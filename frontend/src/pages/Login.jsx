@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowRight, Check, HeartHandshake, Loader2, Mail, ShieldCheck, Sparkles, Truck } from 'lucide-react'
+import { ArrowRight, HeartHandshake, Loader2, Mail, ShieldCheck, Sparkles, Truck } from 'lucide-react'
 import AuthShell from '../components/AuthShell'
 import AuthField from '../components/AuthField'
 import PasswordField from '../components/PasswordField'
@@ -116,7 +116,6 @@ export default function Login() {
                 try { localStorage.removeItem('flowerai_remember_email') } catch { /* Bộ nhớ có thể bị chặn. */ }
               }
             }} />
-            <span className="authTick" aria-hidden="true"><Check size={12} /></span>
             Ghi nhớ email
           </label>
           <Link className="authLink" to="/forgot-password">Quên mật khẩu?</Link>

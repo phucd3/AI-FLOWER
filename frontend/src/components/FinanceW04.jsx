@@ -97,7 +97,7 @@ function Overpayments({ owner }) {
           event.preventDefault()
           action.run((row.channel==='COD'?'/finance/w05/cod-surpluses':path)+'/'+row.id+'/consent',undefined,'w041-overpayment-'+row.id,state.reload)
         }}>
-          <label className="w04Checkbox"><input required type="checkbox"/> Tôi đồng ý nhận khoản đã xác minh về ví AI FLOWER.</label>
+          <label className="w04Checkbox check-card"><input required type="checkbox"/> Tôi đồng ý nhận khoản đã xác minh về ví AI FLOWER.</label>
           <button className="primary" disabled={action.busy}>Đồng ý nhận khoản thừa</button>
         </form>}
     </li>)}</ul>
@@ -191,7 +191,7 @@ function OrderRefunds({ owner,orderId,capabilities }) {
         action.run('/orders/'+orderId+'/refund-cases/'+encodeURIComponent(row.case_id)+'/wallet-consent',
           undefined,'w04-consent-'+row.case_id,view.reload)
       }}>
-        <label className="w04Checkbox"><input type="checkbox" required/> Tôi đồng ý nhận {moneyW04(row.amount_vnd)} về ví AI FLOWER cho hồ sơ này.</label>
+        <label className="w04Checkbox check-card"><input type="checkbox" required/> Tôi đồng ý nhận {moneyW04(row.amount_vnd)} về ví AI FLOWER cho hồ sơ này.</label>
         <p>Nếu cần hoàn về nguồn ban đầu, giữ nguyên lựa chọn hiện tại.</p>
         <button className="primary" disabled={action.busy || view.loading || !!view.error}>Đồng ý nhận về ví</button>
       </form>}

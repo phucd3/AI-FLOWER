@@ -536,7 +536,7 @@ function BankVerification({ bank, state, driver = false }) {
       <FinancialActionBoundary><form className="financeForm" autoComplete="off" onSubmit={event => state.submit(event, fields =>
         verify(bank.id, { ...details, evidence_ref: fields.evidence_ref }))}>
         <label>Mã chứng từ ngân hàng đã đối chiếu<input name="evidence_ref" minLength="6" maxLength="100" required /></label>
-        <label className="financeConfirm"><input type="checkbox" name="beneficiary_confirmed" required />
+        <label className="financeConfirm check-card"><input type="checkbox" name="beneficiary_confirmed" required />
           Tôi đã so khớp ngân hàng, số tài khoản và tên chủ tài khoản với chứng từ.</label>
         <button className="secondary" disabled={state.busy || state.financialLocked}>Xác minh từ chứng từ</button>
       </form></FinancialActionBoundary>
@@ -962,7 +962,7 @@ export function AdminSellerFinance() {
               <label>Phần Seller chịu (VND){carrierContext?<input key={'carrier-share-'+refundParcel} name="seller_share" type="number" value={carrierCancel?0:(currentUnitQuote?.seller_share_vnd||0)} readOnly/>:<input key="legacy-share" name="seller_share" type="number" min="0" step="0.01"/>}</label>
               {caseKind==='REFUND'&&carrierContext&&<fieldset className="carrierRefund"><legend>Kiện giao qua hãng vận chuyển</legend>
                 <p>Chỉ hoàn theo payOS gốc đã đối soát. Trước bàn giao: hoàn đủ tiền hàng và cước. Sau bàn giao: cần kết luận có chứng từ; chọn số lượng và dùng phân bổ từ checkout. Duyệt hồ sơ chưa xác nhận đã hoàn tiền.</p>
-                <label className="financeConfirm"><input name="cancel_unfulfilled" type="checkbox" checked={carrierCancel} onChange={event=>setCarrierCancel(event.target.checked)}/>Hủy trả trước khi chưa bàn giao hãng</label>
+                <label className="financeConfirm check-card"><input name="cancel_unfulfilled" type="checkbox" checked={carrierCancel} onChange={event=>setCarrierCancel(event.target.checked)}/>Hủy trả trước khi chưa bàn giao hãng</label>
                 {!carrierCancel&&<label>Kết luận hoàn có chứng từ<select name="external_resolution_id" aria-label="Kết luận hoàn có chứng từ" defaultValue="" required>
                   <option value="">Chọn kết luận của Admin trong hồ sơ kiện</option>
                   {carrierContext.cases.flatMap(item=>item.events).filter(event=>event.action==='RESOLVE'&&event.details.outcome==='REFUND_AUTHORIZED').map(event=><option key={event.id} value={event.id}>Hồ sơ kiện · {when(event.created_at)} · tối đa cước {money(event.details.freight_vnd)}</option>)}

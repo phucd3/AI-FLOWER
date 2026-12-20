@@ -238,9 +238,9 @@ function PickupConfirmation({ address, latitude, longitude, busy, onCancel, onCo
       <p><strong>{address}</strong></p>
       <p>Vĩ độ {latitude} · Kinh độ {longitude}</p>
       <p>Sau khi xác nhận, địa chỉ này sẽ được sử dụng làm điểm lấy hàng chính thức của cửa hàng. Bạn không thể thay đổi địa chỉ trong vòng 7 ngày kể từ thời điểm xác nhận.</p>
-      <label className="pickupConfirmationConsent">
+      <label className="check-card">
         <input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} disabled={busy}/>
-        Tôi xác nhận địa chỉ trên là chính xác và đồng ý với quy định 7 ngày.
+        <span>Tôi xác nhận địa chỉ trên là chính xác và đồng ý với quy định 7 ngày.</span>
       </label>
     </div>
     <div className="sellerConfirmActions">

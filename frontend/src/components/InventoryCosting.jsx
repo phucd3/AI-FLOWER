@@ -202,7 +202,7 @@ export default function InventoryCosting({ shopId, products }) {
         <ul>{parcel.lots.map(lot => <li key={`${lot.item_id}:${lot.batch_id}`}>Dòng #{lot.item_id} · Lô {lot.code} · SL {lot.quantity}</li>)}</ul>
         {parcel.confirmed ? <p>Đã xác nhận số và lô thực xuất</p> : <>
           <label>Mã phiếu soạn đã đối chiếu<input name="evidence" required minLength={3} maxLength={100}/></label>
-          <label className="financeConfirm"><input type="checkbox" required/>Hàng bàn giao khớp lô và số lượng trên.</label>
+          <label className="financeConfirm check-card"><input type="checkbox" required/>Hàng bàn giao khớp lô và số lượng trên.</label>
           <button className="secondary" disabled={busy}>Xác nhận lô bàn giao</button>
         </>}
       </form>)}

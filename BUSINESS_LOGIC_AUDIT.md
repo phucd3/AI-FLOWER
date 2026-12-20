@@ -2274,3 +2274,8 @@ Luồng cũ lưu thông tin Shop dù thiếu bằng chứng khớp với ghim. C
 ## BL-325 — Hồi quy tính tuyến Driver với dữ liệu kiện không gắn ORM (P2, sửa cục bộ)
 
 Bản đầu đọc thuộc tính tọa độ trên model Delivery và làm bảy ca tính tuyến, giữ SLA và phân công thất bại khi đầu vào là đối tượng tuyến đơn giản. Hàm chiếu địa chỉ dùng snapshot hoặc hồ sơ legacy cho Delivery có lưu trữ và đọc tọa độ Shop từ dữ liệu tuyến thông thường khi không có bản ghi cần tra. Các kỳ vọng ETA và giới hạn chuyến giữ nguyên. [Driver](backend/app/services/driver_service.py) · [Ca hồi quy](backend/tests/test_dispatch_sla.py)
+
+
+## BL-326 — Checkbox bị áp kích thước của ô nhập trong modal Seller (P3, sửa cục bộ)
+
+Ảnh TEST cho thấy checkbox xác nhận địa chỉ nhận viền rộng từ CSS biểu mẫu. Các luồng dùng checkbox HTML nay dùng cùng kích thước, trạng thái chưa chọn, đã chọn, chọn một phần, vô hiệu hóa và focus bàn phím. Các xác nhận quan trọng đặt ô chọn cạnh nội dung và cho phép bấm cả vùng nhãn. Giữ ngữ nghĩa, yêu cầu bắt buộc, quyền và hành vi gửi form hiện có. [Kiểu dùng chung](frontend/src/checkbox.css)

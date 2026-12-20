@@ -43,15 +43,13 @@ function CartItem({ item, selected, onToggle, onRemove, onUpdateQuantity, cartRe
   return (
     <article className="cartLine" aria-busy={updating} style={{
       display: 'flex', gap: 16, padding: '20px', borderRadius: 16, background: 'var(--c-surface)',
-      border: `1px solid ${selected ? 'var(--c-border)' : 'var(--c-border)'}`,
+      border: '1px solid var(--c-border)',
       boxShadow: selected ? 'var(--shadow-card)' : 'none',
-      opacity: selected ? 1 : 0.7, transition: 'all 0.2s', marginBottom: 12,
+      transition: 'box-shadow 0.2s', marginBottom: 12,
     }}>
-      {/* Checkbox */}
-      <label style={{ display: 'flex', alignItems: 'flex-start', paddingTop: 4, cursor: 'pointer', flexShrink: 0 }}>
+      <label className="cartLineCheckbox">
         <input type="checkbox" checked={selected} disabled={!status.canCheckout || !cartReady} onChange={() => onToggle(item.cartId)}
-          aria-label={`Chọn ${item.name}`}
-          style={{ width: 18, height: 18, accentColor: 'var(--c-primary)', cursor: 'pointer' }} />
+          aria-label={`Chọn ${item.name}`} />
       </label>
 
       {/* Product image */}
@@ -212,7 +210,7 @@ export default function Cart() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                  <input type="checkbox" checked={allSelected} ref={input => { if (input) input.indeterminate = partiallySelected }} disabled={!cartReady || !eligibleItems.length} onChange={toggleAll} style={{ width: 16, height: 16, accentColor: 'var(--c-primary)' }} /> Chọn tất cả
+                  <input type="checkbox" checked={allSelected} ref={input => { if (input) input.indeterminate = partiallySelected }} disabled={!cartReady || !eligibleItems.length} onChange={toggleAll} /> Chọn tất cả
                 </label>
               </div>
             </div>

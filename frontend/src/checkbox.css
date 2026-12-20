@@ -1,0 +1,123 @@
+/* Native checkboxes share a visual treatment across storefronts and workspaces. */
+#root input[type="checkbox"] {
+  --check-accent: #89515b;
+  --check-size: max(20px, 1.25rem);
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: 0 0 auto;
+  inline-size: var(--check-size);
+  block-size: var(--check-size);
+  min-inline-size: var(--check-size);
+  min-block-size: var(--check-size);
+  max-inline-size: var(--check-size);
+  max-block-size: var(--check-size);
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  vertical-align: -.22em;
+  border: 1.5px solid #897279;
+  border-radius: .34rem;
+  background: #fffdfa;
+  box-shadow: none;
+  color: #fff;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+
+#root input[type="checkbox"]::before {
+  content: "";
+  box-sizing: border-box;
+  inline-size: .4rem;
+  block-size: .65rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-.04rem) rotate(45deg);
+  visibility: hidden;
+}
+
+#root input[type="checkbox"]:is(:checked, :indeterminate) {
+  border-color: var(--check-accent);
+  background: var(--check-accent);
+}
+
+#root input[type="checkbox"]:is(:checked, :indeterminate)::before {
+  visibility: visible;
+}
+
+#root input[type="checkbox"]:indeterminate::before {
+  inline-size: .62rem;
+  block-size: 0;
+  border-width: 0 0 2px;
+  transform: none;
+}
+
+#root input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--check-accent);
+}
+
+#root input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--check-accent);
+  outline-offset: 3px;
+}
+
+#root input[type="checkbox"]:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#root label:has(> input[type="checkbox"]) {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: .65rem;
+  cursor: pointer;
+}
+
+#root label:has(> input[type="checkbox"]:disabled) {
+  cursor: not-allowed;
+}
+
+#root .cartLineCheckbox {
+  justify-content: center;
+  align-items: flex-start;
+  flex: none;
+  inline-size: 36px;
+  min-block-size: 44px;
+  padding-block-start: 4px;
+}
+
+#root label.check-card:has(> input[type="checkbox"]) {
+  align-items: flex-start;
+  min-block-size: 44px;
+  padding: .8rem .9rem;
+  border: 1px solid #e5d8d9;
+  border-radius: .75rem;
+  background: #fcf8f7;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#root label.check-card:has(> input[type="checkbox"]:checked) {
+  border-color: #b77d88;
+  background: #f9edf0;
+}
+
+#root label.check-card:has(> input[type="checkbox"]:focus-visible) {
+  border-color: #89515b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #root input[type="checkbox"] { transition: none; }
+}
+
+@media (forced-colors: active) {
+  #root input[type="checkbox"] {
+    appearance: auto;
+    display: inline-block;
+    forced-color-adjust: auto;
+  }
+
+  #root input[type="checkbox"]::before { content: none; }
+  #root input[type="checkbox"]:focus-visible { outline-color: Highlight; }
+}

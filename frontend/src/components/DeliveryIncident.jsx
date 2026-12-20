@@ -65,7 +65,7 @@ function ProposalForm({ data, item, busy, run }) {
       <label>Ảnh trả tại shop<select name="photo" required defaultValue="">
         <option value="">Chọn chứng từ</option>{data.return_evidence.map(photo => <option key={photo.id} value={photo.id}>Ảnh #{photo.id}</option>)}
       </select></label>
-      <label className="incidentCheck"><input name="reuse" type="checkbox" required/> Đã đối chiếu đủ số lượng và hoa trả về đạt chất lượng để dùng lại.</label>
+      <label className="incidentCheck check-card"><input name="reuse" type="checkbox" required/> Đã đối chiếu đủ số lượng và hoa trả về đạt chất lượng để dùng lại.</label>
       <small>Tiền thu thêm từ khách {money(0)}. Lần giao mới dùng hàng đã giữ và phần phí giao đã thanh toán.</small>
     </>}
   </ActionForm>

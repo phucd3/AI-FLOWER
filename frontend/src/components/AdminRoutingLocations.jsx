@@ -111,7 +111,7 @@ export default function AdminRoutingLocations() {
         {point.fingerprint && !point.verified && <>
           <label>Mã phiếu xác minh<input required minLength={5} maxLength={255} value={evidence} disabled={busy}
             onChange={event => setEvidence(event.target.value)} /></label>
-          <label className="routing-confirm"><input type="checkbox" required checked={confirmed} disabled={busy}
+          <label className="routing-confirm check-card"><input type="checkbox" required checked={confirmed} disabled={busy}
             onChange={event => setConfirmed(event.target.checked)} /> Tôi đã đối chiếu với điểm giao nhận thực tế</label>
           <div><button className="admin-btn admin-btn-primary" disabled={busy || !confirmed || evidence.trim().length < 5}>Xác minh điểm</button></div>
         </>}
