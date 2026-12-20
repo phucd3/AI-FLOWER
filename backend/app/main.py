@@ -143,6 +143,9 @@ async def lifespan(app):
         if settings.commercial_checkout_enabled or settings.commercial_cod_checkout_enabled:
             from app.services.minimum_order_payable import verify_schema_ready as verify_minimum_payable_schema
             verify_minimum_payable_schema(engine)
+        if settings.payos_limited_live_pilot_enabled:
+            from app.services.limited_payos import verify_schema_ready as verify_limited_payos_schema
+            verify_limited_payos_schema(engine)
     if settings.academic_demo:
         from app.railway_academic import verify_runtime
         verify_runtime(engine)

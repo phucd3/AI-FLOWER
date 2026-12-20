@@ -366,10 +366,10 @@ def release_variant_capacity(db, variant_id: int, delivery_date: date, quantity:
 
 def _require_inventory_release_order(db, order_id):
     from app.commercial_cod import require_order
-    from app.services.payos_orders import isolated_pilot_enabled
+    from app.services.payos_orders import guarded_pilot_order_id_allowed
 
     # Only the validated pre-payment pilot cancellation owns this transaction scope.
-    if db.info.get('payos_pilot_cancel_order_id') != order_id or not isolated_pilot_enabled():
+    if db.info.get('payos_pilot_cancel_order_id') != order_id or not guarded_pilot_order_id_allowed(db, order_id):
         require_order(db, order_id)
 
 

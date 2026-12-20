@@ -15,7 +15,7 @@ from app.database import get_db
 from app.production_policy import operational_guard
 from app.models import Order, User
 from app.config import settings
-from app.services import finance_approval, financial_ledger_w03, payment_policy, payos_lookup
+from app.services import finance_approval, financial_ledger_w03, limited_payos, payment_policy, payos_lookup
 from app.services import wallet_funding as funding
 from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
 from app.services.payment_providers import PaymentProtocolError
@@ -23,7 +23,7 @@ from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, 
 from app.services.payos_description import ORDER_PREFIX, PaymentDescriptionRangeError, payment_lookup_fields
 from app.services.payos_orders import (
     apply_observation, checkout_amount_allowed, checkout_available, gateway, intent_of,
-    isolated_pilot_order_allowed, lock_order, payment_view, reconciliation_available, reserve_attempt, store_hosted_link,
+    guarded_pilot_order_allowed, lock_order, payment_view, reconciliation_available, reserve_attempt, store_hosted_link,
 )
 
 
@@ -37,6 +37,20 @@ def _offline():
 def _require_ledger(db):
     if not reconciliation_available() or not payos_schema_exists(db):
         raise _offline()
+
+
+def _require_order_ledger(db):
+    if limited_payos.configured():
+        if not (limited_payos.verified_database(db) and limited_payos.merchant_ready() and payos_schema_exists(db)):
+            raise _offline()
+    else:
+        _require_ledger(db)
+
+
+def _webhook_ready():
+    if limited_payos.configured():
+        return settings.payos_limited_live_webhook_enabled and limited_payos.merchant_ready()
+    return reconciliation_available()
 
 
 def _require_funding_reconciliation(db):
@@ -55,7 +69,7 @@ def _payos_order(db, order_id, customer_id=None, *, lock=True):
         order = db.scalar(select(Order).where(Order.id == order_id, Order.customer_id == customer_id))
     if not order or not order.payment or order.payment.method != 'PAYOS':
         raise HTTPException(404, 'Đơn thanh toán VietQR không tồn tại')
-    if lock and operational_guard() and not isolated_pilot_order_allowed(db, order):
+    if lock and operational_guard() and not guarded_pilot_order_allowed(db, order):
         raise HTTPException(403, 'Đơn ngoài phạm vi payOS pilot.')
     return order
 
@@ -213,10 +227,15 @@ def availability(response: Response, user: User = Depends(current_user), db: Ses
 @router.get('/orders/{order_id}/payments/payos')
 def get_status(order_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer(user)
-    _require_ledger(db)
+    _require_order_ledger(db)
     order = _payos_order(db, order_id, user.id, lock=False)
     response.headers['Cache-Control'] = 'no-store'
-    eligible_order = not operational_guard() or isolated_pilot_order_allowed(db, order)
+    eligible_order = not operational_guard() or guarded_pilot_order_allowed(db, order)
+    if limited_payos.configured():
+        if not eligible_order:
+            raise HTTPException(403, 'Đơn ngoài phạm vi payOS pilot.')
+        return payment_view(db, order, payos_attempt(db, order_id),
+                            can_view_link=settings.payos_limited_live_webhook_enabled, can_create=limited_payos.can_issue() and limited_payos.checkout_customer(db, user.id))
     return payment_view(db, order, payos_attempt(db, order_id),
                         can_create=eligible_order and checkout_available(db, user.id))
 
@@ -225,7 +244,10 @@ def get_status(order_id: int, response: Response, user: User = Depends(current_u
 def create_link(order_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer(user)
     customer_id = user.id
-    if not checkout_available(db, customer_id):
+    live_pilot = limited_payos.configured()
+    if live_pilot:
+        _require_order_ledger(db)
+    elif not checkout_available(db, customer_id):
         raise _offline()
     order = _payos_order(db, order_id, customer_id)
     response.headers['Cache-Control'] = 'no-store'
@@ -234,7 +256,10 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
     minimum_order_payable.require_exact_payos_pilot_amount(order.total_amount)
     attempt = payos_attempt(db, order_id, lock=True)
     if attempt:
-        return payment_view(db, order, attempt, can_create=True)
+        return payment_view(db, order, attempt, can_create=not live_pilot,
+                            can_view_link=not live_pilot or settings.payos_limited_live_webhook_enabled)
+    if live_pilot and not (limited_payos.can_issue() and limited_payos.checkout_customer(db, customer_id)):
+        raise HTTPException(403, "PAYOS_PILOT_LINK_CREATION_CLOSED")
     payos_orders.require_pilot_skus(item.variant_id for item in order.items)
     minimum_order_payable.require_minimum(order.total_amount, minimum_order_payable.minimum_for("PAYOS"))
     if not checkout_amount_allowed(order.total_amount):
@@ -257,7 +282,8 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
 
     order = _payos_order(db, order_id, customer_id)
     attempt = store_hosted_link(db, order, hosted)
-    view = payment_view(db, order, attempt, can_create=checkout_available(db, customer_id))
+    view = payment_view(db, order, attempt, can_create=not live_pilot and checkout_available(db, customer_id),
+                        can_view_link=settings.payos_limited_live_webhook_enabled if live_pilot else None)
     db.commit()
     return view
 
@@ -280,7 +306,9 @@ def _receive_notification(raw: bytes, db: Session):
     if mock:
         _require_funding_reconciliation(db)
     else:
-        _require_ledger(db)
+        if not _webhook_ready():
+            raise _offline()
+        _require_order_ledger(db)
     try:
         adapter = funding.gateway(None) if mock else gateway()
         body = decode_payload(raw)
@@ -330,7 +358,7 @@ def _receive_notification(raw: bytes, db: Session):
 
 @router.post('/payments/payos/webhook', status_code=204)
 async def webhook(request: Request, db: Session = Depends(get_db)):
-    if not payment_policy.mock_reconciliation_available(db) and not reconciliation_available():
+    if not payment_policy.mock_reconciliation_available(db) and not _webhook_ready():
         raise _offline()
     if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
         raise HTTPException(415, 'Expected JSON')
@@ -347,7 +375,9 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
 def reconcile(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != 'ADMIN' or (settings.commercial_live and user.id not in settings.financial_admin_user_ids):
         raise HTTPException(403, 'Financial Admin role required')
-    _require_ledger(db)
+    if limited_payos.configured() and not settings.payos_limited_live_reconcile_enabled:
+        raise _offline()
+    _require_order_ledger(db)
     _payos_order(db, order_id)
     attempt = payos_attempt(db, order_id, lock=True)
     if not attempt:

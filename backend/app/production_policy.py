@@ -117,23 +117,28 @@ class ProductionWritePolicy:
         elif any(re.fullmatch(methods, method) and re.fullmatch(pattern, path) for methods, pattern in SAFE_WRITES):
             return await self.app(scope, receive, send)
         elif method == 'POST':
-            from app.services import payos_orders
-            if payos_orders.isolated_pilot_enabled():
-                if path in {'/orders/checkout', '/delivery-estimate', '/delivery-quote',
-                            '/orders/external/quote', '/payments/payos/webhook'}:
+            from app.services import limited_payos, payos_orders
+            if limited_payos.configured() and path == '/payments/payos/webhook':
+                if settings.payos_limited_live_webhook_enabled:
+                    return await self.app(scope, receive, send)
+            elif limited_payos.configured() or payos_orders.isolated_pilot_enabled():
+                if payos_orders.isolated_pilot_enabled() and path in {
+                    '/orders/checkout', '/delivery-estimate', '/delivery-quote', '/orders/external/quote', '/payments/payos/webhook',
+                }:
                     # The route still checks customer, method, PostgreSQL provenance and cart.
                     return await self.app(scope, receive, send)
                 match = re.fullmatch(
                     r'/orders/([1-9][0-9]*)/(?:payments/payos|cancel)'
                     r'|/admin/orders/([1-9][0-9]*)/payments/payos/reconcile', path,
                 )
-                if match:
+                if match and (not limited_payos.configured() or not match.group(2)
+                              or settings.payos_limited_live_reconcile_enabled):
                     order_id = int(match.group(1) or match.group(2))
                     from starlette.concurrency import run_in_threadpool
                     def pilot_eligible():
                         from app.database import SessionLocal
                         with SessionLocal() as db:
-                            return payos_orders.isolated_pilot_order_id_allowed(db, order_id)
+                            return payos_orders.guarded_pilot_order_id_allowed(db, order_id)
                     if await run_in_threadpool(pilot_eligible):
                         return await self.app(scope, receive, send)
         if commercial_cod.enabled():

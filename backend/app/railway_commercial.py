@@ -286,6 +286,9 @@ def main():
         target.verify_provenance(runtime_engine, settings.commercial_data_mode)
         target.verify_order_provenance(runtime_engine)
         verify_provider_location_schema(runtime_engine)
+        if settings.payos_limited_live_pilot_enabled:
+            from app.services.limited_payos import verify_schema_ready as verify_limited_payos_schema
+            verify_limited_payos_schema(runtime_engine)
         print("Commercial runtime schema verified")
         return
     if not reuse and os.environ.get("RAILWAY_SERVICE_NAME") != "flower-commercial-migration":

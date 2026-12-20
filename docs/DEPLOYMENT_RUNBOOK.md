@@ -305,3 +305,38 @@ Duy trì danh sách service và mount đã đọc từ Railway. Kiểm PostgreSQ
 - Restore vào PostgreSQL và media cục bộ cô lập, tắt egress provider và worker mặc định. So schema, quyền runtime/migrator, constraints, tổng sổ cái, tồn và giữ chỗ, giao dịch đã đối soát, hồ sơ hoàn chưa xác định, Driver earnings và các tệp public/private. Đo RPO/RTO của bản sao bằng kích thước thật đã được duyệt. Dùng fixture restore trước cho quy trình, dùng chính bản backup cùng watermark để đóng cổng Production.
 - Khi cutover được duyệt, khóa phát hành link mới và ghi nhận attempt còn mở. Drain worker, xác minh lease hết hạn và kiểm hàng đợi. Đối chiếu cơ chế retry hoặc replay callback theo mã giao dịch. Kiểm BL-173 bằng lặp thay cặp image trên môi trường được duyệt, thu chuỗi HTTP và thời điểm Ready để xác định 502/readiness trong thời gian bàn giao.
 - Nếu readiness lỗi, BL-173 tái hiện, có sai lệch tiền hoặc thiếu receipt, giữ điều phối ghi ở trạng thái dừng đã duyệt. Rollback cả hai image về cặp digest đã ghi sau khi xác minh schema tương thích. Nếu writer cũ không tương thích, chọn cặp tương thích đã được chứng nhận hoặc restore cô lập kết hợp sổ các sự kiện phát sinh sau watermark. Đối chiếu bằng biên nhận và replay idempotent trước khi mở traffic. Giữ riêng các giao dịch chưa xác định kết quả ngân hàng để tránh chuyển hoặc ghi bút toán lần hai.
+
+### Pilot payOS giới hạn trên aiflower.id.vn
+
+Chỉ dùng cấu hình LIVE sau khi bản tương ứng đã qua TEST cô lập bằng provider mô phỏng, qua cổng phát hành và có từng phê duyệt dưới đây. Giữ operational guard bật. Phạm vi gồm một Customer, một SKU, một suất dùng một lần và tổng VND nguyên đúng 2.000, do Backend tính từ giá và cước đã xác nhận. Giữ public payOS, Wallet, payout và Seller funding đóng. Pilot nằm ngoài voucher cước và luồng hoàn cước BL-320. Nếu phát sinh nghĩa vụ hoàn tiền, dừng pilot và chuyển hồ sơ sang quy trình tài chính đã được duyệt, với bằng chứng, nguồn tiền và quyền duyệt đầy đủ.
+
+Với biểu phí nội thành hiện tại, Standard tối thiểu 7.200 VND và Express tối thiểu 12.000 VND. Riêng cước đã vượt tổng pilot 2.000 VND. Giao qua hãng mới đủ điều kiện chạy trên TEST. Báo giá giả lập 2.000 VND chứng minh kiểm soát giao dịch trên TEST. Giữ A đóng đến khi có phương thức thực hiện đơn được duyệt và báo giá thật của đúng SKU, địa chỉ, hình thức thực hiện đơn cộng đúng 2.000 VND. Giá và cước tiếp tục theo quy tắc thương mại hiện hành. [Hồ sơ vận hành ngày 30/11](FINAL_RELEASE_OPERATIONS_2026-11-30.md)
+
+| Quyền | Phạm vi vận hành |
+| --- | --- |
+| A. Phát hành link | Cấp một lần cho Order pilot sau khi người có quyền xác nhận báo giá. Retry cùng idempotency key có thể lấy lại Order hoặc link đã lưu. Nếu kết quả gọi payOS chưa rõ, chuyển sang đối soát attempt gốc. Hủy hoặc hết hạn vẫn giữ suất đã tiêu thụ. |
+| B. Nhận webhook | Giữ endpoint của đúng kênh hoạt động cho giao dịch đã phát hành. Chỉ ghi nhận sự kiện sau khi kiểm tra chữ ký, mã đơn, link, tiền tệ, số tiền và thẩm quyền của dữ liệu. Lưu ca đến muộn, sai số tiền hoặc chưa rõ vào luồng rà soát đã định. |
+| C. Đối soát | Cho Admin có quyền tra cứu giao dịch đã tồn tại. Đối chiếu attempt, mã đơn payOS, link, mã giao dịch ngân hàng, số tiền và receipt. Quyền này chỉ xử lý attempt đã có. |
+
+Sau khi một link được xác nhận, khóa A, giữ B và C theo phạm vi. Kiểm tra kết quả cấu hình bằng ca phát hành bị từ chối và ca callback lặp hoặc đến muộn qua TEST. Đối chiếu số Order, Payment, attempt và receipt với báo cáo TPS/MIS. Owner trực tiếp quét QR và thanh toán. Chỉ ghi đã thu khi receipt, trạng thái provider và sao kê cùng khớp. [Tài liệu webhook payOS](https://payos.vn/docs/du-lieu-tra-ve/webhook/)
+
+#### Checkpoint và diễn tập đổi phiên bản
+
+1. Sau khi được duyệt checkpoint, ghi cùng mốc UTC và WAL cho PostgreSQL và media. Bổ sung API/frontend digest đang chạy, phiên bản schema, số lượng và tổng theo nhóm Payment, attempt và receipt, khóa idempotency, tình trạng suất pilot, hàng đợi callback cùng thời hạn lease worker. Ghi tham chiếu kênh merchant và phiên bản secret dưới dạng định danh đã che. Kiểm hash của bản dump và media archive, rồi mở thử bản mã hóa trong môi trường cô lập bằng quyền phục hồi đã duyệt.
+2. Restore cả DB và media vào PostgreSQL 16 cô lập, với kết nối merchant thật bị chặn. So schema, quyền, số dư, công nợ, tồn và reservation, lịch sử COD, payment cũ và hash media. Diễn tập migration trên chính mốc dữ liệu đã chọn, chạy lại kiểm tra schema và đủ ba tình huống trước khi mở pilot, sau khi tạo Order/Payment, sau khi provider mô phỏng đã xác nhận thu. Chứng minh callback lặp, callback đến muộn và tra cứu sau khóa A vẫn bảo toàn số tiền và receipt. Thu RPO, RTO và danh sách giao dịch phát sinh sau checkpoint.
+3. Sau phê duyệt cutover, giữ A đóng, chốt attempt đang mở, drain worker và xác minh lease hết hạn. Xác nhận đường xử lý webhook cho giao dịch đang mở hoặc cơ chế retry/replay đã diễn tập để đủ callback. Kiểm readiness API, frontend và BL-173 trong lượt thử đã được duyệt. Ghi quãng lỗi HTTP, thời điểm Ready và kết quả COD smoke. Chỉ mở pilot sau khi đối soát và phê duyệt riêng.
+4. Nếu cần rollback sau khi tạo Order/Payment, khóa A và giữ toàn bộ Order, Payment, attempt, mã link, khóa idempotency và suất đã dùng. Nếu ngân hàng đã ghi nhận thanh toán, lưu tham chiếu và bằng chứng đối soát, giữ nguồn DB mới hơn checkpoint và kiểm tra tính tương thích của cả hai image, schema, cấu hình, ingress B và đối soát C. Rollback Railway có thể khôi phục cả biến cấu hình cũ. Xác minh lại ba quyền sau đổi image. Chỉ chuyển traffic khi image đích xử lý được giao dịch đã phát sinh. Nếu chưa đủ bằng chứng tương thích, giữ A đóng, dùng bản có khả năng B/C khi an toàn, diễn tập phục hồi cô lập và đối chiếu đầy đủ các sự kiện sau watermark trước khi chuyển writer. Giao dịch chưa rõ kết quả giữ trạng thái chờ đối soát và suất vẫn bị khóa. [Railway deployment rollback](https://docs.railway.com/deployments/deployment-actions)
+
+#### Phê duyệt và bằng chứng phát hành
+
+| Phiếu Owner | Bằng chứng trước thao tác |
+| --- | --- |
+| 1. Push SHA | Full SHA, nhánh đích không deploy, remote hiện tại và diff đã review. |
+| 2. Hosted CI | Cùng SHA, quota và chi phí đã xác nhận, dispatch ở chế độ chỉ chứng nhận. |
+| 3. GHCR | Hosted CI đạt, hai OCI revision và digest khớp SHA, chi phí đã xác nhận. Ghi kết quả pull theo digest và runtime smoke. |
+| 4. Checkpoint Production | Target, quyền backup, UTC/WAL, kho mã hóa, checksum, kế hoạch restore tách biệt và dung lượng hiện có. |
+| 5. Cutover | Kết quả restore, migration rehearsal, BL-173, readiness, worker drain, cutoff và phương án rollback sau thu tiền. |
+| 6. Mở pilot | Owner xác minh trạng thái kênh, tài khoản nhận, Free-100, webhook và hiệu lực credential trong dashboard. Đính kèm phạm vi Customer/SKU đã che, quyền A/B/C và giới hạn 2.000 VND. |
+| 7. Một Order/link thật | Báo giá xác nhận bằng đúng 2.000 VND, đủ một suất, Owner trực tiếp quét QR, người phụ trách đối soát và phương án đóng A. |
+
+Evidence manifest cần gắn SHA và checksum của full regression, kiểm thử Chrome/Edge qua API và PostgreSQL 16, independent review, kết quả Gitleaks/Trivy, OCI revision, digest runtime và post-pull. Xác minh metadata Go DB từ nguồn chính thức tại thời điểm chạy. Tuổi dữ liệu vượt 48 giờ tiếp tục chặn phát hành, kể cả khi các bước chuẩn bị khác hoàn tất. [Go vulnerability database](https://vuln.go.dev/index/db.json)

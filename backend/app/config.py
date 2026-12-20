@@ -148,6 +148,11 @@ class Settings(BaseSettings):
     payos_pilot_customer_ids: list[int] = Field(default_factory=list)
     payos_pilot_sku_ids: list[int] = Field(default_factory=list)
     payos_isolated_pilot_test_enabled: bool = False
+    payos_limited_live_pilot_enabled: bool = False
+    payos_limited_live_create_enabled: bool = False
+    payos_limited_live_webhook_enabled: bool = False
+    payos_limited_live_reconcile_enabled: bool = False
+    payos_limited_live_after_order_id: int | None = Field(default=None, ge=0)
     payos_client_id: SecretStr = SecretStr("")
     payos_api_key: SecretStr = SecretStr("")
     payos_checksum_key: SecretStr = SecretStr("")
@@ -427,6 +432,37 @@ class Settings(BaseSettings):
                 raise ValueError("Guarded COD requires Commercial, checkout, UTC cohort, watermark and reconciliation guards")
         if any(sku_id <= 0 for sku_id in self.payos_pilot_sku_ids):
             raise ValueError("payOS pilot SKU allowlist must contain positive variant IDs")
+        live_pilot_actions = (
+            self.payos_limited_live_create_enabled, self.payos_limited_live_webhook_enabled,
+            self.payos_limited_live_reconcile_enabled,
+        )
+        if any(live_pilot_actions) and not self.payos_limited_live_pilot_enabled:
+            raise ValueError("Limited LIVE payOS actions require the dedicated pilot profile")
+        if self.payos_limited_live_pilot_enabled:
+            private_owner = set(self.payos_pilot_customer_ids)
+            if (not self.commercial_live or self.commercial_data_mode != "LIVE"
+                    or not self.commercial_operational_guard_enabled or not self.commercial_cod_checkout_enabled
+                    or self.payos_isolated_pilot_test_enabled or self.financial_ledger_w03_test_enabled
+                    or self.payment_policy_test_enabled or self.recovery_mode or self.demo_read_only
+                    or any((self.payos_enabled, self.payos_reconciliation_enabled, self.commercial_public_payos_enabled,
+                            self.payos_payout_enabled, self.commercial_payos_wallet_funding_enabled,
+                            self.commercial_payos_seller_funding_enabled))
+                    or self.payos_limited_live_after_order_id is None
+                    or self.payos_verified_min_order_vnd != 2000 or self.commercial_payos_max_order_vnd != 2000
+                    or self.payos_frontend_origin != "https://aiflower.id.vn"
+                    or self.payos_frontend_origin not in self.frontend_origins
+                    or len(self.payos_pilot_customer_ids) != 1 or min(private_owner) <= 0
+                    or not private_owner <= self.commercial_owner_customer_ids
+                    or not self.commercial_checkout_available_for(self.payos_pilot_customer_ids[0])
+                    or len(self.payos_pilot_sku_ids) != 1 or not self.financial_admin_user_ids
+                    or self.commercial_finance_approval_mode != "SINGLE_ADMIN"):
+                raise ValueError("Limited LIVE payOS requires guarded COD, one Owner Customer and SKU, exact amount and a LIVE watermark")
+            if self.payos_limited_live_create_enabled and not all(live_pilot_actions[1:]):
+                raise ValueError("Limited LIVE payOS link issuance requires webhook and reconciliation readiness")
+            if any(live_pilot_actions) and not all(
+                key.get_secret_value().strip() for key in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
+            ):
+                raise ValueError("Limited LIVE payOS actions require merchant credentials")
         if self.payos_isolated_pilot_test_enabled:
             if (not self.commercial_live or self.commercial_data_mode != "TEST"
                     or not self.commercial_operational_guard_enabled

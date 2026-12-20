@@ -115,14 +115,14 @@ def verify_guarded_order_contract(db):
     if not cod_order_ids and not pilot_order_ids:
         return
     from fastapi import HTTPException
-    from app.services.payos_orders import isolated_pilot_order_id_allowed
+    from app.services.payos_orders import guarded_pilot_order_id_allowed
     db.flush()
     for order_id in cod_order_ids:
         if not commercial_cod.order_allowed(db, order_id, include_creating=False):
             raise HTTPException(409, 'Đơn COD chưa có đủ provenance hoặc phương thức hợp lệ.')
     for order_id in pilot_order_ids:
-        if not isolated_pilot_order_id_allowed(db, order_id):
-            raise HTTPException(409, 'Đơn payOS nằm ngoài phạm vi pilot TEST.')
+        if not guarded_pilot_order_id_allowed(db, order_id):
+            raise HTTPException(409, 'Đơn payOS nằm ngoài phạm vi pilot.')
 
 
 @event.listens_for(Session, 'after_transaction_end')

@@ -1,0 +1,402 @@
+"""Guarded live-policy contract exercised on a disposable TEST cluster."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from decimal import Decimal
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+from fastapi import Response
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+
+from app import academic_limits
+from app.api import payos_routes, routes
+from app.auth import hash_password
+from app.config import Settings, settings
+from app.models import Cart, CartItem, CustomerAddress, DeliverySlot, DeliveryZone, Order, Payment, ProductVariant, Shop, User
+from app.services import finance_approval, limited_payos, payos_orders
+from app.services.payment_attempts import payos_routing_schema_exists
+from app.services.payos import PayOSCheckout, PayOSUnavailable
+from app.services.routing_location_service import location_fingerprint, review_location
+from test_bl312_guarded_payos_pg import create, guarded_payos, verify_one
+from test_bl312_isolated_pilot_guard import _base_commercial_env
+from test_catalog_verified_sales_search import catalog
+from test_external_checkout import checkout
+from test_external_shipping_tariffs import freight
+from test_marketplace_postgres_migrations import script
+from test_minimum_order_payable_pg import minimum_schema
+from test_payos_checkout import FixtureRoad, LINK, create_response, signed
+
+
+MIGRATION = '20261222_limited_live_payos_pilot'
+ADMIN_PASSWORD = 'Synthetic-stepup-test-only'
+REAL_TARIFF = routes.quote_delivery_fee
+REAL_PARCEL_FARES = routes.quote_parcel_fees
+LEGACY_RECONCILIATION = payos_orders.reconciliation_available
+
+
+def profile(**changes):
+    return _base_commercial_env(**({
+        'commercial_data_mode': 'LIVE',
+        'commercial_owner_customer_ids': [2],
+        'cors_frontend_origins': 'https://aiflower.id.vn',
+        'payos_frontend_origin': 'https://aiflower.id.vn',
+        'financial_admin_user_ids': [1],
+        'commercial_finance_approval_mode': 'SINGLE_ADMIN',
+        'payos_isolated_pilot_test_enabled': False,
+        'payos_enabled': False,
+        'payos_reconciliation_enabled': False,
+        'payos_limited_live_pilot_enabled': True,
+        'payos_limited_live_create_enabled': True,
+        'payos_limited_live_webhook_enabled': True,
+        'payos_limited_live_reconcile_enabled': True,
+        'payos_limited_live_after_order_id': 10,
+    } | changes))
+
+
+def test_guarded_live_profile_can_arm_or_drain_independently():
+    armed = Settings(_env_file=None, **profile())
+    drained = Settings(_env_file=None, **profile(payos_limited_live_create_enabled=False))
+    assert armed.commercial_operational_guard_enabled and armed.commercial_cod_checkout_enabled
+    assert drained.payos_limited_live_webhook_enabled and drained.payos_limited_live_reconcile_enabled
+    assert not drained.payos_limited_live_create_enabled
+    assert not any((armed.payos_enabled, armed.payos_reconciliation_enabled, armed.commercial_public_payos_enabled,
+                    armed.payos_payout_enabled, armed.commercial_payos_wallet_funding_enabled,
+                    armed.commercial_payos_seller_funding_enabled))
+
+
+@pytest.mark.parametrize('overrides', [
+    {'commercial_operational_guard_enabled': False},
+    {'commercial_data_mode': 'TEST'},
+    {'commercial_owner_customer_ids': [9]},
+    {'payos_pilot_customer_ids': [2, 9]},
+    {'payos_pilot_sku_ids': [101, 102]},
+    {'payos_limited_live_create_enabled': True, 'payos_limited_live_webhook_enabled': False},
+    {'payos_limited_live_create_enabled': True, 'payos_limited_live_reconcile_enabled': False},
+    {'payos_limited_live_after_order_id': None},
+    {'payos_verified_min_order_vnd': 1999},
+    {'commercial_payos_max_order_vnd': 2001},
+    {'payos_enabled': True},
+    {'payos_reconciliation_enabled': True},
+    {'commercial_public_payos_enabled': True},
+    {'commercial_payos_wallet_funding_enabled': True},
+    {'commercial_payos_seller_funding_enabled': True},
+    {'payos_payout_enabled': True},
+])
+def test_limited_profile_rejects_unsafe_configuration(overrides):
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, **profile(**overrides))
+
+
+@pytest.fixture
+def limited_live_payos(guarded_payos, monkeypatch):
+    client_for, sessions, request, old_id, key, calls = guarded_payos
+    with sessions.begin() as db:
+        assert db.scalar(text("SELECT data_mode FROM public.commercial_provenance")) == 'TEST'
+        script(db, f'{MIGRATION}.up.sql')
+        db.execute(text("""DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='flower_staging_api') THEN
+                CREATE ROLE flower_staging_api;
+            END IF; END $$"""))
+        script(db, '20261123_payos_routing_quote.up.sql')
+        db.execute(text("""CREATE TABLE academic_rate_buckets (
+            scope varchar(100) NOT NULL, subject char(64) NOT NULL, window_end bigint NOT NULL,
+            hits integer NOT NULL CHECK (hits > 0), PRIMARY KEY (scope, subject, window_end)
+        )"""))
+        db.get(User, 1).password_hash = hash_password(ADMIN_PASSWORD)
+        db.get(ProductVariant, 1).shipping_method = 'INTERNAL'
+        address = db.get(CustomerAddress, request['address_id'])
+        address.latitude, address.longitude, address.is_default = Decimal('21.04'), Decimal('105.86'), True
+        shop = db.get(Shop, 1)
+        shop.latitude, shop.longitude = Decimal('21.03'), Decimal('105.85')
+        shop.city, shop.address = address.city, '12 Đường Lấy Hoa TEST'
+        db.add_all([DeliveryZone(shop_id=1, zone_name='TEST', radius_km=10),
+                    DeliverySlot(shop_id=1, time_slot='17:00-18:00', capacity=5, is_active=True)])
+    with sessions() as db:
+        for kind, model, key_id in (('shop', Shop, 1), ('customer-address', CustomerAddress, request['address_id'])):
+            location = db.get(model, key_id)
+            review_location(db, db.get(User, 1), kind, key_id,
+                            confirmation=(location_fingerprint(kind, location), 'Synthetic routing fixture'))
+    for name, value in profile(payos_limited_live_after_order_id=old_id).items():
+        if name.startswith('payos_limited_live_'):
+            monkeypatch.setattr(settings, name, value)
+    for name, value in {
+        'payos_isolated_pilot_test_enabled': False,
+        'payos_enabled': False,
+        'payos_reconciliation_enabled': False,
+        'commercial_owner_customer_ids': {2},
+        'commercial_finance_approval_mode': 'SINGLE_ADMIN',
+        'financial_admin_user_ids': [1],
+        'road_distance_provider': 'vietmap',
+        'delivery_calendar_enabled': True,
+        'parcel_pricing': None,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(routes, '_road_distance_provider', FixtureRoad)
+    monkeypatch.setattr(routes, 'quote_delivery_fee',
+        lambda tariff, distance: replace(REAL_TARIFF(tariff, distance), fee_vnd=1, tariff_version='SYNTHETIC-TEST-ONLY'))
+    monkeypatch.setattr(routes, 'quote_parcel_fees', lambda _tariff, distances: {shop: 1 for shop in distances})
+    request = {key: value for key, value in request.items() if not key.startswith('external_')}
+    request |= {'delivery_type': 'STANDARD', 'requested_time_slot': '17:00-18:00'}
+
+    def fixture_database(db):
+        return bool(db.get_bind().dialect.name == 'postgresql' and db.scalar(text("""
+            SELECT data_mode = 'TEST' AND
+                to_regclass('public.limited_live_payos_pilot') IS NOT NULL
+            FROM public.commercial_provenance
+        """)))
+
+    monkeypatch.setattr(limited_payos, 'verified_database', fixture_database)
+    monkeypatch.setattr(limited_payos, 'merchant_ready', lambda: True)
+    monkeypatch.setattr(academic_limits, 'SessionLocal', sessions)
+    monkeypatch.setattr(payos_orders, 'reconciliation_available', LEGACY_RECONCILIATION)
+    monkeypatch.setattr(payos_routes, 'reconciliation_available', LEGACY_RECONCILIATION)
+    monkeypatch.setattr(payos_orders, 'payos_routing_schema_exists', payos_routing_schema_exists)
+    bank = {'status': 'PENDING', 'ambiguous_create': False, 'queries': 0}
+
+    def provider(method, path, data, _headers):
+        if method == 'POST':
+            assert data['amount'] == 2000
+            calls.append(data)
+            if bank['ambiguous_create']:
+                raise PayOSUnavailable('fixture: result lost after provider accepted')
+            return create_response(key, data)
+        bank['queries'] += 1
+        assert method == 'GET' and path.endswith(f"/{calls[0]['orderCode']}") and data is None
+        paid = bank['status'] == 'PAID'
+        return signed(key, dict(id=LINK, orderCode=calls[0]['orderCode'], amount=2000,
+            amountPaid=2000 if paid else 0, amountRemaining=0 if paid else 2000,
+            status=bank['status'], transactions=[{'reference': 'TEST-LIMITED-BANK', 'amount': 2000}] if paid else []))
+
+    monkeypatch.setattr(payos_routes, 'gateway', lambda *_: PayOSCheckout(
+        'fixture', 'fixture', key, 'https://fixture.example.com/orders/1/payment', provider))
+    try:
+        yield client_for, sessions, request, old_id, key, calls, bank
+    finally:
+        with sessions.begin() as db:
+            # Parent fixtures own this verified temporary cluster. Their teardown
+            # must be able to remove attempts and orders after rollback refusal.
+            db.execute(text('DROP TABLE IF EXISTS public.limited_live_payos_pilot CASCADE'))
+            db.execute(text('DROP TABLE public.payos_routing_quotes'))
+            db.execute(text('DROP TABLE public.academic_rate_buckets'))
+
+
+def quote_response(client, request):
+    return client.get('delivery-quote', params={
+        'address_id': request['address_id'],
+        'delivery_type': request['delivery_type'],
+        'delivery_date': request['requested_delivery_date'],
+        'time_slot': request['requested_time_slot'],
+        'payment_method': request['payment_method'],
+    })
+
+
+def quote(client, request):
+    response = quote_response(client, request)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def payload_at_2000(client, request):
+    quoted = quote(client, request)
+    assert quoted.get('total_amount') is not None and Decimal(quoted['total_amount']) == 2000, quoted
+    assert quoted['delivery_quote_token']
+    return request | {'expected_total': 2000, 'delivery_quote_token': quoted['delivery_quote_token']}
+
+
+def reconcile(client, sessions, order_id):
+    path = f'/admin/orders/{order_id}/payments/payos/reconcile'
+    with sessions() as db:
+        confirmation = finance_approval.issue_confirmation(finance_approval.ConfirmOperationIn(
+            password=ADMIN_PASSWORD, path=path, fingerprint=sha256(b'{}').hexdigest(),
+        ), db.get(User, 1), Response())['confirmation']
+    return client.post(path.removeprefix('/'), content=b'{}', headers={
+        'X-Finance-Confirmation': confirmation, 'Content-Type': 'application/json',
+    })
+
+
+def webhook(key, calls, *, amount=2000, reference='TEST-LIMITED-BANK'):
+    return signed(key, dict(orderCode=calls[0]['orderCode'], amount=amount, currency='VND',
+                           paymentLinkId=LINK, code='00', reference=reference))
+
+
+def receipts(sessions):
+    with sessions() as db:
+        return db.execute(text('SELECT amount_vnd, disposition FROM public.external_payment_receipts')).all()
+
+
+@pytest.mark.parametrize('amount', [1999, 2001])
+def test_live_policy_does_not_reprice_outside_amount(limited_live_payos, amount):
+    client_for, sessions, request, old_id, _, calls, _ = limited_live_payos
+    with sessions.begin() as db:
+        db.get(ProductVariant, 1).price = amount - 1
+    client = client_for()
+    result = quote_response(client, request)
+    if result.status_code == 200:
+        assert result.json().get('total_amount') is not None, result.text
+        assert Decimal(result.json()['total_amount']) == amount
+        assert not result.json()['delivery_quote_token']
+    else:
+        assert result.status_code == 409, result.text
+    rejected = create(client, request | {'expected_total': 2000, 'delivery_quote_token': 'x' * 100})
+    assert rejected.status_code == 409, rejected.text
+    with sessions() as db:
+        assert db.scalars(select(Order.id)).all() == [old_id]
+        assert db.scalar(select(func.count()).select_from(Payment)) == 1
+        assert db.get(ProductVariant, 1).price == amount - 1
+    assert calls == []
+
+
+def test_guarded_live_race_recovers_and_drains_after_link_created(limited_live_payos, monkeypatch):
+    client_for, sessions, request, old_id, key, calls, bank = limited_live_payos
+    client = client_for()
+    assert create(client_for(9), request).status_code == 403
+    assert client.post('wallet/fundings', json={}).status_code == 403
+    assert client.post(f'orders/{old_id}/payments/payos').status_code == 403
+    with monkeypatch.context() as different_sku:
+        different_sku.setattr(settings, 'payos_pilot_sku_ids', [3])
+        assert quote_response(client, request).status_code == 409
+    payload = payload_at_2000(client, request)
+    keys = [uuid4().hex, uuid4().hex]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda k: create(client_for(), payload, k), keys))
+    assert sorted(r.status_code for r in responses) == [201, 409], [r.text for r in responses]
+    winner = next(i for i, response in enumerate(responses) if response.status_code == 201)
+    order_id = responses[winner].json()['id']
+    recovered = client.get('orders/checkout/recovery', headers={'Idempotency-Key': keys[winner]})
+    assert recovered.json() == {'order_id': order_id, 'payment_method': 'PAYOS'}
+    assert create(client, payload, keys[winner]).json()['id'] == order_id
+    path = f'orders/{order_id}/payments/payos'
+    with monkeypatch.context() as closed:
+        closed.setattr(settings, 'payos_limited_live_create_enabled', False)
+        assert client.post(path).status_code == 403
+        assert calls == []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        links = list(pool.map(lambda _: client_for().post(path), range(2)))
+    assert any(r.status_code == 200 and r.json()['checkout_url'] for r in links)
+    assert len(calls) == 1
+    monkeypatch.setattr(settings, 'payos_limited_live_create_enabled', False)
+    assert client.post(path).status_code == 200
+    assert client.get(path).json()['checkout_url']
+    assert not client.get(path).json()['can_create']
+    listing = client_for(1).get('admin/orders')
+    assert listing.status_code == 200, listing.text
+    capabilities = {row['id']: row['operations']['can_reconcile_limited_payos'] for row in listing.json()}
+    assert capabilities[order_id] and not capabilities[old_id]
+    assert client_for(9).get('admin/orders').status_code == 403
+    notice = webhook(key, calls)
+    invalid = notice | {'signature': '0' * 64}
+    assert client.post('payments/payos/webhook', json=invalid).status_code == 400
+    with monkeypatch.context() as no_webhook:
+        no_webhook.setattr(settings, 'payos_limited_live_webhook_enabled', False)
+        assert client.post('payments/payos/webhook', json=notice).status_code == 503
+    assert receipts(sessions) == []
+    bank['status'] = 'PAID'
+    assert client_for(9).post(f'admin/orders/{order_id}/payments/payos/reconcile').status_code == 403
+    assert client_for(1).post(f'admin/orders/{order_id}/payments/payos/reconcile').status_code == 403
+    with monkeypatch.context() as no_reconcile:
+        no_reconcile.setattr(settings, 'payos_limited_live_reconcile_enabled', False)
+        assert reconcile(client_for(1), sessions, order_id).status_code in (403, 503)
+        assert bank['queries'] == 0
+        assert client.post('payments/payos/webhook', json=notice).status_code == 204
+    replay = reconcile(client_for(1), sessions, order_id)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['status'] == 'PAID'
+    for _ in range(2):
+        assert client.post('payments/payos/webhook', json=notice).status_code == 204
+    assert receipts(sessions) == [(2000, 'APPLIED')]
+    assert bank['queries'] == 1 and len(calls) == 1
+    verify_one(sessions, order_id, old_id, 'PAID')
+    with pytest.raises(DBAPIError, match='LIMITED_LIVE_PAYOS_PILOT_HISTORY_REQUIRES_COMPATIBLE_RUNTIME'), sessions.begin() as db:
+        script(db, f'{MIGRATION}.down.sql')
+    assert receipts(sessions) == [(2000, 'APPLIED')]
+
+
+@pytest.mark.parametrize('outcome', ['cancel', 'late', 'wrong-amount', 'ambiguous-link'])
+def test_limited_live_slot_and_receipt_survive_nonhappy_outcome(limited_live_payos, outcome):
+    client_for, sessions, request, old_id, key, calls, bank = limited_live_payos
+    client = client_for()
+    payload = payload_at_2000(client, request)
+    created = create(client, payload)
+    assert created.status_code == 201, created.text
+    order_id = created.json()['id']
+    path = f'orders/{order_id}/payments/payos'
+    with pytest.raises(DBAPIError, match='LIMITED_LIVE_PAYOS_PILOT_HISTORY_REQUIRES_COMPATIBLE_RUNTIME'), sessions.begin() as db:
+        script(db, f'{MIGRATION}.down.sql')
+    expected_payment = 'PENDING'
+    expected_receipts = []
+    if outcome == 'cancel':
+        cancelled = client.post(f'orders/{order_id}/cancel')
+        assert cancelled.status_code == 200, cancelled.text
+        assert client.post(path).status_code in (409, 503)
+        assert calls == []
+        expected_payment = 'CANCELLED'
+    else:
+        bank['ambiguous_create'] = outcome == 'ambiguous-link'
+        link = client.post(path)
+        assert link.status_code == (202 if bank['ambiguous_create'] else 200), link.text
+        assert len(calls) == 1
+        if outcome == 'ambiguous-link':
+            result = client.post(path)
+            assert result.status_code in (200, 403, 409, 503), result.text
+            assert len(calls) == 1
+            bank['status'] = 'PAID'
+            settled = reconcile(client_for(1), sessions, order_id)
+            assert settled.status_code == 200, settled.text
+            expected_payment = 'PAID'
+            expected_receipts = [(2000, 'APPLIED')]
+        elif outcome == 'late':
+            bank['status'] = 'EXPIRED'
+            expired = reconcile(client_for(1), sessions, order_id)
+            assert expired.status_code == 200, expired.text
+            expected_payment = 'CANCELLED'
+            assert client.post('payments/payos/webhook', json=webhook(key, calls)).status_code == 204
+            expected_receipts = [(2000, 'REVIEW')]
+        else:
+            assert client.post('payments/payos/webhook', json=webhook(key, calls, amount=1999)).status_code == 204
+            expected_receipts = [(1999, 'REVIEW')]
+    assert receipts(sessions) == expected_receipts
+    verify_one(sessions, order_id, old_id, expected_payment)
+    with sessions.begin() as db:
+        if not db.scalar(select(CartItem.id).where(CartItem.variant_id == 1)):
+            cart = db.scalar(select(Cart).where(Cart.user_id == 2))
+            db.add(CartItem(cart_id=cart.id, product_id=1, variant_id=1, quantity=1))
+    assert create(client, payload).status_code == 409
+
+
+def test_actual_internal_tariff_excludes_the_exact_pilot(limited_live_payos, monkeypatch):
+    """A discounted or overridden live fare is not enabled by the policy."""
+    client_for, sessions, request, old_id, _, calls, _ = limited_live_payos
+    monkeypatch.setattr(routes, 'quote_delivery_fee', REAL_TARIFF)
+    monkeypatch.setattr(routes, 'quote_parcel_fees', REAL_PARCEL_FARES)
+    client = client_for()
+    result = quote(client, request)
+    assert Decimal(result['total_fee']) >= 7200
+    assert Decimal(result['total_amount']) > 2000
+    assert not result.get('delivery_quote_token')
+    assert create(client, request | {'expected_total': 2000, 'delivery_quote_token': 'x' * 100}).status_code == 409
+    with sessions() as db:
+        assert db.scalars(select(Order.id)).all() == [old_id]
+    assert calls == []
+
+
+def test_guarded_cod_uses_unchanged_tariff_and_unrelated_checkout(limited_live_payos, monkeypatch):
+    client_for, sessions, request, _, _, calls, _ = limited_live_payos
+    monkeypatch.setattr(routes, 'quote_delivery_fee', REAL_TARIFF)
+    monkeypatch.setattr(routes, 'quote_parcel_fees', REAL_PARCEL_FARES)
+    monkeypatch.setattr(settings, 'commercial_pilot_total_vnd', 5_000_000)
+    monkeypatch.setattr(settings, 'commercial_pilot_customer_daily_vnd', 5_000_000)
+    client = client_for()
+    cod = request | {'payment_method': 'COD'}
+    priced = quote(client, cod)
+    assert Decimal(priced['total_amount']) >= 7200 and priced['delivery_quote_token'], priced
+    result = create(client, cod | {'expected_total': priced['total_amount'],
+                                   'delivery_quote_token': priced['delivery_quote_token']})
+    assert result.status_code == 201, result.text
+    with sessions() as db:
+        order = db.get(Order, result.json()['id'])
+        assert order.payment.method == 'COD' and order.total_amount == Decimal(priced['total_amount'])
+        assert db.scalar(text('SELECT count(*) FROM public.limited_live_payos_pilot')) == 0
+    assert receipts(sessions) == [] and calls == []

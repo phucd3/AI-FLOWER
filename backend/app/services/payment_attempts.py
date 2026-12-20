@@ -58,9 +58,9 @@ def payos_attempt(db: Session, order_id: int, *, lock: bool = False):
 
 def _require_payos_order_write(db: Session, order_id) -> None:
     from app.commercial_cod import guarded, require_finance_closed
-    from app.services.payos_orders import isolated_pilot_order_id_allowed
+    from app.services.payos_orders import guarded_pilot_order_id_allowed
 
-    if guarded() and not isolated_pilot_order_id_allowed(db, order_id):
+    if guarded() and not guarded_pilot_order_id_allowed(db, order_id):
         require_finance_closed()
 
 

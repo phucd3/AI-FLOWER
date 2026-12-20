@@ -926,7 +926,9 @@ export default function AdminDashboard() {
                           <span className={`badge ${o.payment_status === 'PAID' ? 'badge-success' : o.payment_status === 'REFUNDED' ? 'badge-info' : 'badge-warning'}`}>
                             {o.payment_method} · {o.payment_status}
                           </span>
-                          {financialAvailable && recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, o, 'can_reconcile_payos') && o.payment_method === 'PAYOS' && o.payment_status !== 'PAID' && o.status !== 'CANCELLED' && (
+                          {o.payment_method === 'PAYOS' && (o.operations?.can_reconcile_limited_payos === true
+                            || (financialAvailable && recordActionAvailable(COMMERCIAL_LIVE, storefrontMode, storefrontModeStatus, o, 'can_reconcile_payos')
+                              && o.payment_status !== 'PAID' && o.status !== 'CANCELLED')) && (
                             <div style={{ marginTop: 6 }}>
                               <button
                                 type="button"

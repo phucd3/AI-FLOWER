@@ -48,7 +48,7 @@ from app.services.catalog_sales import SalesMap, sales_view, verified_quantities
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
 from app.services import operations_capabilities
-from app.services import carrier_voucher_stack, commercial_subsidies, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
+from app.services import carrier_voucher_stack, commercial_subsidies, limited_payos, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
 from app.services import local_goods_vouchers, local_shipping_vouchers
 from app.api.local_shipping_finance import router as local_shipping_finance_router
 from app.api.receipts import router as receipt_router
@@ -7717,6 +7717,12 @@ def delivery_quote(
     if user.role != "CUSTOMER":
         raise HTTPException(403, "Chỉ khách hàng mới có thể xem phí giao hàng")
     customer_id = user.id
+    live_payos_quote = payment_method == "PAYOS" and limited_payos.configured()
+    if live_payos_quote:
+        if not payos_checkout_available(db, customer_id):
+            raise HTTPException(403, "PAYOS_PILOT_CHECKOUT_CLOSED")
+        limited_payos.require_unsubsidized(voucher_code, platform_voucher_code, shipping_voucher_hold_id,
+                                          mixed_shop_id, mixed_voucher_plan_id, loyalty_points)
     saved_address = _quote_address(db, customer_id, address_id)
     if saved_address:
         latitude, longitude = saved_address.latitude, saved_address.longitude
@@ -7746,6 +7752,8 @@ def delivery_quote(
     _require_mixed_checkout(mixed_shop_id, customer_id, wanted)
     cart_items, shops = _quote_cart(db, customer_id, wanted)
     _require_mixed_shop(mixed_shop_id, shops)
+    if live_payos_quote:
+        limited_payos.require_single_line(cart_items)
     if mixed_shop_id is not None and any(item.variant.shipping_method == "EXTERNAL" for item in cart_items):
         raise HTTPException(409, "Nhóm giao nội thành chứa SKU chỉ giao qua hãng.")
     tariff_configured = True
@@ -8030,7 +8038,7 @@ def _checkout_replay(db, user, key, request_hash, response):
     if prior.request_hash != request_hash:
         raise HTTPException(409, "Idempotency-Key was already used for a different checkout request")
     from app.services import payos_orders
-    if not payos_orders.isolated_pilot_order_id_allowed(db, prior.order_id):
+    if not payos_orders.guarded_pilot_order_id_allowed(db, prior.order_id):
         commercial_cod.require_order(db, prior.order_id)
     response.status_code = 200
     return get_order(prior.order_id, user, db)
@@ -8068,7 +8076,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     guarded = commercial_cod.guarded()
     isolated_pilot = (guarded and payos_orders.isolated_pilot_enabled()
                       and payos_orders.isolated_pilot_checkout_allowed(db, user.id, payload.payment_method))
-    guarded_cod = guarded and not isolated_pilot
+    live_payos_pilot = (guarded and payload.payment_method == "PAYOS"
+                        and limited_payos.configured() and limited_payos.checkout_customer(db, user.id))
+    guarded_pilot = isolated_pilot or live_payos_pilot
+    guarded_cod = guarded and not guarded_pilot
+    if live_payos_pilot:
+        limited_payos.require_unsubsidized(payload.voucher_code, payload.platform_voucher_code,
+            payload.shipping_voucher_hold_id, payload.mixed_shop_id, payload.mixed_voucher_plan_id, payload.loyalty_points)
     if guarded_cod:
         if not commercial_cod.enabled() or payload.payment_method != 'COD':
             raise HTTPException(403, 'Chỉ COD được mở; yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
@@ -8130,7 +8144,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if is_demo and idempotency_key is None:
         raise HTTPException(400, "DEMO_IDEMPOTENCY_KEY_REQUIRED")
     if payload.payment_method == "QR_BANKING" or (
-        is_payos and not payos_checkout_available(db, customer_id)
+        is_payos and not live_payos_pilot and not payos_checkout_available(db, customer_id)
     ):
         raise HTTPException(503, "PAYMENT_PROVIDER_UNAVAILABLE")
     if payload.payment_method not in {"WALLET", "COD", "PAYOS", "DEMO"}:
@@ -8160,10 +8174,13 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         return prior
     saved_address = None
     if is_external:external.destination(db,payload,user.id)
-    if isolated_pilot:
+    if guarded_pilot:
         payos_orders.lock_pilot_slot(db)
-        if payos_orders.pilot_slot_used(db):
+        slot_used = limited_payos.slot_used(db) if live_payos_pilot else payos_orders.pilot_slot_used(db)
+        if slot_used:
             raise HTTPException(409, "PAYOS_PILOT_SLOT_USED")
+        if live_payos_pilot and not payos_checkout_available(db, customer_id):
+            raise HTTPException(403, "PAYOS_PILOT_CHECKOUT_CLOSED")
     if is_demo and db.scalar(select(Order.id).join(Payment).where(
             Order.customer_id == customer_id, Order.status == "PENDING_PAYMENT", Payment.method == "DEMO"
     ).limit(1)) is not None:
@@ -8459,7 +8476,11 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
 
     if is_payos:
-        if isolated_pilot:
+        if live_payos_pilot:
+            limited_payos.require_single_line(checkout_items)
+            if total != limited_payos.AMOUNT_VND:
+                raise HTTPException(409, "PAYOS_PILOT_EXACT_AMOUNT_REQUIRED")
+        if guarded_pilot:
             payos_orders.require_pilot_skus(item.variant_id for item in checkout_items)
             if len(shop_groups) != 1:
                 raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
@@ -8492,7 +8513,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         from app.services import financial_ledger_w03
 
         financial_ledger_w03.require_expansion(db)
-    if settings.commercial_live and not isolated_pilot:
+    if settings.commercial_live and not guarded_pilot:
         from app.commercial_runtime import pilot_capacity_available
 
         if not pilot_capacity_available(db, total, customer_id, settings.commercial_pilot_total_vnd,
@@ -8540,11 +8561,11 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     order=Order(customer_id=user.id,total_amount=total,subtotal=subtotal,discount_amount=discount+loyalty_discount,voucher_code=voucher.code if voucher and discount else None,delivery_fee=total_delivery_fee,delivery_type=payload.delivery_type,delivery_distance_km=max(known_distances) if known_distances else None,delivery_distance_source=distance_source,delivery_eta_min=eta_min,delivery_eta_max=eta_max,shipping_address=payload.shipping_address,shipping_city=payload.shipping_city,shipping_district=payload.shipping_district,shipping_latitude=payload.latitude,shipping_longitude=payload.longitude,recipient_name=payload.recipient_name,recipient_phone=payload.recipient_phone,delivery_note=payload.delivery_note,requested_delivery_date=payload.requested_delivery_date,requested_time_slot=payload.requested_time_slot,status=initial_order_status,payment_status=initial_payment_status,confirmed_at=_legacy_utc_now() if initial_order_status == "CONFIRMED" else None)
     if commercial_cod.guarded():
         order.created_at = db.scalar(text("SELECT timezone('UTC', clock_timestamp())"))
-        db.info['payos_pilot_pending_order' if isolated_pilot else 'cod_checkout_pending_order'] = order
+        db.info['payos_pilot_pending_order' if guarded_pilot else 'cod_checkout_pending_order'] = order
     db.add(order); db.flush(); order.order_code = _new_order_code(order.id)
-    if isolated_pilot:
+    if guarded_pilot:
         db.info.pop('payos_pilot_pending_order', None)
-        if order.id <= settings.commercial_cod_after_order_id:
+        if isolated_pilot and order.id <= settings.commercial_cod_after_order_id:
             raise HTTPException(409, "PAYOS_PILOT_WATERMARK")
         db.info['payos_pilot_creating_order_id'] = order.id
     elif guarded_cod:
@@ -8678,6 +8699,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             request_hash=request_hash,
             order_id=order.id,
         ))
+    if live_payos_pilot:
+        limited_payos.register(db, order.id, user.id)
     db.commit()
     return get_order(order.id,user,db)
 
@@ -8894,7 +8917,7 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
 
     if order.payment and order.payment.method == "PAYOS":
         from app.services import payos_orders
-        if payos_orders.isolated_pilot_order_allowed(db, order) and payos_attempt(db, order.id, lock=True):
+        if payos_orders.guarded_pilot_order_allowed(db, order) and payos_attempt(db, order.id, lock=True):
             raise HTTPException(409, "Cần xác minh kết quả payOS trước khi hủy đơn pilot đã tạo link.")
         external_voucher = order.delivery_type == 'EXTERNAL' and (
             shipping_voucher_orders.order_snapshot(db, order.id) or carrier_voucher_stack.active_shop(db, order.id))
@@ -8912,7 +8935,7 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
 
 def _cancel_locked_order(db: Session, order: Order, actor_id: int | None, *, payment_status="CANCELLED"):
     from app.services import payos_orders
-    if payos_orders.isolated_pilot_order_allowed(db, order):
+    if payos_orders.guarded_pilot_order_allowed(db, order):
         if (order.status != 'PENDING_PAYMENT' or order.payment.status != 'PENDING'
                 or any(parcel.delivery and parcel.delivery.job for parcel in order.seller_orders)):
             raise HTTPException(409, "Chỉ hủy đơn pilot chưa thanh toán và chưa tạo công việc giao.")
@@ -9572,6 +9595,7 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
     ).all()
     user_map = {u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_([o.customer_id for o in orders] or [-1]))).all()}
     eligible = operations_capabilities.eligible_orders(db, orders)
+    pilot_reconcile_id = limited_payos.reconcile_order_id(db, user)
     return [
         {
             "id": o.id,
@@ -9594,7 +9618,9 @@ def admin_list_orders(user: User = Depends(current_user), db: Session = Depends(
             "shipping_city": o.shipping_city,
             "shipping_district": o.shipping_district,
             "created_at": o.created_at,
-            "operations": operations_capabilities.for_order(o, user, eligible),
+            "operations": operations_capabilities.for_order(o, user, eligible) | {
+                "can_reconcile_limited_payos": o.id == pilot_reconcile_id,
+            },
         }
         for o in orders
     ]

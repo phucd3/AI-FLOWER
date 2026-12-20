@@ -12,7 +12,7 @@ from app import commercial_runtime
 from app.models import Order, OrderItem, Payment, SellerOrder
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
-from app.services import dispatch_cutoff, loyalty_checkout, minimum_order_payable
+from app.services import dispatch_cutoff, limited_payos, loyalty_checkout, minimum_order_payable
 from app.services.delivery_service import delivery_sla_window
 from app.services.driver_service import ensure_delivery_job
 from app.services.payment_attempts import (
@@ -138,7 +138,21 @@ def isolated_pilot_order_id_allowed(db: Session, order_id: int) -> bool:
     return customer_id is not None and settings.commercial_checkout_available_for(customer_id)
 
 
+def guarded_pilot_order_id_allowed(db: Session, order_id: int) -> bool:
+    if limited_payos.configured():
+        return limited_payos.order_allowed(db, order_id)
+    return isolated_pilot_order_id_allowed(db, order_id)
+
+
+def guarded_pilot_order_allowed(db: Session, order) -> bool:
+    return order is not None and guarded_pilot_order_id_allowed(db, order.id)
+
+
 def checkout_available(db: Session, user_id: int) -> bool:
+    if limited_payos.configured():
+        return (limited_payos.can_issue() and limited_payos.checkout_customer(db, user_id)
+                and not limited_payos.slot_used(db) and limited_payos.merchant_ready()
+                and payos_schema_exists(db) and payos_routing_schema_exists(db))
     from app.production_policy import operational_guard
     if operational_guard() and not isolated_pilot_checkout_allowed(db, user_id, 'PAYOS'):
         return False
@@ -172,6 +186,8 @@ def require_pilot_skus(variant_ids) -> None:
 def gateway(order_id: int | None = None) -> PayOSCheckout:
     if settings.payos_isolated_pilot_test_enabled:
         raise PayOSUnavailable('The isolated payOS pilot requires the TEST fixture provider')
+    if settings.payos_limited_live_pilot_enabled and not limited_payos.merchant_ready():
+        raise PayOSUnavailable('Limited LIVE payOS provider transport is unavailable')
     url = f'{settings.payos_frontend_origin}/orders/{order_id}/payment' if order_id is not None else ''
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
                          settings.payos_checksum_key.get_secret_value(), url)
@@ -231,7 +247,9 @@ def intent_of(attempt) -> PaymentIntent:
                          attempt['provider_link_id'], int(attempt['expires_at'].timestamp()))
 
 
-def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
+def payment_view(db: Session, order, attempt, *, can_create: bool, can_view_link: bool | None = None) -> dict:
+    if can_view_link is None:
+        can_view_link = can_create
     has_review = bool(attempt and payos_review_required(db, attempt['id']))
     external=getattr(order,'delivery_type',None)=='EXTERNAL'
     now = datetime.now(timezone.utc)
@@ -278,9 +296,9 @@ def payment_view(db: Session, order, attempt, *, can_create: bool) -> dict:
     return {
         'status': 'UNKNOWN' if has_review else status,
         'can_create': can_create_link and (external or len(order.seller_orders) == 1) and not routing_review,
-        'checkout_url': attempt['checkout_url'] if payable and can_create else None,
-        'qr_payload': attempt['qr_payload'] if payable and can_create else None,
-        **({'expires_at': payable_until} if payable and can_create else {}),
+        'checkout_url': attempt['checkout_url'] if payable and can_view_link else None,
+        'qr_payload': attempt['qr_payload'] if payable and can_view_link else None,
+        **({'expires_at': payable_until} if payable and can_view_link else {}),
         'requires_review': (has_review or routing_review or dispatch_review or (pending_order and status == 'UNKNOWN')
                             or (pilot_amount_conflict and attempt is not None)),
         'routing_review': routing_review,
@@ -299,7 +317,7 @@ def store_hosted_link(db: Session, order, hosted):
 
 def apply_observation(db: Session, order, attempt, observation):
     from app.commercial_cod import require_finance_closed
-    if isolated_pilot_order_allowed(db, order):
+    if guarded_pilot_order_allowed(db, order):
         db.info['payos_pilot_mutation_order_id'] = order.id
     else:
         require_finance_closed()
