@@ -5,6 +5,11 @@ import { mixedMoney } from '../utils/mixedCheckout'
 
 const vnd = amount => `${amount.toLocaleString('vi-VN')} ₫`
 const methods = { INTERNAL: 'Giao nội thành', EXTERNAL: 'Giao qua hãng' }
+const groupKey = (shopId, fulfillment) => `${shopId}:${fulfillment}`
+const proofKey = quote => JSON.stringify([
+  quote.shippingVoucherProof.token,
+  quote.shippingVoucherProof.payment_method ?? quote.method ?? '',
+])
 
 export default function ShippingVoucherPreview({ groups, quotes, now, enabled, localEnabled, localPayosEnabled = false, hold, pendingId, onHold, anyCheckout, anyOrder }) {
   const [code, setCode] = useState('')
@@ -24,11 +29,12 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
   }).map(group => ({ group, quote: quotes[group.key] }))
     .filter(({ quote }) => (quote?.shippingProofExpiresAt ?? quote?.expiresAt) > now && quote?.shippingVoucherProof)
   const proofs = eligibleQuotes.map(({ quote }) => quote.shippingVoucherProof)
-  const key = JSON.stringify([code, ...eligibleQuotes.map(({ quote }) => [
-    quote.shippingVoucherProof.token,
-    quote.shippingVoucherProof.payment_method ?? quote.method ?? '',
-  ])])
-  const current = state?.key === key ? state : null
+  const quotedGroups = new Map(eligibleQuotes.map(({ group, quote }) => [groupKey(group.shopId, group.method), quote]))
+  const quoteKeys = new Map([...quotedGroups].map(([id, quote]) => [id, proofKey(quote)]))
+  const key = JSON.stringify([code, ...quoteKeys])
+  const previewMatches = state?.rows && state.code === code &&
+    state.allocatedProofs.every(([id, proof]) => quoteKeys.get(id) === proof)
+  const current = (state?.rows ? previewMatches : state?.key === key) ? state : null
   if (!enabled && !proofs.length && !hold && !pendingId) return null
 
   async function preview(event) {
@@ -43,8 +49,8 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
       if (controller.signal.aborted) return
       const rows = result.groups
       if (result.status !== 'PREVIEW_ONLY' || !Array.isArray(rows) || !rows.length || rows.some(row => {
-        const match = eligibleQuotes.find(({ group }) => group.shopId === row.shop_id && group.method === row.fulfillment)
-        const quoteMethod = match?.quote?.shippingVoucherProof?.payment_method ?? match?.quote?.method
+        const match = quotedGroups.get(groupKey(row.shop_id, row.fulfillment))
+        const quoteMethod = match?.shippingVoucherProof?.payment_method ?? match?.method
         const requiredMethod = row.payment_method ?? (row.fulfillment === 'INTERNAL' ? result.voucher?.payment_method : null)
         return !methods[row.fulfillment] || !match ||
           (row.fulfillment === 'INTERNAL' && requiredMethod && quoteMethod && requiredMethod !== quoteMethod) ||
@@ -53,7 +59,11 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
       })) {
         throw new Error('Chưa xác minh được số tiền giảm cước.')
       }
-      setState({ key, rows, terms: result.voucher })
+      const allocatedProofs = rows.map(row => {
+        const id = groupKey(row.shop_id, row.fulfillment)
+        return [id, quoteKeys.get(id)]
+      })
+      setState({ code, rows, allocatedProofs, terms: result.voucher })
     } catch (error) {
       if (!controller.signal.aborted) setState({ key, error: error.message })
     }
@@ -82,10 +92,11 @@ export default function ShippingVoucherPreview({ groups, quotes, now, enabled, l
       if (!id) throw new Error('Trình duyệt chưa hỗ trợ giữ lượt an toàn.')
       onHold(null, id)
       const expected_discounts_vnd = Object.fromEntries(current.rows.map(row =>
-        [`${row.shop_id}:${row.fulfillment}`, row.shipping_discount_vnd]))
+        [groupKey(row.shop_id, row.fulfillment), row.shipping_discount_vnd]))
       try { acceptHold(await api.holdShippingVoucher({ hold_id:id, voucher_code:code.trim(), proofs, expected_discounts_vnd }),id) }
       catch (error) {
         if ([400,401,403,404,409,422].includes(error.status)) onHold(null,null)
+        if ([409,422].includes(error.status)) setState(null)
         throw error
       }
     })

@@ -85,10 +85,10 @@ def price(db, customer, points, lines, *, lock=False):
 
 
 def reserve(db, order, redemption, parcels, items, *, capture):
-    from app.commercial_cod import require_order
-    require_order(db, order.id)
     if not redemption.points:
         return
+    from app.commercial_cod import require_order
+    require_order(db, order.id)
     policy_id = redemption.policy.id
     db.flush()
     db.execute(text("""
@@ -120,7 +120,7 @@ def has_redemption(db, order_id):
 
 
 def close_parcel(db, order, parcel_id, *, capture):
-    from app.commercial_cod import require_order
-    require_order(db, order.id)
     if has_redemption(db, order.id):
+        from app.commercial_cod import require_order
+        require_order(db, order.id)
         loyalty.Ledger(db, order.customer_id).finish_hold(order, capture=capture, parcel_id=parcel_id)

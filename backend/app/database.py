@@ -53,6 +53,14 @@ def protect_cod_scope_identity(db, _context, _instances):
     from app.models import (Delivery, DeliveryEvent, DeliveryJob, DeliveryPhoto, DriverEarning,
                             FinancialCase, OrderItem, SellerOrder, Wallet, WalletTransaction)
     from sqlalchemy import select
+
+    pilot_order_ids = {value for key in ('payos_pilot_creating_order_id', 'payos_pilot_mutation_order_id')
+                       if (value := db.info.get(key)) is not None}
+
+    def require_guarded_order(order_id):
+        if order_id not in pilot_order_ids:
+            commercial_cod.require_order(db, order_id)
+
     for row in set(db.new) | set(db.dirty) | set(db.deleted):
         state = inspect(row)
         if state.persistent:
@@ -79,35 +87,50 @@ def protect_cod_scope_identity(db, _context, _instances):
                 commercial_cod.require_finance_closed()
         if isinstance(row, Order):
             if row in db.new:
-                if db.info.get('cod_checkout_pending_order') is not row:
-                    raise HTTPException(409, 'Đơn COD mới phải được tạo qua checkout.')
+                if all(db.info.get(key) is not row for key in ('cod_checkout_pending_order', 'payos_pilot_pending_order')):
+                    raise HTTPException(409, 'Đơn mới phải được tạo qua checkout đã giới hạn.')
             else:
-                commercial_cod.require_order(db, row.id)
+                require_guarded_order(row.id)
         elif isinstance(row, (Payment, SellerOrder, OrderItem)):
-            commercial_cod.require_order(db, row.order_id)
+            require_guarded_order(row.order_id)
         elif isinstance(row, Delivery):
-            commercial_cod.require_resource(db, 'parcel', row.seller_order_id)
-        elif isinstance(row, (DeliveryEvent, DeliveryPhoto, DriverEarning)):
+            require_guarded_order(commercial_cod.resource_order(db, 'parcel', row.seller_order_id))
+        elif isinstance(row, DeliveryEvent):
+            require_guarded_order(commercial_cod.resource_order(db, 'job', row.delivery_job_id))
+        elif isinstance(row, (DeliveryPhoto, DriverEarning)):
             commercial_cod.require_resource(db, 'job', row.delivery_job_id)
         elif isinstance(row, DeliveryJob):
             parent = db.scalar(select(Delivery.seller_order_id).where(Delivery.id == row.delivery_id))
-            commercial_cod.require_resource(db, 'parcel', parent)
+            require_guarded_order(commercial_cod.resource_order(db, 'parcel', parent))
 
 
 @event.listens_for(Session, 'before_commit')
-def verify_created_cod_contract(db):
+def verify_guarded_order_contract(db):
     from app import commercial_cod
-    if not commercial_cod.guarded() or not db.info.get('cod_creating_orders'):
+    if not commercial_cod.guarded():
+        return
+    cod_order_ids = db.info.get('cod_creating_orders', ())
+    pilot_order_ids = {value for key in ('payos_pilot_creating_order_id', 'payos_pilot_mutation_order_id')
+                       if (value := db.info.get(key)) is not None}
+    if not cod_order_ids and not pilot_order_ids:
         return
     from fastapi import HTTPException
+    from app.services.payos_orders import isolated_pilot_order_id_allowed
     db.flush()
-    for order_id in db.info['cod_creating_orders']:
+    for order_id in cod_order_ids:
         if not commercial_cod.order_allowed(db, order_id, include_creating=False):
             raise HTTPException(409, 'Đơn COD chưa có đủ provenance hoặc phương thức hợp lệ.')
+    for order_id in pilot_order_ids:
+        if not isolated_pilot_order_id_allowed(db, order_id):
+            raise HTTPException(409, 'Đơn payOS nằm ngoài phạm vi pilot TEST.')
 
 
 @event.listens_for(Session, 'after_transaction_end')
-def clear_cod_creation_scope(db, transaction):
+def clear_guarded_order_scope(db, transaction):
     if transaction.parent is None:
         db.info.pop('cod_checkout_pending_order', None)
         db.info.pop('cod_creating_orders', None)
+        db.info.pop('payos_pilot_pending_order', None)
+        db.info.pop('payos_pilot_creating_order_id', None)
+        db.info.pop('payos_pilot_mutation_order_id', None)
+        db.info.pop('payos_pilot_cancel_order_id', None)

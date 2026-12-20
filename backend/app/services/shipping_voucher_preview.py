@@ -65,6 +65,7 @@ def quote_proof(db, customer_id, shop_id, fulfillment, city, cart_item_ids, serv
 
 def _verified_groups(customer_id, proofs):
     groups = []
+    seen_groups = set()
     seen_items = set()
     for proof in proofs:
         if proof.payment_method is not None and proof.group.fulfillment != 'INTERNAL':
@@ -76,6 +77,10 @@ def _verified_groups(customer_id, proofs):
             settings.jwt_secret.get_secret_value(),
         ):
             raise HTTPException(409, 'Cần báo giá cước còn hiệu lực cho đúng tài khoản và nhóm.')
+        key = (proof.group.shop_id, proof.group.fulfillment)
+        if key in seen_groups:
+            raise HTTPException(409, 'Nhóm giao bị lặp trong phiên checkout.')
+        seen_groups.add(key)
         items = set(proof.cart_item_ids)
         if len(items) != len(proof.cart_item_ids) or seen_items & items:
             raise HTTPException(409, 'Một dòng giỏ hàng chỉ thuộc một nhóm giao trong phép tính voucher cước.')
@@ -101,6 +106,20 @@ def _require_policy_payment_method(db, policy, proofs):
         ):
             raise HTTPException(422, f'Voucher cước nội thành này yêu cầu thanh toán {required}.')
     return required
+
+
+def _policy_basis(db, policy, proofs, groups):
+    scoped = [proof for proof in proofs if pricing.shipping_group_eligible(policy, proof.group)]
+    required = policy_payment_method(policy)
+    compatible = [
+        proof for proof in scoped
+        if proof.group.fulfillment != 'INTERNAL' or required is None
+        or proof.payment_method == required or (required == 'COD' and proof.payment_method is None)
+    ]
+    # If no group qualifies, keep the actionable wrong-payment error for a scoped group.
+    _require_policy_payment_method(db, policy, compatible or scoped)
+    keys = {(proof.group.shop_id, proof.group.fulfillment) for proof in compatible}
+    return compatible, [group for group in groups if (group.shop_id, group.fulfillment) in keys], required
 
 
 def _policy(db, code):
@@ -144,7 +163,7 @@ def preview(db, customer_id, code, proofs):
         raise HTTPException(503, 'Xem trước voucher cước chỉ khả dụng trên Commercial TEST đã chuẩn bị.')
     groups = _verified_groups(customer_id, proofs)
     policy, _ = _policy(db, code)
-    required_method = _require_policy_payment_method(db, policy, proofs)
+    _, groups, required_method = _policy_basis(db, policy, proofs, groups)
     calculated = _allocation(policy, groups, customer_id, db.scalar(text('SELECT clock_timestamp()')))
     if required_method is not None:
         calculated['groups'] = [
@@ -213,29 +232,38 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     hold_id = str(payload.hold_id)
     code = payload.voucher_code
     proofs = sorted(payload.proofs, key=lambda proof: (proof.group.shop_id, proof.group.fulfillment))
-    binding = stable_hash([code, payload.expected_discounts_vnd, [
-        (proof.group.model_dump(), sorted(proof.cart_item_ids), proof.service_date.isoformat(),
-         *([] if proof.payment_method is None else [proof.payment_method])) for proof in proofs]])
+
+    def binding_for(bound_proofs):
+        return stable_hash([code, payload.expected_discounts_vnd, [
+            (proof.group.model_dump(), sorted(proof.cart_item_ids), proof.service_date.isoformat(),
+             *([] if proof.payment_method is None else [proof.payment_method])) for proof in bound_proofs]])
+
+    def expected_group_proofs(candidates):
+        return [proof for proof in candidates
+                if f'{proof.group.shop_id}:{proof.group.fulfillment}' in payload.expected_discounts_vnd]
+
     if _closed(db, customer_id, hold_id):
         raise HTTPException(409, 'Phiên giữ lượt voucher cước đã đóng.')
     existing = _held_row(db, customer_id, hold_id)
     if existing:
-        if existing['request_hash'] != binding:
+        # Old holds bound all groups. New holds bind only the confirmed allocation.
+        if existing['request_hash'] not in {binding_for(proofs), binding_for(expected_group_proofs(proofs))}:
             raise HTTPException(409, 'Phiên giữ lượt voucher cước đã dùng dữ liệu khác.')
         return _view(hold_id, existing), False
 
     # Same lock for every Customer contending for a code. A hash collision
     # only serializes two unrelated codes; the quota query still uses the code.
-    _verified_groups(customer_id, proofs)
-    verify_cart(proofs)
-    db.execute(text('SELECT pg_advisory_xact_lock(414914059, hashtext(:code))'), {'code': code})
     groups = _verified_groups(customer_id, proofs)
     policy, limits = _policy(db, code)
-    _require_policy_payment_method(db, policy, proofs)
+    scoped_proofs, groups, _ = _policy_basis(db, policy, proofs, groups)
+    if scoped_proofs:
+        verify_cart(scoped_proofs)
+    db.execute(text('SELECT pg_advisory_xact_lock(414914059, hashtext(:code))'), {'code': code})
+    _verified_groups(customer_id, proofs)
     now = db.scalar(text('SELECT clock_timestamp()'))
     calculated = _allocation(policy, groups, customer_id, now)
     rows = calculated['groups']
-    proof_by_group = {(proof.group.shop_id, proof.group.fulfillment): proof for proof in proofs}
+    proof_by_group = {(proof.group.shop_id, proof.group.fulfillment): proof for proof in scoped_proofs}
     for row in rows:
         proof = proof_by_group[row['shop_id'], row['fulfillment']]
         row.update(cart_item_ids=sorted(proof.cart_item_ids), service_date=proof.service_date.isoformat())
@@ -244,6 +272,7 @@ def create_hold(db, customer_id, payload, *, verify_cart):
     amounts = {f"{row['shop_id']}:{row['fulfillment']}": row['shipping_discount_vnd'] for row in rows}
     if amounts != payload.expected_discounts_vnd:
         raise HTTPException(409, 'Phần giảm cước đã thay đổi. Hãy kiểm tra lại báo giá.')
+    binding = binding_for(expected_group_proofs(scoped_proofs))
     total, personal = db.execute(text("""
         SELECT count(*), count(*) FILTER (WHERE h.customer_id=:customer_id)
         FROM public.shipping_voucher_holds h LEFT JOIN public.shipping_voucher_closed_requests c

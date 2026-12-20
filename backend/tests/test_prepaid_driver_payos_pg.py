@@ -464,7 +464,8 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
             if seller_funded:
                 assert local_shipping_funding.balance_breakdown(db, 3) == (0, discount - 1_000)
         if discount == 2_000:
-            check_refund_after_funding_reversal(funded_checkout, case_url, request, reversal_field, parcel)
+            check_refund_after_funding_reversal(funded_checkout, case_url, request, reversal_field,
+                                                parcel, monkeypatch, tmp_path)
             with sessions() as db:
                 assert db.get(Order, oid).payment.status == 'PAID'
                 assert db.get(SellerSettlement, parcel).credit == payable
@@ -503,7 +504,8 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
         assert db.scalars(select(WalletTransaction.amount).where(WalletTransaction.reference_id == str(parcel),
                                                                  WalletTransaction.tx_type == 'SELLER_SETTLEMENT')).all() == [payable]
 
-def check_refund_after_funding_reversal(target, form_url, original, reversal_field, parcel_id):
+def check_refund_after_funding_reversal(target, form_url, original, reversal_field, parcel_id,
+                                       monkeypatch, tmp_path):
     client, _, _, actor, _ = target
     # 7,003 customer freight + 1,000 retained subsidy - 7,202 Driver = 801 VND.
     refund = {key: value for key, value in original.items() if key != reversal_field}
@@ -573,8 +575,13 @@ def check_refund_after_funding_reversal(target, form_url, original, reversal_fie
     # Wrong amount must be rejected
     assert decision(target, case_id, 'FAILED_VERIFIED', 800, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
                     movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0].status_code == 422
-    verified = decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
-                        movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0]
+    def verify():
+        return decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED',
+                        evidence_ref='TEST-BANK-FAIL', movement_ref='bank-fail-ref-1', transfer_image=proof_b64)[0]
+
+    if reversal_field == 'local_shipping_platform_reversed_vnd':
+        exercise_failed_refund_proof_recovery(target, case_id, verify, monkeypatch, tmp_path)
+    verified = verify()
     assert verified.status_code == 200, verified.text
     # Idempotent replay with same proof succeeds; conflicting bank ref or proof image fails 409
     assert decision(target, case_id, 'FAILED_VERIFIED', 801, reason='NOT_EXECUTED', evidence_ref='TEST-BANK-FAIL',
@@ -590,3 +597,86 @@ def check_refund_after_funding_reversal(target, form_url, original, reversal_fie
     assert client.get(f'/api/v1/admin/finance/reconciliation/{case_id}/failed-evidence').status_code == 200
     assert decision(target, case_id, 'APPLIED', 801, reason='EVIDENCE_VERIFIED', evidence_ref='TEST-BANK-RETRY')[0].status_code == 409
     assert decision(target, case_id, 'REJECTED', None, reason='EVIDENCE_REJECTED')[0].status_code == 200
+
+
+def exercise_failed_refund_proof_recovery(target, case_id, verify, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+    from app.api import seller_finance
+    from app.models import SellerFinanceEvent
+    from app.services import refund_failure_proof
+
+    client, sessions, _, _, _ = target
+    proof_dir = tmp_path / 'failure-proofs'
+    proof_dir.mkdir()
+    monkeypatch.setattr(seller_finance, '_MEDIA_DIR', proof_dir)
+    prefix = f'finance_refund_proof_{case_id}_'
+    read_path = f'/api/v1/admin/finance/reconciliation/{case_id}/failed-evidence'
+    def event_ref():
+        with sessions() as db:
+            return db.scalar(select(SellerFinanceEvent.evidence_ref).where(
+                SellerFinanceEvent.subject_type == 'RECONCILE',
+                SellerFinanceEvent.subject_id == case_id,
+                SellerFinanceEvent.action == 'FAILED_VERIFIED'))
+
+    def failed_io(*_args, **_kwargs):
+        raise OSError('Fixture filesystem failure')
+
+    def failed_db(*_args, **_kwargs):
+        raise HTTPException(503, 'Fixture database failure')
+
+    flush = Session.flush
+
+    def fail_flush(db, *args, **kwargs):
+        if any(isinstance(row, SellerFinanceEvent) and row.action == 'FAILED_VERIFIED' for row in db.new):
+            failed_db()
+        return flush(db, *args, **kwargs)
+
+    for owner, attribute, failure in (
+        (refund_failure_proof.tempfile, 'NamedTemporaryFile', failed_io),
+        (refund_failure_proof.os, 'fsync', failed_io),
+        (refund_failure_proof.os, 'link', failed_io),
+        (refund_failure_proof, 'sync_directory', failed_io),
+        (seller_finance.finance, 'event', failed_db),
+        (Session, 'flush', fail_flush),
+    ):
+        with monkeypatch.context() as fault:
+            fault.setattr(owner, attribute, failure)
+            assert verify().status_code == 503
+        assert event_ref() is None
+        assert client.get(read_path).status_code == 404
+        assert not list(proof_dir.glob(f'{prefix}*'))
+
+    commit = Session.commit
+
+    def fail_commit(db):
+        if db.info.get('failed_refund_proof_case') == case_id:
+            assert len(list(proof_dir.glob(f'{prefix}*.proof'))) == 1
+            failed_db()
+        return commit(db)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Session, 'commit', fail_commit)
+        assert verify().status_code == 503
+    assert event_ref() is None and not list(proof_dir.glob(f'{prefix}*'))
+
+    # Model a killed worker after staging or publication, before the DB commit.
+    other = proof_dir / ('finance_refund_proof_' + '0' * 32 + '_' + 'c' * 64 + '.proof')
+    other.write_bytes(b'independent fixture proof')
+    (proof_dir / f'{prefix}a1b2c3d4.stage').write_bytes(b'unpublished stage')
+    (proof_dir / (prefix + 'b' * 64 + '.proof')).write_bytes(b'rolled-back proof')
+
+    def ambiguous_commit(db):
+        commit(db)
+        if db.info.get('failed_refund_proof_case') == case_id:
+            failed_db()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Session, 'commit', ambiguous_commit)
+        assert verify().status_code == 503
+    reference = event_ref()
+    assert reference and reference.startswith('failed-proof:')
+    kept = proof_dir / (prefix + reference.removeprefix('failed-proof:') + '.proof')
+    assert list(proof_dir.glob(f'{prefix}*')) == [kept]
+    assert other.read_bytes() == b'independent fixture proof'
+    assert client.get(read_path).status_code == 200

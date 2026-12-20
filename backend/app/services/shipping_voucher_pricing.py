@@ -114,6 +114,12 @@ class ShippingVoucherAllocation:
             raise ValueError('Snapshot tài trợ cước không hợp lệ.')
 
 
+def shipping_group_eligible(policy, group):
+    return (group.fulfillment in policy.methods and group.original_shipping_vnd > 0
+            and (policy.shop_id is None or group.shop_id == policy.shop_id)
+            and (not policy.destinations or group.destination in policy.destinations))
+
+
 def allocate_shipping_voucher(policy, groups, *, customer_id, at):
     """Use pre-voucher goods only to qualify; allocate the benefit over freight only."""
     _time(at)
@@ -125,10 +131,7 @@ def allocate_shipping_voucher(policy, groups, *, customer_id, at):
     keys = {(group.shop_id, group.fulfillment) for group in ordered}
     if len(keys) != len(ordered):
         raise ValueError('Nhóm giao bị lặp trong phiên checkout.')
-    eligible = [group for group in ordered
-                if group.fulfillment in policy.methods and group.original_shipping_vnd > 0
-                and (policy.shop_id is None or group.shop_id == policy.shop_id)
-                and (not policy.destinations or group.destination in policy.destinations)]
+    eligible = [group for group in ordered if shipping_group_eligible(policy, group)]
     if not eligible or sum(group.gross_goods_vnd for group in eligible) < policy.min_subtotal_vnd:
         raise ValueError('Các nhóm chưa đủ điều kiện áp dụng voucher cước.')
     shipping = sum(group.original_shipping_vnd for group in eligible)

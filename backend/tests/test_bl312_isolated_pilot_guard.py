@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config import Settings
+from app.services.payos import PayOSUnavailable
 from app.services import payos_orders
 
 
@@ -91,6 +92,13 @@ def test_bl312_sku_allowlist_guard(monkeypatch):
     assert exc.value.detail == "PAYOS_PILOT_SKU_NOT_ALLOWED"
 
 
+def test_bl312_runtime_does_not_use_the_real_provider(monkeypatch):
+    monkeypatch.setattr(payos_orders.settings, 'payos_isolated_pilot_test_enabled', True)
+    assert payos_orders.reconciliation_available() is False
+    with pytest.raises(PayOSUnavailable):
+        payos_orders.gateway(77)
+
+
 def test_bl312_production_write_policy_keeps_non_pilot_closed(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -122,6 +130,15 @@ def test_bl312_production_write_policy_keeps_non_pilot_closed(monkeypatch):
     monkeypatch.setattr(payos_orders.settings, "recovery_mode", False)
     monkeypatch.setattr(payos_orders.settings, "commercial_demo_read_only", False)
     monkeypatch.setattr(payos_orders.settings, "commercial_cod_checkout_enabled", False)
+    cfg = Settings(_env_file=None, **_base_commercial_env())
+    for name in (
+        "commercial_checkout_enabled", "payos_enabled", "payos_reconciliation_enabled",
+        "commercial_public_payos_enabled", "payos_payout_enabled",
+        "commercial_payos_wallet_funding_enabled", "commercial_payos_seller_funding_enabled",
+        "payos_verified_min_order_vnd", "commercial_payos_max_order_vnd",
+        "commercial_cod_after_order_id", "payos_pilot_customer_ids", "payos_pilot_sku_ids",
+    ):
+        monkeypatch.setattr(payos_orders.settings, name, getattr(cfg, name))
     monkeypatch.setattr(payos_orders, "isolated_pilot_order_id_allowed", lambda db, oid: oid == 77)
 
     client = TestClient(app)

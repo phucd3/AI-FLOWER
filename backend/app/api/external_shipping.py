@@ -212,7 +212,7 @@ def customer_capabilities(response:Response,user:User=Depends(current_user),db=D
 def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],response:Response,cart_item_ids:str|None=None,user:User=Depends(current_user),db=Depends(get_db)):
     from app.api import routes
     from app.models import CustomerAddress
-    from app.services import external_fulfillment as external
+    from app.services import external_fulfillment as external, payos_orders
     test_only()
     if user.role!='CUSTOMER' or user.status!='ACTIVE':raise HTTPException(403,'Chỉ Customer được chọn tuyến cho đơn mua.')
     address=db.scalar(select(CustomerAddress).where(CustomerAddress.id==address_id,CustomerAddress.customer_id==user.id))
@@ -237,8 +237,12 @@ def customer_options(address_id:Annotated[int,Query(gt=0,le=2147483647)],respons
             lines=[dict(cart_id=item.id,name=item.product.name,variant_name=item.variant.name,quantity=item.quantity) for item in lines],
             tariffs=[dict(id=rate.id,carrier=rate.carrier,service=rate.service,eta_min_days=rate.eta_min_days,eta_max_days=rate.eta_max_days) for rate in rates]))
     response.headers['Cache-Control']='no-store'
-    return dict(shops=groups,payment_available=routes.payos_checkout_available(db,user.id),payment_method='PAYOS',
-                carrier_api_integrated=False,stacked_goods_vouchers=routes.carrier_voucher_stack.available(db))
+    payment_available = routes.payos_checkout_available(db, user.id)
+    pilot_allowed = (payment_available and payos_orders.isolated_pilot_checkout_allowed(db, user.id, 'PAYOS')
+                     and len(shops) == 1 and payos_orders.pilot_sku_allowed(item.variant_id for item in items))
+    return dict(shops=groups,payment_available=payment_available,payment_method='PAYOS',
+                isolated_payos_pilot=pilot_allowed,carrier_api_integrated=False,
+                stacked_goods_vouchers=routes.carrier_voucher_stack.available(db))
 
 @router.post('/orders/external/quote')
 def order_quote(payload:CheckoutIn,response:Response,user:User=Depends(current_user),db=Depends(get_db)):

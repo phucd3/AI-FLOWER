@@ -20,6 +20,7 @@ import './sellerFinance.css'
 
 const labels = {
   PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', PROCESSING: 'Đang xử lý',
+  UNKNOWN: 'Chưa xác định kết quả ngân hàng', FAILED_VERIFIED: 'Đã xác minh chưa chi',
   PAID: 'Đã chi', APPLIED: 'Đã áp dụng', REJECTED: 'Từ chối', FAILED: 'Thất bại',
   SELLER_SETTLEMENT: 'Ghi có quyết toán', SELLER_WITHDRAWAL_HOLD: 'Giữ tiền rút',
   SELLER_PAYOS_TOPUP: 'Nạp tiền qua payOS',
@@ -40,7 +41,7 @@ const transitions = {
 const reasons = {
   BENEFICIARY_MISMATCH: 'Thông tin thụ hưởng không khớp',
   INELIGIBLE: 'Yêu cầu không đủ điều kiện',
-  BANK_REJECTED: 'Ngân hàng đã từ chối',
+  BANK_REJECTED: 'Ngân hàng đã từ chối', NOT_EXECUTED: 'Đã đối soát xác minh chưa chi',
   UNEXECUTED_CONFIRMED: 'Đã xác minh chưa thực hiện chuyển tiền',
   DUPLICATE_REQUEST: 'Yêu cầu trùng',
 }
@@ -569,10 +570,10 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const [preview, setPreview] = useState(null)
   const [failureDocuments,setFailureDocuments]=useState([]),[failureError,setFailureError]=useState('')
   useEffect(()=>{let active=true;setFailureDocuments([]);setFailureError('')
-    if(decision!=='FAILED_VERIFIED')return
+    if(decision!=='FAILED_VERIFIED' || row.local_bank_execution)return
     api.externalClaims(row.parcel_id,true).then(data=>{if(!carrierFinanceContext(data,row.parcel_id))throw new Error('Chứng từ kiện chưa đầy đủ.');if(active)setFailureDocuments(data.documents)}).catch(error=>{if(active)setFailureError(error.message)})
     return()=>{active=false}
-  },[decision,row.parcel_id])
+  },[decision,row.parcel_id,row.local_bank_execution])
   const data = row.details || {}
   const refund = row.kind === 'REFUND'
   const amounts = reconciliationAmounts(row)
@@ -586,6 +587,7 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const fundingAdjustment = freightReversal>0 && fundingOnly
   const budget = row.funding_return
   const unitAllocation=Array.isArray(data.unit_allocation)
+  const bankExecution = unitAllocation || row.local_bank_execution === true
   const executionState=row.execution_state||(row.approved_at?'APPROVED':'REQUESTED')
   const executionLabels={REQUESTED:'Yêu cầu hoàn · Đang giữ chỗ',APPROVED:'Đã duyệt · Chưa xác nhận hoàn',PROCESSING:'Đang xử lý · Tiếp tục giữ chỗ',UNKNOWN:'Giao dịch chưa xác định · Không chi lại',FAILED_VERIFIED:'Đã xác minh chưa chi',VERIFIED_SUCCEEDED:'Hoàn đã xác minh trên TEST',REJECTED_UNEXECUTED:'Đã từ chối · Giải phóng giữ chỗ'}
   const stagedPayos = refund && (!fundingOnly || unitAllocation || localFreightReversal > 0)
@@ -594,14 +596,16 @@ function ReconciliationCase({ row, policy, state, refresh }) {
   const external = refund && !fundingOnly && data.channel !== 'WALLET' || row.kind.endsWith('_DEBT')
   const positive = decision === 'APPLIED' || decision === 'APPROVED'
   const execution = decision === 'APPLIED' && external
-  const closeEnough = !execution || (reported !== '' && Math.round(Number(reported) * 100) === Math.round(amount * 100))
+  const bankFailure = decision === 'FAILED_VERIFIED' && row.local_bank_execution === true
+  const needsBankProof = execution || bankFailure
+  const closeEnough = !needsBankProof || (reported !== '' && Math.round(Number(reported) * 100) === Math.round(amount * 100))
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
   return <article className="financeBox" id={'finance-case-' + row.id}>
     <h4>{caseNames[row.kind]} · {row.shop_name || `Cửa hàng #${row.shop_id}`}</h4>
     <p>Đơn #{row.order_id} · Kiện #{row.parcel_id}{row.customer_name && ' · ' + row.customer_name}</p>
     <p><strong>{fundingAdjustment && row.status==='APPLIED' ? 'Đã đảo tài trợ cước'
       : fundingAdjustment && row.approved_at && row.status==='PENDING' ? 'Đã duyệt · Chờ ghi điều chỉnh'
-      : unitAllocation&&executionLabels[executionState]?executionLabels[executionState]:row.approved_at && row.status === 'PENDING' ? 'Đã duyệt · Chờ xác nhận đã chi'
+      : bankExecution&&executionLabels[executionState]?executionLabels[executionState]:row.approved_at && row.status === 'PENDING' ? 'Đã duyệt · Chờ xác nhận đã chi'
       : fundingOnly && row.status === 'APPLIED' ? 'Đã đối soát ngân sách ưu đãi'
       : refund && row.status === 'APPLIED' ? 'Đã hoàn tiền' : labels[row.status]}</strong>
       {' · '}{caseReasons[row.reason_code] || 'Xử lý ngoại lệ'} · Chứng từ {row.evidence_ref}</p>
@@ -627,23 +631,30 @@ function ReconciliationCase({ row, policy, state, refresh }) {
     </dl>
     <details onToggle={async event => {
       if (!event.currentTarget.open || history !== undefined) return
-      try { setHistory((await api.adminReconciliationCaseDetail(row.id)).history || []) }
+      try { setHistory(await api.adminReconciliationCaseDetail(row.id)) }
       catch { setHistory(null) }
     }}>
       <summary>Lịch sử xử lý và chứng từ</summary>
-      {history && <History rows={history} />}
+      {history && <History rows={history.history || []} />}
+      {history?.failed_evidence?.unavailable && <p role="alert">Chứng từ xác minh chưa chi chưa khả dụng. Cần đối soát.</p>}
+      {history?.failed_evidence && !history.failed_evidence.unavailable && <>
+        <p>Mã giao dịch chưa chi {history.failed_evidence.movement_ref} · {money(history.failed_evidence.verified_amount_vnd)}</p>
+        <p>SHA-256 của ảnh chứng từ <code>{history.failed_evidence.proof_sha256}</code></p>
+        <AuthorizedDeliveryPhoto url={history.failed_evidence.url} alt="Ảnh chứng từ xác minh chưa chi" className="codEvidenceFull" />
+      </>}
       {history === null && <p role="alert">Không tải được lịch sử.</p>}
       {row.movement_ref && <p>Mã giao dịch {row.movement_ref}</p>}
       {row.transfer_evidence_url && <AuthorizedDeliveryPhoto url={row.transfer_evidence_url} alt="Ảnh chứng từ chuyển tiền" className="codEvidenceFull"/>}
     </details>
     {row.status === 'PENDING' && <FinancialActionBoundary><form className="financeForm" onSubmit={event => state.submit(event, async fields => {
-      if (positive && !amountReady) throw new Error('Hồ sơ chưa đủ dữ liệu số tiền để phê duyệt hoặc xác nhận tiền')
+      if ((positive || bankFailure) && !amountReady) throw new Error('Hồ sơ chưa đủ dữ liệu số tiền để phê duyệt hoặc xác nhận tiền')
       if (!closeEnough) throw new Error('Số tiền trên chứng từ khác số tiền phải xử lý')
+      if (bankFailure && !fields.failure_confirmed) throw new Error('Cần xác nhận đã đối soát giao dịch chưa chi')
       await api.adminDecideReconciliation(row.id, {
         status: decision, reason: positive ? 'EVIDENCE_VERIFIED' : ['NEEDS_EVIDENCE','PROCESSING','UNKNOWN'].includes(decision) ? 'EVIDENCE_INCOMPLETE' : decision==='FAILED_VERIFIED'?'NOT_EXECUTED':'EVIDENCE_REJECTED',
-        evidence_ref: fields.evidence_ref, movement_ref: execution ? fields.movement_ref : undefined,
-        verified_amount: positive && row.kind !== 'SHIPPING' ? (execution ? Number(reported) : amount) : undefined,
-        transfer_image: execution && stagedPayos ? await encodedEvidence(fields.transfer_image) : undefined,
+        evidence_ref: fields.evidence_ref, movement_ref: needsBankProof ? fields.movement_ref : undefined,
+        verified_amount: needsBankProof ? Number(reported) : positive && row.kind !== 'SHIPPING' ? amount : undefined,
+        transfer_image: (bankFailure || execution && stagedPayos) ? await encodedEvidence(fields.transfer_image) : undefined,
       }, { title: (fundingAdjustment ? 'Đảo tài trợ cước sàn' : fundingOnly ? 'Hoàn ngân sách ưu đãi' : caseNames[row.kind]) + ' · Đơn #' + row.order_id,
         recipient: refund && !fundingOnly ? row.customer_name : row.shop_name,
         amount: freightReversal ? freightReversal + (amount ?? 0) : budget ? amounts.fundingTotal : amount })
@@ -657,23 +668,26 @@ function ReconciliationCase({ row, policy, state, refresh }) {
         <option value="">Chọn thao tác</option>
         <option value={approval ? 'APPROVED' : 'APPLIED'} disabled={!amountReady||executionState==='FAILED_VERIFIED'}>{fundingAdjustment ? (approval ? 'Duyệt điều chỉnh tài trợ' : 'Ghi nhận đảo tài trợ') :
           approval ? 'Duyệt để chuyển thủ công' : external ? 'Xác nhận đã chi / thu' : 'Duyệt'}</option>
-        {unitAllocation&&amount>0&&row.approved_at&&executionState==='APPROVED'&&<option value="PROCESSING">Ghi nhận đang xử lý</option>}
-        {unitAllocation&&amount>0&&['PROCESSING','UNKNOWN'].includes(executionState)&&<><option value="UNKNOWN">Kết quả giao dịch chưa xác định</option><option value="FAILED_VERIFIED">Xác minh chưa chi · cần chứng từ riêng</option></>}
+        {bankExecution&&amount>0&&row.approved_at&&executionState==='APPROVED'&&<option value="PROCESSING">Ghi nhận đang xử lý</option>}
+        {bankExecution&&amount>0&&['PROCESSING','UNKNOWN'].includes(executionState)&&<><option value="UNKNOWN">Kết quả giao dịch chưa xác định</option><option value="FAILED_VERIFIED">Xác minh chưa chi · cần chứng từ riêng</option></>}
         <option value="NEEDS_EVIDENCE" disabled={!!row.approved_at}>Yêu cầu bổ sung</option><option value="REJECTED" disabled={['PROCESSING','UNKNOWN'].includes(executionState)}>Từ chối</option>
       </select></label>
       {decision && <>
-        {decision==='FAILED_VERIFIED'&&<p>Chọn ảnh chứng từ xác minh giao dịch chưa chi của đúng kiện. Đối soát trước khi giải phóng giữ chỗ.</p>}
+        {decision==='FAILED_VERIFIED'&&<p>{bankFailure
+          ? 'Đối soát kết quả ngân hàng trước khi xác minh chưa chi. Việc tải ảnh lên chưa xác nhận kết quả giao dịch.'
+          : 'Chọn ảnh chứng từ xác minh giao dịch chưa chi của đúng kiện. Đối soát trước khi giải phóng giữ chỗ.'}</p>}
         {unitAllocation&&decision==='APPLIED'&&amount>0&&<p>Xác minh chứng từ chuyển khoản thủ công trên TEST; không phải xác nhận từ API payOS.</p>}
-        {decision==='FAILED_VERIFIED'?<label>Chứng từ xác minh chưa chi<select name="evidence_ref" aria-label="Chứng từ xác minh chưa chi" required defaultValue=""><option value="">Chọn ảnh chứng từ của kiện</option>{failureDocuments.map(doc=><option key={doc.id} value={'external-doc:'+doc.id}>Ảnh chứng từ · {when(doc.created_at)}</option>)}</select>{failureError&&<span role="alert">{failureError}</span>}</label>:<label>Mã chứng từ<input name="evidence_ref" key={decision} defaultValue={positive && !execution ? row.evidence_ref : ''} required minLength={6} maxLength={100}/></label>}
-        {execution && <>
+        {decision==='FAILED_VERIFIED'&&!bankFailure?<label>Chứng từ xác minh chưa chi<select name="evidence_ref" aria-label="Chứng từ xác minh chưa chi" required defaultValue=""><option value="">Chọn ảnh chứng từ của kiện</option>{failureDocuments.map(doc=><option key={doc.id} value={'external-doc:'+doc.id}>Ảnh chứng từ · {when(doc.created_at)}</option>)}</select>{failureError&&<span role="alert">{failureError}</span>}</label>:<label>Mã chứng từ<input name="evidence_ref" key={decision} defaultValue={positive && !execution ? row.evidence_ref : ''} required minLength={6} maxLength={100}/></label>}
+        {needsBankProof && <>
           <label>Mã giao dịch ngân hàng<input name="movement_ref" required minLength={6} maxLength={100}/></label>
           <label>Số tiền trên chứng từ (VND)<input type="number" step=".01" min="0" value={reported} onChange={e => setReported(e.target.value)} required/></label>
           {reported !== '' && !closeEnough && <p role="alert">Chứng từ chưa khớp {money(amount)}.</p>}
-          {stagedPayos && <label>Ảnh chứng từ (tối đa 2 MB)<input type="file" name="transfer_image" accept="image/jpeg,image/png,image/webp" required
+          {(stagedPayos || bankFailure) && <label>Ảnh chứng từ (tối đa 2 MB)<input type="file" name="transfer_image" accept="image/jpeg,image/png,image/webp" required
             onChange={event => setPreview(event.target.files[0] ? URL.createObjectURL(event.target.files[0]) : null)}/></label>}
+          {bankFailure && <label><input type="checkbox" name="failure_confirmed" required />Tôi đã đối soát chứng từ ngân hàng và xác minh giao dịch chưa chi.</label>}
           {preview && <img className="codEvidenceFull" src={preview} alt="Xem trước ảnh chứng từ" />}
         </>}
-        <button className="secondary" disabled={state.busy || !closeEnough || (positive && !amountReady)}>Lưu thao tác</button>
+        <button className="secondary" disabled={state.busy || !closeEnough || ((positive || bankFailure) && !amountReady)}>Lưu thao tác</button>
       </>}
     </form></FinancialActionBoundary>}
   </article>

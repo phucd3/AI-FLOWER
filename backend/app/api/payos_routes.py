@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from uuid import UUID
@@ -13,7 +13,7 @@ from typing import Literal
 from app.auth import current_user
 from app.database import get_db
 from app.production_policy import operational_guard
-from app.models import User
+from app.models import Order, User
 from app.config import settings
 from app.services import finance_approval, financial_ledger_w03, payment_policy, payos_lookup
 from app.services import wallet_funding as funding
@@ -48,10 +48,15 @@ def _require_funding_reconciliation(db):
         raise _offline()
 
 
-def _payos_order(db, order_id, customer_id=None):
-    order = lock_order(db, order_id, customer_id)
+def _payos_order(db, order_id, customer_id=None, *, lock=True):
+    if lock:
+        order = lock_order(db, order_id, customer_id)
+    else:
+        order = db.scalar(select(Order).where(Order.id == order_id, Order.customer_id == customer_id))
     if not order or not order.payment or order.payment.method != 'PAYOS':
         raise HTTPException(404, 'Đơn thanh toán VietQR không tồn tại')
+    if lock and operational_guard() and not isolated_pilot_order_allowed(db, order):
+        raise HTTPException(403, 'Đơn ngoài phạm vi payOS pilot.')
     return order
 
 
@@ -209,9 +214,11 @@ def availability(response: Response, user: User = Depends(current_user), db: Ses
 def get_status(order_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_customer(user)
     _require_ledger(db)
-    order = _payos_order(db, order_id, user.id)
+    order = _payos_order(db, order_id, user.id, lock=False)
     response.headers['Cache-Control'] = 'no-store'
-    return payment_view(db, order, payos_attempt(db, order_id), can_create=checkout_available(db, user.id))
+    eligible_order = not operational_guard() or isolated_pilot_order_allowed(db, order)
+    return payment_view(db, order, payos_attempt(db, order_id),
+                        can_create=eligible_order and checkout_available(db, user.id))
 
 
 @router.post('/orders/{order_id}/payments/payos')
@@ -305,9 +312,6 @@ def _receive_notification(raw: bytes, db: Session):
                 raise HTTPException(503, 'PAYMENT_REFERENCE_NOT_FOUND', headers={'Retry-After': '60'})
             return  # Preserve the deployed provider's sample protocol outside W02.
         order = _payos_order(db, hint['order_id'])
-        if operational_guard() and not isolated_pilot_order_allowed(db, order):
-            from app.commercial_cod import require_finance_closed
-            require_finance_closed()
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
             _keep_early_callback(db, adapter, body, data, intent_of(attempt))

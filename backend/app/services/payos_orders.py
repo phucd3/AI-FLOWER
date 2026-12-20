@@ -4,12 +4,12 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app import commercial_runtime
-from app.models import Order
+from app.models import Order, OrderItem, Payment, SellerOrder
 from app.railway_staging import verify_environment
 from app.services.delivery_job_status import ROUTING_REVIEW
 from app.services import dispatch_cutoff, loyalty_checkout, minimum_order_payable
@@ -20,7 +20,7 @@ from app.services.payment_attempts import (
     payos_schema_exists, record_observation, record_payos_receipt,
 )
 from app.services.payment_providers import PaymentIntent, PaymentObservation, PaymentProtocolError, PaymentStatus
-from app.services.payos import PayOSCheckout, valid_frontend_origin
+from app.services.payos import PayOSCheckout, PayOSUnavailable, valid_frontend_origin
 from app.services.payos_description import ORDER_PREFIX, payment_description, payment_lookup_fields
 from app.services.routing_location_service import verified_payos_route
 
@@ -30,6 +30,10 @@ BUSINESS_TZ = timezone(timedelta(hours=7))
 
 
 def reconciliation_available() -> bool:
+    # The isolated pilot requires the fixture simulator. Runtime credentials
+    # cannot turn the default provider transport into a TEST adapter.
+    if settings.payos_isolated_pilot_test_enabled:
+        return False
     if ((not settings.commercial_live and settings.app_env != 'production') or not settings.payos_reconciliation_enabled
             or not all(secret.get_secret_value().strip() for secret in
                        (settings.payos_client_id, settings.payos_api_key, settings.payos_checksum_key))):
@@ -49,14 +53,44 @@ def isolated_pilot_enabled() -> bool:
         settings.commercial_live and settings.commercial_data_mode == 'TEST'
         and settings.payos_isolated_pilot_test_enabled
         and settings.commercial_operational_guard_enabled
+        and settings.commercial_checkout_enabled
+        and settings.payos_enabled and settings.payos_reconciliation_enabled
+        and not settings.commercial_public_payos_enabled and not settings.payos_payout_enabled
+        and not settings.commercial_payos_wallet_funding_enabled
+        and not settings.commercial_payos_seller_funding_enabled
+        and not settings.financial_ledger_w03_test_enabled and not settings.payment_policy_test_enabled
+        and settings.payos_verified_min_order_vnd == settings.commercial_payos_max_order_vnd == 2000
+        and settings.commercial_cod_after_order_id is not None
+        and bool(settings.payos_pilot_customer_ids) and bool(settings.payos_pilot_sku_ids)
         and not settings.recovery_mode and not settings.demo_read_only
     )
 
 
+def isolated_pilot_database(db: Session) -> bool:
+    if not isolated_pilot_enabled() or db.get_bind().dialect.name != 'postgresql':
+        return False
+    if db.scalar(text("SELECT to_regclass('public.commercial_provenance')")) is None:
+        return False
+    return bool(db.scalar(text(
+        "SELECT count(*)=1 AND bool_and(data_mode='TEST') FROM public.commercial_provenance"
+    )))
+
+
+def isolated_pilot_checkout_allowed(db: Session, customer_id: int, method: str) -> bool:
+    return (
+        method == 'PAYOS'
+        and customer_id in settings.payos_pilot_customer_ids
+        and settings.commercial_checkout_available_for(customer_id)
+        and isolated_pilot_database(db)
+    )
+
+
 def lock_pilot_slot(db: Session) -> None:
-    if isolated_pilot_enabled() and db.get_bind().dialect.name == 'postgresql':
-        from sqlalchemy import text
-        db.execute(text('SELECT pg_advisory_xact_lock(414914059, 2000)'))
+    # The fresh slot check following this lock must see the winner's committed row.
+    if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
+        from fastapi import HTTPException
+        raise HTTPException(503, 'PAYOS_PILOT_REQUIRES_READ_COMMITTED')
+    db.execute(text('SELECT pg_advisory_xact_lock(414914059, 2000)'))
 
 
 def pilot_slot_used(db: Session) -> bool:
@@ -81,34 +115,33 @@ def pilot_slot_used(db: Session) -> bool:
 
 
 def isolated_pilot_order_allowed(db: Session, order) -> bool:
-    if not isolated_pilot_enabled() or order is None or db.get_bind().dialect.name != 'postgresql':
-        return False
-    floor = settings.commercial_cod_after_order_id
-    payment = getattr(order, 'payment', None)
-    if (floor is None or order.id is None or order.id <= floor or not payment or payment.method != 'PAYOS'
-            or order.total_amount != 2000 or payment.amount != 2000
-            or order.customer_id not in settings.payos_pilot_customer_ids
-            or not pilot_sku_allowed(item.variant_id for item in order.items)):
-        return False
-    from sqlalchemy import text
-    return bool(db.scalar(text("""
-        SELECT EXISTS (
-            SELECT 1 FROM public.commercial_order_origin x
-            WHERE x.order_id = :order_id
-              AND x.data_mode = 'TEST'
-              AND x.source = 'TEST'
-              AND x.money_version = 1
-        )
-    """), {'order_id': order.id}))
+    return order is not None and isolated_pilot_order_id_allowed(db, order.id)
 
 
 def isolated_pilot_order_id_allowed(db: Session, order_id: int) -> bool:
-    if not isolated_pilot_enabled() or order_id is None:
+    if order_id is None or not isolated_pilot_database(db) or order_id <= settings.commercial_cod_after_order_id:
         return False
-    return isolated_pilot_order_allowed(db, db.get(Order, order_id))
+    origin = text("""EXISTS (
+        SELECT 1 FROM public.commercial_order_origin x
+        WHERE x.order_id = orders.id AND x.data_mode='TEST' AND x.source='TEST' AND x.money_version=1
+    )""")
+    items = select(OrderItem.id).where(OrderItem.order_id == order_id)
+    unauthorized_item = items.where(
+        (OrderItem.variant_id.is_(None)) | (OrderItem.variant_id.not_in(settings.payos_pilot_sku_ids))
+    )
+    parcels = select(func.count()).select_from(SellerOrder).where(SellerOrder.order_id == order_id).scalar_subquery()
+    customer_id = db.scalar(select(Order.customer_id).join(Payment).where(
+        Order.id == order_id, Order.total_amount == 2000, Payment.method == 'PAYOS', Payment.amount == 2000,
+        Order.customer_id.in_(settings.payos_pilot_customer_ids), origin, items.exists(),
+        ~unauthorized_item.exists(), parcels == 1,
+    ))
+    return customer_id is not None and settings.commercial_checkout_available_for(customer_id)
 
 
 def checkout_available(db: Session, user_id: int) -> bool:
+    from app.production_policy import operational_guard
+    if operational_guard() and not isolated_pilot_checkout_allowed(db, user_id, 'PAYOS'):
+        return False
     public_payos = settings.commercial_live and settings.commercial_public_payos_enabled
     return (settings.payos_enabled and reconciliation_available() and not settings.recovery_mode
             and (not settings.commercial_live or settings.commercial_checkout_available_for(user_id))
@@ -137,6 +170,8 @@ def require_pilot_skus(variant_ids) -> None:
 
 
 def gateway(order_id: int | None = None) -> PayOSCheckout:
+    if settings.payos_isolated_pilot_test_enabled:
+        raise PayOSUnavailable('The isolated payOS pilot requires the TEST fixture provider')
     url = f'{settings.payos_frontend_origin}/orders/{order_id}/payment' if order_id is not None else ''
     return PayOSCheckout(settings.payos_client_id.get_secret_value(), settings.payos_api_key.get_secret_value(),
                          settings.payos_checksum_key.get_secret_value(), url)
@@ -264,7 +299,9 @@ def store_hosted_link(db: Session, order, hosted):
 
 def apply_observation(db: Session, order, attempt, observation):
     from app.commercial_cod import require_finance_closed
-    if not isolated_pilot_order_allowed(db, order):
+    if isolated_pilot_order_allowed(db, order):
+        db.info['payos_pilot_mutation_order_id'] = order.id
+    else:
         require_finance_closed()
     if observation.provider_link_id:
         bind_payos_link(db, attempt, observation.provider_link_id)

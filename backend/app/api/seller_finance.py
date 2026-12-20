@@ -5,6 +5,7 @@ from binascii import Error as BinasciiError
 from hashlib import sha256
 import hmac
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -31,7 +32,7 @@ from app.models import (
 )
 from app.services import commercial_vouchers, financial_reconciliation as reconciliation
 from app.services import cod_failed_advance, cod_service as cod, driver_wallet, finance_approval
-from app.services import seller_finance_service as finance
+from app.services import refund_failure_proof, seller_finance_service as finance
 from app.services.payos import PayOSUnavailable, PayOSPayout, PaymentProtocolError
 
 router = APIRouter()
@@ -902,7 +903,11 @@ def case_view(row, seller_id, order_id, shop_id, db=None):
         funding_return = {"seller_vnd": sum(line["seller_vnd"] or 0 for line in lines),
                           "platform_vnd": sum(line["platform_vnd"] or 0 for line in lines)}
     from app.services.external_refund_workflow import execution_state
-    return dict(execution_state=execution_state(db,row) if db is not None else row.status,id=row.id, request_key=row.request_key, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
+    from app.services import local_shipping_vouchers
+
+    local_bank_execution = bool(parcel and row.kind == 'REFUND' and row.details.get('channel') == 'PAYOS'
+                                and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id)))
+    return dict(local_bank_execution=local_bank_execution, execution_state=execution_state(db,row) if db is not None else row.status,id=row.id, request_key=row.request_key, parcel_id=row.parcel_id, seller_id=seller_id, order_id=order_id,
                 shop_id=shop_id, shop_name=parcel.shop.name if parcel else None,
                 customer_name=customer.full_name if customer else None,
                 approved_by=approved.actor_id if approved else None, approved_at=approved.created_at if approved else None,
@@ -988,6 +993,16 @@ def reconciliation_detail(case_id: str, user: User = Depends(current_user), db: 
         if adjustments or parcel.fulfillment_method == "EXTERNAL":
             result["shop_voucher_adjustments"] = adjustments
     result["history"] = timeline(db, "RECONCILE", row.id, admin=True)
+    event = _failed_verification_event(db, case_id)
+    if event and (event.evidence_ref or '').startswith('failed-proof:'):
+        result['failed_evidence'] = {'url': f'/api/v1/admin/finance/reconciliation/{case_id}/failed-evidence'}
+        try:
+            record = _read_failed_verification(row, event)
+        except HTTPException:
+            result['failed_evidence']['unavailable'] = True
+        else:
+            result['failed_evidence'].update({key: record.metadata[key] for key in (
+                'movement_ref', 'verified_amount_vnd', 'proof_sha256')})
     return result
 
 
@@ -1018,6 +1033,36 @@ def _approved_finance_case(db, case_id):
         SellerFinanceEvent.action == "APPROVED"))
 
 
+def _failed_verification_event(db, case_id):
+    return db.scalar(select(SellerFinanceEvent).where(
+        SellerFinanceEvent.subject_type == 'RECONCILE',
+        SellerFinanceEvent.subject_id == case_id,
+        SellerFinanceEvent.action == 'FAILED_VERIFIED',
+    ))
+
+
+def _read_failed_verification(case, event):
+    return refund_failure_proof.read(_MEDIA_DIR, case.id, event.evidence_ref,
+                                     parcel_id=case.parcel_id, actor=event.actor_id)
+
+
+def _reconcile_failed_proof_after_rollback(db, case_id):
+    # A commit error may occur after the server committed. Recheck the event in
+    # a fresh transaction under the same Order lock before touching any file.
+    try:
+        db.rollback()
+        case = db.get(FinancialCase, case_id)
+        if case is not None:
+            reconciliation.lock_parcel(db, case.parcel_id)
+            event = _failed_verification_event(db, case_id)
+            refund_failure_proof.reconcile(_MEDIA_DIR, case_id, event.evidence_ref if event else None)
+    except Exception:
+        # A later validated retry performs the same lock-protected recovery.
+        logging.getLogger(__name__).warning('Domestic refund evidence reconciliation deferred')
+    finally:
+        db.rollback()
+
+
 def _apply_finance_decision(db, case_id, payload, actor, amount):
     case = db.get(FinancialCase, case_id)
     if not case:
@@ -1032,6 +1077,11 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
     from app.services import local_shipping_remittance, local_shipping_vouchers
     carrier=candidate is not None and external_finance.external(candidate)
     local_payos = case.kind == 'REFUND' and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
+    if local_payos and approved:
+        # An authorized decision is also a recovery point after a worker crash.
+        # The Order lock serializes recovery with any in-flight proof publisher.
+        committed_proof = _failed_verification_event(db, case.id)
+        refund_failure_proof.reconcile(_MEDIA_DIR, case.id, committed_proof.evidence_ref if committed_proof else None)
     if payload.status in {'PROCESSING','UNKNOWN','FAILED_VERIFIED'}:
         if Decimal(case.details.get('goods',0))+Decimal(case.details.get('freight',0))<=0:raise HTTPException(409,'Đảo ưu đãi không có giao dịch tiền mặt để chuyển sang trạng thái ngân hàng.')
         if not (carrier or local_payos) or case.status!='PENDING' or not approved:
@@ -1062,59 +1112,36 @@ def _apply_finance_decision(db, case_id, payload, actor, amount):
                 except (BinasciiError, ValueError):
                     raise HTTPException(422,'Ảnh chứng từ xác minh chưa chi không hợp lệ.') from None
                 media_type, extension = _validated_photo(data, '', '')
-                digest = sha256(data).hexdigest()
-                event_evidence = f'failed-proof:{digest}'
-                failed_artifact = (data, media_type, extension, digest, gross, payload.movement_ref.strip())
-        prior=db.scalar(select(SellerFinanceEvent).where(SellerFinanceEvent.subject_type=='RECONCILE',SellerFinanceEvent.subject_id==case.id,SellerFinanceEvent.action==payload.status))
-        if prior:
-            if prior.actor_id!=actor or prior.evidence_ref!=event_evidence or prior.reason_code!=payload.reason:raise HTTPException(409,'Trạng thái đã có chứng từ khác.')
-            if failed_artifact is not None:
-                _, _, _, digest, gross, bank_ref = failed_artifact
-                meta_path = (_MEDIA_DIR / f"finance_failed_{case.id}_{digest}.json").resolve()
-                if meta_path.parent != _MEDIA_DIR.resolve() or not meta_path.is_file():
-                    raise HTTPException(409,'Chứng từ xác minh chưa chi bị thiếu; cần đối soát.')
-                existing_meta = json.loads(meta_path.read_text(encoding='utf-8'))
-                if existing_meta.get('movement_ref') != bank_ref or existing_meta.get('verified_amount_vnd') != str(gross):
-                    raise HTTPException(409,'Trạng thái đã có mã giao dịch hoặc số tiền khác.')
-            return case
-        finance.event(db,actor,'RECONCILE',case.id,payload.status,evidence=event_evidence,reason=payload.reason)
-        db.flush()  # Ensure DB trigger validates before writing immutable proof files.
+                failed_artifact = refund_failure_proof.Proof({
+                    'case_id': case.id, 'parcel_id': parcel.id, 'verified_by': actor,
+                    'movement_ref': payload.movement_ref, 'verified_amount_vnd': str(gross),
+                    'outcome': 'NOT_EXECUTED', 'proof_sha256': sha256(data).hexdigest(),
+                    'proof_type': media_type, 'proof_extension': extension,
+                    'evidence_ref': payload.evidence_ref,
+                }, data)
+                event_evidence = failed_artifact.reference()
+        prior = db.scalar(select(SellerFinanceEvent).where(
+            SellerFinanceEvent.subject_type == 'RECONCILE', SellerFinanceEvent.subject_id == case.id,
+            SellerFinanceEvent.action == payload.status))
         if failed_artifact is not None:
-            data, media_type, extension, digest, gross, bank_ref = failed_artifact
-            media_root = _MEDIA_DIR.resolve()
-            proof_path = (media_root / f"finance_failed_{case.id}_{digest}{extension}").resolve()
-            meta_path = (media_root / f"finance_failed_{case.id}_{digest}.json").resolve()
-            if proof_path.parent != media_root or meta_path.parent != media_root:
-                raise HTTPException(409, 'Đường dẫn chứng từ không hợp lệ.')
-            metadata = json.dumps({
-                'case_id': case.id,
-                'parcel_id': parcel.id,
-                'movement_ref': bank_ref,
-                'verified_amount_vnd': str(gross),
-                'outcome': 'NOT_EXECUTED',
-                'verified_by': actor,
-                'proof_sha256': digest,
-                'proof_type': media_type,
-                'proof_extension': extension,
-            }, sort_keys=True).encode('utf-8')
-            for target_path, content in ((proof_path, data), (meta_path, metadata)):
-                if target_path.is_file():
-                    if sha256(target_path.read_bytes()).hexdigest() != sha256(content).hexdigest():
-                        raise HTTPException(409, 'Nội dung chứng từ xác minh chưa chi không khớp hồ sơ.')
-                else:
-                    temp = None
-                    try:
-                        with tempfile.NamedTemporaryFile(dir=media_root, delete=False) as output:
-                            temp = Path(output.name)
-                            output.write(content)
-                            output.flush()
-                            os.fsync(output.fileno())
-                        os.link(temp, target_path)
-                    except OSError:
-                        raise HTTPException(503, 'Chưa lưu được chứng từ xác minh chưa chi.') from None
-                    finally:
-                        if temp:
-                            temp.unlink(missing_ok=True)
+            db.info['failed_refund_proof_case'] = case.id
+        if prior:
+            same_evidence = prior.evidence_ref == event_evidence
+            if failed_artifact is not None:
+                existing = _read_failed_verification(case, prior)
+                # A proof committed before this release has no envelope hash
+                # or recorded display reference. Match the immutable fields.
+                expected = dict(failed_artifact.metadata)
+                if 'evidence_ref' not in existing.metadata:
+                    expected.pop('evidence_ref')
+                same_evidence = existing.metadata == expected and existing.image == failed_artifact.image
+            if prior.actor_id != actor or prior.reason_code != payload.reason or not same_evidence:
+                raise HTTPException(409, 'Trạng thái đã có chứng từ khác.')
+            return case
+        finance.event(db, actor, 'RECONCILE', case.id, payload.status, evidence=event_evidence, reason=payload.reason)
+        db.flush()  # Validate the DB trigger before publishing the immutable envelope.
+        if failed_artifact is not None:
+            refund_failure_proof.publish(_MEDIA_DIR, case.id, failed_artifact)
         return case
     if payload.status == "NEEDS_EVIDENCE":
         if (case.status != "PENDING" or approved or payload.movement_ref or amount is not None
@@ -1225,32 +1252,13 @@ def reconciliation_evidence(case_id: str, user: User = Depends(current_user), db
 @router.get("/admin/finance/reconciliation/{case_id}/failed-evidence")
 def reconciliation_failed_evidence(case_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
     reconciliation_actor(user)
-    event = db.scalar(select(SellerFinanceEvent).where(
-        SellerFinanceEvent.subject_type == "RECONCILE",
-        SellerFinanceEvent.subject_id == case_id,
-        SellerFinanceEvent.action == "FAILED_VERIFIED",
-    ))
-    if not event or not (event.evidence_ref or "").startswith("failed-proof:"):
-        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
-    digest = event.evidence_ref.removeprefix("failed-proof:")
-    if not re.fullmatch(r"[a-f0-9]{64}", digest):
-        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
-    meta_path = (_MEDIA_DIR / f"finance_failed_{case_id}_{digest}.json").resolve()
-    if meta_path.parent != _MEDIA_DIR.resolve() or not meta_path.is_file():
-        raise HTTPException(404, "Không tìm thấy chứng từ xác minh chưa chi")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    extension = meta.get("proof_extension")
-    proof_type = meta.get("proof_type")
-    if (extension not in {".jpg", ".png", ".webp"} or proof_type not in {"image/jpeg", "image/png", "image/webp"}
-            or meta.get("proof_sha256") != digest):
-        raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
-    path = (_MEDIA_DIR / f"finance_failed_{case_id}_{digest}{extension}").resolve()
-    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
-        raise HTTPException(404, "Không tìm thấy ảnh chứng từ xác minh chưa chi")
-    if sha256(path.read_bytes()).hexdigest() != digest:
-        raise HTTPException(409, "Chứng từ lưu trữ không khớp hồ sơ")
-    return FileResponse(path, media_type=proof_type,
-                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    case = db.get(FinancialCase, case_id)
+    event = _failed_verification_event(db, case_id)
+    if not case or not event or not (event.evidence_ref or '').startswith('failed-proof:'):
+        raise HTTPException(404, refund_failure_proof.MISSING)
+    proof = _read_failed_verification(case, event)
+    return Response(proof.image, media_type=proof.metadata['proof_type'],
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/admin/finance/reconciliation/{case_id}/decision", dependencies=[Depends(finance_approval.confirm_sensitive)])
@@ -1264,7 +1272,14 @@ def review_reconciliation(case_id: str, payload: CaseDecisionIn,
     from app.services import external_finance
     candidate=db.scalar(select(SellerOrder).join(FinancialCase,FinancialCase.parcel_id==SellerOrder.id).where(FinancialCase.id==case_id))
     if candidate is not None and external_finance.external(candidate):external_finance.operator(db,user)
-    row = commit_conflict_safe(db, lambda: _apply_finance_decision(db, case_id, payload, user.id, amount))
+    try:
+        row = commit_conflict_safe(db, lambda: _apply_finance_decision(db, case_id, payload, user.id, amount))
+    except Exception:
+        proof_case = db.info.pop('failed_refund_proof_case', None)
+        if proof_case is not None:
+            _reconcile_failed_proof_after_rollback(db, proof_case)
+        raise
+    db.info.pop('failed_refund_proof_case', None)
     parcel = db.get(SellerOrder, row.parcel_id)
     return case_view(row, parcel.seller_id, parcel.order_id, parcel.shop_id, db=db)
 

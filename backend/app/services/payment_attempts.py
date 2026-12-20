@@ -56,9 +56,16 @@ def payos_attempt(db: Session, order_id: int, *, lock: bool = False):
     return db.execute(text(query + (' FOR UPDATE' if lock else '')), {'id': order_id}).mappings().one_or_none()
 
 
+def _require_payos_order_write(db: Session, order_id) -> None:
+    from app.commercial_cod import guarded, require_finance_closed
+    from app.services.payos_orders import isolated_pilot_order_id_allowed
+
+    if guarded() and not isolated_pilot_order_id_allowed(db, order_id):
+        require_finance_closed()
+
+
 def create_payos_attempt(db: Session, *, attempt_id, order_id, amount, expires_at):
-    from app.commercial_cod import require_finance_closed
-    require_finance_closed()
+    _require_payos_order_write(db, order_id)
     return db.execute(text('''
         INSERT INTO public.external_payment_attempts
             (id, order_id, provider, amount_vnd, status, reference, idempotency_key, provider_request_id, expires_at)
@@ -75,8 +82,7 @@ def payos_attempt_by_code(db: Session, code: str, *, lock: bool = False):
 
 
 def bind_payos_link(db: Session, attempt, link_id: str, checkout_url=None, qr_payload=None) -> None:
-    from app.commercial_cod import require_finance_closed
-    require_finance_closed()
+    _require_payos_order_write(db, attempt.get('order_id'))
     if attempt['provider_link_id'] not in (None, link_id):
         raise PaymentProtocolError('Conflicting payOS link ID')
     db.execute(text('''
@@ -96,8 +102,7 @@ def payos_review_required(db: Session, attempt_id) -> bool:
 
 def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition: str,
                          *, amount_vnd: int | None = None) -> bool:
-    from app.commercial_cod import require_finance_closed
-    require_finance_closed()
+    _require_payos_order_write(db, attempt.get('order_id'))
     from app.services import financial_ledger_w03 as ledger
 
     amount = attempt['amount_vnd'] if amount_vnd is None else amount_vnd
@@ -130,8 +135,12 @@ def record_payos_receipt(db: Session, attempt, transaction_id: str, disposition:
 
 def record_observation(db: Session, attempt_id, observation: PaymentObservation) -> bool:
     """Record a verified result in the caller's transaction. True means a state transition."""
-    from app.commercial_cod import require_finance_closed
-    require_finance_closed()
+    from app.commercial_cod import guarded
+    if guarded():
+        order_id = db.scalar(text("""
+            SELECT order_id FROM public.external_payment_attempts WHERE id=:id AND provider='PAYOS'
+        """), {'id': attempt_id})
+        _require_payos_order_write(db, order_id)
     state, trans_id = observation.status, observation.transaction_id
     if state == PaymentStatus.PAID:
         if not isinstance(trans_id, str) or not trans_id.strip() or len(trans_id) > 128:

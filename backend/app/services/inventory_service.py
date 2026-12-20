@@ -364,9 +364,17 @@ def release_variant_capacity(db, variant_id: int, delivery_date: date, quantity:
         calendar.reserved_quantity = max(0, calendar.reserved_quantity - quantity)
 
 
-def release_item_reservation(db, item, delivery_date):
+def _require_inventory_release_order(db, order_id):
     from app.commercial_cod import require_order
-    require_order(db, item.order_id)
+    from app.services.payos_orders import isolated_pilot_enabled
+
+    # Only the validated pre-payment pilot cancellation owns this transaction scope.
+    if db.info.get('payos_pilot_cancel_order_id') != order_id or not isolated_pilot_enabled():
+        require_order(db, order_id)
+
+
+def release_item_reservation(db, item, delivery_date):
+    _require_inventory_release_order(db, item.order_id)
     allocation = item.inventory_reservation
     if isinstance(allocation,dict) and 'calendar_date' in allocation:
         try:delivery_date=date.fromisoformat(allocation['calendar_date'])
@@ -393,11 +401,10 @@ def release_item_reservation(db, item, delivery_date):
 
 
 def release_order_reservations(db, order, previously_cancelled_shops=()) -> None:
-    from app.commercial_cod import require_order
-    require_order(db, order.id)
     """Release inventory and calendar reservations for all items of an order."""
     if not order or not getattr(order, "items", None):
         return
+    _require_inventory_release_order(db, order.id)
     delivery_date = getattr(order, "requested_delivery_date", None)
     for item in order.items:
         if item.shop_id in previously_cancelled_shops:

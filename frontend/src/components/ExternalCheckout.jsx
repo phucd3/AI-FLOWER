@@ -22,7 +22,9 @@ function Content({group}){
  const [eligibility,setEligibility]=useState(null)
  const [platformVoucher,setPlatformVoucher]=useState('')
  const [attempt,setAttempt]=useState(()=>readCheckoutAttempt(user?.id,scope)),inFlight=useRef(false),generation=useRef(0),attemptRef=useRef(attempt)
- const writable=storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)
+ const writable=storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&
+  (!storefrontMode?.operations||storefrontMode.operations.operational_guard===false||
+   (storefrontMode.operations.operational_guard===true&&options?.isolated_payos_pilot===true&&options.payment_available===true))
  const persist=value=>{attemptRef.current=value;setAttempt(value);saveCheckoutAttempt(value,user.id,scope);group?.onPending(Boolean(value))}
  const invalidate=(keepEligibility=false)=>{generation.current++;setQuote(null);setError('');if(!keepEligibility)setEligibility(null)}
  useEffect(()=>{
