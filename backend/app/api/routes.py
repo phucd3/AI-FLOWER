@@ -8065,13 +8065,15 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if is_external:
         external.require_test()
         if payload.payment_method!='PAYOS':raise HTTPException(403,'Kiện ngoài chưa hỗ trợ COD hoặc ví; cần thanh toán trước đã xác minh.')
-    isolated_pilot = payos_orders.isolated_pilot_checkout_allowed(db, user.id, payload.payment_method)
-    guarded_cod = commercial_cod.guarded() and not isolated_pilot
+    guarded = commercial_cod.guarded()
+    isolated_pilot = (guarded and payos_orders.isolated_pilot_enabled()
+                      and payos_orders.isolated_pilot_checkout_allowed(db, user.id, payload.payment_method))
+    guarded_cod = guarded and not isolated_pilot
     if guarded_cod:
         if not commercial_cod.enabled() or payload.payment_method != 'COD':
             raise HTTPException(403, 'Chỉ COD được mở; yêu cầu chưa tạo đơn hoặc giữ tồn kho.')
         commercial_cod.require_activation(db)
-    if commercial_cod.guarded() and payload.loyalty_points:
+    if guarded and payload.loyalty_points:
         raise HTTPException(403, 'Điểm thưởng chưa được mở sử dụng trong đợt này.')
     if settings.commercial_live and not settings.commercial_checkout_available_for(user.id):
         raise HTTPException(503, "COMMERCIAL_CHECKOUT_UNAVAILABLE")
