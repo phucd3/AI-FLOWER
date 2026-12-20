@@ -2260,3 +2260,17 @@ Hồ sơ vận hành ngày 30/11 ghi 66.200 VND và một receipt đã áp dụn
 Cấu hình pilot LIVE riêng yêu cầu đúng một Customer Owner và một SKU, tổng 2.000 VND theo giá và cước có thẩm quyền. Giữ guard và COD. Registry PostgreSQL ghi một suất bất biến cùng Order và watermark, trong cùng transaction với checkout. Attempt được commit trước một lần gọi nhà cung cấp. Sau mất phản hồi, tra cứu hoặc đối soát attempt đã lưu. Quyền nhận webhook và quyền đối soát Admin có step-up hoạt động riêng sau khi khóa phát hành. Suất vẫn bị giữ sau hủy hoặc hết hạn. Giao dịch lịch sử và các luồng ví, payout, seller funding, hoàn cước giữ rào hiện hành. [Chính sách pilot](backend/app/services/limited_payos.py) · [Ca hồi quy](backend/tests/test_limited_live_payos_pg.py)
 
 Cước nội thành hiện có bắt đầu từ 7.200 VND ở lựa chọn tiêu chuẩn và 12.000 VND ở lựa chọn nhanh. Với cước này, một đơn nội thành 2.000 VND không khả thi. Ca thành công sử dụng báo giá tổng hợp có ghi dấu trong fixture TEST. Pilot tiền thật cần Owner xác nhận một phương án giao nhận hiện hữu hoặc phê duyệt chính sách riêng và nghiệm thu trước khi thu. Rollback chỉ dùng runtime tương thích, giữ Order, attempt, receipt và đối soát các sự kiện mới hơn checkpoint. [Cước](backend/app/services/delivery_tariff_service.py) · [Runbook](docs/DEPLOYMENT_RUNBOOK.md#pilot-payos-giới-hạn-trên-aifloweridvn)
+
+
+## BL-323 — Pilot payOS đóng cứng tổng 2.000 VND (P1, sửa cục bộ)
+
+Giới hạn cũ so sánh đơn với 2.000 VND trong config, checkout và registry. Mức này là ngưỡng tối thiểu của payOS. Pilot mới nhận báo giá Owner duyệt, gồm một Customer, một Shop/SKU, số lượng một, địa chỉ, dịch vụ, ngày/khung giờ, tiền hàng, cước, tổng VND và hạn. Checkout tính lại và khóa báo giá trước khi tiêu thụ suất. Trước link đầu tiên, Backend kiểm lại tồn đã giữ, giá, cước và điều kiện tuyến. Khi số tiền hoặc điều kiện thay đổi, cấp link dừng. Suất đã dùng, khoản thu và số tiền bất biến tiếp tục dùng cho webhook, đối soát và kiểm toán. [Migration](backend/migrations/20261223_limited_live_payos_approval.up.sql) · [Kiểm thử](backend/tests/test_limited_live_payos_pg.py)
+
+## BL-324 — Lưu địa chỉ Shop chưa tạo xác nhận trong guarded Checkout (P1, sửa cục bộ)
+
+Luồng cũ lưu thông tin Shop dù thiếu bằng chứng khớp với ghim. Checkout dùng bản xác nhận cùng phiên bản nên báo chờ xác minh. Seller nay xác nhận địa chỉ chính thức trong modal và Backend lưu qua bản xác nhận hiện có. Khóa 168 giờ dùng thời gian PostgreSQL, giữ nguyên hạn khi gửi lại và chặn cập nhật trước hạn. Đơn mới gắn địa chỉ và tọa độ với phiên bản đã chốt. Đơn cũ còn giao mà thiếu snapshot giữ nguyên điểm lấy cho đến khi xử lý xong. Dữ liệu lịch sử và cờ rủi ro Admin được duy trì. [Backend](backend/app/services/seller_pickup.py) · [Frontend](frontend/src/pages/SellerDashboard.jsx) · [Migration](backend/migrations/20261224_seller_verified_pickup.up.sql)
+
+
+## BL-325 — Hồi quy tính tuyến Driver với dữ liệu kiện không gắn ORM (P2, sửa cục bộ)
+
+Bản đầu đọc thuộc tính tọa độ trên model Delivery và làm bảy ca tính tuyến, giữ SLA và phân công thất bại khi đầu vào là đối tượng tuyến đơn giản. Hàm chiếu địa chỉ dùng snapshot hoặc hồ sơ legacy cho Delivery có lưu trữ và đọc tọa độ Shop từ dữ liệu tuyến thông thường khi không có bản ghi cần tra. Các kỳ vọng ETA và giới hạn chuyến giữ nguyên. [Driver](backend/app/services/driver_service.py) · [Ca hồi quy](backend/tests/test_dispatch_sla.py)

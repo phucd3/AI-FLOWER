@@ -215,6 +215,41 @@ function shopLocationSaveMessage(shop) {
   return 'Địa chỉ chưa được xác minh.'
 }
 
+const pickupTime = new Intl.DateTimeFormat('vi-VN', {
+  dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+})
+
+function PickupConfirmation({ address, latitude, longitude, busy, onCancel, onConfirm }) {
+  const dialog = useRef(null)
+  const [accepted, setAccepted] = useState(false)
+  useEffect(() => {
+    const element = dialog.current
+    const previous = document.activeElement
+    element.showModal()
+    return () => {
+      if (element.open) element.close()
+      if (previous instanceof HTMLElement) previous.focus()
+    }
+  }, [])
+  return <dialog ref={dialog} className="sellerConfirmDialog" aria-labelledby="pickup-confirm-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onCancel() }}>
+    <div className="sellerConfirmContent">
+      <h2 id="pickup-confirm-title">Xác nhận địa chỉ cửa hàng</h2>
+      <p><strong>{address}</strong></p>
+      <p>Vĩ độ {latitude} · Kinh độ {longitude}</p>
+      <p>Sau khi xác nhận, địa chỉ này sẽ được sử dụng làm điểm lấy hàng chính thức của cửa hàng. Bạn không thể thay đổi địa chỉ trong vòng 7 ngày kể từ thời điểm xác nhận.</p>
+      <label className="pickupConfirmationConsent">
+        <input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} disabled={busy}/>
+        Tôi xác nhận địa chỉ trên là chính xác và đồng ý với quy định 7 ngày.
+      </label>
+    </div>
+    <div className="sellerConfirmActions">
+      <button type="button" className="secondary" onClick={onCancel} disabled={busy} autoFocus>Kiểm tra lại địa chỉ</button>
+      <button type="button" className="primary" onClick={onConfirm} disabled={!accepted || busy}>Xác nhận và lưu địa chỉ</button>
+    </div>
+  </dialog>
+}
+
 function ShopForm({ shop, onSaved }) {
   const { storefrontMode,storefrontModeStatus }=useStore()
   const creating = !shop
@@ -226,6 +261,27 @@ function ShopForm({ shop, onSaved }) {
   const [mapCoords, setMapCoords] = useState(null)
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
+  const [pickupEditing, setPickupEditing] = useState(!shop?.routing_verified)
+  const [confirmPickup, setConfirmPickup] = useState(false)
+  const [clockTick, setClockTick] = useState(Date.now())
+  const [clockOffset, setClockOffset] = useState(0)
+  const pickupEnabled = COMMERCIAL_LIVE && Boolean(shop?.pickup_confirmation_enabled || storefrontMode?.operations?.seller_pickup_confirmation)
+  const lockedUntil = Date.parse(shop?.pickup_locked_until || '')
+  const lockRemaining = Number.isFinite(lockedUntil) ? Math.max(0, lockedUntil - (clockTick + clockOffset)) : 0
+  const pickupDisabled = pickupEnabled && (!pickupEditing || lockRemaining > 0)
+  const pickupReviewRequired = pickupEnabled && pickupEditing && lockRemaining === 0
+
+  useEffect(() => {
+    setPickupEditing(!shop?.routing_verified)
+    setClockTick(Date.now())
+    const server = Date.parse(shop?.pickup_server_time || '')
+    setClockOffset(Number.isFinite(server) ? server - Date.now() : 0)
+  }, [shop])
+  useEffect(() => {
+    if (!pickupEnabled) return undefined
+    const timer = window.setInterval(() => setClockTick(Date.now()), 30000)
+    return () => window.clearInterval(timer)
+  }, [pickupEnabled])
 
   useEffect(() => { setForm(shop && COMMERCIAL_LIVE ? deliveryAddressDraft(shop) : shop || {}) }, [shop])
   useEffect(() => { loadVietnamLocations().then(setLocations) }, [])
@@ -279,7 +335,20 @@ function ShopForm({ shop, onSaved }) {
 
   const save = async event => {
     event.preventDefault()
-    if (form.location_verification_token && !form.location_verification_confirmed) {
+    if (pickupReviewRequired) {
+      if (!hasLocationPin(form.latitude, form.longitude) || !form.city?.trim() || !form.address?.trim()) {
+        setError('Nhập địa chỉ và kiểm tra vị trí trên bản đồ trước khi xác nhận.')
+        return
+      }
+      setError('')
+      setConfirmPickup(true)
+      return
+    }
+    await saveShop(false)
+  }
+
+  const saveShop = async pickupConfirmed => {
+    if (!pickupEnabled && form.location_verification_token && !form.location_verification_confirmed) {
       setError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ cửa hàng trước khi lưu.')
       return
     }
@@ -300,12 +369,25 @@ function ShopForm({ shop, onSaved }) {
         express_capacity: Number(form.express_capacity || 5),
         scheduled_enabled: Boolean(form.scheduled_enabled ?? true),
       }
+      if (pickupEnabled) {
+        delete payload.location_verification_token
+        delete payload.location_verification_confirmed
+        if (pickupConfirmed) payload.pickup_address_confirmed = true
+        else for (const key of ['address', 'city', 'district', 'latitude', 'longitude']) delete payload[key]
+      }
       const savedShop = await api.updateSellerShop(payload)
+      setConfirmPickup(false)
       onSaved(savedShop)
       setSaved(true)
       setSavedMessage(shopLocationSaveMessage(savedShop))
     } catch (err) {
-      setError(err.message)
+      setError({
+        ADDRESS_CHANGE_LOCKED: 'Địa chỉ vẫn trong thời hạn khóa 7 ngày.',
+        PICKUP_LEGACY_DELIVERY_OPEN: 'Còn đơn giao đang xử lý với địa chỉ cũ. Hoàn tất giao nhận trước khi đổi địa chỉ.',
+        PICKUP_ADDRESS_CONFIRMATION_REQUIRED: 'Hãy xác nhận địa chỉ lấy hàng trước khi lưu.',
+        PICKUP_ADDRESS_OR_PIN_INVALID: 'Kiểm tra lại địa chỉ và tọa độ đã chọn.',
+      }[err.message] || err.message)
+      setConfirmPickup(false)
     } finally {
       setSaving(false)
     }
@@ -316,14 +398,23 @@ function ShopForm({ shop, onSaved }) {
     <SectionHeading eyebrow="THÔNG TIN SHOP" title={creating ? 'Khởi tạo cửa hàng' : 'Hồ sơ cửa hàng'} text="Thông tin này dùng để tìm shop và kiểm tra khả năng giao hàng. Phí giao do hệ thống cấu hình." icon={<Store size={22} />} />
     {error && <div className="formError">{error}</div>}
     {saved && <div className="formSuccess"><CheckCircle2 size={14} /> Đã lưu thông tin shop. {COMMERCIAL_LIVE && savedMessage}</div>}
+    {pickupEnabled && shop?.routing_verified && <div className="deliveryCompact">
+      <div><b>Địa chỉ lấy hàng đã xác nhận</b><small>{formatDeliveryAddress(shop.address, shop.district, shop.city)}</small>
+        {shop.pickup_confirmed_at && <small>Ngày xác nhận {pickupTime.format(new Date(shop.pickup_confirmed_at))}</small>}
+        {lockRemaining > 0 && <small>Được đổi từ {pickupTime.format(new Date(lockedUntil))}. Còn {Math.ceil(lockRemaining / 3600000)} giờ.</small>}
+      </div>
+      <button type="button" className="secondary" onClick={() => setPickupEditing(true)} disabled={saving || pickupEditing || lockRemaining > 0}>
+        Thay đổi địa chỉ
+      </button>
+    </div>}
     <div className="formGrid">
       <label>Tên shop<input minLength={2} maxLength={150} value={form.name || ''} onChange={e => setField('name', e.target.value)} required /></label>
-      <label>Tỉnh / thành phố<select value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{(COMMERCIAL_LIVE && form.city && !cities.includes(form.city) ? [...cities, form.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
-      {COMMERCIAL_LIVE ? <label>Quận / huyện<input value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
+      <label>Tỉnh / thành phố<select disabled={pickupDisabled} value={form.city || ''} onChange={e => { setField('city', e.target.value); setField('district', '') }}><option value="">Chọn tỉnh / thành phố</option>{(COMMERCIAL_LIVE && form.city && !cities.includes(form.city) ? [...cities, form.city] : cities).map(city => <option key={city}>{city}</option>)}</select></label>
+      {COMMERCIAL_LIVE ? <label>Quận / huyện<input disabled={pickupDisabled} value={form.district || ''} maxLength={100} onChange={e => setField('district', e.target.value)}/></label>
         : <label>Quận / huyện / thành phố<select value={form.district || ''} disabled={!form.city} onChange={e => setField('district', e.target.value)}><option value="">Chọn quận / huyện</option>{(locations[form.city] || []).map(district => <option key={district}>{district}</option>)}</select></label>}
       {COMMERCIAL_LIVE ? <div className="full">
-        <CommercialLocationPicker ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} address={form.address} ward={form.ward} city={form.city} district={form.district}
-          latitude={form.latitude} longitude={form.longitude} disabled={saving}
+        <CommercialLocationPicker confirmOnSave={pickupEnabled} ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} address={form.address} ward={form.ward} city={form.city} district={form.district}
+          latitude={form.latitude} longitude={form.longitude} disabled={saving || pickupDisabled}
           locationVerificationToken={form.location_verification_token || ''}
           locationVerificationConfirmed={Boolean(form.location_verification_confirmed)}
           locationVerificationSource={form.verification_source || form.routing_verification_source}
@@ -374,7 +465,11 @@ function ShopForm({ shop, onSaved }) {
       ? 'Điền giờ mở, giờ đóng và công suất. Khi chưa có lịch riêng, hệ thống dùng các khung trong giờ hoạt động. Bán kính giao được lưu sẽ tạo vùng giao đầu tiên cho cửa hàng chưa có vùng.'
       : 'Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.'}</small></div><span className="settingsStatus">Tự động</span></div>
     <label className="fullField">Mô tả shop<textarea rows="3" value={form.description || ''} onChange={e => setField('description', e.target.value)} placeholder="Shop chuyên hoa tươi, hoa sinh nhật..." /></label>
-    <button className="primary saveBtn" disabled={saving || Boolean(form.location_verification_token && !form.location_verification_confirmed)}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
+    <button className="primary saveBtn" disabled={saving || Boolean(!pickupEnabled && form.location_verification_token && !form.location_verification_confirmed)}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
+    {confirmPickup && <PickupConfirmation
+      address={formatDeliveryAddress(form.address, form.district, form.city, form.ward)}
+      latitude={form.latitude} longitude={form.longitude} busy={saving}
+      onCancel={() => setConfirmPickup(false)} onConfirm={() => saveShop(true)}/>}
   </form>
 }
 

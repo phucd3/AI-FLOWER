@@ -1,12 +1,15 @@
 """Dedicated guarded LIVE payOS scope. The retained order is the one-use ticket."""
 
+from datetime import datetime, timezone
+import json
+
 from fastapi import HTTPException
 from sqlalchemy import text
 
 from app import commercial_runtime
 from app.config import settings
 
-AMOUNT_VND = 2000
+REAPPROVAL_REQUIRED = "PAYOS_PILOT_REAPPROVAL_REQUIRED"
 
 
 def configured() -> bool:
@@ -15,8 +18,15 @@ def configured() -> bool:
             and not settings.demo_read_only)
 
 
+def fresh_approval():
+    approval = settings.payos_limited_live_quote
+    if approval is not None and approval.expires_at > datetime.now(timezone.utc):
+        return approval
+    return None
+
+
 def can_issue() -> bool:
-    return (settings.payos_limited_live_create_enabled and settings.payos_limited_live_webhook_enabled
+    return (fresh_approval() is not None and settings.payos_limited_live_create_enabled and settings.payos_limited_live_webhook_enabled
             and settings.payos_limited_live_reconcile_enabled)
 
 
@@ -35,7 +45,9 @@ def merchant_ready() -> bool:
 def verified_database(db) -> bool:
     if not configured() or db.get_bind().dialect.name != 'postgresql' or settings.commercial_data_mode != 'LIVE':
         return False
-    if db.scalar(text("SELECT to_regclass('public.limited_live_payos_pilot')")) is None:
+    if not db.scalar(text("""SELECT EXISTS (SELECT FROM pg_attribute
+        WHERE attrelid=to_regclass('public.limited_live_payos_pilot') AND attname='approved_quote' AND NOT attisdropped)
+        """)):
         return False
     return db.scalar(text(
         "SELECT count(*)=1 AND bool_and(data_mode='LIVE') FROM public.commercial_provenance"
@@ -49,6 +61,9 @@ def verify_schema_ready(engine) -> None:
                AND has_table_privilege(to_regclass('public.limited_live_payos_pilot'), 'INSERT')
                AND NOT has_table_privilege(to_regclass('public.limited_live_payos_pilot'), 'UPDATE,DELETE,TRUNCATE,TRIGGER')
                AND NOT has_any_column_privilege(to_regclass('public.limited_live_payos_pilot'), 'UPDATE')
+               AND EXISTS (SELECT 1 FROM pg_constraint
+                            WHERE conrelid=to_regclass('public.limited_live_payos_pilot')
+                              AND conname='limited_live_payos_quote_snapshot' AND convalidated)
                AND EXISTS (SELECT 1 FROM pg_trigger
                             WHERE tgrelid=to_regclass('public.limited_live_payos_pilot')
                               AND tgname='limited_live_payos_pilot_immutable' AND tgenabled IN ('O','A'))
@@ -68,8 +83,16 @@ def order_allowed(db, order_id: int) -> bool:
             JOIN public.orders o ON o.id=lp.order_id
             JOIN public.payments p ON p.order_id=o.id
             WHERE lp.order_id=:order_id AND o.customer_id=lp.customer_id
-              AND o.total_amount=:amount AND o.discount_amount=0 AND o.delivery_type<>'EXTERNAL'
-              AND p.amount=:amount AND p.method='PAYOS'
+              AND o.total_amount=lp.amount_vnd AND o.discount_amount=0 AND o.delivery_type<>'EXTERNAL'
+              AND p.amount=lp.amount_vnd AND p.method='PAYOS'
+              AND (lp.approved_quote IS NULL OR
+                   (o.subtotal=(lp.approved_quote->>'goods_vnd')::integer
+                    AND o.delivery_fee=(lp.approved_quote->>'freight_vnd')::integer
+                    AND o.delivery_type=lp.approved_quote->>'delivery_type'
+                    AND o.requested_delivery_date::text=lp.approved_quote->>'delivery_date'
+                    AND o.requested_time_slot=lp.approved_quote->>'time_slot'
+                    AND EXISTS (SELECT FROM public.seller_orders s WHERE s.order_id=o.id
+                                AND s.shop_id=(lp.approved_quote->>'shop_id')::integer)))
               AND (SELECT count(*) FROM public.seller_orders s WHERE s.order_id=o.id)=1
               AND (SELECT count(*) FROM public.order_items i WHERE i.order_id=o.id)=1
               AND EXISTS (SELECT FROM public.order_items i WHERE i.order_id=o.id AND i.variant_id=lp.sku_id AND i.quantity=1)
@@ -77,7 +100,7 @@ def order_allowed(db, order_id: int) -> bool:
                           WHERE x.order_id=o.id AND x.money_version=1
                             AND x.data_mode=:mode AND x.source=:source)
         )
-        """), {'order_id': order_id, 'amount': AMOUNT_VND, 'mode': mode, 'source': source}))
+        """), {'order_id': order_id, 'mode': mode, 'source': source}))
 
 
 def reconcile_order_id(db, user) -> int | None:
@@ -106,21 +129,61 @@ def slot_used(db) -> bool:
     return bool(db.scalar(text("SELECT EXISTS (SELECT FROM public.limited_live_payos_pilot)")))
 
 
-def register(db, order_id: int, customer_id: int) -> None:
+def require_terms(items, *, address_id, delivery_type, delivery_date, time_slot):
+    approval = fresh_approval()
+    if not approval or (address_id, delivery_type, delivery_date, time_slot) != (
+        approval.address_id, approval.delivery_type, approval.delivery_date, approval.time_slot
+    ):
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
+    require_single_line(items)
+    if items[0].product.shop_id != approval.shop_id or items[0].variant.shipping_method == "EXTERNAL":
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
+    return approval
+
+
+def require_route_revisions(approval, destination_revision, pickup_revisions):
+    if (destination_revision != approval.destination_revision
+            or pickup_revisions != {approval.shop_id: approval.pickup_revision}):
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
+
+
+def require_totals(approval, goods, freight, total):
+    if (goods, freight, total) != (approval.goods_vnd, approval.freight_vnd, approval.amount_vnd):
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
+
+
+def require_link_terms(db, order_id):
+    approval = fresh_approval()
+    record = db.execute(text("""
+        SELECT approved_quote, quote_expires_at FROM public.limited_live_payos_pilot WHERE order_id=:order_id
+        """), {'order_id': order_id}).one_or_none()
+    if (not approval or not record or record.approved_quote != approval.model_dump(mode='json')
+            or record.quote_expires_at is None or record.quote_expires_at <= datetime.now(timezone.utc)):
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
+    return approval
+
+
+def register(db, order_id: int, customer_id: int, approval, quote_expires_at) -> None:
     if (not checkout_customer(db, customer_id)
             or not can_issue()
             or order_id <= settings.payos_limited_live_after_order_id):
         raise HTTPException(409, "PAYOS_PILOT_WATERMARK")
+    expiry = min(quote_expires_at, approval.expires_at)
+    if expiry <= datetime.now(timezone.utc):
+        raise HTTPException(409, REAPPROVAL_REQUIRED)
     db.execute(text("""
-        INSERT INTO public.limited_live_payos_pilot (order_id, customer_id, sku_id, watermark_order_id)
-        VALUES (:order_id, :customer_id, :sku_id, :watermark)
+        INSERT INTO public.limited_live_payos_pilot
+            (order_id, customer_id, sku_id, watermark_order_id, amount_vnd, approved_quote, quote_expires_at)
+        VALUES (:order_id, :customer_id, :sku_id, :watermark, :amount, CAST(:approval AS jsonb), :expiry)
         """), {'order_id': order_id, 'customer_id': customer_id, 'sku_id': settings.payos_pilot_sku_ids[0],
-           'watermark': settings.payos_limited_live_after_order_id})
+           'watermark': settings.payos_limited_live_after_order_id, 'amount': approval.amount_vnd,
+           'approval': json.dumps(approval.model_dump(mode='json')), 'expiry': expiry})
 
 
 def require_single_line(items) -> None:
     if (len(items) != 1 or items[0].quantity != 1
-            or items[0].variant_id not in settings.payos_pilot_sku_ids):
+            or items[0].variant_id not in settings.payos_pilot_sku_ids
+            or items[0].option_ids or items[0].custom_unit_price is not None):
         raise HTTPException(409, "PAYOS_PILOT_SKU_NOT_ALLOWED")
 
 

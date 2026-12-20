@@ -724,3 +724,8 @@ Ngưỡng Order thương mại 1.000 VND. Ngưỡng phương thức là giá tr�
 Voucher rõ điều khoản opt-in mới được giới hạn giảm. Voucher không có opt-in giữ nguyên điều khoản, checkout yêu cầu đổi voucher khi tổng rơi dưới ngưỡng. Mixed Checkout cấp ngân sách theo từng Order độc lập, chỉ tái phân bổ giữa dòng đủ điều kiện. Ship discount được tính trước trần tiền hàng và customer phải lấy báo giá mới sau khi thay đổi shipping hold. Quote và giao dịch ghi cùng dùng phân bổ thực tế.
 
 Migration `20261217_z_minimum_order_payable` thêm snapshot và guard đối chiếu lúc commit. App Commercial bật checkout yêu cầu schema và guard khi khởi động, role runtime từ chối ghi nếu bảng biến mất. Cần chạy migration có kiểm soát trước khi đưa ứng viên vào môi trường đã bật ghi. Down từ chối khi đã có snapshot hoặc voucher opt-in. Phạm vi này không cấp quyền deploy, không đóng Shipping Financial Closure, không mở payOS/pilot, không thay đổi Academic hoặc LIVE. [Báo cáo hồi quy](../output/final-defense-readiness/FINAL_REGRESSION_REPORT.md)
+
+
+## Pilot payOS theo báo giá và địa chỉ lấy hàng Seller
+
+Pilot giữ một suất dưới operational guard. Giá 2.000 VND là mức tối thiểu. Tổng được kiểm bằng báo giá được Owner duyệt và giá, cước, địa chỉ, tồn kho và khung giao hiện hành. Webhook và đối soát tiếp tục đọc số tiền bất biến khi đã có giao dịch. Seller có thể xác nhận địa chỉ lấy hàng của Shop, giữ khóa 168 giờ và lịch sử phiên bản. Mỗi đơn mới lưu phiên bản địa chỉ đã dùng. Pilot tiền thật chờ báo giá được duyệt cùng các cổng Go DB tối đa 48 giờ, Hosted CI, GHCR/post-pull, checkpoint Production, BL-173, worker drain và rollback. LIVE giữ COD và chỉ quan sát. [Runbook](DEPLOYMENT_RUNBOOK.md) · [Rà soát](../BUSINESS_LOGIC_AUDIT.md)

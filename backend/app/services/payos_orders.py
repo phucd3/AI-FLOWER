@@ -90,6 +90,7 @@ def lock_pilot_slot(db: Session) -> None:
     if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
         from fastapi import HTTPException
         raise HTTPException(503, 'PAYOS_PILOT_REQUIRES_READ_COMMITTED')
+    # Keep the existing singleton lock identity across pricing revisions.
     db.execute(text('SELECT pg_advisory_xact_lock(414914059, 2000)'))
 
 
@@ -284,7 +285,7 @@ def payment_view(db: Session, order, attempt, *, can_create: bool, can_view_link
     exact_amount = minimum_order_payable.exact_payos_pilot_amount()
     pilot_amount_conflict = pending_order and exact_amount is not None and order.total_amount != exact_amount
     can_create_link = (can_create and attempt is None and pending_order and eligible_window and not dispatch_review
-                       and not pilot_amount_conflict and checkout_amount_allowed(order.total_amount)
+                       and not pilot_amount_conflict and (limited_payos.configured() or checkout_amount_allowed(order.total_amount))
                        and pilot_sku_allowed(item.variant_id for item in order.items)
                        and (minimum is None or order.total_amount >= minimum))
     payable = payable and not pilot_amount_conflict

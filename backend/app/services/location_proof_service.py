@@ -133,7 +133,7 @@ def store_provider_approval(db, user, kind: str, subject_id: int, location, toke
             (kind, subject_id, fingerprint, revision, approved_by, evidence_reference, approved_at,
              verification_source, provider_evidence_hash, review_required)
         VALUES (:kind, :subject_id, :fingerprint, :revision, :approved_by, :evidence_reference,
-                CURRENT_TIMESTAMP AT TIME ZONE 'UTC', :source, :evidence_hash, FALSE)
+                clock_timestamp() AT TIME ZONE 'UTC', :source, :evidence_hash, FALSE)
         ON CONFLICT (kind, subject_id) DO UPDATE SET
             fingerprint = EXCLUDED.fingerprint,
             revision = EXCLUDED.revision,

@@ -234,8 +234,16 @@ def get_status(order_id: int, response: Response, user: User = Depends(current_u
     if limited_payos.configured():
         if not eligible_order:
             raise HTTPException(403, 'Đơn ngoài phạm vi payOS pilot.')
-        return payment_view(db, order, payos_attempt(db, order_id),
-                            can_view_link=settings.payos_limited_live_webhook_enabled, can_create=limited_payos.can_issue() and limited_payos.checkout_customer(db, user.id))
+        attempt = payos_attempt(db, order_id)
+        can_create = False
+        if not attempt and limited_payos.can_issue() and limited_payos.checkout_customer(db, user.id):
+            try:
+                limited_payos.require_link_terms(db, order_id)
+            except HTTPException:
+                return payment_view(db, order, None, can_create=False) | {'pilot_reapproval_required': True}
+            can_create = True
+        return payment_view(db, order, attempt, can_view_link=settings.payos_limited_live_webhook_enabled,
+                            can_create=can_create)
     return payment_view(db, order, payos_attempt(db, order_id),
                         can_create=eligible_order and checkout_available(db, user.id))
 
@@ -249,20 +257,37 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
         _require_order_ledger(db)
     elif not checkout_available(db, customer_id):
         raise _offline()
+    route_probe = None
+    if live_pilot:
+        from app.api.routes import limited_payos_route_probe, require_limited_payos_current_quote
+
+        candidate = _payos_order(db, order_id, customer_id, lock=False)
+        if not limited_payos.order_allowed(db, order_id):
+            raise HTTPException(403, 'Đơn ngoài phạm vi payOS pilot.')
+        if not payos_attempt(db, order_id):
+            if not settings.payos_limited_live_create_enabled:
+                raise HTTPException(403, "PAYOS_PILOT_LINK_CREATION_CLOSED")
+            route_probe = limited_payos_route_probe(db, candidate, limited_payos.require_link_terms(db, order_id))
     order = _payos_order(db, order_id, customer_id)
     response.headers['Cache-Control'] = 'no-store'
     from app.services import minimum_order_payable, payos_orders
 
-    minimum_order_payable.require_exact_payos_pilot_amount(order.total_amount)
+    if not live_pilot:
+        minimum_order_payable.require_exact_payos_pilot_amount(order.total_amount)
     attempt = payos_attempt(db, order_id, lock=True)
     if attempt:
         return payment_view(db, order, attempt, can_create=not live_pilot,
                             can_view_link=not live_pilot or settings.payos_limited_live_webhook_enabled)
-    if live_pilot and not (limited_payos.can_issue() and limited_payos.checkout_customer(db, customer_id)):
-        raise HTTPException(403, "PAYOS_PILOT_LINK_CREATION_CLOSED")
+    if live_pilot:
+        if not (settings.payos_limited_live_create_enabled and limited_payos.checkout_customer(db, customer_id)):
+            raise HTTPException(403, "PAYOS_PILOT_LINK_CREATION_CLOSED")
+        approval = limited_payos.require_link_terms(db, order_id)
+        if not limited_payos.can_issue() or route_probe is None or order.status != 'PENDING_PAYMENT':
+            raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+        require_limited_payos_current_quote(db, order, approval, route_probe)
     payos_orders.require_pilot_skus(item.variant_id for item in order.items)
     minimum_order_payable.require_minimum(order.total_amount, minimum_order_payable.minimum_for("PAYOS"))
-    if not checkout_amount_allowed(order.total_amount):
+    if not live_pilot and not checkout_amount_allowed(order.total_amount):
         raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
     try:
         intent = intent_of(reserve_attempt(db, order))

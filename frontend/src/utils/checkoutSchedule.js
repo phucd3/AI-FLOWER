@@ -83,6 +83,9 @@ export function exactPayosPilotNotice(amount) {
 }
 
 export function checkoutErrorMessage(error) {
+  if (error?.message === 'PAYOS_PILOT_REAPPROVAL_REQUIRED') {
+    return 'Báo giá hoặc điều kiện giao nhận đã thay đổi. Cần chủ dự án duyệt lại trước khi dùng VietQR.'
+  }
   if (error?.message === 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED') {
     return exactPayosPilotNotice(error.minimumPayableVnd)
   }

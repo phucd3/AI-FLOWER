@@ -38,6 +38,8 @@ def minimum_for(payment_method):
 
 
 def exact_payos_pilot_amount():
+    if settings.payos_limited_live_pilot_enabled:
+        return None
     floor = minimum_for("PAYOS")
     if (not settings.commercial_public_payos_enabled and floor is not None
             and floor > MIN_ORDER_PAYABLE_VND and settings.commercial_payos_max_order_vnd == floor):

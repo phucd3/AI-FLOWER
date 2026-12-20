@@ -143,6 +143,9 @@ async def lifespan(app):
         if settings.commercial_checkout_enabled or settings.commercial_cod_checkout_enabled:
             from app.services.minimum_order_payable import verify_schema_ready as verify_minimum_payable_schema
             verify_minimum_payable_schema(engine)
+        if settings.commercial_seller_pickup_confirmation_enabled:
+            from app.services.seller_pickup import verify_schema_ready as verify_seller_pickup_schema
+            verify_seller_pickup_schema(engine)
         if settings.payos_limited_live_pilot_enabled:
             from app.services.limited_payos import verify_schema_ready as verify_limited_payos_schema
             verify_limited_payos_schema(engine)

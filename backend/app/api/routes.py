@@ -47,7 +47,7 @@ from app.services import receipt_service
 from app.services.catalog_sales import SalesMap, sales_view, verified_quantities, verified_sales_projection, verified_units_query
 from app.services.catalog_search import matches as catalog_matches, parse_query as parse_catalog_query, relevance as catalog_relevance, suggestions as catalog_suggestions
 from app.services.catalog_search import query_intent as catalog_query_intent, matches_constraints as catalog_constraints, FLOWER_LABELS
-from app.services import operations_capabilities
+from app.services import operations_capabilities, seller_pickup
 from app.services import carrier_voucher_stack, commercial_subsidies, limited_payos, loyalty_checkout, minimum_order_payable, mixed_voucher_reservations, shipping_voucher_orders, shipping_voucher_preview
 from app.services import local_goods_vouchers, local_shipping_vouchers
 from app.api.local_shipping_finance import router as local_shipping_finance_router
@@ -84,7 +84,7 @@ from app.services.routing_location_service import (
 from app.services.location_proof_service import store_provider_approval
 from app.services.delivery_job_status import ROUTING_REVIEW
 from app.services.delivery_quote_service import (
-    QUOTE_TTL, delivery_quote_digest, issue_delivery_quote, snapshot_distance_km, verified_delivery_quote_id,
+    QUOTE_TTL, delivery_quote_digest, issue_delivery_quote, snapshot_distance_km, verified_delivery_quote, verified_delivery_quote_id,
 )
 from app.services.delivery_tariff_service import DeliveryTariffError, quote_delivery_fee, quote_parcel_fees
 from app.services.parcel_pricing import parcel_metrics, shipping_profiles
@@ -125,7 +125,7 @@ from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
 )
 from app.commercial_runtime import order_origin
-from app.services.payment_attempts import payos_attempt, record_payos_routing_quote
+from app.services.payment_attempts import payos_attempt, payos_routing_quote, record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
 router = APIRouter()
@@ -321,6 +321,7 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
     seller_order = delivery.seller_order if delivery else None
     order = seller_order.order if seller_order else None
     shop = delivery.shop if delivery else None
+    pickup = seller_pickup.projected_address(delivery)
     active = job.status in ACTIVE_JOB_STATUSES
     share_location = not settings.commercial_live or (active and job.driver and job.driver.status in {"AVAILABLE", "BUSY"})
     share_recipient = not (settings.commercial_live and driver_view and not active)
@@ -362,9 +363,9 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
             "latitude": delivery.recipient_latitude if share_recipient else None,
             "longitude": delivery.recipient_longitude if share_recipient else None,
             "photo_radius_meters": RECIPIENT_PHOTO_RADIUS_METERS if settings.commercial_live else None,
-            "shop": {"id": shop.id, "name": shop.name, "address": shop.address,
-                     "city": shop.city, "district": shop.district,
-                     "latitude": shop.latitude, "longitude": shop.longitude} if shop else None,
+            "shop": {"id": shop.id, "name": shop.name,
+                     **{key: pickup[key] if pickup else None for key in seller_pickup.LOCATION_FIELDS}}
+                    if shop else None,
             "customer_id": order.customer_id if order and share_recipient else None,
         },
         "driver": ({"id": job.driver.id, "full_name": job.driver.full_name, "phone": job.driver.phone if share_location else "",
@@ -3368,10 +3369,18 @@ def _with_canonical_product_images(product):
         variant.model_copy(update={"image_urls": images}) for variant, images in zip(product.variants, variants)
     ]})
 
+def _seller_shop_query(seller_id: int, shop_id: int | None):
+    query = select(Shop).where(Shop.seller_id == seller_id)
+    if shop_id is not None:
+        query = query.where(Shop.id == shop_id)
+    return query.order_by(Shop.id.asc()).limit(1)
+
+
 @router.get("/seller/shop", response_model=ShopOut)
-def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db),
+                shop_id: Annotated[int | None, Query(gt=0)] = None):
     seller = _seller_for_user(user, db)
-    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()))
+    shop = db.scalar(_seller_shop_query(seller.id, shop_id))
     if not shop:
         raise HTTPException(404, "Shop chưa được tạo")
     if not settings.demo_read_only:
@@ -3384,13 +3393,19 @@ def seller_shop(user: User = Depends(current_user), db: Session = Depends(get_db
             if settings.commercial_live and approval_revision(db, "shop", shop) else None),
         "location_review_required": bool(settings.commercial_live and
             (approval := db.get(RoutingLocationApproval, ("shop", shop.id))) and approval.review_required),
+        **seller_pickup.projection(db, shop),
     })
 
 @router.put("/seller/shop", response_model=ShopOut)
-def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user), db: Session = Depends(get_db),
+                       shop_id: Annotated[int | None, Query(gt=0)] = None):
     seller = _seller_for_user(user, db)
-    shop = db.scalar(select(Shop).where(Shop.seller_id == seller.id).order_by(Shop.id.asc()).with_for_update())
+    if seller_pickup.enabled():
+        db.get(Seller, seller.id, with_for_update=True, populate_existing=True)
+    shop = db.scalar(_seller_shop_query(seller.id, shop_id).with_for_update())
     if not shop:
+        if shop_id is not None:
+            raise HTTPException(404, "Shop chưa được tạo")
         shop = Shop(seller_id=seller.id, name=payload.name, status="ACTIVE"); db.add(shop)
         db.flush()
         _ensure_shop_code(shop, db)
@@ -3412,8 +3427,10 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
     # Only overwrite the keys the client actually sent — partial updates
     # (e.g. saving just the storefront decoration) must never wipe other fields.
     previous_location = location_fingerprint("shop", shop)
-    data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed"}, exclude_unset=True)
+    data = payload.model_dump(exclude={"location_verification_token", "location_verification_confirmed", "pickup_address_confirmed"},
+                              exclude_unset=True)
     proof = payload.location_verification_token
+    pickup_confirmation = seller_pickup.prepare_update(db, shop, data, payload.pickup_address_confirmed) if seller_pickup.enabled() else None
     for field, value in data.items():
         # JSON columns must receive plain data, not pydantic instances.
         if field == "promo_banners":
@@ -3426,10 +3443,15 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
             raise HTTPException(422, "Sản phẩm nổi bật phải thuộc cửa hàng và không được trùng.")
     if {"latitude", "longitude"} & payload.model_fields_set:
         shop.location_updated_at = _legacy_utc_now() if shop.latitude is not None and shop.longitude is not None else None
-    if location_fingerprint("shop", shop) != previous_location:
-        revoke_location_approval(db, "shop", shop.id)
-    store_provider_approval(db, user, "shop", shop.id, shop, proof,
-                            user_confirmed=payload.location_verification_confirmed)
+    if seller_pickup.enabled():
+        if pickup_confirmation:
+            db.flush()
+            seller_pickup.store_confirmation(db, user, shop, pickup_confirmation)
+    else:
+        if location_fingerprint("shop", shop) != previous_location:
+            revoke_location_approval(db, "shop", shop.id)
+        store_provider_approval(db, user, "shop", shop.id, shop, proof,
+                                user_confirmed=payload.location_verification_confirmed)
     if (settings.commercial_live and "delivery_radius_km" in payload.model_fields_set and shop.delivery_radius_km
             and not db.scalar(select(DeliveryZone.id).where(DeliveryZone.shop_id == shop.id).limit(1))):
         db.add(DeliveryZone(shop_id=shop.id, zone_name="Vùng giao của cửa hàng",
@@ -3442,6 +3464,7 @@ def update_seller_shop(payload: ShopUpsertIn, user: User = Depends(current_user)
             if settings.commercial_live and approval_revision(db, "shop", shop) else None),
         "location_review_required": bool(settings.commercial_live and
             (approval := db.get(RoutingLocationApproval, ("shop", shop.id))) and approval.review_required),
+        **seller_pickup.projection(db, shop),
     })
 
 @router.get("/seller/shop/delivery-slots")
@@ -7290,7 +7313,7 @@ def _ensure_shop_delivery_slots(db, shop):
     db.flush()
 
 def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False,
-                     configuration=None, snapshot=None):
+                     configuration=None, snapshot=None, reserved_delivery_id=None):
     try:
         normalize_slot(slot)
     except DeliveryValidationError:
@@ -7330,11 +7353,17 @@ def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *,
     if delivery_type == "EXPRESS" and not shop.express_enabled:
         return False, 0, shop.hourly_delivery_capacity or 5, "express_disabled"
     cap=int(configured_capacity or shop.hourly_delivery_capacity or 5)
-    reserved=(snapshot['reservations'].get((shop.id, delivery_date, slot),0) if snapshot is not None else
-              db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.time_slot==slot, Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0)
+    reservations = select(func.count(Delivery.id)).where(
+        Delivery.shop_id == shop.id, Delivery.delivery_date == delivery_date,
+        Delivery.status.notin_(["CANCELLED", "DELIVERED"]),
+    )
+    if reserved_delivery_id is not None:
+        reservations = reservations.where(Delivery.id != reserved_delivery_id)
+    reserved = (snapshot['reservations'].get((shop.id, delivery_date, slot), 0) if snapshot is not None else
+                db.scalar(reservations.where(Delivery.time_slot == slot)) or 0)
     if delivery_type == "EXPRESS":
         express_reserved=(snapshot['express_reservations'].get((shop.id,delivery_date),0) if snapshot is not None else
-                          db.scalar(select(func.count(Delivery.id)).where(Delivery.shop_id==shop.id, Delivery.delivery_date==delivery_date, Delivery.delivery_type=="EXPRESS", Delivery.status.notin_(["CANCELLED","DELIVERED"]))) or 0)
+                          db.scalar(reservations.where(Delivery.delivery_type == "EXPRESS")) or 0)
         if express_reserved >= int(shop.express_capacity or 5):
             return False, int(reserved), cap, "express_capacity_full"
     available = reserved < cap and (delivery_type != "EXPRESS" or express_reserved < int(shop.express_capacity or 5))
@@ -7605,6 +7634,59 @@ def _parcel_fee(tariff, distance, pricing, items, profiles):
     return quote, packing, quote.fee_vnd + (packing["parcel_surcharge_vnd"] if packing else 0)
 
 
+def limited_payos_route_probe(db, order, approval):
+    """Refresh the road quote before locking the order and stock for issuance."""
+    address = _quote_address(db, order.customer_id, approval.address_id)
+    shop = db.get(Shop, approval.shop_id, populate_existing=True)
+    if not shop or not address or settings.road_distance_provider.strip().casefold() != "vietmap":
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    revisions = _routing_points(db, address, {shop.id: shop})
+    if approval.shop_id not in revisions[2]:
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    estimates, _ = _fetch_road_estimates(db, revisions[2], approval.delivery_date, approval.time_slot)
+    if approval.shop_id not in estimates:
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    return revisions[:2], estimates[approval.shop_id]
+
+
+def require_limited_payos_current_quote(db, order, approval, route_probe):
+    from app.services.inventory_service import reserved_item_available
+    from app.services.routing_location_service import verified_payos_route
+
+    parcel, = order.seller_orders
+    item, = order.items
+    delivery = parcel.delivery
+    proof = payos_routing_quote(db, order.id)
+    revisions, (distance, eta) = route_probe
+    if (not delivery or not proof or proof["address_id"] != approval.address_id
+            or revisions != (proof["destination_revision"], {approval.shop_id: proof["pickup_revision"]})
+            or not verified_payos_route(db, delivery, proof)):
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    shop = db.get(Shop, approval.shop_id, populate_existing=True)
+    product = db.get(Product, item.product_id, with_for_update={"read": True}, populate_existing=True)
+    variant = db.get(ProductVariant, item.variant_id, with_for_update={"read": True}, populate_existing=True)
+    if (not shop or not product or not variant or product.shop_id != shop.id or variant.product_id != product.id
+            or variant.shipping_method == "EXTERNAL" or snapshot_distance_km(distance) != delivery.distance_km
+            or _route_mode_reason(shop, approval.delivery_type, distance)
+            or _route_window_reason(approval.delivery_type, eta, approval.delivery_date, approval.time_slot)
+            or not check_zone_eligibility(shop.id, distance, db)[0]
+            or not _shop_slot_state(shop, approval.delivery_date, approval.time_slot, db, approval.delivery_type,
+                                    reserved_delivery_id=delivery.id)[0]
+            or not reserved_item_available(db, item, variant, approval.delivery_date)):
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    try:
+        validate_commerce_status(shop, product, variant)
+        goods = commercial_money.round_amount(variant.price, commercial_money.quantum())
+        _, packing, freight = _parcel_fee(approval.delivery_type, distance, settings.parcel_pricing,
+                                         [item], shipping_profiles(db, [item]))
+    except (DeliveryTariffError, DeliveryValidationError):
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED) from None
+    snapshot = db.get(DeliveryPackingSnapshot, delivery.id)
+    if (snapshot.details if snapshot else None) != packing:
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
+    limited_payos.require_totals(approval, goods, freight, goods + freight)
+
+
 def _estimate_inputs(db, customer_id, address_id, wanted):
     address = _quote_address(db, customer_id, address_id)
     items, shops = _quote_cart(db, customer_id, wanted)
@@ -7729,6 +7811,8 @@ def delivery_quote(
         shipping_city, shipping_district = saved_address.city, saved_address.district
     live_routing = settings.road_distance_provider.strip().casefold() == "vietmap"
     requested_type = delivery_type.upper()
+    if live_payos_quote and not live_routing:
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
     # SCHEDULED is a legacy delivery-mode alias; it uses the Standard tariff.
     tariff_type = "STANDARD" if requested_type in {"STANDARD", "SCHEDULED"} else "EXPRESS" if requested_type in {"FAST", "EXPRESS"} else requested_type
     if tariff_type not in {"STANDARD", "EXPRESS"}:
@@ -7752,8 +7836,11 @@ def delivery_quote(
     _require_mixed_checkout(mixed_shop_id, customer_id, wanted)
     cart_items, shops = _quote_cart(db, customer_id, wanted)
     _require_mixed_shop(mixed_shop_id, shops)
+    pilot_approval = None
     if live_payos_quote:
-        limited_payos.require_single_line(cart_items)
+        pilot_approval = limited_payos.require_terms(
+            cart_items, address_id=address_id, delivery_type=requested_type, delivery_date=delivery_date, time_slot=time_slot,
+        )
     if mixed_shop_id is not None and any(item.variant.shipping_method == "EXTERNAL" for item in cart_items):
         raise HTTPException(409, "Nhóm giao nội thành chứa SKU chỉ giao qua hãng.")
     tariff_configured = True
@@ -7943,6 +8030,9 @@ def delivery_quote(
                 raise HTTPException(409, "PAYOS_PILOT_SLOT_USED")
     pilot_amount = minimum_order_payable.exact_payos_pilot_amount() if payment_method == "PAYOS" else None
     pilot_amount_conflict = eligible and pilot_amount is not None and total != pilot_amount
+    if eligible and pilot_approval:
+        limited_payos.require_route_revisions(pilot_approval, destination_revision, pickup_revisions)
+        limited_payos.require_totals(pilot_approval, subtotal, total_fee, total)
     quote_token = quote_id = quote_expires_at = mixed_voucher_proof = shipping_voucher_proof = None
     if eligible and (live_routing or settings.delivery_calendar_enabled or pricing or mixed_shop_id is not None):
         voucher_policy = commercial_vouchers.funding_policy(db, voucher)
@@ -7965,6 +8055,8 @@ def delivery_quote(
         )
         quote_id = uuid4().hex
         quote_expires_at = datetime.now(timezone.utc).replace(microsecond=0) + QUOTE_TTL
+        if pilot_approval:
+            quote_expires_at = min(quote_expires_at, pilot_approval.expires_at.replace(microsecond=0))
         if not pilot_amount_conflict:
             quote_token = issue_delivery_quote(digest, settings.jwt_secret.get_secret_value(),
                                                quote_id=quote_id, expires_at=quote_expires_at)
@@ -8152,6 +8244,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if is_payos and idempotency_key is None:
         raise HTTPException(400, "PAYOS_IDEMPOTENCY_KEY_REQUIRED")
     identity = (user.role, user.status, user.session_version)
+    if live_payos_pilot and not live_routing:
+        raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
     if live_routing:
         address = _quote_address(db, customer_id, payload.address_id)
         _, shops = _quote_cart(db, customer_id, payload.cart_item_ids, strict_selection=False)
@@ -8265,6 +8359,8 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
         if not is_external and ci.variant.shipping_method=='EXTERNAL':raise HTTPException(409,'SKU này chỉ giao qua hãng. Hãy checkout riêng các kiện ngoài.')
         ok,earliest,remaining,reason=availability_for_variant(ci.variant,payload.external_dispatch_date if is_external else payload.requested_delivery_date,db,ci.quantity)
         if not ok:
+            if live_payos_pilot:
+                raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
             if is_external:raise HTTPException(409,'SKU không đủ tồn kho, công suất hoặc thời gian chuẩn bị cho ngày bàn giao; hãy lấy lại báo giá.')
             if reason=="preorder_window":
                 raise HTTPException(400,f"{ci.product.name} - {ci.variant.name} requires ordering by {earliest}")
@@ -8449,6 +8545,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
     if guarded_cod and voucher_policy and voucher_policy['platform_bps'] > 0:
         raise HTTPException(403, 'COD đợt mở này chỉ sử dụng voucher do Seller tài trợ.')
     quote_id = None
+    accepted_quote = None
     if is_external:
         digest=external.digest(payload,user.id,checkout_items,shop_delivery_fees,packing_by_shop,subtotal,voucher,discount,
             {item.id:gross for rows in shop_groups.values() for item,_,gross,_ in rows},voucher_line_ids,voucher_policy,redemption)
@@ -8471,20 +8568,26 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             mixed_voucher_plan_id=payload.mixed_voucher_plan_id,
             local_voucher_terms=_local_quote_voucher_terms(shipping_voucher, stack),
         )
-        quote_id = verified_delivery_quote_id(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
+        accepted_quote = verified_delivery_quote(payload.delivery_quote_token, digest, settings.jwt_secret.get_secret_value())
+        quote_id = accepted_quote[0] if accepted_quote else None
         if not quote_id or db.get(DeliveryQuoteRedemption, quote_id) is not None:
             raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
 
     if is_payos:
         if live_payos_pilot:
-            limited_payos.require_single_line(checkout_items)
-            if total != limited_payos.AMOUNT_VND:
-                raise HTTPException(409, "PAYOS_PILOT_EXACT_AMOUNT_REQUIRED")
+            pilot_approval = limited_payos.require_terms(
+                checkout_items, address_id=payload.address_id, delivery_type=payload.delivery_type,
+                delivery_date=payload.requested_delivery_date, time_slot=payload.requested_time_slot,
+            )
+            limited_payos.require_route_revisions(pilot_approval, destination_revision, pickup_revisions)
+            limited_payos.require_totals(pilot_approval, subtotal, total_delivery_fee, total)
+            if not accepted_quote:
+                raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
         if guarded_pilot:
             payos_orders.require_pilot_skus(item.variant_id for item in checkout_items)
             if len(shop_groups) != 1:
                 raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
-        if not checkout_amount_allowed(total):
+        if not live_payos_pilot and not checkout_amount_allowed(total):
             raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
         if not is_external and len(shop_groups) != 1:
             raise HTTPException(409, "PAYOS_SINGLE_SHOP_PILOT")
@@ -8641,6 +8744,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
                 merchant_sla.activate(so, delivery, order.confirmed_at)
             db.add(delivery)
             db.flush()
+            seller_pickup.bind_delivery(db, delivery, shop, pickup_revisions.get(shop.id))
             if shop.id in packing_by_shop:
                 db.add(DeliveryPackingSnapshot(delivery_id=delivery.id, details=packing_by_shop[shop.id]))
             if settings.delivery_calendar_enabled:
@@ -8700,7 +8804,7 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             order_id=order.id,
         ))
     if live_payos_pilot:
-        limited_payos.register(db, order.id, user.id)
+        limited_payos.register(db, order.id, user.id, pilot_approval, accepted_quote[1])
     db.commit()
     return get_order(order.id,user,db)
 

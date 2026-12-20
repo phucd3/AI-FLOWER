@@ -271,6 +271,40 @@ def reserve_delivery_slot_capacity(db, shop_id: int, delivery_date: date, slot: 
     return {"shop_id": shop.id, "reserved": reserved + quantity, "capacity": capacity}
 
 
+def reserved_item_available(db, item, variant, delivery_date):
+    """The pilot owns its reservation, including the last unit in a lot."""
+    reservation = item.inventory_reservation or {}
+    if reservation.get("released") or item.quantity != 1:
+        return False
+    earliest = business_date() + timedelta(days=max(variant.minimum_preorder_days or 0, variant.preparation_time_days or 0))
+    if not variant.is_active or delivery_date < earliest:
+        return False
+    source = reservation.get("source")
+    preorder = variant.availability_type in {"PRE_ORDER", "MADE_TO_ORDER"}
+    calendar_id = reservation.get("calendar_id")
+    if calendar_id is not None:
+        calendar = db.get(AvailabilityCalendar, calendar_id, with_for_update={"read": True}, populate_existing=True)
+        if (not calendar or calendar.variant_id != variant.id or calendar.available_date != delivery_date
+                or calendar.is_closed or not 1 <= calendar.reserved_quantity <= calendar.capacity
+                or (calendar.sale_mode is not None and calendar.sale_mode != variant.availability_type)
+                or (variant.availability_type == "MADE_TO_ORDER" and calendar.sale_mode != variant.availability_type)):
+            return False
+    if preorder:
+        return source == "PRE_ORDER" and calendar_id is not None
+    if reservation.get("stock_quantity") != 1:
+        return False
+    if source == "VARIANT":
+        return variant.availability_type != "SAME_DAY"
+    lots = reservation.get("lots") or []
+    if source != "BATCH" or len(lots) != 1 or lots[0].get("quantity") != 1:
+        return False
+    lot = db.get(InventoryBatch, lots[0].get("batch_id"), with_for_update={"read": True}, populate_existing=True)
+    if not lot or lot.variant_id != variant.id or lot.status not in {"ACTIVE", "DEPLETED"} or lot.expires_at < delivery_date:
+        return False
+    return (variant.availability_type != "SAME_DAY"
+            or lot.sale_date is not None and lot.sale_date.isoformat() == lots[0].get("sale_date"))
+
+
 def reconciliation_error():
     return InventoryReservationError("STOCK_RECONCILIATION_REQUIRED", "Cần đối soát nguồn tồn kho trước khi hủy đơn.")
 

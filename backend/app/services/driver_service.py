@@ -22,6 +22,7 @@ from app.services.dispatch_service import dispatch_score
 from app.services import commercial_money, dispatch_cutoff
 from app.services.delivery_job_status import ROUTING_REVIEW, TERMINAL_JOB_STATUSES
 from app.services.delivery_service import DELIVERY_SLA, delivery_sla_window
+from app.services.seller_pickup import for_delivery, pickup_coordinates
 from app.services.routing_location_service import (
     approval_revision, created_routing_proof, is_payos_delivery, legacy_attestation,
     original_pickup_revision, verified_payos_route,
@@ -153,9 +154,9 @@ def ensure_delivery_job(db: Session, delivery: Delivery, actor_user_id: int | No
     return job
 
 
-def _distance_km(driver: DriverProfile, shop: Shop) -> float | None:
+def _distance_km(driver: DriverProfile, pickup_coordinates) -> float | None:
     lat, lng = driver.current_lat, driver.current_lng
-    shop_lat, shop_lng = getattr(shop, "latitude", None), getattr(shop, "longitude", None)
+    shop_lat, shop_lng = pickup_coordinates
     if None in (lat, lng, shop_lat, shop_lng):
         return None
     return calculate_distance_km(float(lat), float(lng), float(shop_lat), float(shop_lng))
@@ -213,9 +214,10 @@ def _route_legs(driver, jobs):
             return None
         pickup = None
         if job.status not in {"PICKED_UP", "DRIVER_TO_CUSTOMER", "ARRIVED_AT_CUSTOMER", "RETURN_PENDING"}:
-            if delivery.shop.latitude is None or delivery.shop.longitude is None:
+            lat, lon = pickup_coordinates(delivery)
+            if lat is None or lon is None:
                 return None
-            pickup = (Decimal(str(delivery.shop.latitude)), Decimal(str(delivery.shop.longitude)))
+            pickup = (Decimal(str(lat)), Decimal(str(lon)))
         destination = (Decimal(str(delivery.recipient_latitude)), Decimal(str(delivery.recipient_longitude)))
         phase = "WAITING" if job.status in {"CREATED", "SEARCHING_DRIVER"} else job.status
         stops.append((job.id, phase, pickup, destination))
@@ -288,9 +290,15 @@ def dispatch_pickup_verified(db, job, delivery, *, lock=True):
     shop_query = select(Shop).where(Shop.id == delivery.shop_id).execution_options(populate_existing=True)
     shop = db.scalar(shop_query.with_for_update(read=True) if lock else shop_query)
     revision = approval_revision(db, "shop", shop, lock=lock)
+    from app.models import RoutingLocationApproval
+
+    pinned = for_delivery(delivery, db)
+    original = original_pickup_revision(db, job.id)
+    if pinned:
+        approval = db.get(RoutingLocationApproval, ("shop", delivery.shop_id), populate_existing=True)
+        return bool(approval and not approval.review_required and original == pinned["revision"])
     if not revision:
         return False
-    original = original_pickup_revision(db, job.id)
     if original:
         return original == revision
     evidence = legacy_attestation(db, job.id)
@@ -443,7 +451,7 @@ def _dispatch_candidates(db, job, *, lock=False):
         )) or 0
         if int(active_count) >= STANDARD_MAX_PARCELS:
             continue
-        distance = _distance_km(profile, delivery.shop) if delivery and delivery.shop else None
+        distance = _distance_km(profile, pickup_coordinates(delivery))
         # Real-coordinate candidates rank ahead of fallback candidates. Among
         # located drivers, weighted distance/workload/rating determines score.
         score = dispatch_score(distance, int(active_count), float(profile.rating or 0))

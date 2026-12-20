@@ -1,4 +1,5 @@
 from pathlib import Path
+from datetime import date
 from decimal import Decimal
 import json
 import re
@@ -39,6 +40,29 @@ class ParcelPricing(BaseModel):
     step_grams: int = Field(gt=0)
     standard_step_fee_vnd: int = Field(ge=0, le=100_000)
     express_step_fee_vnd: int = Field(ge=0, le=100_000)
+
+
+class LimitedLivePayOSQuote(BaseModel):
+    """Owner-approved terms for a single, unsubsidized local delivery."""
+
+    shop_id: int = Field(gt=0)
+    address_id: int = Field(gt=0)
+    pickup_revision: str = Field(pattern=r"^[a-f0-9]{32}$")
+    destination_revision: str = Field(pattern=r"^[a-f0-9]{32}$")
+    delivery_type: Literal["STANDARD", "EXPRESS"]
+    delivery_date: date
+    time_slot: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    goods_vnd: int = Field(gt=0, strict=True)
+    freight_vnd: int = Field(ge=0, strict=True)
+    amount_vnd: int = Field(ge=2000, le=2_147_483_647, strict=True)
+    expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def verify_totals_and_slot(self):
+        start, end = self.time_slot.split("-")
+        if self.amount_vnd != self.goods_vnd + self.freight_vnd or end <= start:
+            raise ValueError("Limited LIVE payOS requires the exact item and freight total and a valid delivery window")
+        return self
 
 
 class Settings(BaseSettings):
@@ -153,6 +177,8 @@ class Settings(BaseSettings):
     payos_limited_live_webhook_enabled: bool = False
     payos_limited_live_reconcile_enabled: bool = False
     payos_limited_live_after_order_id: int | None = Field(default=None, ge=0)
+    payos_limited_live_quote: LimitedLivePayOSQuote | None = None
+    commercial_seller_pickup_confirmation_enabled: bool = False
     payos_client_id: SecretStr = SecretStr("")
     payos_api_key: SecretStr = SecretStr("")
     payos_checksum_key: SecretStr = SecretStr("")
@@ -432,6 +458,8 @@ class Settings(BaseSettings):
                 raise ValueError("Guarded COD requires Commercial, checkout, UTC cohort, watermark and reconciliation guards")
         if any(sku_id <= 0 for sku_id in self.payos_pilot_sku_ids):
             raise ValueError("payOS pilot SKU allowlist must contain positive variant IDs")
+        if self.commercial_seller_pickup_confirmation_enabled and not self.commercial_live:
+            raise ValueError("Seller pickup confirmation requires Commercial")
         live_pilot_actions = (
             self.payos_limited_live_create_enabled, self.payos_limited_live_webhook_enabled,
             self.payos_limited_live_reconcile_enabled,
@@ -448,7 +476,7 @@ class Settings(BaseSettings):
                             self.payos_payout_enabled, self.commercial_payos_wallet_funding_enabled,
                             self.commercial_payos_seller_funding_enabled))
                     or self.payos_limited_live_after_order_id is None
-                    or self.payos_verified_min_order_vnd != 2000 or self.commercial_payos_max_order_vnd != 2000
+                    or self.payos_verified_min_order_vnd != 2000
                     or self.payos_frontend_origin != "https://aiflower.id.vn"
                     or self.payos_frontend_origin not in self.frontend_origins
                     or len(self.payos_pilot_customer_ids) != 1 or min(private_owner) <= 0
@@ -457,8 +485,8 @@ class Settings(BaseSettings):
                     or len(self.payos_pilot_sku_ids) != 1 or not self.financial_admin_user_ids
                     or self.commercial_finance_approval_mode != "SINGLE_ADMIN"):
                 raise ValueError("Limited LIVE payOS requires guarded COD, one Owner Customer and SKU, exact amount and a LIVE watermark")
-            if self.payos_limited_live_create_enabled and not all(live_pilot_actions[1:]):
-                raise ValueError("Limited LIVE payOS link issuance requires webhook and reconciliation readiness")
+            if self.payos_limited_live_create_enabled and (not all(live_pilot_actions[1:]) or self.payos_limited_live_quote is None):
+                raise ValueError("Limited LIVE payOS link issuance requires Owner-approved quote, webhook and reconciliation")
             if any(live_pilot_actions) and not all(
                 key.get_secret_value().strip() for key in (self.payos_client_id, self.payos_api_key, self.payos_checksum_key)
             ):

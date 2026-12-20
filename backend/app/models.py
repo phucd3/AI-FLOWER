@@ -617,17 +617,23 @@ class Delivery(Base):
 
     @property
     def location_status(self) -> str:
-        shop = self.shop
-        return ("AVAILABLE" if self.recipient_latitude is not None and self.recipient_longitude is not None
-                and shop and shop.latitude is not None and shop.longitude is not None else "LOCATION_UNAVAILABLE")
+        lat, lon = self.pickup_coordinates
+        return ("AVAILABLE" if None not in (self.recipient_latitude, self.recipient_longitude, lat, lon)
+                else "LOCATION_UNAVAILABLE")
+
+    @property
+    def pickup_coordinates(self):
+        from app.services.seller_pickup import pickup_coordinates
+
+        return pickup_coordinates(self)
 
     @property
     def shop_latitude(self):
-        return self.shop.latitude if self.shop else None
+        return self.pickup_coordinates[0]
 
     @property
     def shop_longitude(self):
-        return self.shop.longitude if self.shop else None
+        return self.pickup_coordinates[1]
 
     @property
     def shop_name(self) -> str | None:

@@ -286,6 +286,9 @@ def main():
         target.verify_provenance(runtime_engine, settings.commercial_data_mode)
         target.verify_order_provenance(runtime_engine)
         verify_provider_location_schema(runtime_engine)
+        if settings.commercial_seller_pickup_confirmation_enabled:
+            from app.services.seller_pickup import verify_schema_ready as verify_seller_pickup_schema
+            verify_seller_pickup_schema(runtime_engine)
         if settings.payos_limited_live_pilot_enabled:
             from app.services.limited_payos import verify_schema_ready as verify_limited_payos_schema
             verify_limited_payos_schema(runtime_engine)

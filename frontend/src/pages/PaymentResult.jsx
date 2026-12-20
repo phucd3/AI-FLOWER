@@ -62,7 +62,9 @@ export default function PaymentResult() {
       const payos = await api.createPayosLink(encodeURIComponent(id))
       setResult(previous => previous === current ? { ...previous, payos, linkError: null } : previous)
     } catch (error) {
-      const linkError = error.message === 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'
+      const linkError = error.message === 'PAYOS_PILOT_REAPPROVAL_REQUIRED'
+        ? 'Báo giá đã hết hạn hoặc có thay đổi. Cần chủ dự án duyệt lại trước khi tạo link.'
+        : error.message === 'PAYOS_PILOT_EXACT_AMOUNT_REQUIRED'
         ? payosOrderAmountNotice(error.minimumPayableVnd)
         : error.status === 409 ? 'Khung giao không còn phù hợp. Hãy kiểm tra chi tiết đơn hàng.'
           : 'Chưa lấy được link VietQR. Hãy kiểm tra lại trạng thái.'
@@ -113,6 +115,7 @@ export default function PaymentResult() {
         {!current ? <p>Đang kiểm tra thanh toán…</p> : current.loadError === 'not_found' ? <p>Không tìm thấy đơn hàng của bạn.</p>
           : current.loadError ? <p>Chưa tải được thông tin đơn hàng. Hãy kiểm tra lại.</p> : <>
           {current.order?.order_code && <p>Đơn {current.order.order_code}</p>}
+          {current.payos?.pilot_reapproval_required && <p>Báo giá đã hết hạn hoặc có thay đổi. Cần chủ dự án duyệt lại trước khi tạo link.</p>}
           {current.payos && current.order?.total_amount != null && <p>
             Số tiền <strong>{Number(current.order.total_amount).toLocaleString('vi-VN')} ₫</strong>
           </p>}

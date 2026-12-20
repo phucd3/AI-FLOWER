@@ -130,6 +130,11 @@ def issue_delivery_quote(digest: str, secret: str, *, quote_id: str | None = Non
 
 
 def verified_delivery_quote_id(token: str | None, digest: str, secret: str) -> str | None:
+    verified = verified_delivery_quote(token, digest, secret)
+    return verified[0] if verified else None
+
+
+def verified_delivery_quote(token: str | None, digest: str, secret: str) -> tuple[str, datetime] | None:
     if not token:
         return None
     try:
@@ -141,5 +146,8 @@ def verified_delivery_quote_id(token: str | None, digest: str, secret: str) -> s
         return None
     signed_digest = claims["digest"]
     if isinstance(signed_digest, str) and hmac.compare_digest(signed_digest, digest):
-        return claims["jti"]
+        try:
+            return claims["jti"], datetime.fromtimestamp(int(claims["exp"]), timezone.utc)
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
     return None

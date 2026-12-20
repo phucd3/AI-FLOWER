@@ -64,6 +64,12 @@ def verified_payos_route(db, delivery, proof, *, lock=True):
     if not destination or destination != proof.get("destination_revision"):
         return False
     shop = _locked_routing_location(db, Shop, delivery.shop_id, lock=lock)
+    from app.services.seller_pickup import for_delivery
+
+    pinned = for_delivery(delivery, db)
+    if pinned:
+        approval = db.get(RoutingLocationApproval, ("shop", delivery.shop_id), populate_existing=True)
+        return bool(approval and not approval.review_required and pinned["revision"] == proof.get("pickup_revision"))
     pickup = approval_revision(db, "shop", shop, lock=lock)
     return bool(pickup and pickup == proof.get("pickup_revision"))
 

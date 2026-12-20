@@ -156,6 +156,11 @@ class PromoBannerIn(BaseModel):
     link: str|None = Field(default=None, max_length=500)
 
 class ShopOut(BaseModel):
+    pickup_confirmation_enabled: bool = False
+    pickup_confirmed_at: datetime | None = None
+    pickup_locked_until: datetime | None = None
+    pickup_revision: str | None = None
+    pickup_server_time: datetime | None = None
     routing_verification_source: str|None = None
     location_review_required: bool = False
     model_config = ConfigDict(from_attributes=True)
@@ -173,6 +178,7 @@ class ShopOut(BaseModel):
     promo_banners: list[dict] = Field(default_factory=list)
 
 class ShopUpsertIn(BaseModel):
+    pickup_address_confirmed: bool = Field(default=False, strict=True, exclude=True)
     @field_validator("name", mode="before")
     @classmethod
     def clean_shop_name(cls, value):

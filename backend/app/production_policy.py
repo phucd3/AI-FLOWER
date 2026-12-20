@@ -81,7 +81,8 @@ def capability_projection() -> dict:
             'wallet_spending': not guarded,
             'cod_checkout': commercial_cod.enabled(),
             'financial_decisions': False if guarded else None,
-            'automatic_dispatch': not guarded}
+            'automatic_dispatch': not guarded,
+            **({'seller_pickup_confirmation': True} if settings.commercial_seller_pickup_confirmation_enabled else {})}
 
 class ProductionWritePolicy:
     def __init__(self, app):

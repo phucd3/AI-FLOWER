@@ -15,7 +15,7 @@ export { hasLocationPin } from '../utils/deliveryAddress'
 export default function CommercialLocationPicker({
   address, ward, city, district, latitude, longitude, onChangeAddress, onChangeWard, onPickPlace, onPin, disabled, children,
   locationVerificationToken = '', locationVerificationConfirmed = false, onConfirmLocation = () => {},
-  locationVerificationSource = '', onInvalidateLocation = () => {}, ownerConfirmationAllowed = false,
+  locationVerificationSource = '', onInvalidateLocation = () => {}, ownerConfirmationAllowed = false, confirmOnSave = false,
 }) {
   const inputId = useId()
   const [matches, setMatches] = useState([])
@@ -212,12 +212,12 @@ export default function CommercialLocationPicker({
         ? 'Đã ghim vị trí. Bạn có thể sửa địa chỉ chi tiết và kiểm tra lại ghim trước khi lưu.'
         : 'Tìm địa chỉ hoặc ghim chính xác điểm giao nhận.')}
     </div>
-    {pin && <label className="commercialLocationConfirm" htmlFor={`${inputId}-confirm`}>
+    {pin && !confirmOnSave && <label className="commercialLocationConfirm" htmlFor={`${inputId}-confirm`}>
       <input id={`${inputId}-confirm`} type="checkbox" checked={Boolean(locationVerificationConfirmed)} disabled={disabled || Boolean(busy)}
         onChange={event => onConfirmLocation(event.target.checked)}/>
       <span>Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận/giao hàng.</span>
     </label>}
-    {pin && !locationVerificationToken && <div className="commercialLocationOwnerConfirm">
+    {pin && !locationVerificationToken && !confirmOnSave && <div className="commercialLocationOwnerConfirm">
       <p>{!ownerConfirmationAllowed && <strong>Môi trường hiện tại chưa mở xác nhận vị trí tự phục vụ. </strong>}Đọc lại địa chỉ, kiểm tra ghim rồi xác nhận vị trí của bạn. Địa chỉ có rủi ro vẫn có thể cần được rà soát.</p>
       <button className="secondary" type="button" disabled={disabled || !ownerConfirmationAllowed || Boolean(busy) || !ownerConfirmable || !locationVerificationConfirmed}
         onClick={confirmOwnerLocation}>{busy === 'confirm' ? 'Đang xác nhận…' : 'Xác nhận vị trí của tôi'}</button>
