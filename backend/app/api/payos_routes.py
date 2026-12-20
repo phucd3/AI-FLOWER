@@ -306,7 +306,7 @@ def _receive_notification(raw: bytes, db: Session):
     if mock:
         _require_funding_reconciliation(db)
     else:
-        if not _webhook_ready():
+        if limited_payos.configured() and not _webhook_ready():
             raise _offline()
         _require_order_ledger(db)
     try:
