@@ -970,7 +970,7 @@ function InternalCheckout({ group } = {}) {
                         background: deliveryType === code ? 'var(--c-primary-light)' : 'var(--c-canvas)',
                         cursor: 'pointer', display: 'flex', gap: 10, alignItems: 'flex-start'
                       }}>
-                        <input type="radio" name="deliveryType" aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
+                        <input type="radio" name={fieldId('deliveryType')} aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
                         <span>
                           <b style={{ display:'block', fontSize: '0.88rem', color: 'var(--c-text)' }}>{deliveryMethodLabel(code)}</b>
                           <small>{code === 'STANDARD'
