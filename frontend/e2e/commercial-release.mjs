@@ -539,8 +539,14 @@ try {
   await page.context().setGeolocation({ latitude: 21.0001, longitude: 105.8001, accuracy: 15 })
   await addressForm.getByRole('button', { name: 'Dùng vị trí hiện tại' }).click()
   await addressForm.getByText('Đã tìm địa chỉ gần ghim', { exact: false }).waitFor()
-  await addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click()
-  await page.getByText(/Địa chỉ đã lưu/).waitFor()
+  await addressForm.getByRole('checkbox', { name: /Tôi đã kiểm tra bản đồ và xác nhận ghim/ }).check()
+  const [addressCreate] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/v1/customer/addresses'),
+    addressForm.getByRole('button', { name: 'Lưu địa chỉ' }).click(),
+  ])
+  assert.equal(addressCreate.status(), 201, 'Customer address create must succeed through the actual TEST API')
+  await page.getByRole('status').filter({ hasText: /Đã lưu địa chỉ|Địa chỉ đã lưu/ }).waitFor()
   const [address] = checked(await request(page, '/customer/addresses'))
   assert.equal(Number(address.latitude), 21.0001)
   assert.equal(Number(address.longitude), 105.8001)
