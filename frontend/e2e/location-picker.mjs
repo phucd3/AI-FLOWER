@@ -32,11 +32,13 @@ try {
   assert.equal(await input.inputValue(), '48 Ngọc Trục')
   assert.equal(await page.getByLabel('Phường / xã').inputValue(), 'phường Đại Mỗ')
   const confirmPin = page.getByRole('checkbox', { name: /Tôi đã kiểm tra bản đồ và xác nhận ghim này đúng điểm nhận\/giao hàng/ })
-  assert.equal(await confirmPin.count(), 0)
+  await confirmPin.waitFor()
+  assert.equal(await confirmPin.isChecked(), false)
+  assert.doesNotMatch(await output.textContent(), /fixture-reverse-proof/)
   const map = page.locator('.commercialLocationMap')
   for (const width of [360, 390, 768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 })
-    const dimensions = await map.evaluate(element => ({ width: element.clientWidth, height: element.clientHeight,
+    const dimensions = await map.evaluate(element => ({ width: element.clientWidth, height: element.getBoundingClientRect().height,
       scrollWidth: document.documentElement.scrollWidth, viewport: innerWidth,
       offenders: [...document.querySelectorAll('body *')].filter(node => {
         const rect = node.getBoundingClientRect()
@@ -60,7 +62,9 @@ try {
   await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
   assert.match(await output.textContent(), /fixture-reverse-proof/)
   assert.equal(await confirmPin.isChecked(), false)
-  assert.equal(await input.inputValue(), '48 Ngọc Trục')
+  assert.equal(await input.inputValue(), '50 Ngọc Trục')
+  await input.fill('48 Ngọc Trục')
+  assert.doesNotMatch(await output.textContent(), /fixture-reverse-proof/)
   await confirmPin.check()
   await page.getByRole('button', { name: 'Lưu fixture' }).click()
   await page.reload()
@@ -69,7 +73,7 @@ try {
   await page.getByRole('button', { name: 'Xác minh ghim hiện tại' }).click()
   await confirmPin.check()
   await input.fill('48 Ngọc Trục, ngách 3')
-  assert.match(await output.textContent(), /fixture-reverse-proof/)
+  assert.doesNotMatch(await output.textContent(), /fixture-reverse-proof/)
   assert.equal(await confirmPin.isChecked(), false)
   await confirmPin.check()
   await page.getByRole('button', { name: 'Lưu fixture' }).click()
