@@ -100,7 +100,7 @@ export async function verifySellerInventory(browser, origin) {
       await costing.getByRole('button', { name: 'Thử lại', exact: true }).click()
       const receipt = costing.locator('details').filter({ has: page.getByText('Nhập lô có giá vốn', { exact: true }) })
       await receipt.getByText('Nhập lô có giá vốn', { exact: true }).click()
-      await receipt.getByLabel('SKU').selectOption('322')
+      await receipt.locator('select[name="variant_id"]').selectOption('322')
       await receipt.getByLabel('Nhà cung cấp').selectOption('19')
       await receipt.getByLabel('Mã lô').fill('QA05-RECEIPT')
       await receipt.getByLabel('Số lượng').fill('4')

@@ -406,6 +406,11 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
         if costing_only:
             prove_p2()
             return
+        if env["COMMERCIAL_CHECKOUT_ENABLED"] == "true":
+            # Seed historical orders before enabling the guard for newly placed orders.
+            minimum_payable = (MIGRATION_DIR / "20261217_z_minimum_order_payable.up.sql").read_bytes()
+            docker(*psql, "-d", DB, data=b"SET ROLE flower_commercial_migrator;\n" + minimum_payable)
+            print("PASS PostgreSQL 16 minimum payable policy installed for checkout", flush=True)
         command = ('import runpy, uvicorn; runpy.run_path("/fixtures/commercial_release_fixture.py")["install"](); '
                    'uvicorn.run("app.main:app", host="0.0.0.0", port=8000, proxy_headers=False, access_log=False)')
         def start_api(image=api_image, *, demo=False):
@@ -587,7 +592,16 @@ def main(reuse_staging=False, costing_only=False, rehearsal=False, wallet_rehear
         wallet_proof = docker("exec", api, "python", "-c",
             'import runpy; runpy.run_path("/fixtures/commercial_release_fixture.py")["prove_driver_wallet"]()')
         print(wallet_proof.stdout.decode().strip(), flush=True)
-        prove_p2()
+        snapshots = docker(*psql, "-d", DB, data=b"""
+            SELECT count(DISTINCT origin.order_id)
+              FROM public.commercial_order_origin AS origin
+              JOIN public.commercial_order_minimum_payable AS snapshot USING (order_id)
+              JOIN public.payments AS payment USING (order_id)
+             WHERE snapshot.payable_vnd = payment.amount
+               AND snapshot.payment_method = payment.method;
+        """).stdout.strip()
+        assert snapshots == str(len(recorded)).encode(), "Checkout origin is missing its matching minimum payable snapshot"
+        print("PASS minimum payable snapshots match committed checkout payments", flush=True)
         photo = docker(*psql, "-d", DB, data=b"SELECT file_path FROM delivery_photos ORDER BY id LIMIT 1;").stdout.decode().strip()
         assert photo.startswith(f"{media_path}/")
         before = hashlib.sha256(docker("exec", api, "cat", photo).stdout).digest()
@@ -684,3 +698,10 @@ if __name__ == "__main__":
          wallet_rehearsal=arguments.wallet_rehearsal, operational_only=arguments.operational_only, cod_only=arguments.cod_only,
          voucher_evidence=arguments.voucher_evidence.resolve() if arguments.voucher_evidence else None,
          auth_evidence=arguments.auth_evidence.resolve() if arguments.auth_evidence else None)
+
+    if os.getenv("COMMERCIAL_TEST_DEMO_ONLY") != "1" and not any((
+        arguments.costing_only, arguments.rehearsal, arguments.operational_only,
+        arguments.cod_only, arguments.voucher_evidence, arguments.auth_evidence,
+    )):
+        # P2 proves historical amounts that predate the new checkout minimum.
+        main(reuse_staging=arguments.reuse_staging, costing_only=True)
