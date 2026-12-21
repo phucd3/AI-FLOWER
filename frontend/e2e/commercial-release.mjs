@@ -539,6 +539,9 @@ try {
   await page.context().setGeolocation({ latitude: 21.0001, longitude: 105.8001, accuracy: 15 })
   await addressForm.getByRole('button', { name: 'Dùng vị trí hiện tại' }).click()
   await addressForm.getByText('Đã tìm địa chỉ gần ghim', { exact: false }).waitFor()
+  const detailedAddress = addressForm.getByLabel('Địa chỉ chi tiết')
+  assert.equal(await detailedAddress.inputValue(), '', 'a ward-only reverse lookup cannot supply a street')
+  await detailedAddress.fill('48 Ngọc Trục')
   await addressForm.getByRole('checkbox', { name: /Tôi đã kiểm tra bản đồ và xác nhận ghim/ }).check()
   const [addressCreate] = await Promise.all([
     page.waitForResponse(response => response.request().method() === 'POST' &&
