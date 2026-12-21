@@ -84,13 +84,15 @@ export function mergeProviderLocation(draft, place, { preferProvider = false } =
   const typed = splitDeliveryAddress(draft.address, {
     city: draft.city, district: draft.district, ward: draft.ward,
   })
+  const ward = preferProvider || regionChanged ? provider.ward : typed.ward || provider.ward
+  const typedStreet = splitDeliveryAddress(typed.address, { ward }).address
   return {
     // Reverse lookup describes a newly selected point. An old street/ward must
     // not survive it, even when the provider only returns an area. The user can
     // then enter missing house/lane detail explicitly. Search selections retain
     // the manually typed detail, including ward-only autocomplete results.
-    address: preferProvider ? provider.address : typed.address || provider.address,
-    ward: preferProvider || regionChanged ? provider.ward : typed.ward || provider.ward,
+    address: preferProvider ? provider.address : typedStreet || provider.address,
+    ward,
     city,
     district,
     latitude: Number(place.latitude),

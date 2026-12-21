@@ -25,6 +25,15 @@ test('search selection retains manually typed house/lane detail while ward-only 
   assert.equal(deliveryAddressForStorage(result), '48 Ngọc Trục, ngách 3, phường Đại Mỗ')
 })
 
+test('ward-only place removes the matching unlabeled ward from typed street detail', () => {
+  const typed = { ...draft, address: '48 Ngọc Trục, ngách 3, Đại Mỗ, Hà Nội', ward: '' }
+  const place = { ...nearby, address: 'phường Đại Mỗ', street_detail: '', location_verification_token: null }
+  const result = mergeProviderLocation(typed, place)
+  assert.equal(result.address, '48 Ngọc Trục, ngách 3')
+  assert.equal(result.ward, 'phường Đại Mỗ')
+  assert.equal(result.location_verification_confirmed, false)
+})
+
 test('reverse lookup with only a new ward clears stale street and ward and requires manual detail', () => {
   const result = mergeProviderLocation(draft, { ...nearby, street_detail: '', address: 'phường Yên Hòa', ward: 'phường Yên Hòa', district: 'Cầu Giấy' }, { preferProvider: true })
   assert.equal(result.address, '')
