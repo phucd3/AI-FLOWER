@@ -167,5 +167,78 @@ class UpstreamPolicy(unittest.TestCase):
                 go_scan(path, "source", upstream_exception=True)
 
 
+class CanonicalSnapshot(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.evidence, self.work = root / "evidence", root / "work"
+        self.evidence.mkdir()
+        self.work.mkdir()
+        self.now = db.CANONICAL_START + timedelta(minutes=10)
+        self.env = {**ENV, "FLOWER_FULL_CERTIFICATION":"1", "FLOWER_GO_CANONICAL_SNAPSHOT":"1",
+                    "GITHUB_REF_NAME":db.CANONICAL_BRANCH, "GITHUB_EVENT_NAME":"workflow_dispatch",
+                    "GITHUB_ACTOR":"phucd3", "FLOWER_TRIGGERING_ACTOR":"phucd3",
+                    "GITHUB_WORKFLOW_REF":db.CANONICAL_WORKFLOW,
+                    "GITHUB_WORKFLOW_SHA":CONTEXT["revision"], "FLOWER_CERTIFICATION_SHA":CONTEXT["revision"]}
+        self.indices = {"index/modules.json":[{"path":"example.test/module","vulns":[{"id":"GO-2026-1"}]}],
+                        "index/vulns.json":[{"id":"GO-2026-1","modified":OLD["modified"]}]}
+
+    def fixture(self, disagree=False, missing_entry=False):
+        raw = io.BytesIO()
+        with ZipFile(raw,"w") as packed:
+            packed.writestr("index/db.json",json.dumps(OLD))
+            for name,index in self.indices.items():
+                packed.writestr(name,json.dumps([] if disagree else index))
+            if not missing_entry:
+                packed.writestr("ID/GO-2026-1.json",json.dumps({"id":"GO-2026-1",**OLD}))
+        return raw.getvalue()
+
+    def provision(self, fixture=None):
+        clock = self.now
+        class CanonicalClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock
+        payloads = {db.BASE+name:json.dumps(value).encode() for name,value in self.indices.items()}
+        payloads.update({db.URLS["before"]:json.dumps(OLD).encode(),
+                        db.URLS["archive"]: fixture if fixture is not None else self.fixture()})
+        with patch.dict(os.environ,self.env), patch.object(db,"datetime",CanonicalClock), \
+             patch.object(db,"fetch",side_effect=lambda url, _:payloads[url]):
+            db.download(self.evidence,self.work)
+        return {"db_upstream_sha256":file_hash(self.evidence/"go-db-upstream.json")}
+
+    def test_canonical_compares_indices_and_preserves_original_advisory_age(self):
+        receipt=self.provision()
+        with patch.dict(os.environ,self.env):
+            self.assertEqual(db.validate(self.evidence,receipt,CONTEXT,self.now),self.now+timedelta(hours=4))
+            self.assertEqual(json.loads((self.evidence/"go-db-metadata.json").read_text()),OLD)
+            with self.assertRaises(ValueError):
+                db.validate(self.evidence,receipt,CONTEXT,self.now+timedelta(hours=4,seconds=1))
+
+    def test_ref_actor_sha_and_missing_receipt_fail_closed(self):
+        receipt=self.provision()
+        with patch.dict(os.environ,self.env):
+            for key in ("GITHUB_WORKFLOW_SHA","GITHUB_ACTOR","GITHUB_REF_NAME","FLOWER_CERTIFICATION_SHA","FLOWER_TRIGGERING_ACTOR"):
+                with self.subTest(key=key), patch.dict(os.environ,{key:"wrong"}), self.assertRaises(ValueError):
+                    db.validate(self.evidence,receipt,CONTEXT,self.now)
+            (self.evidence/"go-db-upstream.json").unlink()
+            with self.assertRaises(ValueError):
+                db.validate(self.evidence,{},CONTEXT,self.now)
+
+    def test_disagreeing_index_and_missing_advisory_refused(self):
+        with self.assertRaises(ValueError):
+            self.provision(self.fixture(disagree=True))
+        with self.assertRaises(KeyError):
+            self.provision(self.fixture(missing_entry=True))
+        self.assertFalse((self.evidence/"go-db-upstream.json").exists())
+
+    def test_tampered_before_index_refused(self):
+        receipt=self.provision()
+        (self.evidence/"go-db-before-vulns.json").write_text("[]")
+        with patch.dict(os.environ,self.env), self.assertRaises(ValueError):
+            db.validate(self.evidence,receipt,CONTEXT,self.now)
+
+
 if __name__ == "__main__":
     unittest.main()

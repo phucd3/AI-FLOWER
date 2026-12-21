@@ -78,9 +78,11 @@ def go_scan(path, mode, expected_modules=None, database_modified=None, *, upstre
         )
     modified = datetime.fromisoformat(config["db_last_modified"].replace("Z", "+00:00"))
     now = datetime.now(timezone.utc)
-    if upstream_exception:
+    if upstream_exception is True:
         from w07_go_database import START, DEADLINE
         require(START <= now <= DEADLINE, "Go upstream exception expired")
+    elif upstream_exception:
+        require(now <= upstream_exception, "Canonical Go snapshot receipt expired")
     age = (now - modified).total_seconds()
     if age < 0 or (age > 172800 and not upstream_exception):
         raise ValueError("Stale Go vulnerability database")

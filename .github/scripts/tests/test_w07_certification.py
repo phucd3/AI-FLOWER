@@ -26,6 +26,24 @@ from w07_go_record import CADDY
 
 
 class Certification(unittest.TestCase):
+    def test_canonical_push_needs_enough_time_and_final_check_rejects_expiry(self):
+        now = datetime.now(timezone.utc)
+        limit = w07_registry.PUSH_TIMEOUT_SECONDS + w07_registry.PUSH_DEADLINE_MARGIN_SECONDS
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "go-evidence.json").write_text("{}")
+            with patch.object(w07_registry, "canonical_requested", return_value=True), \
+                 patch.object(w07_registry, "run_context", return_value={}), \
+                 patch.object(w07_registry, "validate_go_upstream") as validate:
+                validate.return_value = now + timedelta(seconds=limit - 1)
+                with self.assertRaisesRegex(ValueError, "too short"):
+                    w07_registry.canonical_publication_window(evidence, limit)
+                validate.return_value = now + timedelta(seconds=limit + 60)
+                w07_registry.canonical_publication_window(evidence, limit)
+                validate.return_value = now - timedelta(seconds=1)
+                with self.assertRaisesRegex(ValueError, "too short"):
+                    w07_registry.canonical_publication_window(evidence)
+
     def setUp(self):
         self.addCleanup(patch.stopall)
         patch.dict("os.environ", ENV).start()

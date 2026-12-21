@@ -1,5 +1,6 @@
 """Publish a W07 pair only after certification, then certify anonymous pulls."""
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -16,7 +17,22 @@ from demo_public_registry import fetch_manifest, inspect, loaded_config_digest, 
 from demo_public_image_audit import audit
 from w07_certification import verify_manifest, verify_pair
 from w07_evidence import require, run_context, validate_seal, atomic_json
+from w07_go_database import canonical_requested, validate as validate_go_upstream
 from w07_scan import scan_pair
+
+
+PUSH_TIMEOUT_SECONDS = 300
+PUSH_DEADLINE_MARGIN_SECONDS = 30
+
+
+def canonical_publication_window(evidence, required_seconds=0):
+    if canonical_requested():
+        record = json.loads((evidence / "go-evidence.json").read_text())
+        deadline = validate_go_upstream(evidence, record, run_context())
+        require(
+            datetime.now(timezone.utc) + timedelta(seconds=required_seconds) < deadline,
+            "Canonical Go snapshot window too short for registry operation",
+        )
 
 
 def verify_anonymous_blobs(repository, manifest):
@@ -170,18 +186,19 @@ def run():
         for component, repository in repositories.items():
             reference = "ghcr.io/" + repository + ":" + tag
             if component not in existing:
-                attempted(component)
                 subprocess.run(
                     ["docker", "tag", loaded_ids[component], reference],
                     check=True,
                     timeout=30,
                 )
+                canonical_publication_window(evidence, PUSH_TIMEOUT_SECONDS + PUSH_DEADLINE_MARGIN_SECONDS)
+                attempted(component)
                 # Capture output privately. Never store registry auth output in artifacts.
                 pushed = subprocess.check_output(
                     ["docker", "push", reference],
                     env=authenticated,
                     stderr=subprocess.PIPE,
-                    timeout=300,
+                    timeout=PUSH_TIMEOUT_SECONDS,
                 ).decode()
                 matches = re.findall(r"digest: (sha256:[a-f0-9]{64})\b", pushed)
                 if len(matches) != 1:
@@ -241,6 +258,7 @@ def run():
                 and "sha256:" + hashlib.sha256(raw).hexdigest() == digest,
                 "Registry tag changed during certification",
             )
+    canonical_publication_window(evidence)
     (evidence / "w07-registry-certification.json").write_text(
         json.dumps(
             {

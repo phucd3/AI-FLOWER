@@ -13,6 +13,10 @@ on:
         description: 'Full SHA on the selected branch. Required for full certification.'
         type: string
         required: false
+      canonical_go_snapshot:
+        description: 'Use reviewed time-limited canonical Go DB receipt (separate Owner authorization)'
+        type: boolean
+        default: false
       publish_hotfix:
         description: 'Publish the W08 certified pair after all mandatory gates (never deploy)'
         type: boolean
@@ -24,6 +28,7 @@ permissions:
 env:
   FLOWER_FULL_CERTIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.full_certification && '1' || '' }}
   FLOWER_CERTIFICATION_SHA: ${{ inputs.expected_sha }}
+  FLOWER_GO_CANONICAL_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.canonical_go_snapshot && '1' || '' }}
   FLOWER_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
 
 concurrency:
@@ -35,6 +40,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
+      - name: Require full certification for canonical Go snapshot
+        if: env.FLOWER_GO_CANONICAL_SNAPSHOT == '1'
+        shell: bash
+        run: |
+          [[ "$FLOWER_FULL_CERTIFICATION" == 1 ]]
       - name: Validate full certification request
         if: env.FLOWER_FULL_CERTIFICATION == '1'
         shell: bash
