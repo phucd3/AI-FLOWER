@@ -149,7 +149,7 @@ export default function Layout({ children }) {
         {roleLink && <NavLink to={roleLink.to}>{roleLink.icon} {roleLink.label}</NavLink>}
       </nav>
       <div className="actions">
-        <button type="button" className="messageAction" aria-label="Mở tìm kiếm hình ảnh" onClick={() => nav('/image-search')}><Camera size={20}/></button>
+        <Link reloadDocument to="/image-search" className="messageAction" aria-label="Mở tìm kiếm hình ảnh"><Camera size={20} aria-hidden="true"/></Link>
         <button
           type="button"
           className="cartAction"

@@ -57,7 +57,7 @@ export default function CatalogSearch({ value, onChange, onSubmit, label = 'Tìm
         onChange={event => { setActive(-1); setDismissed(false); onChange(event.target.value) }} />
       {Boolean(value) && <button type="button" className="catalogSearchIcon" aria-label="Xóa từ khóa"
         onClick={() => { onChange(''); setActive(-1); setDismissed(false); input.current?.focus(); onClear?.() }}><X size={17}/></button>}
-      {imageSearchTo && <Link className="catalogSearchIcon catalogSearchCamera" aria-label="Tìm bằng hình ảnh" to={imageSearchTo}><Camera size={18} aria-hidden="true"/></Link>}
+      {imageSearchTo && <Link reloadDocument className="catalogSearchIcon catalogSearchCamera" aria-label="Tìm bằng hình ảnh" to={imageSearchTo}><Camera size={18} aria-hidden="true"/></Link>}
       <button type="button" className="catalogSearchSubmit" onClick={() => choose()}>{buttonLabel}</button>
     </div>
     {expanded && <div className="catalogSearchPanel">

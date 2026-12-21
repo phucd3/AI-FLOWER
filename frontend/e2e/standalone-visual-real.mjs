@@ -15,6 +15,7 @@ const cached = 'C:/AI-FLOWER.tmp/live-ux-ai-upgrade'
 const catalog = JSON.parse(await fs.readFile(path.join(out, 'browser-public-input.json'), 'utf8')).catalog
 const sample = path.join(cached, 'catalog-images', catalog[0].file)
 const dataset = JSON.parse(await fs.readFile(path.join(root, '../output/marketplace-upgrade/image-domain/manifest.json'), 'utf8')).rows
+const vectors = []
 const outOfDomain = dataset.find(row => row.split === 'holdout' && row.expected_domain === 'OUT_OF_DOMAIN' && row.category === 'Car')
 assert(outOfDomain)
 process.env.VITE_COMMERCIAL_LIVE = 'true'
@@ -26,7 +27,7 @@ const origin = `http://127.0.0.1:${vite.httpServer.address().port}`
 const tokenScript = "import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['IMAGE_VECTOR_POSTGRES_URL']);i,r,v=c.execute('SELECT id,role,session_version FROM users WHERE id=3').fetchone();print(create_token(SimpleNamespace(id=i,role=r,session_version=v)))"
 const token = (await run('docker', ['exec', container, 'python', '-c', tokenScript])).stdout.trim()
 const bridge = "import json,sys,http.client,base64;r=json.loads(sys.argv[1]);c=http.client.HTTPConnection('127.0.0.1',8188,timeout=30);c.request(r['method'],r['path'],body=base64.b64decode(r['body']),headers=r['headers']);s=c.getresponse();print(json.dumps({'status':s.status,'headers':dict(s.getheaders()),'body':base64.b64encode(s.read()).decode()}))"
-const calls = [], cases = [], errors = []
+const calls = [], cases = [], errors = [], navigations = []
 const apiPath = '/api/v1/catalog/image-search'
 let browser, page
 let holdResponse, releaseResponse
@@ -39,6 +40,7 @@ async function attach(context, customer) {
   page = await context.newPage()
   page.setDefaultTimeout(24000)
   page.on('pageerror', error => errors.push(error.message))
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(new URL(frame.url()).pathname) })
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url())
     if (req.url() === MODEL_URL) return route.fulfill({ path: path.join(cached, 'siglip2-model/vision_model_q4.onnx'), contentType: 'application/octet-stream' })
@@ -63,9 +65,10 @@ async function attach(context, customer) {
     if (url.pathname === apiPath) {
       const request = req.postDataJSON()
       assert.equal(request.local_embedding.length, 768)
-      assert(!('file' in request))
+      vectors.push(request.local_embedding)
+      assert.deepEqual(Object.keys(request).sort(), ['local_embedding','local_image_sha256','local_model'])
       const data = JSON.parse(body.toString('utf8'))
-      calls.push({ status: response.status, sha: request.local_image_sha256, keyword: request.keyword,
+      calls.push({ status: response.status, sha: request.local_image_sha256,
         result: data.vision_status, ids: data.products?.map(p => p.id), shops: data.products?.map(p => p.shop_id) })
     }
     const replyHeaders = { ...response.headers }
@@ -86,8 +89,15 @@ async function attach(context, customer) {
 
 const loadFile = file => page.locator('.vsSource input[type=file]').first().setInputFiles(file)
 const searchButton = () => page.getByRole('button', { name: 'Tìm sản phẩm', exact: true })
-async function search() {
-  await searchButton().click()
+async function search(expectRequest = true) {
+  if (expectRequest) {
+    await Promise.all([
+      page.waitForResponse(reply => new URL(reply.url()).pathname === apiPath && reply.request().method() === 'POST'),
+      searchButton().click(),
+    ])
+  } else {
+    await searchButton().click()
+  }
   await page.getByRole('button', { name: 'Dừng tìm', exact: true }).waitFor({ state: 'hidden' })
 }
 try {
@@ -162,13 +172,13 @@ try {
   await page.getByRole('button', { name: 'Chụp lại', exact: true }).click()
   await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.vsVideo')?.videoWidth > 0)
+  await page.getByRole('link', { name: 'Khám phá hoa', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/search')
+  await page.waitForFunction(() => window.cameraTracks.at(-1)?.readyState === 'ended')
   await page.goBack()
-  await page.waitForURL(url => url.pathname === '/', { waitUntil: 'commit' })
-  assert.equal(await page.evaluate(() => window.cameraTracks.at(-1).readyState), 'ended')
-  await page.goForward()
   await page.waitForURL(url => url.pathname === '/image-search', { waitUntil: 'commit' })
   await page.getByRole('button', { name: 'Mở camera', exact: true }).waitFor()
-  cases.push('Rear preference and selected camera switch release the prior track, browser Back stops remaining stream')
+  cases.push('Rear preference and selected camera switch release the prior track, route unmount stops remaining stream')
   await loadFile(sample)
   await search()
   assert.equal(last().result, 'EXACT_MATCH')
@@ -185,23 +195,73 @@ try {
     }), `Overflow at ${width}`)
     await page.screenshot({ path: path.join(out, `standalone-${width}.png`), fullPage: true })
   }
-  await page.getByLabel('Từ khóa tùy chọn').fill('Synthetic catalogue image')
-  await search()
-  assert.deepEqual(last().ids, [1,5])
-  assert.equal(last().sha, originalHash)
-  await page.getByLabel('Từ khóa tùy chọn').fill('không có trong catalog')
+  assert.equal(await page.getByRole('heading', { name: 'Chi tiết bạn muốn tìm' }).count(), 0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).tap()
+  await page.getByRole('button', { name: 'Xoay 90°', exact: true }).tap()
+  const corner = page.getByRole('button', { name: 'Kéo góc dưới phải', exact: true })
+  await corner.scrollIntoViewIfNeeded()
+  const grip = await corner.boundingBox()
+  const source = await page.getByRole('img', { name: 'Ảnh gốc để chỉnh vùng' }).boundingBox()
+  const cdp = await mobile.newCDPSession(page)
+  let touchId = 0
+  async function touchDrag(x, y, nextX, nextY) {
+    const id = ++touchId
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: nextX, y: nextY, id }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  await touchDrag(grip.x + grip.width / 2, grip.y + grip.height / 2, source.x + 15, source.y + 15)
+  const move = page.getByRole('button', { name: 'Di chuyển vùng ảnh', exact: true })
+  await page.waitForFunction(() => {
+    const bounds = document.querySelector('.vsCropMove')?.getBoundingClientRect()
+    return bounds?.width >= 63 && bounds.width < 69 && bounds.height >= 63 && bounds.height < 69
+  })
+  const beforeMove = await move.boundingBox()
+  const middleX = beforeMove.x + beforeMove.width / 2
+  const middleY = beforeMove.y + beforeMove.height / 2
+  await touchDrag(middleX, middleY, middleX + 22, middleY + 25)
+  await page.waitForFunction(({ x, y }) => {
+    const bounds = document.querySelector('.vsCropMove')?.getBoundingClientRect()
+    return bounds?.x > x + 15 && bounds.y > y + 15
+  }, { x: beforeMove.x, y: beforeMove.y })
+  const resizedCorner = await corner.boundingBox()
+  const rx = resizedCorner.x + resizedCorner.width / 2
+  const ry = resizedCorner.y + resizedCorner.height / 2
+  await touchDrag(rx, ry, rx + source.width * .46, ry + source.height * .5)
+  await page.waitForFunction(() => document.querySelector('.vsCropMove')?.getBoundingClientRect().width > 130)
+  assert.equal(await searchButton().count(), 0)
+  await page.locator('.vsSource').screenshot({ path: path.join(out, 'direct-crop-mobile.png'), scale: 'css' })
+  const apply = page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true })
+  await apply.scrollIntoViewIfNeeded()
+  const hit = await apply.boundingBox()
+  const confirmX = hit.x + hit.width / 2
+  const confirmY = hit.y + hit.height / 2
+  const previousRequests = calls.length
+  await touchDrag(confirmX, confirmY, confirmX, hit.y - 24)
+  assert.equal(await apply.isVisible(), true)
+  assert.equal(calls.length, previousRequests)
+  // The outside swipe may have scrolled the page. Resolve the button again before tapping.
+  await apply.scrollIntoViewIfNeeded()
+  const inside = await apply.evaluate(button => {
+    const { x, y, width, height } = button.getBoundingClientRect()
+    const point = { x: x + width / 2, y: y + height / 2 }
+    return { ...point, hit: button.contains(document.elementFromPoint(point.x, point.y)) }
+  })
+  assert(inside.hit)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [
+    { x: inside.x, y: inside.y, id: ++touchId },
+  ] })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).waitFor()
+  await cdp.detach()
+  assert.equal(calls.length, previousRequests)
   await search()
   assert.equal(last().result, 'NO_MATCH')
   assert.deepEqual(last().ids, [])
-  await page.getByLabel('Từ khóa tùy chọn').fill('')
-  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).click()
-  await page.getByRole('button', { name: 'Xoay 90°', exact: true }).click()
-  await page.getByLabel('Phóng to').fill('1.2')
-  assert.equal(await page.getByRole('button', { name: 'Tìm sản phẩm', exact: true }).isDisabled(), true)
-  await page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true }).click()
-  await search()
   assert.notEqual(last().sha, originalHash)
-  cases.push('Actual model/PG match returns two separate Shops, keyword intersection, and transformed crop digest')
+  assert(vectors[0].some((value, index) => Math.abs(value - vectors[1][index]) > .0001))
+  cases.push('Actual model/PG exact match returns two Shops from an image-only request. Touch crop can shrink, move and confirm before a new image digest is sent.')
   await loadFile(outOfDomain.path)
   await search()
   assert.equal(last().result, 'OUT_OF_DOMAIN')
@@ -213,7 +273,7 @@ try {
     return canvas.toDataURL('image/png').split(',')[1]
   })
   await loadFile({ name: 'blur.png', mimeType: 'image/png', buffer: Buffer.from(blank,'base64') })
-  await search()
+  await search(false)
   await page.getByText(/Ảnh chưa đủ rõ/u).waitFor()
   assert.equal(calls.length, beforeBlank)
   await loadFile(sample)
@@ -254,7 +314,7 @@ try {
 } catch (error) {
   releaseResponse?.()
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(out, 'standalone-failure.png'), fullPage: true })
-  await fs.writeFile(path.join(out, 'standalone-results.json'), JSON.stringify({ status: 'FAIL', message: error.message, cases, calls, errors }, null, 2))
+  await fs.writeFile(path.join(out, 'standalone-results.json'), JSON.stringify({ status: 'FAIL', message: error.message, cases, calls, errors, navigations }, null, 2))
   throw error
 } finally {
   await browser?.close()

@@ -5,6 +5,9 @@ import { canvasPhoto } from '../utils/visualSearchImage'
 const stopTracks = stream => stream?.getTracks().forEach(track => track.stop())
 
 export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, onClose }) {
+  const isMobile = navigator.userAgentData?.mobile === true
+    || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   const video = useRef(null)
   const stream = useRef(null)
   const request = useRef(0)
@@ -67,8 +70,9 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     } catch (error) {
       if (id !== request.current) return
       stop()
-      setStatus('error')
-      setMessage(error.name === 'NotAllowedError' || error.name === 'SecurityError'
+      const permissionDenied = error.name === 'NotAllowedError' || error.name === 'SecurityError'
+      setStatus(permissionDenied ? 'permission-denied' : 'error')
+      setMessage(permissionDenied
         ? 'Trình duyệt chưa cho phép dùng camera. Hãy chọn ảnh từ thiết bị.'
         : 'Không mở được camera. Hãy chọn ảnh từ thiết bị.')
     }
@@ -120,14 +124,16 @@ export default function VisualSearchCamera({ onPhoto, onFile, onNativeCapture, o
     </div>
     <video ref={video} className={status === 'active' ? 'vsVideo' : 'vsVideo vsHidden'} autoPlay muted playsInline aria-label="Xem trước từ camera"/>
     {message && <p role="status">{message}</p>}
+    {status === 'permission-denied' && !isMobile && <p>Mở quyền Camera cho trang này trong cài đặt trình duyệt, rồi thử mở lại camera.</p>}
     {status === 'starting' && <p role="status">Đang chờ quyền camera…</p>}
     <div className="vsRow">
       {status === 'active' ? <>
         <button type="button" className="vsPrimary" onClick={capture} disabled={capturing}><Camera size={17}/> Chụp ảnh</button>
         {devices.length > 1 && <button type="button" disabled={capturing} onClick={switchCamera}><Repeat2 size={17}/> Đổi camera</button>}
         {torch !== null && <button type="button" onClick={toggleTorch} aria-pressed={torch}><Zap size={17}/> Đèn camera</button>}
-      </> : status !== 'starting' && <button type="button" className="vsPrimary" onClick={() => start()}><Camera size={17}/> {status === 'error' ? 'Thử mở lại camera' : 'Cho phép camera'}</button>}
-      {status !== 'active' && <button type="button" onClick={() => { pause(); onNativeCapture() }}>Dùng camera của thiết bị</button>}
+      </> : status !== 'starting' && <button type="button" className="vsPrimary" onClick={() => start()}><Camera size={17}/> {status === 'ready' ? 'Cho phép camera' : 'Thử mở lại camera'}</button>}
+      {isMobile && status !== 'active' && status !== 'starting' &&
+        <button type="button" onClick={() => { pause(); onNativeCapture() }}>Chụp bằng camera điện thoại</button>}
       <button type="button" onClick={() => { pause(); onFile() }}>Chọn ảnh</button>
     </div>
   </section>

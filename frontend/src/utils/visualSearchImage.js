@@ -1,7 +1,7 @@
 import { validateLocalImageBytes } from './localImageQuality'
 
 export const IMAGE_TYPES = 'image/jpeg,image/png,image/webp'
-export const ORIGINAL_FRAME = Object.freeze({ rotation: 0, zoom: 1, x: 50, y: 50 })
+export const ORIGINAL_FRAME = Object.freeze({ rotation: 0, x: 0, y: 0, width: 1, height: 1 })
 
 export async function decodeSearchPhoto(file) {
   if (!IMAGE_TYPES.split(',').includes(file.type) || file.size < 1 || file.size > 8 * 1024 * 1024) {
@@ -22,15 +22,14 @@ export function renderSearchFrame(canvas, bitmap, frame, maxEdge) {
   const sideways = frame.rotation % 180 !== 0
   const width = sideways ? bitmap.height : bitmap.width
   const height = sideways ? bitmap.width : bitmap.height
-  const cropWidth = width / frame.zoom
-  const cropHeight = height / frame.zoom
+  const cropWidth = width * frame.width
+  const cropHeight = height * frame.height
   const scale = Math.min(1, maxEdge / Math.max(cropWidth, cropHeight))
   canvas.width = Math.max(1, Math.round(scale * cropWidth))
   canvas.height = Math.max(1, Math.round(scale * cropHeight))
   const context = canvas.getContext('2d')
   context.scale(canvas.width / cropWidth, canvas.height / cropHeight)
-  context.translate(width / 2 - (width - cropWidth) * frame.x / 100,
-    height / 2 - (height - cropHeight) * frame.y / 100)
+  context.translate(width * (0.5 - frame.x), height * (0.5 - frame.y))
   context.rotate(frame.rotation * Math.PI / 180)
   context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2)
 }
@@ -43,7 +42,7 @@ export function canvasPhoto(canvas, type = 'image/png') {
 }
 
 export async function confirmedSearchPhoto({ file, bitmap }, frame) {
-  if (frame.rotation === 0 && frame.zoom === 1) return file
+  if (frame.rotation === 0 && frame.width === 1 && frame.height === 1) return file
   const canvas = document.createElement('canvas')
   renderSearchFrame(canvas, bitmap, frame, 1600)
   try {

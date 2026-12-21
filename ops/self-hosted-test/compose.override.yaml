@@ -1,0 +1,26 @@
+services:
+  web:
+    image: ${FLOWER_TEST_WEB_IMAGE:?Pin the local TEST frontend image}
+  edge:
+    volumes:
+      - type: bind
+        source: ${FLOWER_TEST_EDGE_FILE:?Set the verified candidate Edge.Caddyfile}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+  ws-guard:
+    image: ${FLOWER_TEST_WS_IMAGE:?Pin the local WebSocket image}
+    pull_policy: never
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["python", "-B", "-m", "uvicorn"]
+    command: ["--app-dir", "/app", "ws_guard:app", "--host", "0.0.0.0", "--port", "8090", "--lifespan", "off", "--no-access-log", "--ws", "websockets", "--ws-max-size", "16384", "--ws-max-queue", "4"]
+    networks: [auth, transit]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8090,2); c.request('GET','/'); assert c.getresponse().status==404"]
+      interval: 4s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+    cpus: 1
+    restart: unless-stopped

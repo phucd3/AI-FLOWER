@@ -16,6 +16,12 @@ const output = path.resolve(process.argv[2])
 const evidenceRoot = path.resolve(frontend, '../output/marketplace-upgrade')
 assert(output.startsWith(evidenceRoot + path.sep), 'Use a new evidence directory under output/marketplace-upgrade')
 const mode = process.argv[3]
+const browserName = process.env.FLOWER_CAMERA_BROWSER || 'chrome'
+const browsers = {
+  chrome: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  edge: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+}
+assert(Object.hasOwn(browsers, browserName))
 const lan = ['--serve-lan', '--check-lan'].includes(mode)
 const manual = ['--serve', '--serve-lan'].includes(mode)
 const authOnly = ['--check-auth', '--check-lan'].includes(mode)
@@ -215,11 +221,12 @@ async function createCameraFixture() {
 async function verifyBrowser({ origin, keyPin }) {
   const virtualCamera = await createCameraFixture()
   browser = await chromium.launch({
-    executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    executablePath: browsers[browserName],
     args: [`--ignore-certificate-errors-spki-list=${keyPin}`, '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${virtualCamera}`],
   })
   receipt.browser = browser.version()
+  receipt.browserName = browserName
   const page = await browser.newPage({ reducedMotion: 'reduce' })
   await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
   const login = await page.goto(origin + '/login')
@@ -241,7 +248,11 @@ async function verifyBrowser({ origin, keyPin }) {
       return stream
     }
   })
-  const response = await page.goto(origin + '/image-search')
+  await page.goto(origin + '/')
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => reply.url() === origin + '/image-search' && reply.request().isNavigationRequest()),
+    page.getByRole('link', { name: 'Tìm bằng hình ảnh', exact: true }).click(),
+  ])
   assert.equal(response.status(), 200)
   await page.getByRole('heading', { name: 'Tìm hoa bằng ảnh', exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => [window.isSecureContext, window.cameraTestCalls,
@@ -252,8 +263,10 @@ async function verifyBrowser({ origin, keyPin }) {
     media.getUserMedia = () => Promise.reject(new DOMException('Camera fixture refused permission', 'NotAllowedError'))
   })
   await page.getByRole('button', { name: 'Mở camera', exact: true }).click()
+  await page.getByRole('button', { name: 'Chụp bằng camera điện thoại', exact: true }).waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
   await page.getByText('Trình duyệt chưa cho phép dùng camera. Hãy chọn ảnh từ thiết bị.', { exact: true }).waitFor()
+  await page.getByText('Mở quyền Camera cho trang này trong cài đặt trình duyệt, rồi thử mở lại camera.', { exact: true }).waitFor()
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Chọn ảnh', exact: true }).click()
   await (await chooser).setFiles([])
@@ -261,23 +274,100 @@ async function verifyBrowser({ origin, keyPin }) {
   await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('video.vsVideo')?.videoWidth === 320)
   await page.getByRole('button', { name: 'Chụp ảnh', exact: true }).click()
-  const preview = page.getByRole('img', { name: 'Vùng ảnh sẽ dùng để tìm', exact: true })
+  const edit = page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true })
+  const preview = edit.locator('canvas')
   await preview.waitFor()
   assert.deepEqual(await preview.evaluate(canvas => [canvas.width, canvas.height]), [320, 240])
   assert.equal(await page.evaluate(() => window.cameraTestTrack.readyState), 'ended')
-  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).click()
+  assert.equal(await page.getByRole('heading', { name: 'Chi tiết bạn muốn tìm' }).count(), 0)
+  for (const width of [320, 360, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 840 })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Preview overflow at ${width}`)
+  }
+  await edit.click()
+  for (const width of [320, 360, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 840 })
+    const apply = page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true })
+    await apply.scrollIntoViewIfNeeded()
+    assert(await apply.evaluate(button => {
+      const bounds = button.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= innerWidth + 1
+        && button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))
+    }), `Confirm crop unreachable at ${width}`)
+  }
   await page.getByRole('button', { name: 'Xoay 90°', exact: true }).click()
-  assert.deepEqual(await preview.evaluate(canvas => [canvas.width, canvas.height]), [240, 320])
-  await page.getByRole('slider', { name: 'Phóng to' }).fill('2')
+  const source = page.getByRole('img', { name: 'Ảnh gốc để chỉnh vùng', exact: true })
+  assert.deepEqual(await source.evaluate(canvas => [canvas.width, canvas.height]), [240, 320])
+  const stage = await source.boundingBox()
+  const corner = page.getByRole('button', { name: 'Kéo góc dưới phải' })
+  const originHandle = await corner.boundingBox()
+  const cornerX = originHandle.x + originHandle.width / 2
+  const cornerY = originHandle.y + originHandle.height / 2
+  await page.mouse.move(cornerX, cornerY)
+  await page.mouse.down()
+  await page.mouse.move(cornerX - stage.width / 2, cornerY - stage.height / 2, { steps: 6 })
+  await page.mouse.up()
+  const move = page.getByRole('button', { name: 'Di chuyển vùng ảnh' })
+  await move.press('ArrowRight')
+  assert.equal(await page.getByRole('slider').count(), 0)
+  await page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true }).click()
   assert.deepEqual(await preview.evaluate(canvas => [canvas.width, canvas.height]), [120, 160])
+  const confirmed = await preview.evaluate(canvas => canvas.toDataURL())
+  await edit.click()
+  await page.getByRole('button', { name: 'Khôi phục ảnh gốc' }).click()
+  await page.getByRole('button', { name: 'Hủy chỉnh' }).click()
+  assert.equal(await preview.evaluate(canvas => canvas.toDataURL()), confirmed)
+  await page.screenshot({ path: path.join(output, 'crop-desktop.png') })
   await page.getByRole('button', { name: 'Chụp lại', exact: true }).click()
   await page.getByRole('button', { name: 'Cho phép camera', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('video.vsVideo')?.videoWidth === 320)
   await page.getByRole('button', { name: 'Đóng camera', exact: true }).click()
   assert.equal(await page.evaluate(() => window.cameraTestTrack.readyState), 'ended')
+  const exifJpeg = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 240
+    canvas.height = 160
+    const ctx = canvas.getContext('2d')
+    for (const [color, x, y] of [['#ff0000', 0, 0], ['#00ff00', 120, 0], ['#0000ff', 0, 80], ['#ffff00', 120, 80]]) {
+      ctx.fillStyle = color
+      ctx.fillRect(x, y, 120, 80)
+    }
+    return Array.from(new Uint8Array(await (await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 1))).arrayBuffer()))
+  })
+  const orientation6 = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex')
+  await page.locator('.vsSource input[type=file]').first().setInputFiles({
+    name: 'orientation-6.jpg', mimeType: 'image/jpeg',
+    buffer: Buffer.concat([Buffer.from(exifJpeg.slice(0, 2)), orientation6, Buffer.from(exifJpeg.slice(2))]),
+  })
+  await page.waitForFunction(() => document.querySelector('.vsPreviewButton canvas')?.width === 160)
+  const pixels = canvas => {
+    const ctx = canvas.getContext('2d')
+    return [Array.from(ctx.getImageData(30, 40, 1, 1).data.slice(0, 3)),
+      Array.from(ctx.getImageData(canvas.width - 30, 40, 1, 1).data.slice(0, 3))]
+  }
+  const [blue, red] = await preview.evaluate(pixels)
+  assert(blue[2] > 220 && blue[0] < 25 && red[0] > 220 && red[2] < 25)
+  await edit.click()
+  const exifSource = page.getByRole('img', { name: 'Ảnh gốc để chỉnh vùng', exact: true })
+  const exifCorner = await page.getByRole('button', { name: 'Kéo góc dưới phải' }).boundingBox()
+  const exifBounds = await exifSource.boundingBox()
+  await page.mouse.move(exifCorner.x + exifCorner.width / 2, exifCorner.y + exifCorner.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(exifCorner.x + exifCorner.width / 2 - exifBounds.width / 2,
+    exifCorner.y + exifCorner.height / 2 - exifBounds.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Xoay 90°', exact: true }).click()
+  await page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true }).click()
+  assert.deepEqual(await preview.evaluate(canvas => [canvas.width, canvas.height]), [120, 80])
+  const rotated = await preview.evaluate(canvas => Array.from(canvas.getContext('2d').getImageData(60, 40, 1, 1).data.slice(0, 3)))
+  assert(rotated[2] > 220 && rotated[0] < 25)
+  receipt.checks.exif = { orientation: 6, clockWiseRotationAfterCrop: true, resizePreservedCrop: true, pixelVerified: true }
+  receipt.checks.viewports = [320, 360, 390, 768, 1024, 1440]
   receipt.checks.virtualCamera = { secureContext: true, noRequestBeforeConsent: true, simulatedPermissionDenied: true,
-    pickerFallback: true, previewPixels: [320, 240], captureEndedStream: true, rotationPixels: [240, 320],
-    cropPixels: [120, 160], closeEndedStream: true, physicalHardware: false }
+    desktopNativeCaptureHidden: true, fullDocumentNavigation: true, pickerFallback: true,
+    previewPixels: [320, 240], captureEndedStream: true, rotationPixels: [240, 320],
+    cropPixels: [120, 160], directDrag: true, keyboardMove: true, cancelPreservesCrop: true, imageOnlyForm: true, closeEndedStream: true, physicalHardware: false }
 }
 
 try {

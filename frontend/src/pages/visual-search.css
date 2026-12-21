@@ -22,27 +22,63 @@
 .vsBack, .vsAdd, .vsAsk { color: var(--vs-green); }
 .vsBack, .vsRow, .vsAsk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vsBetween { justify-content: space-between; }
-.vsWork { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; }
-.vsSource, .vsFilter { min-width: 0; padding: clamp(12px, 2vw, 22px); border: 1px solid var(--vs-line); border-radius: 18px; background: #fff; }
+.vsWork { width: min(100%, 740px); margin-inline: auto; }
+.vsSource { min-width: 0; padding: clamp(12px, 2vw, 22px); border: 1px solid var(--vs-line); border-radius: 18px; background: #fff; }
 .vsDrop { display: grid; gap: 12px; justify-items: stretch; }
 .vsPlaceholder { min-height: 180px; display: grid; align-content: center; justify-items: center; gap: 10px; border: 1px dashed #ba8c9a; border-radius: 12px; color: var(--vs-plum); background: #fcf5f7; text-align: center; padding: 12px; }
 .vsPlaceholder span { color: #675761; font-size: .85rem; }
-.vsPreview, .vsVideo { display: block; max-width: 100%; width: auto; height: auto; max-height: 320px; margin: auto; border-radius: 10px; }
+.vsPreview, .vsVideo { display: block; max-width: 100%; width: auto; height: auto; max-height: min(450px, 50vh); margin: auto; border-radius: 10px; }
 .vsVideo { margin-block: 10px; }
 .vsHidden { display: none; }
 .visualSearch button, .vsAsk { min-height: 44px; display: inline-flex; gap: 6px; align-items: center; justify-content: center; padding: 8px 12px; border: 1px solid var(--vs-line); border-radius: 10px; background: #fff; color: var(--vs-plum); cursor: pointer; text-align: center; }
 .visualSearch .vsPrimary { background: var(--vs-plum); color: white; border-color: var(--vs-plum); }
 .visualSearch button:disabled { opacity: .55; cursor: default; }
 .visualSearch :is(a, button, input, select):focus-visible { outline: 3px solid #87506a; outline-offset: 2px; }
-.vsCrop, .vsFilter { display: grid; align-content: start; gap: 10px; }
-.vsCrop { margin-top: 14px; border: 1px solid var(--vs-line); padding: 10px; min-width: 0; border-radius: 10px; }
-.vsFilter label, .vsCrop label { display: grid; gap: 4px; font-size: .87rem; font-weight: 600; }
-.vsFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.visualSearch :is(input:not([type=checkbox]):not([type=range]), select) { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; padding: 8px; border: 1px solid var(--vs-line); border-radius: 8px; color: inherit; background: #fff; font-size: .9rem; }
-.vsCrop input { width: 100%; accent-color: var(--vs-plum); margin: 0; }
+.visualSearch select { box-sizing: border-box; min-height: 44px; padding: 8px; border: 1px solid var(--vs-line); border-radius: 8px; color: inherit; background: #fff; font-size: .9rem; }
+.visualSearch .vsPreviewButton {
+  position: relative; display: block; justify-self: center; max-width: 100%; padding: 0; border: 0;
+  background: transparent; cursor: zoom-in;
+}
+.vsCropBadge {
+  position: absolute; bottom: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 8px; padding: 6px 9px; background: #34252a; color: #fff; font-size: .82rem;
+}
+.vsCrop { display: grid; gap: 12px; }
+.vsCrop > .vsRow button { touch-action: manipulation; }
+.vsCropStage {
+  position: relative; width: fit-content; max-width: 100%; margin-inline: auto; overflow: hidden;
+  border-radius: 10px; touch-action: none; user-select: none;
+}
+.vsCropSelection {
+  position: absolute; box-sizing: border-box; box-shadow: 0 0 0 100vmax rgb(28 18 25 / .62);
+}
+.vsCropSelection::after {
+  position: absolute; content: ''; inset: 0; border: 2px solid white;
+  box-shadow: inset 0 0 0 1px rgb(28 18 25 / .55); pointer-events: none;
+}
+.visualSearch .vsCropMove, .visualSearch .vsCropHandle {
+  position: absolute; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
+}
+.visualSearch .vsCropMove { inset: 0; cursor: move; }
+.visualSearch .vsCropHandle { z-index: 1; width: min(36px, 38%); height: min(36px, 38%); }
+.vsCropHandle::after {
+  position: absolute; content: ''; box-sizing: border-box; width: min(17px, 75%); height: min(17px, 75%); border: solid white;
+  border-width: 0; filter: drop-shadow(0 1px 2px #34252a); pointer-events: none;
+}
+.vsCropHandle-nw { top: 0; left: 0; cursor: nwse-resize; }
+.vsCropHandle-ne { top: 0; right: 0; cursor: nesw-resize; }
+.vsCropHandle-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.vsCropHandle-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.vsCropHandle-nw::after { top: 3px; left: 3px; border-width: 4px 0 0 4px; }
+.vsCropHandle-ne::after { top: 3px; right: 3px; border-width: 4px 4px 0 0; }
+.vsCropHandle-sw::after { bottom: 3px; left: 3px; border-width: 0 0 4px 4px; }
+.vsCropHandle-se::after { bottom: 3px; right: 3px; border-width: 0 4px 4px 0; }
+.visualSearch .vsCropSelection button:focus-visible { outline: 2px solid #fff; outline-offset: -5px; box-shadow: inset 0 0 0 7px rgb(52 37 42 / .8); }
+.vsSearchActions { display: grid; gap: 10px; border-top: 1px solid var(--vs-line); margin-top: 16px; padding-top: 16px; }
+.vsSearchActions p { margin: 0; }
 .vsNote { color: #60525a; font-size: .82rem; margin: 0; }
 .vsError { color: #92263d; }
-.vsFilter progress { width: 100%; }
+.vsSearchActions progress { width: 100%; }
 .vsResults { margin-top: 28px; }
 .vsResults label select { width: auto; }
 .vsSummary { margin: 12px 0; color: var(--vs-green); }
@@ -52,5 +88,5 @@
 .vsAdd { display: inline-flex; align-items: center; min-height: 44px; font-size: .82rem; }
 .visualSearch .vsAsk { margin-top: 16px; background: #edf4ee; color: var(--vs-green); }
 @media (max-width: 1024px) { .vsGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 768px) { .vsWork { grid-template-columns: minmax(0, 1fr); } .vsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 768px) { .vsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 390px) { .vsGrid { gap: 8px; } .vsGrid .productCard .cardBody { padding-inline: 8px; } }

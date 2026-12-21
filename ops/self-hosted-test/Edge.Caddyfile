@@ -1,0 +1,66 @@
+{
+	admin off
+	auto_https off
+}
+https://test.aiflower.id.vn:8443 {
+	tls /run/flower-tls/flower-test.pem /run/flower-tls/flower-test-key.pem
+	route {
+		header {
+			>Cache-Control "private, no-store"
+			>X-Robots-Tag "noindex, nofollow"
+		}
+		@authPath path /_hosting_auth/login /_hosting_auth/logout
+		handle @authPath {
+			request_body {
+				max_size 2048
+			}
+			reverse_proxy auth:8088 {
+				header_up -Authorization
+			}
+		}
+
+		# Auth's internal verifier and fixture-control paths are not exposed.
+		@private path /_hosting_auth /_hosting_auth/* /api/v1/_test /api/v1/_test/*
+		respond @private 404
+
+		forward_auth auth:8088 {
+			uri /internal/verify
+			header_up -Authorization
+		}
+
+		@connect method CONNECT
+		respond @connect 405
+		@upgrade header Upgrade *
+		handle @upgrade {
+			reverse_proxy ws-guard:8090 {
+				stream_timeout 5m
+				header_up -Authorization
+			}
+		}
+
+		# Allow camera consent on the dedicated TEST document only, after gateway auth.
+		@cameraDocument {
+			method GET HEAD
+			path /image-search /image-search/
+		}
+		header @cameraDocument >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+
+		# The free public endpoint is for normal pages and small synthetic images.
+		@video path_regexp video (?i)\.(m4v|mov|mp4|mpeg|ogv|webm|mkv|avi|m3u8|ts)$
+		respond @video 404
+
+		reverse_proxy web:8080 {
+			stream_timeout 5m
+			header_up -CF-Connecting-IP
+			header_up -Cf-Access-Jwt-Assertion
+			header_up -Cf-Access-Authenticated-User-Email
+			header_up -X-Real-IP
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up Host test.aiflower.id.vn
+		}
+	}
+}
+http://127.0.0.1:8080 {
+	respond /frontend-health "ok" 200
+}
