@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { RotateCcw, RotateCw } from 'lucide-react'
+import { RotateCcw, RotateCw, Search } from 'lucide-react'
 import { ORIGINAL_FRAME, renderSearchFrame } from '../utils/visualSearchImage'
 
 const handles = [
@@ -29,7 +29,7 @@ function adjust(frame, handle, dx, dy, bounds) {
   }
 }
 
-export default function VisualSearchCrop({ bitmap, frame, onChange, onApply, onCancel }) {
+export default function VisualSearchCrop({ bitmap, frame, onChange, onApply, onCancel, onSearch, searchDisabled }) {
   const stage = useRef(null)
   const canvas = useRef(null)
   const moveButton = useRef(null)
@@ -83,19 +83,44 @@ export default function VisualSearchCrop({ bitmap, frame, onChange, onApply, onC
     rotation: (rotation + 90) % 360, x: clamp(1 - y - height, 0, 1 - height), y: x, width: height, height: width,
   })
 
+  const tapAction = action => ({
+    onClick: event => {
+      const input = event.nativeEvent
+      if (event.detail === 0 || (input.pointerType !== 'touch' && !input.sourceCapabilities?.firesTouchEvents)) action()
+    },
+    onPointerDown: event => {
+      if (event.isPrimary && event.pointerType === 'touch') {
+        confirmTouch.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      }
+    },
+    onPointerCancel: () => { confirmTouch.current = null },
+    onPointerUp: event => {
+      const touch = confirmTouch.current
+      confirmTouch.current = null
+      if (touch?.id === event.pointerId &&
+        Math.hypot(event.clientX - touch.x, event.clientY - touch.y) < 10 &&
+        event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) action()
+    },
+  })
+
   return <section id="visual-crop" className="vsCrop" aria-label="Chỉnh vùng ảnh"
     onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onCancel() } }}>
-    <div ref={stage} className="vsCropStage" onPointerMove={moveDrag} onPointerUp={finishDrag}
-      onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
-      <canvas className="vsPreview" ref={canvas} role="img" aria-label="Ảnh gốc để chỉnh vùng"/>
-      <div className="vsCropSelection" style={{ left: x * 100 + '%', top: y * 100 + '%',
-        width: width * 100 + '%', height: height * 100 + '%' }}>
-        <button ref={moveButton} className="vsCropMove" type="button" aria-label="Di chuyển vùng ảnh"
-          aria-describedby="visual-crop-hint" onPointerDown={startDrag('move')} onKeyDown={adjustByKey('move')}/>
-        {handles.map(([handle, label]) => <button key={handle} className={'vsCropHandle vsCropHandle-' + handle}
-          type="button" aria-label={'Kéo ' + label} aria-describedby="visual-crop-hint"
-          onPointerDown={startDrag(handle)} onKeyDown={adjustByKey(handle)}/>)}
+    <div className="vsPhoto vsCropPhoto">
+      <div ref={stage} className="vsCropStage" onPointerMove={moveDrag} onPointerUp={finishDrag}
+        onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
+        <canvas className="vsPreview" ref={canvas} role="img" aria-label="Ảnh gốc để chỉnh vùng"/>
+        <div className="vsCropSelection" style={{ left: x * 100 + '%', top: y * 100 + '%',
+          width: width * 100 + '%', height: height * 100 + '%' }}>
+          <button ref={moveButton} className="vsCropMove" type="button" aria-label="Di chuyển vùng ảnh"
+            aria-describedby="visual-crop-hint" onPointerDown={startDrag('move')} onKeyDown={adjustByKey('move')}/>
+          {handles.map(([handle, label]) => <button key={handle} className={'vsCropHandle vsCropHandle-' + handle}
+            type="button" aria-label={'Kéo ' + label} aria-describedby="visual-crop-hint"
+            onPointerDown={startDrag(handle)} onKeyDown={adjustByKey(handle)}/>)}
+        </div>
       </div>
+      <button type="button" className="vsPrimary vsImageSearch" disabled={searchDisabled} {...tapAction(onSearch)}>
+        <Search size={17} aria-hidden="true"/> Tìm sản phẩm
+      </button>
     </div>
     <p className="vsNote" id="visual-crop-hint">Kéo khung hoặc các góc để chọn vùng ảnh. Dùng phím mũi tên để chỉnh chính xác.</p>
     <div className="vsRow vsBetween">
@@ -105,23 +130,7 @@ export default function VisualSearchCrop({ bitmap, frame, onChange, onApply, onC
       </div>
       <div className="vsRow">
         <button type="button" onClick={onCancel}>Hủy chỉnh</button>
-        <button className="vsPrimary" type="button" onClick={event => {
-          const input = event.nativeEvent
-          if (event.detail === 0 || (input.pointerType !== 'touch' && !input.sourceCapabilities?.firesTouchEvents)) onApply()
-        }}
-          onPointerDown={event => {
-            if (event.isPrimary && event.pointerType === 'touch') {
-              confirmTouch.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
-            }
-          }}
-          onPointerCancel={() => { confirmTouch.current = null }}
-          onPointerUp={event => {
-            const touch = confirmTouch.current
-            confirmTouch.current = null
-            if (touch?.id === event.pointerId &&
-              Math.hypot(event.clientX - touch.x, event.clientY - touch.y) < 10 &&
-              event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) onApply()
-          }}>Dùng vùng ảnh này</button>
+        <button className="vsPrimary" type="button" {...tapAction(onApply)}>Dùng vùng ảnh này</button>
       </div>
     </div>
   </section>

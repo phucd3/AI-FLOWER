@@ -87,17 +87,27 @@ async function attach(context, customer) {
   return page
 }
 
-const loadFile = file => page.locator('.vsSource input[type=file]').first().setInputFiles(file)
+const resultsHeading = () => page.getByRole('heading', { name: 'Kết quả tìm sản phẩm', exact: true })
+const backToPhoto = () => page.getByRole('button', { name: 'Quay lại ảnh', exact: true }).click()
+const loadFile = async file => {
+  if (await resultsHeading().isVisible()) await backToPhoto()
+  const trigger = page.getByRole('button', { name: /^(Chọn ảnh|Thay ảnh)$/u })
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), trigger.click()])
+  await chooser.setFiles(file)
+  await page.locator('.vsPhoto .vsImageSearch:enabled').waitFor()
+}
 const searchButton = () => page.getByRole('button', { name: 'Tìm sản phẩm', exact: true })
-async function search(expectRequest = true) {
+async function search(expectRequest = true, click = () => searchButton().click()) {
   if (expectRequest) {
     await Promise.all([
       page.waitForResponse(reply => new URL(reply.url()).pathname === apiPath && reply.request().method() === 'POST'),
-      searchButton().click(),
+      click(),
     ])
   } else {
-    await searchButton().click()
+    await click()
   }
+  await resultsHeading().waitFor()
+  assert.equal(await page.locator('.vsWork').isVisible(), false)
   await page.getByRole('button', { name: 'Dừng tìm', exact: true }).waitFor({ state: 'hidden' })
 }
 try {
@@ -185,6 +195,8 @@ try {
   assert.deepEqual(last().ids, [1,5])
   assert.deepEqual(last().shops, [1,2])
   const originalHash = last().sha
+  await page.locator('.vsResults').screenshot({ path: path.join(out, 'image-search-results-mobile.png'), scale: 'css' })
+  await backToPhoto()
   for (const width of [320,360,390,768,1024,1440]) {
     await page.setViewportSize({ width, height: 900 })
     await page.evaluate(() => window.scrollTo(0, 0))
@@ -197,6 +209,22 @@ try {
   }
   assert.equal(await page.getByRole('heading', { name: 'Chi tiết bạn muốn tìm' }).count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
+  const narrowPhoto = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 48
+    canvas.height = 240
+    canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  await loadFile({ name: 'narrow.png', mimeType: 'image/png', buffer: Buffer.from(narrowPhoto, 'base64') })
+  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).tap()
+  assert(await searchButton().evaluate(button => {
+    const rect = button.getBoundingClientRect()
+    const wrapper = button.parentElement.getBoundingClientRect()
+    return rect.height >= 44 && rect.width >= button.scrollWidth && rect.left >= wrapper.left && rect.right <= wrapper.right
+  }), 'Search action must fit on narrow photos')
+  await page.getByRole('button', { name: 'Hủy chỉnh', exact: true }).tap()
+  await loadFile(sample)
   await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).tap()
   await page.getByRole('button', { name: 'Xoay 90°', exact: true }).tap()
   const corner = page.getByRole('button', { name: 'Kéo góc dưới phải', exact: true })
@@ -230,7 +258,7 @@ try {
   const ry = resizedCorner.y + resizedCorner.height / 2
   await touchDrag(rx, ry, rx + source.width * .46, ry + source.height * .5)
   await page.waitForFunction(() => document.querySelector('.vsCropMove')?.getBoundingClientRect().width > 130)
-  assert.equal(await searchButton().count(), 0)
+  assert.equal(await page.locator('.vsCropPhoto').getByRole('button', { name: 'Tìm sản phẩm', exact: true }).isVisible(), true)
   await page.locator('.vsSource').screenshot({ path: path.join(out, 'direct-crop-mobile.png'), scale: 'css' })
   const apply = page.getByRole('button', { name: 'Dùng vùng ảnh này', exact: true })
   await apply.scrollIntoViewIfNeeded()
@@ -256,12 +284,14 @@ try {
   await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).waitFor()
   await cdp.detach()
   assert.equal(calls.length, previousRequests)
-  await search()
+  await page.getByRole('button', { name: 'Chỉnh vùng ảnh', exact: true }).tap()
+  const searchOnCrop = page.locator('.vsCropPhoto').getByRole('button', { name: 'Tìm sản phẩm', exact: true })
+  await search(true, () => searchOnCrop.tap())
   assert.equal(last().result, 'NO_MATCH')
   assert.deepEqual(last().ids, [])
   assert.notEqual(last().sha, originalHash)
   assert(vectors[0].some((value, index) => Math.abs(value - vectors[1][index]) > .0001))
-  cases.push('Actual model/PG exact match returns two Shops from an image-only request. Touch crop can shrink, move and confirm before a new image digest is sent.')
+  cases.push('Actual model/PG exact match returns two Shops from an image-only request. Touch crop can shrink and move, then start search on the photo and show a separate results view with the cropped digest.')
   await loadFile(outOfDomain.path)
   await search()
   assert.equal(last().result, 'OUT_OF_DOMAIN')

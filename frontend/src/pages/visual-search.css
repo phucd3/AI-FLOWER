@@ -39,8 +39,20 @@
   position: relative; display: block; justify-self: center; max-width: 100%; padding: 0; border: 0;
   background: transparent; cursor: zoom-in;
 }
+.vsPhoto {
+  position: relative; width: fit-content; min-width: min(100%, 168px); max-width: 100%;
+  min-height: 54px; margin-inline: auto; display: grid; place-items: center;
+}
+.visualSearch .vsImageSearch {
+  position: absolute; z-index: 2; bottom: 10px; left: 50%; transform: translateX(-50%);
+  max-width: calc(100% - 12px); padding-inline: clamp(7px, 2vw, 17px);
+  border: 1px solid #fff; border-radius: 999px; box-shadow: 0 2px 8px rgb(40 20 30 / .35);
+  white-space: nowrap; touch-action: manipulation;
+}
+.visualSearch .vsImageSearch:disabled { opacity: .85; background: #51444b; }
+.vsCropPhoto .vsImageSearch { bottom: 4px; }
 .vsCropBadge {
-  position: absolute; bottom: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px;
+  position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px;
   border-radius: 8px; padding: 6px 9px; background: #34252a; color: #fff; font-size: .82rem;
 }
 .vsCrop { display: grid; gap: 12px; }
@@ -60,7 +72,7 @@
   position: absolute; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
 }
 .visualSearch .vsCropMove { inset: 0; cursor: move; }
-.visualSearch .vsCropHandle { z-index: 1; width: min(36px, 38%); height: min(36px, 38%); }
+.visualSearch .vsCropHandle { z-index: 3; width: min(36px, 38%); height: min(36px, 38%); }
 .vsCropHandle::after {
   position: absolute; content: ''; box-sizing: border-box; width: min(17px, 75%); height: min(17px, 75%); border: solid white;
   border-width: 0; filter: drop-shadow(0 1px 2px #34252a); pointer-events: none;
@@ -78,8 +90,10 @@
 .vsSearchActions p { margin: 0; }
 .vsNote { color: #60525a; font-size: .82rem; margin: 0; }
 .vsError { color: #92263d; }
-.vsSearchActions progress { width: 100%; }
-.vsResults { margin-top: 28px; }
+.vsResultHeader { display: grid; justify-items: start; gap: 20px; margin-bottom: 18px; }
+.vsSearchStatus { display: grid; justify-items: start; gap: 10px; }
+.vsSearchStatus p { margin: 0; }
+.vsSearchStatus progress { width: min(100%, 380px); }
 .vsResults label select { width: auto; }
 .vsSummary { margin: 12px 0; color: var(--vs-green); }
 .vsGrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }

@@ -29,6 +29,8 @@ export default function ImageSearchPage() {
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const [showResults, setShowResults] = useState(false)
+  const resultsTitle = useRef(null)
   const fileInput = useRef(null)
   const nativeInput = useRef(null)
   const preview = useRef(null)
@@ -62,7 +64,11 @@ export default function ImageSearchPage() {
       focusPreview.current = false
       previewButton.current.focus({ preventScroll: true })
     }
-  }, [photo, frame, camera, editing])
+  }, [photo, frame, camera, editing, showResults])
+
+  useLayoutEffect(() => {
+    if (showResults) resultsTitle.current?.focus()
+  }, [showResults])
 
   function cancelSearch() {
     pending.current?.abort()
@@ -110,18 +116,26 @@ export default function ImageSearchPage() {
     setDraft(null)
   }
 
-  async function search(event) {
-    event.preventDefault()
-    if (!photo || !model || pending.current || decoding || camera || editing) return
+  function returnToPhoto() {
+    cancelSearch()
+    setError('')
+    focusPreview.current = true
+    setShowResults(false)
+  }
+
+  async function search(selectedFrame = frame) {
+    if (!photo || !model || pending.current || decoding || camera) return
+    if (draft) finishCrop(true)
     const controller = new AbortController()
     pending.current = controller
     setResult(null)
     setError('')
     setProgress('Đang chuẩn bị ảnh…')
+    setShowResults(true)
     try {
       let embedding = cachedEmbedding.current
       if (!embedding) {
-        const selected = await confirmedSearchPhoto(photo, frame)
+        const selected = await confirmedSearchPhoto(photo, selectedFrame)
         controller.signal.throwIfAborted()
         embedding = await embedLocalImage(selected, { model, signal: controller.signal,
           onStatus: value => { if (pending.current === controller) setProgress(value) } })
@@ -157,26 +171,32 @@ export default function ImageSearchPage() {
   }
 
   return <main className="visualSearch">
-    <Link className="vsBack" to="/search"><ArrowLeft size={16}/> Khám phá hoa</Link>
-    <div className="vsHeader">
+    {!showResults && <Link className="vsBack" to="/search"><ArrowLeft size={16}/> Khám phá hoa</Link>}
+    <div className="vsHeader" hidden={showResults}>
       <h1 ref={title} tabIndex={-1}>Tìm hoa bằng ảnh</h1>
       <p>Chọn ảnh mẫu hoặc chụp bó hoa bạn thích để tìm các sản phẩm tương đồng.</p>
     </div>
 
-    <form className="vsWork" onSubmit={search}>
+    <div className="vsWork" hidden={showResults}>
       <section className="vsSource" aria-label="Ảnh tìm kiếm">
         <input ref={fileInput} type="file" accept={IMAGE_TYPES} onChange={choose} hidden/>
         <input ref={nativeInput} type="file" accept={IMAGE_TYPES} capture="environment" onChange={choose} hidden/>
         {camera ? <VisualSearchCamera onClose={() => setCamera(false)} onPhoto={replacePhoto}
           onFile={() => fileInput.current.click()} onNativeCapture={() => nativeInput.current.click()}/> :
           editing ? <VisualSearchCrop bitmap={photo.bitmap} frame={draft} onChange={setDraft}
-            onApply={() => finishCrop(true)} onCancel={() => finishCrop(false)}/> :
+            onApply={() => finishCrop(true)} onCancel={() => finishCrop(false)}
+            onSearch={() => search(draft)} searchDisabled={!model}/> :
           <div className="vsDrop" onDragOver={event => event.preventDefault()}
             onDrop={event => { event.preventDefault(); replacePhoto(event.dataTransfer.files[0]) }}>
-            {photo ? <button ref={previewButton} className="vsPreviewButton" type="button" onClick={beginCrop} aria-label="Chỉnh vùng ảnh">
-              <canvas className="vsPreview" ref={preview} role="img" aria-label="Vùng ảnh sẽ dùng để tìm"/>
-              <span className="vsCropBadge"><Crop size={16}/> Chỉnh vùng ảnh</span>
-            </button> :
+            {photo ? <div className="vsPhoto">
+              <button ref={previewButton} className="vsPreviewButton" type="button" onClick={beginCrop} disabled={decoding} aria-label="Chỉnh vùng ảnh">
+                <canvas className="vsPreview" ref={preview} role="img" aria-label="Vùng ảnh sẽ dùng để tìm"/>
+                <span className="vsCropBadge"><Crop size={16}/> Chỉnh vùng ảnh</span>
+              </button>
+              <button className="vsPrimary vsImageSearch" type="button" disabled={!model || decoding} onClick={() => search()}>
+                <Search size={17} aria-hidden="true"/> Tìm sản phẩm
+              </button>
+            </div> :
               <div className="vsPlaceholder"><ImagePlus size={38}/><strong>Kéo thả ảnh vào đây</strong><span>JPG, PNG hoặc WebP · tối đa 8 MB</span></div>}
             <div className="vsRow">
               <button type="button" onClick={() => fileInput.current.click()}><ImagePlus size={17}/> {photo ? 'Thay ảnh' : 'Chọn ảnh'}</button>
@@ -186,29 +206,33 @@ export default function ImageSearchPage() {
 
         {!editing && <div className="vsSearchActions">
           {model === null && <p role="status">Tìm ảnh chưa khả dụng trên môi trường này. <Link to="/search">Tìm bằng mô tả</Link></p>}
-          <div className="vsRow">
-            <button className="vsPrimary" type="submit" disabled={!model || !photo || Boolean(progress) || decoding || camera}><Search size={18}/> Tìm sản phẩm</button>
-            {progress && <button type="button" onClick={cancelSearch}><X size={16}/> Dừng tìm</button>}
-          </div>
           {model && <small className="vsNote">Ảnh xử lý trên thiết bị. Lần đầu có thể tải mô hình khoảng 63 MB.</small>}
-          {progress && <div role="status">{typeof progress === 'string' ? progress : progress.text}
-            {typeof progress === 'object' && progress.total > 0 && <progress aria-label="Tải mô hình" value={progress.loaded} max={progress.total}/>}</div>}
           {decoding && <p role="status">Đang đọc ảnh…</p>}
           {error && <p role="alert" className="vsError">{error}</p>}
         </div>}
       </section>
-    </form>
+    </div>
 
-    <section className="vsResults" aria-labelledby="visual-results">
-      <div className="vsRow vsBetween"><h2 id="visual-results">Mẫu hoa phù hợp</h2>
+    {showResults && <section className="vsResults" aria-labelledby="visual-results">
+      <div className="vsResultHeader">
+        <button type="button" onClick={returnToPhoto}><ArrowLeft size={17} aria-hidden="true"/> Quay lại ảnh</button>
+        <h1 id="visual-results" ref={resultsTitle} tabIndex={-1}>Kết quả tìm sản phẩm</h1>
+      </div>
+      <div className="vsRow vsBetween">
         {!!products.length && <label>Sắp xếp <select value={sort} onChange={e => setSort(e.target.value)}>
           <option value="match">Độ phù hợp</option><option value="priceAsc">Giá thấp đến cao</option>
           <option value="priceDesc">Giá cao đến thấp</option><option value="rating">Đánh giá</option>
         </select></label>}
       </div>
-      {result ? <div role="status" className="vsSummary">
+      {progress && <div className="vsSearchStatus">
+        <p role="status">{typeof progress === 'string' ? progress : progress.text}</p>
+        {typeof progress === 'object' && progress.total > 0 && <progress aria-label="Tải mô hình" value={progress.loaded} max={progress.total}/>}
+        <button type="button" onClick={returnToPhoto}><X size={16} aria-hidden="true"/> Dừng tìm</button>
+      </div>}
+      {error && <p role="alert" className="vsError">{error}</p>}
+      {result && <div role="status" className="vsSummary">
         {products.length ? `${products.length} sản phẩm · ${result.status === 'EXACT_MATCH' ? 'Khớp ảnh mẫu' : 'Ảnh tương đồng'}` : result.message}
-      </div> : <p className="vsSummary">{progress ? 'Đang tìm các mẫu đạt điều kiện…' : 'Kết quả sẽ xuất hiện sau khi bạn tìm ảnh.'}</p>}
+      </div>}
       <div className="vsGrid">{products.map(p => {
         const detail = `/product/${p.id}` + (p.variants.length === 1 ? `?variant=${p.variants[0].id}` : '')
         return <ProductCard key={p.id} p={p} detailPath={detail} detailLabel="Chọn mẫu"/>
@@ -216,6 +240,6 @@ export default function ImageSearchPage() {
       {result && accepted.has(result.status) && products.length > 0 &&
         (user?.role === 'CUSTOMER' ? <button type="button" className="vsAsk" onClick={askAssistant}><Sparkles size={17}/> Nhờ AI tư vấn thêm</button> :
           <Link className="vsAsk" to="/login" state={{ from: '/ai' }}><Sparkles size={17}/> Đăng nhập để nhờ AI tư vấn</Link>)}
-    </section>
+    </section>}
   </main>
 }
