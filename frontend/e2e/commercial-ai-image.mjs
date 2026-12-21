@@ -44,7 +44,8 @@ export async function installCommercialImageFixture(page, reply) {
     attempts++
     assert(attempts<=2,'Only the initial attempt and explicit retry are allowed')
     return attempts===1?route.fulfill({status:503,json:{detail:'Fixture temporary error'}})
-      :route.fulfill({json:{...reply,reply:'Kết quả ảnh tương đồng TEST',retrieval_mode:'local_image_similarity',vision_status:'similarity_only'}})
+      :route.fulfill({json:{...reply,reply:'Kết quả ảnh tương đồng TEST',retrieval_mode:'local_image_similarity',
+        image_status:'HIGH_CONFIDENCE_SIMILAR',vision_status:'HIGH_CONFIDENCE_SIMILAR'}})
   })
   return async()=>({attempts,modelDownloads,workerStarts:await page.evaluate(()=>globalThis.__imageFixtureStarts)})
 }
