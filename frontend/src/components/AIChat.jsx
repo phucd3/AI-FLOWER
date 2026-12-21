@@ -246,8 +246,11 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     }
     followLatest.current = true; setNewMessages(false)
     const caption = text.trim() || 'Tìm hoa tương tự ảnh này'
-    const before = [...clearPreviousImageCards(messages), { role: 'user', image: preview.url, text: caption }]
+    const priorMessages = clearPreviousImageCards(messages)
+      .filter(message => message.role !== 'user' || message.image !== preview.url)
+    const before = [...priorMessages, { role: 'user', image: preview.url, text: caption }]
     setMessages(before)
+    setAttachmentError('')
     setRequestError(null)
     const controller = startRequest()
     try {

@@ -65,6 +65,8 @@ export async function verifyCommercialImageRetry(page,counters){
   assert.equal((await success.json()).retrieval_mode,'local_image_similarity')
   await page.getByText('Kết quả ảnh tương đồng TEST',{exact:true}).waitFor()
   await page.getByText('Tìm hoa tương tự ảnh này',{exact:true}).waitFor()
+  assert.equal(await page.getByText('Tìm hoa tương tự ảnh này',{exact:true}).count(),1)
+  assert.equal(await page.getByText(/Dịch vụ tìm ảnh chưa sẵn sàng/u).count(),0)
   await page.getByText('Ảnh tương đồng trên thiết bị · chưa xác nhận loại hoa',{exact:true}).waitFor()
   assert.deepEqual(await counters(),{attempts:2,modelDownloads:0,workerStarts:2})
 }
