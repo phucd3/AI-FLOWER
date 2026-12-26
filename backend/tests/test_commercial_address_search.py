@@ -191,8 +191,10 @@ def test_academic_address_only_accepts_reviewed_inputs(academic_client, monkeypa
 def test_academic_address_debits_once_and_rejects_after_cap_or_day_boundary(academic_client, monkeypatch):
     http, _ = academic_client
     calls = []
-    def debit(scope, limit):
-        calls.append((scope, limit))
+    expected_buckets = (("vietmap-address:academic", 20), ("vietmap-autocomplete:academic", 20))
+
+    def debit(*buckets):
+        calls.append(buckets)
         return 1000
 
     def upstream(url, timeout):
@@ -209,14 +211,32 @@ def test_academic_address_debits_once_and_rejects_after_cap_or_day_boundary(acad
     request = {"text": "Public sample plaza"}
     result = http.post("/locations/address-search", json=request)
     assert result.status_code == 503 and "fixture-only" not in result.text
-    assert calls == [("vietmap-address:academic", 20), "egress"]
+    assert calls == [expected_buckets, "egress"]
     monkeypatch.setattr(address_search.time, "time", lambda: 941)
     assert http.post("/locations/address-search", json=request).status_code == 503
-    assert calls[-1] == ("vietmap-address:academic", 20) and calls.count("egress") == 1
+    assert calls[-1] == expected_buckets and calls.count("egress") == 1
 
-    def capped(scope, limit):
+    def capped(*buckets):
         raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
 
     monkeypatch.setattr(address_search, "reserve_academic_provider_attempt", capped)
     assert http.post("/locations/address-search", json=request).status_code == 429
     assert calls.count("egress") == 1
+
+
+@pytest.mark.parametrize(("path", "scope"), [("reverse", "vietmap-reverse:academic"),
+                                             ("place", "vietmap-geocode:academic")])
+def test_academic_address_uses_operation_and_aggregate_limits(academic_client, monkeypatch, path, scope):
+    monkeypatch.setattr(address_search.settings, "academic_vietmap_address_daily_limit", 17)
+    monkeypatch.setattr(address_search.settings, "academic_vietmap_reverse_daily_limit", 8)
+    monkeypatch.setattr(address_search.settings, "academic_vietmap_geocode_daily_limit", 8)
+
+    def rejected(*buckets):
+        assert buckets == (("vietmap-address:academic", 17), (scope, 8))
+        raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
+
+    monkeypatch.setattr(address_search, "reserve_academic_provider_attempt", rejected)
+    monkeypatch.setattr(address_search, "build_opener", lambda *args: pytest.fail("Unexpected provider egress"))
+    with pytest.raises(address_search.HTTPException) as result:
+        address_search.vietmap_lookup(path, "fixture-only", {})
+    assert result.value.status_code == 429

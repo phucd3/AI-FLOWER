@@ -18,7 +18,11 @@ Runtime dùng Ubuntu 24.04 WSL 2, Docker Engine và PostgreSQL 16 + pgvector. Ng
 
 Giữ `SELF_HOSTED_ACADEMIC_VIETMAP_ADDRESS_ENABLED=false` đến khi reviewer xác minh quyền Address v4, nơi giữ khóa và phạm vi egress. Bật cờ chỉ trên `SELF_HOSTED_ACADEMIC` tại `test.aiflower.id.vn` với guard tài chính và PostgreSQL có provenance `TEST`. Cấu hình `ACADEMIC_VIETMAP_ADDRESS_QUERIES` là mảng JSON gồm tối đa tám tên địa điểm công cộng dùng làm dữ liệu mẫu đã duyệt. Khóa Services Address lấy từ kho bí mật của API server.
 
-Chỉ cho API server gọi HTTPS `maps.vietmap.vn` trên các đường dẫn `/api/autocomplete/v4`, `/api/place/v4` và `/api/reverse/v4`. Quyền Route v4 theo phiếu riêng tại `/api/route/v4`. Không ghi query string vào log egress vì VIETMAP nhận khóa trong query. Policy ứng dụng từ chối redirect và không retry. Address dùng bucket PostgreSQL riêng 20 lượt/ngày, kể cả request lỗi, theo múi giờ Việt Nam. Route giữ 50 lượt/ngày. Place cần tham chiếu từ Autocomplete của đúng tài khoản trong 5 phút. Place và Reverse chỉ cấp tọa độ thuộc các điểm giao học thuật đã duyệt, giữ nguyên tọa độ từ provider.
+Chỉ cho API server gọi HTTPS `maps.vietmap.vn` trên các đường dẫn `/api/autocomplete/v4`, `/api/place/v4` và `/api/reverse/v4`. Quyền Route v4 theo phiếu riêng tại `/api/route/v4`. Không ghi query string vào log egress vì VIETMAP nhận khóa trong query. Policy ứng dụng từ chối redirect và không retry.
+
+Các biến `ACADEMIC_VIETMAP_*_DAILY_LIMIT` trong cấu hình server cho phép giảm hạn mức. Các mức trần là 20 cho tổng Address và Autocomplete, 12 cho Reverse, Geocode/Place và Route. Place phân giải tọa độ trong checkout và dùng bucket Geocode. Luồng này không gọi Geocode riêng. Một giao dịch PostgreSQL giữ đồng thời hạn mức từng API và hạn mức tổng Address trước khi gọi provider. Lượt đã gửi, kể cả lỗi, dùng ngân sách chung qua các worker. Bucket tính lại lúc 00:00 `Asia/Ho_Chi_Minh`; xác nhận giờ reset của Consumer trước khi dùng hạn mức cả ngày. Khi đổi từ phiên bản trước, xác minh chưa có request với khóa của Consumer trong cửa sổ đang dùng hoặc chờ sang ngày mới, vì các bucket chi tiết chưa ghi những lượt cũ.
+
+Place cần tham chiếu từ Autocomplete của đúng tài khoản trong 5 phút. Place và Reverse chỉ cấp tọa độ thuộc các điểm giao học thuật đã duyệt, giữ nguyên tọa độ từ provider.
 
 ### Voucher nhà bán trong TEST
 

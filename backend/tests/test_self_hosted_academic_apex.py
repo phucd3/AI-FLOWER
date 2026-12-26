@@ -71,6 +71,23 @@ def test_switch_to_route_only_profile_can_be_authorized():
     assert not cfg.vietmap_address_api_key.get_secret_value()
 
 
+@pytest.mark.parametrize(("field", "maximum"), [
+    ("academic_vietmap_route_daily_limit", 12),
+    ("academic_vietmap_address_daily_limit", 20),
+    ("academic_vietmap_autocomplete_daily_limit", 20),
+    ("academic_vietmap_reverse_daily_limit", 12),
+    ("academic_vietmap_geocode_daily_limit", 12),
+])
+def test_academic_provider_limits_are_configurable_down_but_bounded(field, maximum, monkeypatch):
+    assert getattr(academic_settings(TEST), field) == maximum
+    monkeypatch.setenv(field.upper(), str(maximum - 1))
+    assert getattr(academic_settings(TEST), field) == maximum - 1
+    for invalid in (0, maximum + 1):
+        monkeypatch.setenv(field.upper(), str(invalid))
+        with pytest.raises(ValidationError):
+            academic_settings(TEST)
+
+
 def test_address_requires_explicit_protected_test_scope():
     values = {
         "self_hosted_academic_vietmap_address_enabled": True,

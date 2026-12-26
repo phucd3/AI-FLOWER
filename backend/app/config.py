@@ -104,6 +104,11 @@ class Settings(BaseSettings):
     self_hosted_academic_seller_vouchers_enabled: bool = False
     self_hosted_academic_vietmap_address_enabled: bool = False
     academic_vietmap_address_queries: tuple[str, ...] = ()
+    academic_vietmap_address_daily_limit: int = Field(default=20, ge=1, le=20)
+    academic_vietmap_autocomplete_daily_limit: int = Field(default=20, ge=1, le=20)
+    academic_vietmap_reverse_daily_limit: int = Field(default=12, ge=1, le=12)
+    academic_vietmap_geocode_daily_limit: int = Field(default=12, ge=1, le=12)
+    academic_vietmap_route_daily_limit: int = Field(default=12, ge=1, le=12)
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)

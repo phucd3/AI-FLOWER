@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from os import getenv
 import time
 from types import SimpleNamespace
@@ -21,25 +21,26 @@ OUTCOME = _response({"code": "OK", "paths": [{"distance": 1700, "time": 240000}]
 
 def academic_settings():
     return SimpleNamespace(self_hosted_academic=True, road_distance_provider="vietmap",
-                           vietmap_max_retries=2, vietmap_api_key="offline-fixture-key")
+                           vietmap_max_retries=2, vietmap_api_key="offline-fixture-key",
+                           academic_vietmap_route_daily_limit=12)
 
 
 def test_academic_attempt_reserves_before_transport_and_does_not_retry(monkeypatch):
     calls = []
-    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda: calls.append("reserved") or int(time.time()) + 600)
+    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda limit: calls.append(limit) or int(time.time()) + 600)
     transport = MockTransport(TimeoutError(), OUTCOME)
     monkeypatch.setattr(vietmap, "HttpsVietmapTransport", lambda: transport)
     provider = vietmap.configured_road_provider(academic_settings())
     with pytest.raises(RoadDistanceError, match="ROUTING_TIMEOUT"):
         provider.route(*POINTS)
     assert len(transport.calls) == 1
-    assert calls == ["reserved"]
+    assert calls == [12]
     assert str(provider.route(*POINTS).distance_km) == "1.7"
 
 
 @pytest.mark.parametrize("code", ["ROUTING_DAILY_QUOTA_EXCEEDED", "ROUTING_BUDGET_UNAVAILABLE"])
 def test_budget_failure_prevents_transport(monkeypatch, code):
-    def reject():
+    def reject(limit):
         raise RoadDistanceError(code)
     monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", reject)
     transport = MockTransport()
@@ -50,7 +51,7 @@ def test_budget_failure_prevents_transport(monkeypatch, code):
 
 
 def test_unapproved_pair_is_rejected_before_budget_or_transport(monkeypatch):
-    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda: pytest.fail("Debited budget"))
+    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda limit: pytest.fail("Debited budget"))
     transport = MockTransport()
     monkeypatch.setattr(vietmap, "HttpsVietmapTransport", lambda: transport)
     provider = vietmap.configured_road_provider(academic_settings())
@@ -60,7 +61,7 @@ def test_unapproved_pair_is_rejected_before_budget_or_transport(monkeypatch):
 
 
 def test_day_boundary_after_reservation_cannot_send(monkeypatch):
-    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda: int(time.time()) + 5)
+    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda limit: int(time.time()) + 5)
     transport = MockTransport()
     monkeypatch.setattr(vietmap, "HttpsVietmapTransport", lambda: transport)
     with pytest.raises(RoadDistanceError, match="ROUTING_BUDGET_UNAVAILABLE"):
@@ -73,7 +74,7 @@ def test_academic_preview_reuses_only_fresh_exact_success(monkeypatch):
     reserved = []
     clock = [100.0]
     monkeypatch.setattr(vietmap.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda: reserved.append(1) or int(time.time()) + 600)
+    monkeypatch.setattr(vietmap, "_reserve_academic_route_attempt", lambda limit: reserved.append(limit) or int(time.time()) + 600)
     transport = MockTransport(OUTCOME, OUTCOME, TimeoutError(), OUTCOME, OUTCOME)
     monkeypatch.setattr(vietmap, "HttpsVietmapTransport", lambda: transport)
     settings = academic_settings()
@@ -119,17 +120,26 @@ def test_postgres_budget_persists_and_serializes(monkeypatch):
                     PRIMARY KEY (scope, subject, window_end)
                 )
             """))
+            active_window = db.execute(text(vietmap.ACADEMIC_BUDGET_CLOCK_SQL)).one()[0]
             db.execute(text("""
                 INSERT INTO academic_rate_buckets (scope, subject, window_end, hits)
-                VALUES ('vietmap-route:academic', repeat('0', 64),
-                        extract(epoch FROM ((timezone('Asia/Ho_Chi_Minh', statement_timestamp())::date + 1)::timestamp
-                                             AT TIME ZONE 'Asia/Ho_Chi_Minh'))::bigint, 49)
-            """))
+                VALUES ('vietmap-route:academic', repeat('0', 64), :window_end, 11),
+                       ('vietmap-route:academic', repeat('0', 64), :window_end - 86400, 12)
+            """), {"window_end": active_window})
+            # A capped previous day cannot consume today's quota.
+            before = datetime(2026, 12, 27, 16, 59, 59, tzinfo=timezone.utc)
+            clock_query = text(vietmap.ACADEMIC_BUDGET_CLOCK_SQL.replace("statement_timestamp()", "CAST(:instant AS timestamptz)"))
+            db.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+            assert db.execute(clock_query, {"instant": before}).one()[0] == int(before.timestamp()) + 1
+            db.execute(text("SET LOCAL TIME ZONE 'America/Los_Angeles'"))
+            assert db.execute(clock_query, {"instant": before + timedelta(seconds=1)}).one()[0] == (
+                int(before.timestamp()) + 1 + 86400
+            )
         monkeypatch.setattr(database, "SessionLocal", sessionmaker(engine))
 
         def debit(_):
             try:
-                assert vietmap._reserve_academic_route_attempt() > time.time()
+                assert vietmap._reserve_academic_route_attempt(12) > time.time()
                 return "accepted"
             except RoadDistanceError as exc:
                 return exc.code
@@ -140,20 +150,32 @@ def test_postgres_budget_persists_and_serializes(monkeypatch):
         assert set(outcomes) <= {"accepted", "ROUTING_DAILY_QUOTA_EXCEEDED", "ROUTING_BUDGET_UNAVAILABLE"}
         monkeypatch.setattr(database, "SessionLocal", sessionmaker(another_pool))
         with pytest.raises(RoadDistanceError, match="ROUTING_DAILY_QUOTA_EXCEEDED"):
-            vietmap._reserve_academic_route_attempt()
-        for _ in range(20):
-            assert vietmap.reserve_academic_provider_attempt("vietmap-address:academic", 20) > time.time()
+            vietmap._reserve_academic_route_attempt(12)
+        address = ("vietmap-address:academic", 20)
+        reverse = ("vietmap-reverse:academic", 12)
+        autocomplete = ("vietmap-autocomplete:academic", 20)
+        geocode = ("vietmap-geocode:academic", 12)
+        for _ in range(12):
+            assert vietmap.reserve_academic_provider_attempt(address, reverse) > time.time()
         with pytest.raises(RoadDistanceError, match="ROUTING_DAILY_QUOTA_EXCEEDED"):
-            vietmap.reserve_academic_provider_attempt("vietmap-address:academic", 20)
+            vietmap.reserve_academic_provider_attempt(address, reverse)
+        for bucket in (geocode,) * 3 + (autocomplete,) * 5:
+            assert vietmap.reserve_academic_provider_attempt(address, bucket) > time.time()
+        with pytest.raises(RoadDistanceError, match="ROUTING_DAILY_QUOTA_EXCEEDED"):
+            vietmap.reserve_academic_provider_attempt(address, geocode)
         with engine.begin() as db:
-            assert dict(db.execute(text("SELECT scope, hits FROM academic_rate_buckets")).all()) == {
-                "vietmap-route:academic": 50,
+            assert dict(db.execute(text("SELECT scope, hits FROM academic_rate_buckets WHERE window_end=:window_end"),
+                                   {"window_end": active_window}).all()) == {
+                "vietmap-route:academic": 12,
                 "vietmap-address:academic": 20,
+                "vietmap-reverse:academic": 12,
+                "vietmap-autocomplete:academic": 5,
+                "vietmap-geocode:academic": 3,
             }
             db.execute(text("UPDATE commercial_provenance SET data_mode='LIVE'"))
-        for scope, limit in (("vietmap-route:academic", 50), ("vietmap-address:academic", 20)):
+        for scope in (("vietmap-route:academic", 12), address):
             with pytest.raises(RoadDistanceError, match="ROUTING_BUDGET_UNAVAILABLE"):
-                vietmap.reserve_academic_provider_attempt(scope, limit)
+                vietmap.reserve_academic_provider_attempt(scope)
     finally:
         engine.dispose()
         another_pool.dispose()

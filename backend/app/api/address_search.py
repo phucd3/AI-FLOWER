@@ -33,7 +33,6 @@ MAX_RESPONSE_BYTES = 64 * 1024
 REF_ID_PATTERN = r"^(?:auto:|geocode:|vm:[A-Z_]{1,24}:)[a-zA-Z0-9_+/=-]{1,460}$"
 ACADEMIC_REF_PREFIX = "academic:"
 ACADEMIC_REF_AUDIENCE = "ai-flower:academic-vietmap-place"
-ACADEMIC_ADDRESS_DAILY_LIMIT = 20
 ADDRESS_ENDPOINTS = frozenset({"autocomplete", "place", "reverse"})
 ACADEMIC_ADDRESS_POINTS = frozenset(
     (float(pair[index]), float(pair[index + 1])) for pair in ACADEMIC_ROUTE_PAIRS for index in (0, 2)
@@ -127,7 +126,16 @@ def vietmap_lookup(path: str, key: str, params: dict):
         if not settings.academic_vietmap_address_available:
             raise HTTPException(503, "Tìm kiếm địa chỉ hiện không khả dụng.")
         try:
-            window_end = reserve_academic_provider_attempt("vietmap-address:academic", ACADEMIC_ADDRESS_DAILY_LIMIT)
+            budgets = {
+                "autocomplete": ("vietmap-autocomplete:academic", settings.academic_vietmap_autocomplete_daily_limit),
+                "reverse": ("vietmap-reverse:academic", settings.academic_vietmap_reverse_daily_limit),
+                # Place resolves the coordinate in checkout. Budget it with Geocode.
+                "place": ("vietmap-geocode:academic", settings.academic_vietmap_geocode_daily_limit),
+            }
+            window_end = reserve_academic_provider_attempt(
+                ("vietmap-address:academic", settings.academic_vietmap_address_daily_limit),
+                budgets[path],
+            )
         except RoadDistanceError as error:
             if error.code == "ROUTING_DAILY_QUOTA_EXCEEDED":
                 raise HTTPException(429, "Đã hết lượt tìm địa chỉ học thuật hôm nay.") from None

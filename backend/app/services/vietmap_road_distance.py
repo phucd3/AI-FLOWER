@@ -32,10 +32,14 @@ MAX_RESPONSE_BYTES = 1_000_000
 # It is not a delivery radius, tariff rule, or Owner-approved eligibility limit.
 MAX_STORABLE_DISTANCE_KM = Decimal("999999.99")
 MAX_RETRIES = 2
-ACADEMIC_ROUTE_DAILY_LIMIT = 50
 ACADEMIC_ROUTE_CACHE_SECONDS = 30
 ACADEMIC_ROUTE_CACHE_SIZE = 64
 ACADEMIC_DAY_END_BUFFER_SECONDS = 60
+ACADEMIC_BUDGET_CLOCK_SQL = """
+    SELECT extract(epoch FROM (date_trunc('day', statement_timestamp(), 'Asia/Ho_Chi_Minh')
+                               + interval '24 hours'))::bigint,
+           extract(epoch FROM statement_timestamp())
+"""
 # The Route-only trial uses named fixture coordinates, never arbitrary user pins.
 ACADEMIC_ROUTE_PAIRS = frozenset(tuple(map(Decimal, pair)) for pair in (
     ("10.7758", "106.7036", "10.7798", "106.6990"),  # README Route v4 smoke pair.
@@ -116,12 +120,12 @@ class HttpsVietmapTransport:
                 VIETMAP_CONNECTION_SLOTS.release()
 
 
-def _reserve_academic_route_attempt() -> int:
-    return reserve_academic_provider_attempt("vietmap-route:academic", ACADEMIC_ROUTE_DAILY_LIMIT)
+def _reserve_academic_route_attempt(limit: int) -> int:
+    return reserve_academic_provider_attempt(("vietmap-route:academic", limit))
 
 
-def reserve_academic_provider_attempt(scope: str, limit: int) -> int:
-    """Commit a shared Vietnam-day debit before forwarding an outbound attempt."""
+def reserve_academic_provider_attempt(*buckets: tuple[str, int]) -> int:
+    """Debit all budgets for one attempt or roll back the entire reservation."""
     from app.database import SessionLocal
 
     try:
@@ -133,23 +137,21 @@ def reserve_academic_provider_attempt(scope: str, limit: int) -> int:
             if db.execute(text("SELECT data_mode FROM public.commercial_provenance")).scalar_one_or_none() != "TEST":
                 raise RoadDistanceError("ROUTING_BUDGET_UNAVAILABLE")
             # Reserve one bucket for the deployment. JWT or Route-key rotation must not reset it.
-            window_end, now = db.execute(text("""
-                SELECT extract(epoch FROM ((timezone('Asia/Ho_Chi_Minh', statement_timestamp())::date + 1)::timestamp
-                                             AT TIME ZONE 'Asia/Ho_Chi_Minh'))::bigint,
-                       extract(epoch FROM statement_timestamp())
-            """)).one()
+            window_end, now = db.execute(text(ACADEMIC_BUDGET_CLOCK_SQL)).one()
             if window_end - now <= ACADEMIC_DAY_END_BUFFER_SECONDS:
                 raise RoadDistanceError("ROUTING_BUDGET_UNAVAILABLE")
-            accepted = db.execute(text("""
-                INSERT INTO public.academic_rate_buckets (scope, subject, window_end, hits)
-                VALUES (:scope, repeat('0', 64), :window_end, 1)
-                ON CONFLICT (scope, subject, window_end) DO UPDATE
-                SET hits = academic_rate_buckets.hits + 1
-                WHERE academic_rate_buckets.hits < :limit
-                RETURNING hits
-            """), {"scope": scope, "limit": limit, "window_end": window_end}).scalar_one_or_none()
-            if accepted is None:
-                raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
+            # Use the same lock order when workers request different Address endpoints.
+            for scope, limit in sorted(buckets):
+                accepted = db.execute(text("""
+                    INSERT INTO public.academic_rate_buckets (scope, subject, window_end, hits)
+                    VALUES (:scope, repeat('0', 64), :window_end, 1)
+                    ON CONFLICT (scope, subject, window_end) DO UPDATE
+                    SET hits = academic_rate_buckets.hits + 1
+                    WHERE academic_rate_buckets.hits < :limit
+                    RETURNING hits
+                """), {"scope": scope, "limit": limit, "window_end": window_end}).scalar_one_or_none()
+                if accepted is None:
+                    raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
     except SQLAlchemyError as error:
         logger.warning("academic_route_budget failure=%s sqlstate=%s", type(error).__name__,
                        getattr(getattr(error, "orig", None), "sqlstate", None))
@@ -158,12 +160,13 @@ def reserve_academic_provider_attempt(scope: str, limit: int) -> int:
 
 
 class AcademicBudgetedVietmapTransport:
-    def __init__(self, transport: VietmapTransport):
+    def __init__(self, transport: VietmapTransport, daily_limit: int):
         self._transport = transport
+        self._daily_limit = daily_limit
 
     def get(self, url: str, params: Sequence[tuple[str, str]], *, connect_timeout_seconds: float,
             read_timeout_seconds: float) -> TransportResponse:
-        window_end = _reserve_academic_route_attempt()
+        window_end = _reserve_academic_route_attempt(self._daily_limit)
         if window_end - time.time() <= ACADEMIC_DAY_END_BUFFER_SECONDS:
             raise RoadDistanceError("ROUTING_BUDGET_UNAVAILABLE")
         return self._transport.get(url, params, connect_timeout_seconds=connect_timeout_seconds,
@@ -474,7 +477,7 @@ def build_road_distance_provider_from_settings(settings, *, transport=None, reus
         configured_key = configured_key.get_secret_value()
     academic = getattr(settings, "self_hosted_academic", False)
     if academic and provider_name.strip().casefold() == "vietmap" and transport is not None:
-        transport = AcademicBudgetedVietmapTransport(transport)
+        transport = AcademicBudgetedVietmapTransport(transport, settings.academic_vietmap_route_daily_limit)
     return build_road_distance_provider(
         provider_name,
         api_key=configured_key if isinstance(configured_key, str) else "",
