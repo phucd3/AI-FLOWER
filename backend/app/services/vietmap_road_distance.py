@@ -117,6 +117,10 @@ class HttpsVietmapTransport:
 
 
 def _reserve_academic_route_attempt() -> int:
+    return reserve_academic_provider_attempt("vietmap-route:academic", ACADEMIC_ROUTE_DAILY_LIMIT)
+
+
+def reserve_academic_provider_attempt(scope: str, limit: int) -> int:
     """Commit a shared Vietnam-day debit before forwarding an outbound attempt."""
     from app.database import SessionLocal
 
@@ -138,12 +142,12 @@ def _reserve_academic_route_attempt() -> int:
                 raise RoadDistanceError("ROUTING_BUDGET_UNAVAILABLE")
             accepted = db.execute(text("""
                 INSERT INTO public.academic_rate_buckets (scope, subject, window_end, hits)
-                VALUES ('vietmap-route:academic', repeat('0', 64), :window_end, 1)
+                VALUES (:scope, repeat('0', 64), :window_end, 1)
                 ON CONFLICT (scope, subject, window_end) DO UPDATE
                 SET hits = academic_rate_buckets.hits + 1
                 WHERE academic_rate_buckets.hits < :limit
                 RETURNING hits
-            """), {"limit": ACADEMIC_ROUTE_DAILY_LIMIT, "window_end": window_end}).scalar_one_or_none()
+            """), {"scope": scope, "limit": limit, "window_end": window_end}).scalar_one_or_none()
             if accepted is None:
                 raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
     except SQLAlchemyError as error:

@@ -14,13 +14,19 @@ Runtime dùng Ubuntu 24.04 WSL 2, Docker Engine và PostgreSQL 16 + pgvector. Ng
 
 ## Chuyển origin học thuật
 
+### VIETMAP Address trên Protected TEST
+
+Giữ `SELF_HOSTED_ACADEMIC_VIETMAP_ADDRESS_ENABLED=false` đến khi reviewer xác minh quyền Address v4, nơi giữ khóa và phạm vi egress. Bật cờ chỉ trên `SELF_HOSTED_ACADEMIC` tại `test.aiflower.id.vn` với guard tài chính và PostgreSQL có provenance `TEST`. Cấu hình `ACADEMIC_VIETMAP_ADDRESS_QUERIES` là mảng JSON gồm tối đa tám tên địa điểm công cộng dùng làm dữ liệu mẫu đã duyệt. Khóa Services Address lấy từ kho bí mật của API server.
+
+Chỉ cho API server gọi HTTPS `maps.vietmap.vn` trên các đường dẫn `/api/autocomplete/v4`, `/api/place/v4` và `/api/reverse/v4`. Quyền Route v4 theo phiếu riêng tại `/api/route/v4`. Không ghi query string vào log egress vì VIETMAP nhận khóa trong query. Policy ứng dụng từ chối redirect và không retry. Address dùng bucket PostgreSQL riêng 20 lượt/ngày, kể cả request lỗi, theo múi giờ Việt Nam. Route giữ 50 lượt/ngày. Place cần tham chiếu từ Autocomplete của đúng tài khoản trong 5 phút. Place và Reverse chỉ cấp tọa độ thuộc các điểm giao học thuật đã duyệt, giữ nguyên tọa độ từ provider.
+
 ### Voucher nhà bán trong TEST
 
 Chờ reviewer duyệt trước khi bật. Giữ `SELF_HOSTED_ACADEMIC_SELLER_VOUCHERS_ENABLED=false` trong bản demo hiện tại. Sau khi xác minh đúng deployment Academic, checkpoint và PostgreSQL có một bản ghi `commercial_provenance=TEST`, người vận hành được duyệt mới áp dụng thủ công `20261226_academic_seller_vouchers_test.up.sql` với quyền migrator trên DB đó. Migration này nằm ngoài startup, bootstrap Railway và manifest W08.
 
 Trên đúng `SELF_HOSTED_ACADEMIC`, bật cờ bằng cấu hình riêng sau khi nghiệm thu quyền DB. Kiểm tra `operations.academic_seller_voucher_writes=true` và dùng Seller fixture để tạo voucher shop có ngân sách VND, giới hạn SKU hoặc toàn shop, sau đó bật/tắt. Kiểm Seller khác, Customer và Admin bị từ chối ở endpoint ghi. Kiểm COD và báo giá theo phê duyệt riêng. Khi dừng, đặt cờ về `false`; các voucher Academic giữ lịch sử và ngừng áp dụng. Không chạy migration hạ cấp khi đã có voucher Academic.
 
-- Dùng `COMPOSE_FILE=compose.yaml:compose.academic.yaml` trong `compose.env` và chọn đúng một `SELF_HOSTED_ACADEMIC_HOST` là `test.aiflower.id.vn` hoặc `aiflower.id.vn`. Overlay buộc provenance `TEST`, guard tài chính và CORS đúng origin. Dùng bộ JWT, OTP hiện tại, OTP dự phòng, mật khẩu PostgreSQL và ingress secret riêng cho project học thuật. Không nhập khóa merchant, email, OAuth, AI bên ngoài hoặc khóa địa chỉ VIETMAP.
+- Dùng `COMPOSE_FILE=compose.yaml:compose.academic.yaml` trong `compose.env` và chọn đúng một `SELF_HOSTED_ACADEMIC_HOST` là `test.aiflower.id.vn` hoặc `aiflower.id.vn`. Overlay buộc provenance `TEST`, guard tài chính và CORS đúng origin. Dùng bộ JWT, OTP hiện tại, OTP dự phòng, mật khẩu PostgreSQL và ingress secret riêng cho project học thuật. Giữ khóa merchant, email, OAuth và AI bên ngoài khỏi profile này.
 - Cài đặt Cloudflare Access cho mọi đường dẫn của đúng hostname, giới hạn người được duyệt và giữ mặc định từ chối. Dùng `tunnel.academic.yaml.example` tạo `tunnel/academic-config.yml` ở thư mục cấu hình. Điền chính xác hostname hai lần, mã nhóm Cloudflare và audience của app Access. Bật xác minh JWT ở connector với `originRequest.access.required: true`. Caddy kiểm hostname và IP riêng của connector. Chỉ endpoint `/frontend-health` còn truy cập được ngoài cổng đó, qua bind loopback.
 - Khi chạy `docker compose config`, xác minh PostgreSQL, API và web chỉ có mạng riêng. Chỉ connector có mạng outbound mặc định. Nếu được duyệt dùng Route thật, thêm giới hạn egress riêng chỉ cho định tuyến, xác minh khóa trial riêng và tắt retry trước khi bật. Không dùng chung mạng outbound thương mại.
 - Cutover chỉ sau phê duyệt đúng chứng nhận, kiểm tra Access, HTTPS, phiên đăng nhập, WebSocket và UAT học thuật. Giữ cấu hình tuyến Public Read-only trước khi đổi apex. Khi rollback, dừng writer học thuật, phục hồi đúng tuyến Public Read-only và xác nhận `/ready` trả `public_read_only`. Giữ nguyên volume học thuật.

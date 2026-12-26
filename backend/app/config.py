@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     self_hosted_academic_host: Literal["aiflower.id.vn", "test.aiflower.id.vn"] | None = None
     self_hosted_academic_features_enabled: bool = False
     self_hosted_academic_seller_vouchers_enabled: bool = False
+    self_hosted_academic_vietmap_address_enabled: bool = False
+    academic_vietmap_address_queries: tuple[str, ...] = ()
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)
@@ -388,6 +390,12 @@ class Settings(BaseSettings):
                 and self.self_hosted_academic_features_available)
 
     @property
+    def academic_vietmap_address_available(self) -> bool:
+        return (self.self_hosted_academic_vietmap_address_enabled and self.self_hosted_academic
+                and self.self_hosted_academic_features_available
+                and self.self_hosted_academic_host == "test.aiflower.id.vn")
+
+    @property
     def mixed_checkout_available(self) -> bool:
         return (self.mixed_checkout_enabled and self.commercial_live and self.commercial_data_mode == "TEST"
                 and self.commercial_checkout_enabled and not self.commercial_operational_guard_enabled
@@ -479,6 +487,16 @@ class Settings(BaseSettings):
     def validate_commercial_settings(self) -> "Settings":
         if self.self_hosted_academic_seller_vouchers_enabled and not self.academic_seller_voucher_writes_available:
             raise ValueError("Seller voucher writes require the isolated SELF_HOSTED_ACADEMIC TEST profile")
+        if self.self_hosted_academic_vietmap_address_enabled:
+            queries = self.academic_vietmap_address_queries
+            if (not self.academic_vietmap_address_available or not self.vietmap_address_api_key.get_secret_value().strip()
+                    or not 1 <= len(queries) <= 8 or len(set(queries)) != len(queries)
+                    or any(not 5 <= len(query) <= 120 or query != " ".join(query.split()) for query in queries)):
+                raise ValueError("Academic VIETMAP Address requires protected test.aiflower.id.vn, a key and bounded sample queries")
+        elif self.academic_vietmap_address_queries or (
+                (self.self_hosted_academic or self.self_hosted_academic_features_enabled)
+                and self.vietmap_address_api_key.get_secret_value()):
+            raise ValueError("Academic VIETMAP Address is disabled")
         if self.self_hosted_academic_host and not self.self_hosted_academic:
             raise ValueError("An academic hostname requires the SELF_HOSTED_ACADEMIC platform")
         if (self.self_hosted_academic or self.self_hosted_academic_features_enabled) and (
@@ -503,7 +521,6 @@ class Settings(BaseSettings):
                 self.smtp_password, self.resend_api_key, self.social_google_client_secret,
                 self.social_facebook_app_secret, self.grab_webhook_secret, self.seller_bank_encryption_key,
                 self.ai_gemini_api_key, self.ai_embedding_api_key, self.ai_openrouter_api_key,
-                self.vietmap_address_api_key,
             ))
         ):
             raise ValueError("SELF_HOSTED_ACADEMIC requires private TEST checkout without external payment, sign-up or AI credentials")

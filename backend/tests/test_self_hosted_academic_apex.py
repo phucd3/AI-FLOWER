@@ -71,6 +71,23 @@ def test_switch_to_route_only_profile_can_be_authorized():
     assert not cfg.vietmap_address_api_key.get_secret_value()
 
 
+def test_address_requires_explicit_protected_test_scope():
+    values = {
+        "self_hosted_academic_vietmap_address_enabled": True,
+        "academic_vietmap_address_queries": ("Synthetic public place",),
+        "vietmap_address_api_key": "fixture-address",
+    }
+    assert academic_settings(TEST, **values).academic_vietmap_address_available
+    for host, overrides in (
+        (APEX, {}),
+        (TEST, {"vietmap_address_api_key": ""}),
+        (TEST, {"academic_vietmap_address_queries": ("Too  many spaces",)}),
+        (TEST, {"self_hosted_academic_vietmap_address_enabled": False}),
+    ):
+        with pytest.raises(ValidationError):
+            academic_settings(host, **(values | overrides))
+
+
 def test_seller_voucher_writes_are_default_off_and_require_exact_academic_profile():
     assert not academic_settings().academic_seller_voucher_writes_available
     enabled = academic_settings(self_hosted_academic_seller_vouchers_enabled=True)

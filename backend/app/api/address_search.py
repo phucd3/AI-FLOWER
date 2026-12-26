@@ -1,10 +1,14 @@
 import json
 import math
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, build_opener
-from types import SimpleNamespace
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -13,6 +17,12 @@ from app.auth import current_user
 from app.config import settings
 from app.models import User
 from app.services.location_proof_service import issue_location_proof, proof_location_kind
+from app.services.road_distance_service import RoadDistanceError
+from app.services.vietmap_road_distance import (
+    ACADEMIC_DAY_END_BUFFER_SECONDS,
+    ACADEMIC_ROUTE_PAIRS,
+    reserve_academic_provider_attempt,
+)
 from app.services.vietnamese_address import address_parts
 from app.contact_validation import address_text
 
@@ -21,6 +31,13 @@ MAX_RESPONSE_BYTES = 64 * 1024
 # The provider also returns namespaced IDs (e.g. vm:ADDRESS:<opaque>).
 # Keep the full ID for Place v4, which treats it as an opaque query value.
 REF_ID_PATTERN = r"^(?:auto:|geocode:|vm:[A-Z_]{1,24}:)[a-zA-Z0-9_+/=-]{1,460}$"
+ACADEMIC_REF_PREFIX = "academic:"
+ACADEMIC_REF_AUDIENCE = "ai-flower:academic-vietmap-place"
+ACADEMIC_ADDRESS_DAILY_LIMIT = 20
+ADDRESS_ENDPOINTS = frozenset({"autocomplete", "place", "reverse"})
+ACADEMIC_ADDRESS_POINTS = frozenset(
+    (float(pair[index]), float(pair[index + 1])) for pair in ACADEMIC_ROUTE_PAIRS for index in (0, 2)
+)
 REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM = 0.05
 
 
@@ -31,7 +48,15 @@ class SearchIn(BaseModel):
 
 class PlaceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ref_id: str = Field(pattern=REF_ID_PATTERN)
+    ref_id: str = Field(max_length=960)
+
+    @field_validator("ref_id")
+    @classmethod
+    def validate_reference(cls, value):
+        academic = re.fullmatch(r"academic:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", value)
+        if not (re.fullmatch(REF_ID_PATTERN, value) or (settings.self_hosted_academic and academic)):
+            raise ValueError("Invalid address reference")
+        return value
 
 
 class ReverseIn(BaseModel):
@@ -89,16 +114,33 @@ def lookup_key(user: User = Depends(current_user)) -> str:
     if user.role not in {"CUSTOMER", "SELLER"}:
         raise HTTPException(403, "Tài khoản không có quyền tìm địa chỉ.")
     key = settings.vietmap_address_api_key.get_secret_value().strip()
-    if settings.recovery_mode or not key:
+    if (settings.recovery_mode or not key
+            or (settings.self_hosted_academic and not settings.academic_vietmap_address_available)):
         raise HTTPException(503, "Tìm kiếm địa chỉ hiện không khả dụng. Bạn có thể ghim trên bản đồ.")
     return key
 
 
 def vietmap_lookup(path: str, key: str, params: dict):
-    limit_address_lookup()
+    if path not in ADDRESS_ENDPOINTS:
+        raise ValueError("Unsupported address endpoint")
+    if settings.self_hosted_academic:
+        if not settings.academic_vietmap_address_available:
+            raise HTTPException(503, "Tìm kiếm địa chỉ hiện không khả dụng.")
+        try:
+            window_end = reserve_academic_provider_attempt("vietmap-address:academic", ACADEMIC_ADDRESS_DAILY_LIMIT)
+        except RoadDistanceError as error:
+            if error.code == "ROUTING_DAILY_QUOTA_EXCEEDED":
+                raise HTTPException(429, "Đã hết lượt tìm địa chỉ học thuật hôm nay.") from None
+            raise HTTPException(503, "Hiện không xác minh được hạn mức tìm địa chỉ.") from None
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+    else:
+        limit_address_lookup()
+        opener = build_opener(NoRedirect())
     url = f"https://maps.vietmap.vn/api/{path}/v4?{urlencode({**params, 'apikey': key})}"
+    if settings.self_hosted_academic and window_end - time.time() <= ACADEMIC_DAY_END_BUFFER_SECONDS:
+        raise HTTPException(503, "Hiện không xác minh được hạn mức tìm địa chỉ.")
     try:
-        with build_opener(NoRedirect()).open(url, timeout=4) as response:
+        with opener.open(url, timeout=4) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) <= MAX_RESPONSE_BYTES:
             return json.loads(raw)
@@ -111,8 +153,33 @@ def clean_text(value, limit: int) -> str:
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
+def academic_place_reference(user, provider_ref):
+    return ACADEMIC_REF_PREFIX + jwt.encode(
+        {"sub": str(user.id), "role": user.role, "ref": provider_ref, "aud": ACADEMIC_REF_AUDIENCE,
+         "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+        settings.jwt_secret.get_secret_value(), algorithm="HS256",
+    )
+
+
+def resolve_academic_place_reference(user, reference):
+    try:
+        if not reference.startswith(ACADEMIC_REF_PREFIX):
+            raise ValueError
+        claims = jwt.decode(reference.removeprefix(ACADEMIC_REF_PREFIX), settings.jwt_secret.get_secret_value(),
+                            algorithms=["HS256"], audience=ACADEMIC_REF_AUDIENCE,
+                            options={"require": ["sub", "role", "ref", "aud", "exp"]})
+        if (claims["sub"] == str(user.id) and claims["role"] == user.role
+                and isinstance(claims["ref"], str) and re.fullmatch(REF_ID_PATTERN, claims["ref"])):
+            return claims["ref"]
+    except (ValueError, jwt.InvalidTokenError):
+        pass
+    raise HTTPException(403, "Vui lòng chọn lại địa chỉ từ gợi ý học thuật.")
+
+
 @router.post("/address-search")
-def search_addresses(payload: SearchIn, key: str = Depends(lookup_key)):
+def search_addresses(payload: SearchIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
+    if settings.self_hosted_academic and payload.text not in settings.academic_vietmap_address_queries:
+        raise HTTPException(403, "Chỉ tìm được địa chỉ mẫu đã duyệt trong môi trường học thuật.")
     results = vietmap_lookup("autocomplete", key, {"text": payload.text, "display_type": 2})
     if not isinstance(results, list):
         raise HTTPException(503, "Không thể tải kết quả tìm địa chỉ.")
@@ -121,12 +188,12 @@ def search_addresses(payload: SearchIn, key: str = Depends(lookup_key)):
         if not isinstance(row, dict):
             continue
         label = clean_text(row.get("display"), 255)
-        try:
-            ref_id = PlaceIn(ref_id=row.get("ref_id")).ref_id
-        except ValueError:
+        ref_id = row.get("ref_id")
+        if not isinstance(ref_id, str) or not re.fullmatch(REF_ID_PATTERN, ref_id):
             continue
         if label:
-            choices[ref_id] = {"ref_id": ref_id, "label": label}
+            reference = academic_place_reference(user, ref_id) if settings.self_hosted_academic else ref_id
+            choices[ref_id] = {"ref_id": reference, "label": label}
         if len(choices) == 6:
             break
     return list(choices.values())
@@ -154,7 +221,8 @@ def provider_location(street, ward, district, city, latitude, longitude):
 
 @router.post("/address-place")
 def resolve_address(payload: PlaceIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
-    row = vietmap_lookup("place", key, {"refid": payload.ref_id})
+    reference = resolve_academic_place_reference(user, payload.ref_id) if settings.self_hosted_academic else payload.ref_id
+    row = vietmap_lookup("place", key, {"refid": reference})
     if isinstance(row, dict):
         street = clean_text(row.get("address"), 255) or " ".join(filter(None, (
             clean_text(row.get("hs_num"), 40), clean_text(row.get("street"), 180),
@@ -168,15 +236,17 @@ def resolve_address(payload: PlaceIn, user: User = Depends(current_user), key: s
             pass
         else:
             if city and (street or ward or district):
+                if settings.self_hosted_academic and (latitude, longitude) not in ACADEMIC_ADDRESS_POINTS:
+                    raise HTTPException(409, "Tọa độ trả về nằm ngoài các điểm giao học thuật đã duyệt.")
                 result = provider_location(street or clean_text(row.get("display"), 255),
                                            ward, district, city, latitude, longitude)
-                if not result["street_detail"] or payload.ref_id.startswith(("vm:WARD:", "vm:DIST:", "vm:CITY:", "vm:STREET:")):
+                if not result["street_detail"] or reference.startswith(("vm:WARD:", "vm:DIST:", "vm:CITY:", "vm:STREET:")):
                     result.update(location_verification_token=None, verification_source=None,
                                   needs_admin_review=True, requires_user_confirmation=True)
                     return result
                 proof_subject = SimpleNamespace(**result)
                 result["location_verification_token"] = issue_location_proof(
-                    user, proof_location_kind(user.role), proof_subject, "VIETMAP_PLACE_V4", payload.ref_id, provider_pin=True,
+                    user, proof_location_kind(user.role), proof_subject, "VIETMAP_PLACE_V4", reference, provider_pin=True,
                 )
                 result["verification_source"] = "VIETMAP_PLACE_V4"
                 result["needs_admin_review"] = False
@@ -197,6 +267,8 @@ def _boundary(row: dict, level: int) -> str:
 @router.post("/address-reverse")
 def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key: str = Depends(lookup_key)):
     latitude, longitude = round(payload.latitude, 7), round(payload.longitude, 7)
+    if settings.self_hosted_academic and (latitude, longitude) not in ACADEMIC_ADDRESS_POINTS:
+        raise HTTPException(403, "Chỉ xác minh được ghim tại các điểm giao học thuật đã duyệt.")
     rows = vietmap_lookup("reverse", key, {"lat": latitude, "lng": longitude, "display_type": 2})
     if not isinstance(rows, list) or not rows:
         raise HTTPException(503, "Chưa tìm được địa chỉ gần ghim. Bạn có thể nhập địa chỉ hoặc điều chỉnh vị trí.")

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -8,6 +9,8 @@ from pydantic import SecretStr
 
 from app.api import address_search
 from app.services.location_proof_service import _decode
+from app.services.road_distance_service import RoadDistanceError
+from test_self_hosted_academic_apex import TEST, academic_settings
 
 
 @pytest.fixture
@@ -134,3 +137,86 @@ def test_ward_only_place_is_map_hint_and_reverse_keeps_provider_area_separate(cl
     customer_address.latitude += 0.0000001
     with pytest.raises(address_search.HTTPException, match="LOCATION_VERIFICATION_MISMATCH"):
         _decode(result["location_verification_token"], user, "customer-address", customer_address)
+
+
+@pytest.fixture
+def academic_client(client, monkeypatch):
+    cfg = academic_settings(TEST, self_hosted_academic_vietmap_address_enabled=True,
+                            academic_vietmap_address_queries=("Public sample plaza",),
+                            vietmap_address_api_key="fixture-only")
+    monkeypatch.setattr(address_search, "settings", cfg)
+    return client
+
+
+def test_academic_address_only_accepts_reviewed_inputs(academic_client, monkeypatch):
+    http, user = academic_client
+    provider_id = "auto:fixture"
+    latitude, longitude = sorted(address_search.ACADEMIC_ADDRESS_POINTS)[0]
+    pin = {"latitude": latitude, "longitude": longitude}
+    calls = []
+    place = {"lat": latitude, "lng": longitude, "city": "Hà Nội", "address": "10 Public Plaza"}
+
+    def provider(path, _key, params):
+        calls.append((path, params))
+        return {"autocomplete": [{"display": "Public sample plaza", "ref_id": provider_id}],
+                "place": place, "reverse": [{"name": "10 Public Plaza", "city": "Hà Nội", "distance": 0.02}]}[path]
+
+    monkeypatch.setattr(address_search, "vietmap_lookup", provider)
+    assert http.post("/locations/address-search", json={"text": "Unreviewed address"}).status_code == 403
+    assert http.post("/locations/address-place", json={"ref_id": provider_id}).status_code == 403
+    assert http.post("/locations/address-reverse", json={"latitude": 1, "longitude": 2}).status_code == 403
+    assert not calls
+    matches = http.post("/locations/address-search", json={"text": "Public sample plaza"})
+    assert matches.status_code == 200
+    reference = matches.json()[0]["ref_id"]
+    user.id += 1
+    assert http.post("/locations/address-place", json={"ref_id": reference}).status_code == 403
+    user.id -= 1
+    user.role = "SELLER"
+    assert http.post("/locations/address-place", json={"ref_id": reference}).status_code == 403
+    user.role = "CUSTOMER"
+    assert calls == [("autocomplete", {"text": "Public sample plaza", "display_type": 2})]
+    result = http.post("/locations/address-place", json={"ref_id": reference})
+    assert result.json()["verification_source"] == "VIETMAP_PLACE_V4"
+    assert {key: result.json()[key] for key in pin} == pin
+    place["lat"] += 0.0000001
+    assert http.post("/locations/address-place", json={"ref_id": reference}).status_code == 409
+    result = http.post("/locations/address-reverse", json=pin)
+    assert result.json()["verification_source"] == "VIETMAP_REVERSE_V4"
+    assert result.json()["requires_user_confirmation"] is True
+    user.role = "DRIVER"
+    assert http.post("/locations/address-reverse", json=pin).status_code == 403
+
+
+def test_academic_address_debits_once_and_rejects_after_cap_or_day_boundary(academic_client, monkeypatch):
+    http, _ = academic_client
+    calls = []
+    def debit(scope, limit):
+        calls.append((scope, limit))
+        return 1000
+
+    def upstream(url, timeout):
+        parsed = urlsplit(url)
+        assert (parsed.scheme, parsed.hostname, parsed.path, timeout) == (
+            "https", "maps.vietmap.vn", "/api/autocomplete/v4", 4,
+        )
+        calls.append("egress")
+        raise HTTPError(url, 503, "unavailable", {}, None)
+
+    monkeypatch.setattr(address_search.time, "time", lambda: 900)
+    monkeypatch.setattr(address_search, "reserve_academic_provider_attempt", debit)
+    monkeypatch.setattr(address_search, "build_opener", lambda *args: SimpleNamespace(open=upstream))
+    request = {"text": "Public sample plaza"}
+    result = http.post("/locations/address-search", json=request)
+    assert result.status_code == 503 and "fixture-only" not in result.text
+    assert calls == [("vietmap-address:academic", 20), "egress"]
+    monkeypatch.setattr(address_search.time, "time", lambda: 941)
+    assert http.post("/locations/address-search", json=request).status_code == 503
+    assert calls[-1] == ("vietmap-address:academic", 20) and calls.count("egress") == 1
+
+    def capped(scope, limit):
+        raise RoadDistanceError("ROUTING_DAILY_QUOTA_EXCEEDED")
+
+    monkeypatch.setattr(address_search, "reserve_academic_provider_attempt", capped)
+    assert http.post("/locations/address-search", json=request).status_code == 429
+    assert calls.count("egress") == 1

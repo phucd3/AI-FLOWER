@@ -141,11 +141,19 @@ def test_postgres_budget_persists_and_serializes(monkeypatch):
         monkeypatch.setattr(database, "SessionLocal", sessionmaker(another_pool))
         with pytest.raises(RoadDistanceError, match="ROUTING_DAILY_QUOTA_EXCEEDED"):
             vietmap._reserve_academic_route_attempt()
+        for _ in range(20):
+            assert vietmap.reserve_academic_provider_attempt("vietmap-address:academic", 20) > time.time()
+        with pytest.raises(RoadDistanceError, match="ROUTING_DAILY_QUOTA_EXCEEDED"):
+            vietmap.reserve_academic_provider_attempt("vietmap-address:academic", 20)
         with engine.begin() as db:
-            assert db.execute(text("SELECT hits FROM academic_rate_buckets")).scalar_one() == 50
+            assert dict(db.execute(text("SELECT scope, hits FROM academic_rate_buckets")).all()) == {
+                "vietmap-route:academic": 50,
+                "vietmap-address:academic": 20,
+            }
             db.execute(text("UPDATE commercial_provenance SET data_mode='LIVE'"))
-        with pytest.raises(RoadDistanceError, match="ROUTING_BUDGET_UNAVAILABLE"):
-            vietmap._reserve_academic_route_attempt()
+        for scope, limit in (("vietmap-route:academic", 50), ("vietmap-address:academic", 20)):
+            with pytest.raises(RoadDistanceError, match="ROUTING_BUDGET_UNAVAILABLE"):
+                vietmap.reserve_academic_provider_attempt(scope, limit)
     finally:
         engine.dispose()
         another_pool.dispose()
