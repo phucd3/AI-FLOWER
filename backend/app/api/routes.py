@@ -2872,7 +2872,7 @@ def _voucher_discount(voucher, customer_id, subtotal, shop_ids, db, *, active=No
         raise HTTPException(400, "Voucher không hợp lệ hoặc đã tắt")
     from app.services.marketplace_community import require_follower_eligibility
     require_follower_eligibility(db, voucher, customer_id)
-    if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now > voucher.ends_at:
+    if voucher.starts_at and now < voucher.starts_at or voucher.ends_at and now >= voucher.ends_at:
         raise HTTPException(400, "Voucher chưa bắt đầu hoặc đã hết hạn")
     global_used, used = commercial_vouchers.effective_usage(db, voucher, customer_id)
     if voucher.usage_limit is not None and global_used >= voucher.usage_limit:
@@ -6670,6 +6670,7 @@ def _voucher_view(db, voucher):
         policy = commercial_vouchers.funding_policy(db, voucher)
         details["funded_by"] = policy["funded_by"] if policy else terms["funded_by"]
         details["is_active"] = terms["enabled"] and (bool(policy) or terms["funded_by"] == "SELLER")
+        details["can_toggle_academic_activation"] = bool(terms.get("academic_activation"))
     return VoucherOut.model_validate(voucher).model_copy(update=details)
 
 
@@ -6735,6 +6736,18 @@ def approve_voucher_funding(voucher_id: int, draft_id: int, user: User = Depends
 
 @router.post("/vouchers", response_model=VoucherOut, status_code=201)
 def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    academic = settings.self_hosted_academic
+    if academic:
+        commercial_vouchers.require_academic_writer(db, user)
+        if payload.funded_by != "SELLER" or payload.target_segment or payload.allow_partial_discount:
+            raise HTTPException(422, "Voucher học thuật chỉ dùng ngân sách nhà bán và phạm vi sản phẩm hoặc SKU")
+        amounts = [payload.max_discount, payload.min_subtotal]
+        if payload.discount_type == "FIXED":
+            amounts.append(payload.discount_value)
+        if any(amount is not None and amount != amount.to_integral_value() for amount in amounts):
+            raise HTTPException(422, "Các khoản tiền voucher học thuật phải là số nguyên VND")
+        if payload.is_active and payload.ends_at is not None and payload.ends_at <= _legacy_utc_now():
+            raise HTTPException(422, "Không thể bật voucher đã hết hạn")
     if user.role not in {"ADMIN", "SELLER"}:
         raise HTTPException(403, "Chỉ quản trị viên hoặc seller mới có thể tạo voucher")
     code = payload.code
@@ -6760,7 +6773,11 @@ def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user),
     try:
         if payload.funded_by:
             db.flush()
-            commercial_vouchers.save_terms(db, voucher, payload.model_dump(include=commercial_vouchers.FIELDS), payload.is_active)
+            commercial_vouchers.save_terms(
+                db, voucher, payload.model_dump(include=commercial_vouchers.FIELDS), payload.is_active and not academic,
+            )
+        if academic:
+            commercial_vouchers.register_academic_voucher(db, voucher.id, payload.is_active)
         db.commit()
     except HTTPException:
         db.rollback()
@@ -6772,6 +6789,35 @@ def create_voucher(payload: VoucherCreateIn, user: User = Depends(current_user),
         raise
     db.refresh(voucher)
     return _voucher_view(db, voucher)
+
+
+class AcademicVoucherActivationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_active: bool = Field(strict=True)
+
+
+@router.patch("/seller/vouchers/{voucher_id}/activation", response_model=VoucherOut)
+def set_seller_voucher_activation(
+    voucher_id: int, payload: AcademicVoucherActivationIn,
+    user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    commercial_vouchers.require_academic_writer(db, user)
+    if not 0 < voucher_id <= 2_147_483_647:
+        raise HTTPException(404, "Không tìm thấy voucher học thuật thuộc cửa hàng")
+    seller = _seller_for_user(user, db)
+    voucher = db.scalar(select(Voucher).join(Shop, Shop.id == Voucher.shop_id).where(
+        Voucher.id == voucher_id, Voucher.scope == "SHOP", Voucher.seller_id == seller.id,
+        Shop.seller_id == seller.id,
+    ).with_for_update(of=Voucher))
+    if not voucher:
+        raise HTTPException(404, "Không tìm thấy voucher học thuật thuộc cửa hàng")
+    if payload.is_active and voucher.ends_at is not None and voucher.ends_at <= _legacy_utc_now():
+        raise HTTPException(422, "Không thể bật voucher đã hết hạn")
+    commercial_vouchers.set_academic_activation(db, voucher.id, payload.is_active)
+    result = _voucher_view(db, voucher)
+    db.commit()
+    return result
+
 
 def _parse_cart_item_ids(raw: str | None) -> set[int] | None:
     """Parse an optional comma-separated cart-line filter for quote/voucher.
@@ -7483,15 +7529,15 @@ def _ensure_shop_delivery_slots(db, shop):
     db.flush()
 
 def _shop_slot_state(shop, delivery_date, slot, db, delivery_type="STANDARD", *, allow_bootstrap_defaults=False,
-                     configuration=None, snapshot=None, reserved_delivery_id=None):
+                     configuration=None, snapshot=None, reserved_delivery_id=None, as_of=None):
     try:
-        normalize_slot(slot)
+        start, _ = delivery_window(delivery_date, slot)
     except DeliveryValidationError:
         return False, 0, shop.hourly_delivery_capacity or 5, "invalid_slot"
+    preparation = settings.delivery_preparation_minutes if settings.delivery_calendar_enabled else 0
+    if start <= (as_of or datetime.now(timezone.utc)) + timedelta(minutes=preparation):
+        return False, 0, shop.hourly_delivery_capacity or 5, "past_or_preparation"
     if settings.delivery_calendar_enabled:
-        start, _ = delivery_window(delivery_date, slot)
-        if start <= datetime.now(timezone.utc) + timedelta(minutes=settings.delivery_preparation_minutes):
-            return False, 0, shop.hourly_delivery_capacity or 5, "past_or_preparation"
         if ((shop.id, delivery_date) in snapshot['closures'] if snapshot is not None else db.get(ShopDeliveryClosure, (shop.id, delivery_date))):
             return False, 0, shop.hourly_delivery_capacity or 5, "shop_closed_date"
     if configuration is None:
@@ -7576,20 +7622,38 @@ def _commercial_slots(db, delivery_date, delivery_type, items, shops, suggest_ne
             ok, _, _, reason = availability_for_variant(variant, day, db, quantities[variant_id])
             if not ok:
                 blocked.setdefault(shop_id, reason)
+        snapshot = {"closures": {(row.shop_id, day) for row in db.scalars(select(ShopDeliveryClosure).where(
+                        ShopDeliveryClosure.shop_id.in_(shops), ShopDeliveryClosure.date == day))},
+                    "reservations": defaultdict(int), "express_reservations": defaultdict(int)}
+        reservations = db.execute(select(Delivery.shop_id, Delivery.time_slot, Delivery.delivery_type,
+                                         func.count(Delivery.id)).where(
+            Delivery.shop_id.in_(shops), Delivery.delivery_date == day, Delivery.status.notin_(["CANCELLED", "DELIVERED"])
+        ).group_by(Delivery.shop_id, Delivery.time_slot, Delivery.delivery_type))
+        for shop_id, slot, mode, count in reservations:
+            snapshot["reservations"][shop_id, day, slot] += count
+            if mode == "EXPRESS":
+                snapshot["express_reservations"][shop_id, day] += count
+        preparation = timedelta(minutes=settings.delivery_preparation_minutes)
         for slot in slots:
             states = []
             for shop_id, shop in shops.items():
                 ok, reserved, capacity, reason = _shop_slot_state(
                     shop, day, slot, db, delivery_type, allow_bootstrap_defaults=True, configuration=config[shop_id],
+                    snapshot=snapshot, as_of=result["server_time"],
                 )
+                remaining = capacity - reserved
+                if delivery_type == "EXPRESS":
+                    express_remaining = int(shop.express_capacity or 5) - snapshot["express_reservations"][shop_id, day]
+                    remaining = min(remaining, express_remaining)
                 states.append({"shop_id": shop_id, "shop_name": shop.name, "available": ok and shop_id not in blocked,
                                "reserved": reserved, "capacity": capacity, "reason": reason or blocked.get(shop_id),
+                               "remaining_capacity": max(0, remaining) if ok and shop_id not in blocked else 0,
                                "inventory_reason": blocked.get(shop_id)})
             available = all(row["available"] for row in states)
             starts, ends = delivery_window(day, slot)
             yield {"slot": slot, "available": available, "shops": states, "starts_at_utc": starts,
-                   "ends_at_utc": ends, "timezone": "Asia/Ho_Chi_Minh",
-                   "remaining_capacity": min(row["capacity"] - row["reserved"] for row in states) if available else 0}
+                   "ends_at_utc": ends, "order_cutoff_utc": starts - preparation, "timezone": "Asia/Ho_Chi_Minh",
+                   "remaining_capacity": min(row["remaining_capacity"] for row in states) if available else 0}
 
     result["slots"] = list(day_slots(delivery_date))
     if suggest_next and not permanent_reasons and not any(row["available"] for row in result["slots"]):
@@ -7610,9 +7674,9 @@ def delivery_slots(delivery_date: date, cart_item_ids: str | None = None, delive
     delivery_type = delivery_type.upper()
     if delivery_type not in {"STANDARD", "SCHEDULED", "FAST", "EXPRESS"}:
         raise HTTPException(400, "Unsupported delivery type")
+    if delivery_date < _business_today() or (suggest_next and delivery_date > date.max - timedelta(days=7)):
+        raise HTTPException(400, "Ngày giao không hợp lệ.")
     if settings.commercial_live:
-        if delivery_date < _business_today() or (suggest_next and delivery_date > date.max - timedelta(days=7)):
-            raise HTTPException(400, "Ngày giao không hợp lệ.")
         items, shops = _quote_cart(db, user.id, _parse_cart_item_ids(cart_item_ids))
         return {**_commercial_slots(db, delivery_date, delivery_type, items, shops, suggest_next),
                 "checkout_allowed": settings.commercial_checkout_available_for(user.id)}
@@ -8002,6 +8066,10 @@ def delivery_quote(
         time_slot = normalize_slot(time_slot)
     except DeliveryValidationError as exc:
         raise HTTPException(400, exc.message) from exc
+    if settings.delivery_calendar_enabled:
+        slot_starts, _ = delivery_window(delivery_date, time_slot)
+        if slot_starts <= datetime.now(timezone.utc) + timedelta(minutes=settings.delivery_preparation_minutes):
+            raise HTTPException(409, "Khung giờ đã qua hoặc không đủ thời gian chuẩn bị.")
     # Only the shops of the cart lines being checked out matter — a deferred
     # item from another shop must not block or inflate this quote.
     wanted = _parse_cart_item_ids(cart_item_ids)

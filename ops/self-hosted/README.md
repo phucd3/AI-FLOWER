@@ -14,6 +14,12 @@ Runtime dùng Ubuntu 24.04 WSL 2, Docker Engine và PostgreSQL 16 + pgvector. Ng
 
 ## Chuyển origin học thuật
 
+### Voucher nhà bán trong TEST
+
+Chờ reviewer duyệt trước khi bật. Giữ `SELF_HOSTED_ACADEMIC_SELLER_VOUCHERS_ENABLED=false` trong bản demo hiện tại. Sau khi xác minh đúng deployment Academic, checkpoint và PostgreSQL có một bản ghi `commercial_provenance=TEST`, người vận hành được duyệt mới áp dụng thủ công `20261226_academic_seller_vouchers_test.up.sql` với quyền migrator trên DB đó. Migration này nằm ngoài startup, bootstrap Railway và manifest W08.
+
+Trên đúng `SELF_HOSTED_ACADEMIC`, bật cờ bằng cấu hình riêng sau khi nghiệm thu quyền DB. Kiểm tra `operations.academic_seller_voucher_writes=true` và dùng Seller fixture để tạo voucher shop có ngân sách VND, giới hạn SKU hoặc toàn shop, sau đó bật/tắt. Kiểm Seller khác, Customer và Admin bị từ chối ở endpoint ghi. Kiểm COD và báo giá theo phê duyệt riêng. Khi dừng, đặt cờ về `false`; các voucher Academic giữ lịch sử và ngừng áp dụng. Không chạy migration hạ cấp khi đã có voucher Academic.
+
 - Dùng `COMPOSE_FILE=compose.yaml:compose.academic.yaml` trong `compose.env` và chọn đúng một `SELF_HOSTED_ACADEMIC_HOST` là `test.aiflower.id.vn` hoặc `aiflower.id.vn`. Overlay buộc provenance `TEST`, guard tài chính và CORS đúng origin. Dùng bộ JWT, OTP hiện tại, OTP dự phòng, mật khẩu PostgreSQL và ingress secret riêng cho project học thuật. Không nhập khóa merchant, email, OAuth, AI bên ngoài hoặc khóa địa chỉ VIETMAP.
 - Cài đặt Cloudflare Access cho mọi đường dẫn của đúng hostname, giới hạn người được duyệt và giữ mặc định từ chối. Dùng `tunnel.academic.yaml.example` tạo `tunnel/academic-config.yml` ở thư mục cấu hình. Điền chính xác hostname hai lần, mã nhóm Cloudflare và audience của app Access. Bật xác minh JWT ở connector với `originRequest.access.required: true`. Caddy kiểm hostname và IP riêng của connector. Chỉ endpoint `/frontend-health` còn truy cập được ngoài cổng đó, qua bind loopback.
 - Khi chạy `docker compose config`, xác minh PostgreSQL, API và web chỉ có mạng riêng. Chỉ connector có mạng outbound mặc định. Nếu được duyệt dùng Route thật, thêm giới hạn egress riêng chỉ cho định tuyến, xác minh khóa trial riêng và tắt retry trước khi bật. Không dùng chung mạng outbound thương mại.

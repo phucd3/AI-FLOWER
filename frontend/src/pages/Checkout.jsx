@@ -12,7 +12,7 @@ import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
 import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
-import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, exactPayosPilotNotice, voucherMinimumNotice } from '../utils/checkoutSchedule'
+import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, exactPayosPilotNotice, formatDeliveryDate, voucherMinimumNotice } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
 import {
   cartLineStatus, cartSelectionSignature, checkoutFingerprint, checkoutSelection, DELIVERY_NOTE_LENGTH,
@@ -134,7 +134,7 @@ function InternalCheckout({ group } = {}) {
   const [city, setCity] = useState('')
   const [district, setDistrict] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(() => businessDate())
-  const [slot, setSlot] = useState(COMMERCIAL_LIVE ? '' : '17:00-18:00')
+  const [slot, setSlot] = useState('')
   const [selectedMethod, setMethod] = useState(ACADEMIC_DEMO ? 'DEMO' : COMMERCIAL_LIVE ? 'COD' : 'WALLET')
   const voucherMethod = shippingHoldId ? group?.shippingPaymentMethod ?? 'COD' : null
   const method = voucherMethod ?? selectedMethod
@@ -153,11 +153,10 @@ function InternalCheckout({ group } = {}) {
   const [loyaltyPoints, setLoyaltyPoints] = useState('')
   useEffect(() => { if (!walletAllowed) setLoyaltyPoints('') }, [walletAllowed])
   const [slotSnapshot, setSlotSnapshot] = useState(null)
-  const [slotError, setSlotError] = useState(false)
+  const [slotError, setSlotError] = useState(null)
   const [slotAttempt, retrySlots] = useState(0)
   const [clock, setClock] = useState(() => Date.now())
   const [clockOffset, setClockOffset] = useState(0)
-  const [loadingSlots, setLoadingSlots] = useState(false)
   const [mapCoords, setMapCoords] = useState(null)
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
@@ -239,35 +238,44 @@ function InternalCheckout({ group } = {}) {
     return () => window.clearInterval(timer)
   }, [])
   const cartKey = checkoutCart.map(x => [x.cartId, x.quantity, x.lineTotal].join(':')).join(',')
-  const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, cartKey])
+  const now = clock + clockOffset
+  const minDate = businessDate(now, earliest)
+  const changeDeliveryDate = (value, suggestedSlot = '') => {
+    setScheduleNotice('')
+    setDeliveryDate(value)
+    setSlot(suggestedSlot)
+    retrySlots(attempt => attempt + 1)
+  }
+  const slotKey = JSON.stringify([user?.id, deliveryDate, deliveryType, cartKey, slotAttempt])
+  const canCheckSlots = Boolean(user && deliveryDate && deliveryDate >= minDate && checkoutCart.length && selectionReady && !cartNeedsReview)
+  const slotResult = slotSnapshot?.key === slotKey ? slotSnapshot : null
+  const loadingSlots = canCheckSlots && !slotResult && slotError !== slotKey
   useEffect(() => {
-    let live = true
-    if (!user || !deliveryDate || !checkoutCart.length || !selectionReady || cartNeedsReview) return
-    setLoadingSlots(true)
-    setSlotError(false)
-    setSlotSnapshot(null)
-    api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType, COMMERCIAL_LIVE)
+    if (!canCheckSlots) return
+    const controller = new AbortController()
+    api.deliverySlots(deliveryDate, itemsParam ? checkoutIds : undefined, deliveryType, COMMERCIAL_LIVE, controller.signal)
       .then(data => {
-        if (!live) return
+        if (controller.signal.aborted) return
         const serverTime = Date.parse(data.server_time)
-        if (Number.isFinite(serverTime)) setClockOffset(serverTime - Date.now())
+        const receivedAt = Date.now()
+        if (Number.isFinite(serverTime)) setClockOffset(serverTime - receivedAt)
+        setClock(receivedAt)
         setSlotSnapshot({ key: slotKey, ...data })
       })
-      .catch(() => { if (live) setSlotError(true) })
-      .finally(() => { if (live) setLoadingSlots(false) })
-    return () => { live = false }
-  }, [slotKey, slotAttempt, selectionReady, cartNeedsReview])
+      .catch(() => { if (!controller.signal.aborted) setSlotError(slotKey) })
+    return () => controller.abort()
+  }, [slotKey, canCheckSlots])
 
-  const now = clock + clockOffset
-  const slots = useMemo(() => slotSnapshot?.key === slotKey
-    ? (slotSnapshot.slots || []).map(info => ({ ...info, status: deliverySlotStatus(info, deliveryDate, now) })) : [],
-    [slotSnapshot, slotKey, deliveryDate, now])
-  const slotAvailable = !loadingSlots && slots.some(info => info.slot === slot && info.status === 'available')
-  const minDate = businessDate(now, earliest)
+  const slots = useMemo(() => canCheckSlots
+    ? (slotResult?.slots || []).map(info => ({ ...info, status: deliverySlotStatus(info, deliveryDate, now) })) : [],
+    [slotResult, canCheckSlots, deliveryDate, now])
+  const slotAvailable = slots.some(info => info.slot === slot && info.status === 'available')
+  const slotLoadError = slotError === slotKey
   useEffect(() => {
     if (deliveryDate && deliveryDate < minDate) {
-      setScheduleNotice('Ngày giao được chuyển sang ' + minDate + ' vì ngày trước đó không còn hợp lệ hoặc chưa đủ thời gian chuẩn bị. Hãy kiểm tra lại lịch.')
+      setScheduleNotice(`Ngày giao được chuyển sang ${formatDeliveryDate(minDate)} vì ngày trước đó không còn hợp lệ hoặc chưa đủ thời gian chuẩn bị. Hãy kiểm tra lại lịch.`)
       setDeliveryDate(minDate)
+      setSlot('')
     }
   }, [deliveryDate, minDate])
 
@@ -301,21 +309,23 @@ function InternalCheckout({ group } = {}) {
       .catch(error => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, error: checkoutErrorMessage(error) }) })
     return () => controller.abort()
   }, [estimateKey, storedPin, selectionReady, cartNeedsReview])
-  const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAttempt])
-  const baseQuote = !editingAddress && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
+  const quoteAddress = [address, ward, city, district, latitude, longitude, savedLocation?.routing_verified,
+    savedLocation?.address, savedLocation?.latitude, savedLocation?.longitude]
+  const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAddress, quoteAttempt])
+  const baseQuote = slotAvailable && !editingAddress && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
-    let live = true
     setQuote(null)
     setQuoteError('')
     if (!user || !cartKey || !slotAvailable || !quoteAddressReady || !selectionReady || cartNeedsReview) return
-    api.deliveryQuote(deliveryParams)
-      .then(value => { if (live) setQuote({ key: quoteKey, value }) })
-      .catch(err => { if (live) setQuoteError(checkoutErrorMessage(err)) })
-    return () => { live = false }
+    const controller = new AbortController()
+    api.deliveryQuote(deliveryParams, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setQuote({ key: quoteKey, value }) })
+      .catch(err => { if (!controller.signal.aborted) setQuoteError(checkoutErrorMessage(err)) })
+    return () => controller.abort()
   }, [quoteKey, slotAvailable, quoteAddressReady, selectionReady, cartNeedsReview])
 
-  const previewKey = JSON.stringify([user?.id, code, cartKey, deliveryParams, quoteAttempt])
-  const currentPreview = !editingAddress && voucherPreview?.key === previewKey ? voucherPreview : null
+  const previewKey = JSON.stringify([quoteKey, code])
+  const currentPreview = baseQuote && voucherPreview?.key === previewKey ? voucherPreview : null
   const shopLayer = baseQuote?.goods_vouchers?.find(layer => layer.scope === 'SHOP')
   const platformLayer = baseQuote?.goods_vouchers?.find(layer => layer.scope === 'PLATFORM')
   const localShopVoucher = shippingHoldId && code && baseQuote?.eligible
@@ -347,15 +357,9 @@ function InternalCheckout({ group } = {}) {
   }, [code, deliveryParams, baseQuote, cartKey, user, previewKey, shippingHoldId])
 
   useEffect(() => {
-    if (COMMERCIAL_LIVE) {
-      if (!loadingSlots && slotSnapshot?.key === slotKey && slot && !slots.some(info => info.slot === slot && info.status === 'available')) {
-        setSlot('')
-      }
-      return
-    }
-    if (!slots.length || slots.some(info => info.slot === slot && info.status === 'available')) return
-    setSlot(slots.find(info => info.status === 'available')?.slot || '')
-  }, [slots, slot, loadingSlots, slotKey, slotSnapshot])
+    if (!slotResult || slotAvailable || (!slot && COMMERCIAL_LIVE)) return
+    setSlot(COMMERCIAL_LIVE ? '' : (slots.find(info => info.status === 'available')?.slot || ''))
+  }, [slots, slot, slotAvailable, slotResult])
 
   useEffect(() => {
     if (COMMERCIAL_LIVE) return
@@ -531,7 +535,7 @@ function InternalCheckout({ group } = {}) {
   const quotedSubtotal = quote?.subtotal == null ? checkoutSubtotal : Number(quote.subtotal)
   const finalTotal = amount(code ? voucher?.total : quote?.total_amount)
   const checkoutAllowed = !COMMERCIAL_LIVE || slotSnapshot?.checkout_allowed === true
-  const selectedSlots = slotSnapshot?.key === slotKey ? slotSnapshot : null
+  const selectedSlots = slotResult
   const walletBadge = walletStatus === 'ready' ? 'Số dư: ' + money(wallet.balance)
     : walletStatus === 'error' ? 'Chưa tải được số dư' : 'Đang tải số dư…'
   const totalReady = deliveryFee != null && Number.isFinite(finalTotal) && finalTotal >= (quote?.minimum_payable_vnd ?? 0.01) && (!code || Boolean(voucher))
@@ -585,7 +589,7 @@ function InternalCheckout({ group } = {}) {
     const issue = deliveryInputError({ address: savedLocation?.address ?? address, city, district, note })
     if (issue) { setMessage(issue); return }
     if (deliveryDate < minDate) {
-      setMessage(`Ngày giao sớm nhất là ${minDate}.`)
+      setMessage(`Ngày giao sớm nhất là ${formatDeliveryDate(minDate)}.`)
       return
     }
     if (!quote?.eligible || deliveryFee == null) {
@@ -907,9 +911,12 @@ function InternalCheckout({ group } = {}) {
               <div className="checkoutFields">
                 <div className={COMMERCIAL_LIVE ? 'checkoutWideField checkoutDeliveryDate' : undefined}>
                   <label htmlFor={fieldId('checkout-date')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Ngày giao hàng</label>
-                  <input id={fieldId('checkout-date')} type="date" min={minDate} value={deliveryDate} onChange={e => { setScheduleNotice(''); setDeliveryDate(e.target.value) }}
-                    style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
-                  <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>Ngày sớm nhất: {minDate}</small>
+                  <div className="checkoutDateControl">
+                    <input id={fieldId('checkout-date')} type="date" lang="vi" min={minDate} value={deliveryDate}
+                      aria-describedby={fieldId('checkout-date-hint')} onChange={e => changeDeliveryDate(e.target.value)} />
+                    <span className="checkoutDateDisplay" aria-hidden="true">{formatDeliveryDate(deliveryDate) || 'dd/MM/yyyy'}</span>
+                  </div>
+                  <small id={fieldId('checkout-date-hint')} className="checkoutDateHint">Ngày sớm nhất: {formatDeliveryDate(minDate)}</small>
                   {scheduleNotice && <small role="status">{scheduleNotice}</small>}
                 </div>
 
@@ -922,6 +929,7 @@ function InternalCheckout({ group } = {}) {
                       aria-pressed={slot === info.slot} onClick={() => setSlot(info.slot)}>
                       <strong>{info.slot}</strong>
                       <small>{info.status === 'available' ? `Còn ${info.remaining_capacity} chỗ` : info.status === 'past' ? 'Đã qua'
+                        : info.status === 'cutoff' ? 'Hết giờ nhận đặt'
                         : deliveryReason(info.shops?.find(shop => !shop.available)?.reason, 'Chưa khả dụng')}</small>
                     </button>)}
                   </div>
@@ -935,8 +943,8 @@ function InternalCheckout({ group } = {}) {
                         </small>
                       ))}
                       {selectedSlots?.next_available && <button type="button" className="secondary"
-                        onClick={() => { setDeliveryDate(selectedSlots.next_available.delivery_date); setSlot(selectedSlots.next_available.slot) }}>
-                        Thử {selectedSlots.next_available.delivery_date} · {selectedSlots.next_available.slot}
+                        onClick={() => changeDeliveryDate(selectedSlots.next_available.delivery_date, selectedSlots.next_available.slot)}>
+                        Thử {formatDeliveryDate(selectedSlots.next_available.delivery_date)} · {selectedSlots.next_available.slot}
                       </button>}
                     </div>
                   )}
@@ -950,17 +958,18 @@ function InternalCheckout({ group } = {}) {
                       return period.length ? <optgroup key={label} label={label}>{period.map(info => (
                         <option key={info.slot} value={info.slot} disabled={info.status !== 'available'}>
                           {info.slot}{info.status === 'available' ? ' · còn ' + info.remaining_capacity
-                            : info.status === 'past' ? ' · Đã qua' : info.status === 'full' ? ' · Đầy' : ' · Không khả dụng'}
+                            : info.status === 'past' ? ' · Đã qua' : info.status === 'cutoff' ? ' · Hết giờ nhận đặt'
+                              : info.status === 'full' ? ' · Đầy' : ' · Không khả dụng'}
                         </option>
                       ))}</optgroup> : null
                     })}
                   </select>
                   <small style={{ fontSize: '0.72rem', color: 'var(--c-muted)', marginTop: 4, display: 'block' }}>
-                    {loadingSlots ? 'Đang kiểm tra khung giờ…' : slotError ? 'Chưa tải được lịch giao.' : slotAvailable ? 'Giờ Việt Nam (UTC+7). Theo dõi đơn để xem tiến độ giao thực tế.' : 'Hãy chọn ngày có khung giờ khả dụng.'}
+                    {loadingSlots ? 'Đang kiểm tra khung giờ…' : slotLoadError ? 'Chưa tải được lịch giao.' : slotAvailable ? 'Giờ Việt Nam (UTC+7). Theo dõi đơn để xem tiến độ giao thực tế.' : 'Hãy chọn ngày có khung giờ khả dụng.'}
                   </small>
                 </div>}
 
-                {slotError && <button type="button" className="secondary smallBtn" onClick={() => retrySlots(value => value + 1)}>Tải lại lịch giao</button>}
+                {slotLoadError && <button type="button" className="secondary smallBtn" onClick={() => retrySlots(value => value + 1)}>Tải lại lịch giao</button>}
                 <div className="checkoutWideField">
                   <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 8 }}>Gói dịch vụ vận chuyển</label>
                   <div className="checkoutDeliveryMethods">
@@ -970,7 +979,9 @@ function InternalCheckout({ group } = {}) {
                         background: deliveryType === code ? 'var(--c-primary-light)' : 'var(--c-canvas)',
                         cursor: 'pointer', display: 'flex', gap: 10, alignItems: 'flex-start'
                       }}>
-                        <input type="radio" name={fieldId('deliveryType')} aria-label={deliveryMethodLabel(code)} checked={deliveryType === code} onChange={() => setDeliveryType(code)} style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
+                        <input type="radio" name={fieldId('deliveryType')} aria-label={deliveryMethodLabel(code)} checked={deliveryType === code}
+                          onChange={() => { setDeliveryType(code); setSlot(''); retrySlots(attempt => attempt + 1) }}
+                          style={{ accentColor: 'var(--c-primary)', marginTop: 3 }} />
                         <span>
                           <b style={{ display:'block', fontSize: '0.88rem', color: 'var(--c-text)' }}>{deliveryMethodLabel(code)}</b>
                           <small>{code === 'STANDARD'

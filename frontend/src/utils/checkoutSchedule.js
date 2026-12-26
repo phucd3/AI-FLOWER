@@ -12,10 +12,16 @@ export function businessDate(now = Date.now(), days = 0) {
   return businessStamp(now + days * 86_400_000).slice(0, 10)
 }
 
+export function formatDeliveryDate(date) {
+  return date ? date.split('-').reverse().join('/') : ''
+}
+
 export function deliverySlotStatus(info, date, now) {
   const start = /^([01][0-9]|2[0-3]):[0-5][0-9](?=-)/.exec(info.slot)?.[0]
   if (!start) return 'unavailable'
   if (date + ' ' + start <= businessStamp(now)) return 'past'
+  const cutoff = Date.parse(info.order_cutoff_utc)
+  if (Number.isFinite(cutoff) && now >= cutoff) return 'cutoff'
   if (info.available) return 'available'
   if (info.shops?.some(shop => ['full', 'express_capacity_full'].includes(shop.reason))) return 'full'
   return 'unavailable'

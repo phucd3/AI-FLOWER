@@ -418,7 +418,7 @@ def test_zero_payable_order_does_not_hold_stock_or_voucher(demo_db, monkeypatch)
     payload = CheckoutIn(
         recipient_name="Alice Customer", recipient_phone="0911223344",
         shipping_address="123 Test Street", latitude="10.78", longitude="106.70",
-        requested_delivery_date=routes._business_today(), requested_time_slot="10:00-11:00",
+        requested_delivery_date=routes._business_today() + timedelta(days=1), requested_time_slot="10:00-11:00",
         payment_method="COD", voucher_code=voucher.code,
     )
     with pytest.raises(HTTPException) as error:

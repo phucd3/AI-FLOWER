@@ -7,7 +7,7 @@
 - GET /orders/{order_id}/delivery
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 import pytest
@@ -32,6 +32,7 @@ from app.models import (
     Seller,
     SellerOrder,
     Shop,
+    ShopDeliveryClosure,
     User,
     Wallet,
     WalletTransaction,
@@ -86,6 +87,7 @@ def memory_db():
         User.__table__,
         Seller.__table__,
         Shop.__table__,
+        ShopDeliveryClosure.__table__,
         DeliverySlot.__table__,
         DeliveryZone.__table__,
         Order.__table__,
@@ -118,6 +120,51 @@ def memory_db():
 
 
 class TestDeliveryApi:
+    def test_slots_use_vietnam_cutoff_and_daily_express_capacity(self, memory_db, monkeypatch):
+        moment = datetime(2026, 12, 28, 9, 30, tzinfo=timezone.utc)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return moment.astimezone(tz) if tz is not None else moment.replace(tzinfo=None)
+
+        monkeypatch.setattr(routes, 'datetime', Clock)
+        monkeypatch.setattr(routes.settings, 'delivery_calendar_enabled', True)
+        monkeypatch.setattr(routes.settings, 'delivery_preparation_minutes', 30)
+        day = date(2026, 12, 28)
+        monkeypatch.setattr(routes, '_business_today', lambda: day)
+        shop = memory_db.get(Shop, 1)
+        shop.opening_time, shop.closing_time = "08:00", "21:00"
+        shop.hourly_delivery_capacity, shop.express_capacity = 5, 2
+        shop.scheduled_enabled = shop.express_enabled = True
+        memory_db.add(Delivery(seller_order_id=1, shop_id=shop.id, delivery_type="EXPRESS", delivery_date=day,
+                               recipient_name="Fixture", recipient_phone="000", address="Fixture",
+                               time_slot="16:00-17:00", status="SCHEDULED"))
+        memory_db.flush()
+
+        shop_map = {shop.id: shop}
+        express = routes._commercial_slots(memory_db, day, "EXPRESS", [], shop_map, True)
+        assert express["timezone"] == "Asia/Ho_Chi_Minh"
+        assert express["server_time"] == moment
+        by_slot = {info["slot"]: info for info in express["slots"]}
+        assert by_slot["17:00-18:00"]["available"] is False
+        assert by_slot["17:00-18:00"]["order_cutoff_utc"] == moment
+        assert by_slot["18:00-19:00"]["remaining_capacity"] == 1
+        standard = routes._commercial_slots(memory_db, day, "STANDARD", [], shop_map, True)
+        assert next(info for info in standard["slots"] if info["slot"] == "18:00-19:00")["remaining_capacity"] == 5
+
+        tomorrow = day + timedelta(days=1)
+        memory_db.add(ShopDeliveryClosure(shop_id=shop.id, date=day))
+        memory_db.flush()
+        closed = routes._commercial_slots(memory_db, day, "EXPRESS", [], shop_map, True)
+        assert closed["next_available"]["delivery_date"] == tomorrow
+        with pytest.raises(HTTPException) as past:
+            routes.delivery_slots(day - timedelta(days=1), user=memory_db.get(User, 1), db=memory_db)
+        assert past.value.status_code == 400
+        with pytest.raises(HTTPException) as denied:
+            routes.delivery_slots(day, user=memory_db.get(User, 2), db=memory_db)
+        assert denied.value.status_code == 403
+
     def test_checkout_preview_default_slots_do_not_write_or_reopen_closed_slots(self, memory_db):
         shop = memory_db.get(Shop, 1)
         shop.opening_time, shop.closing_time = "08:00", "21:00"

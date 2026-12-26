@@ -372,6 +372,11 @@ def storefront_mode():
             and not settings.recovery_mode)
     if operational_guard():
         result['operations'] = capability_projection()
+        if settings.academic_seller_voucher_writes_available:
+            from app.services import commercial_vouchers
+
+            with SessionLocal() as db:
+                result['operations']['academic_seller_voucher_writes'] = commercial_vouchers.academic_write_ready(db)
     return result
 
 @api_app.get("/ready")

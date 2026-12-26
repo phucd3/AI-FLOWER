@@ -40,6 +40,16 @@ test('a Seller cannot submit outside their shops or request platform funding', (
   assert.ok(voucherPayload({ ...valid, selection: 'SELECTED', product_ids: [7, 7], funded_by: 'SELLER', budget_vnd: '5000' }, seller).errors.product_ids)
 })
 
+test('Academic vouchers accept fractional percentages and require whole VND values', () => {
+  const academy = { ...seller, academic: true }
+  const funding = { funded_by: 'SELLER', budget_vnd: '10000' }
+  const fixed = voucherPayload({ ...valid, ...funding, min_subtotal: '6000.50', max_discount: '4000.20' }, academy)
+  for (const name of ['discount_value', 'min_subtotal', 'max_discount']) assert.ok(fixed.errors[name])
+  const percent = voucherPayload({ ...valid, ...funding, discount_type: 'PERCENTAGE', discount_value: '7.25',
+    min_subtotal: '6000', max_discount: '4000' }, academy)
+  assert.deepEqual(percent.errors, {})
+})
+
 test('real calendar boundaries and response field errors match the contract', () => {
   assert.equal(vietnamWallTime('2028-02-29T12:30'), '2028-02-29T12:30:00+07:00')
   assert.equal(vietnamWallTime('2026-02-29T12:30'), null)

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildProductGallery, nextProductImage } from '../src/utils/productGallery.js'
-import { businessDate, deliverySlotStatus, checkoutErrorMessage } from '../src/utils/checkoutSchedule.js'
+import { businessDate, deliverySlotStatus, checkoutErrorMessage, formatDeliveryDate } from '../src/utils/checkoutSchedule.js'
 
 const origin = 'https://staging.example.com'
 const gallery = product => buildProductGallery(product, origin)
@@ -48,6 +48,16 @@ test('slot time uses the Vietnam business date and differentiates capacity from 
   assert.equal(deliverySlotStatus({ slot: '17:00-18:00', shops: [{ reason: 'full' }] }, '2026-11-23', now), 'full')
   assert.equal(deliverySlotStatus({ slot: '17:00-18:00', shops: [{ reason: 'slot_not_configured' }] }, '2026-11-23', now), 'unavailable')
   assert.match(checkoutErrorMessage({ message: 'customer coordinates missing' }), /chưa có tọa độ/)
+})
+
+test('date display follows Vietnamese order and the server cutoff closes a slot before its start', () => {
+  assert.equal(formatDeliveryDate('2026-12-28'), '28/12/2026')
+  assert.equal(formatDeliveryDate(''), '')
+  const cutoff = Date.parse('2026-12-28T10:30:00Z')
+  const slot = { slot: '18:00-19:00', available: true, order_cutoff_utc: '2026-12-28T10:30:00Z' }
+  assert.equal(deliverySlotStatus(slot, '2026-12-28', cutoff - 1), 'available')
+  assert.equal(deliverySlotStatus(slot, '2026-12-28', cutoff), 'cutoff')
+  assert.equal(deliverySlotStatus(slot, '2026-12-28', Date.parse('2026-12-28T11:00:00Z')), 'past')
 })
 
 test('checkout explains a cumulative pilot exposure limit in customer language', () => {

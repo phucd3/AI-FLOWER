@@ -21,14 +21,56 @@ def available(db):
     return settings.commercial_live and db.get_bind().dialect.name == "postgresql"
 
 
+def academic_write_ready(db):
+    return (settings.academic_seller_voucher_writes_available
+            and available(db)
+            and db.scalar(text("""
+                SELECT CASE WHEN to_regclass('public.academic_seller_vouchers') IS NOT NULL
+                        AND (SELECT count(*) FROM public.commercial_provenance) = 1
+                        AND EXISTS (SELECT 1 FROM public.commercial_provenance WHERE data_mode = 'TEST')
+                    THEN has_table_privilege(to_regclass('public.academic_seller_vouchers'), 'SELECT')
+                        AND has_table_privilege(to_regclass('public.academic_seller_vouchers'), 'INSERT')
+                        AND has_column_privilege(to_regclass('public.academic_seller_vouchers'), 'enabled', 'UPDATE')
+                    ELSE false
+                END
+            """)) is True)
+
+
+def require_academic_writer(db, user):
+    if not settings.academic_seller_voucher_writes_available or user.role != "SELLER":
+        raise HTTPException(403, "Chỉ nhà bán được phép quản lý voucher thử nghiệm của cửa hàng")
+    if not academic_write_ready(db):
+        raise HTTPException(503, "Kho voucher học thuật chưa được xác minh")
+
+
 def get_terms(db, voucher_id):
     if not available(db):
         return None
-    return db.execute(text("""
+    terms = db.execute(text("""
         SELECT budget_vnd, funded_by, product_ids, variant_ids, target_segment, COALESCE(policy_enabled, enabled) AS enabled,
                COALESCE((to_jsonb(terms)->>'allow_partial_discount')::boolean, false) AS allow_partial_discount
         FROM public.commercial_voucher_terms AS terms WHERE voucher_id = :id
     """), {"id": voucher_id}).mappings().one_or_none()
+    if terms is None or not academic_write_ready(db):
+        return terms
+    active = db.scalar(text("SELECT enabled FROM public.academic_seller_vouchers WHERE voucher_id = :id"),
+                       {"id": voucher_id})
+    return terms if active is None else dict(terms, enabled=active, academic_activation=True)
+
+
+def register_academic_voucher(db, voucher_id, active):
+    db.execute(text("""
+        INSERT INTO public.academic_seller_vouchers (voucher_id, enabled) VALUES (:id, :active)
+    """), {"id": voucher_id, "active": active})
+
+
+def set_academic_activation(db, voucher_id, active):
+    changed = db.execute(text("""
+        UPDATE public.academic_seller_vouchers SET enabled = :active WHERE voucher_id = :id
+        RETURNING voucher_id
+    """), {"id": voucher_id, "active": active}).scalar()
+    if changed is None:
+        raise HTTPException(404, "Không tìm thấy voucher học thuật thuộc cửa hàng")
 
 
 def save_terms(db, voucher, terms, enabled):

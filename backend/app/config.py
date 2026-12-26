@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     commercial_runtime_platform: Literal["RAILWAY", "SELF_HOSTED", "SELF_HOSTED_ACADEMIC"] = "RAILWAY"
     self_hosted_academic_host: Literal["aiflower.id.vn", "test.aiflower.id.vn"] | None = None
     self_hosted_academic_features_enabled: bool = False
+    self_hosted_academic_seller_vouchers_enabled: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)
@@ -382,6 +383,11 @@ class Settings(BaseSettings):
                 and self.ai_standalone_image_search_enabled)
 
     @property
+    def academic_seller_voucher_writes_available(self) -> bool:
+        return (self.self_hosted_academic_seller_vouchers_enabled and self.self_hosted_academic
+                and self.self_hosted_academic_features_available)
+
+    @property
     def mixed_checkout_available(self) -> bool:
         return (self.mixed_checkout_enabled and self.commercial_live and self.commercial_data_mode == "TEST"
                 and self.commercial_checkout_enabled and not self.commercial_operational_guard_enabled
@@ -471,6 +477,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.self_hosted_academic_seller_vouchers_enabled and not self.academic_seller_voucher_writes_available:
+            raise ValueError("Seller voucher writes require the isolated SELF_HOSTED_ACADEMIC TEST profile")
         if self.self_hosted_academic_host and not self.self_hosted_academic:
             raise ValueError("An academic hostname requires the SELF_HOSTED_ACADEMIC platform")
         if (self.self_hosted_academic or self.self_hosted_academic_features_enabled) and (

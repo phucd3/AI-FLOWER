@@ -45,12 +45,27 @@ class OperationalPolicy(unittest.TestCase):
         self.client=PolicyClient(policy.ProductionWritePolicy(app));self.addCleanup(self.client.close)
 
     def test_financial_and_unknown_mutations_closed_before_handler(self):
-        for path in ('/orders/1/pay','/wallet/topup','/wallet/fundings','/admin/finance/settlements/4',
+        for path in ('/orders/1/pay','/vouchers','/wallet/topup','/wallet/fundings','/admin/finance/settlements/4',
                      '/drivers/wallet/withdrawals','/admin/cod-collection/reports/1/review',
                      '/orders/checkout','/orders/4/cancel','/seller/batches/1/waste','/new-unreviewed-writer'):
             with self.subTest(path=path):
                 r=self.client.post('/api/v1'+path,json={})
                 self.assertEqual(r.status_code,403);self.assertNotIn('reached',r.json())
+
+    def test_academic_voucher_writer_allows_only_two_routes_after_opt_in(self):
+        scope = dict(commercial_runtime_platform='SELF_HOSTED_ACADEMIC',
+                     self_hosted_academic_host='test.aiflower.id.vn',
+                     cors_frontend_origins='https://test.aiflower.id.vn', commercial_data_mode='TEST')
+        with patch.multiple(settings, **scope):
+            self.assertEqual(self.client.post('/api/v1/vouchers', json={}).status_code, 403)
+            with patch.object(settings, 'self_hosted_academic_seller_vouchers_enabled', True):
+                self.assertEqual(self.client.post('/api/v1/vouchers', json={}).status_code, 200)
+                self.assertEqual(asyncio.run(self.client.request(
+                    '/api/v1/seller/vouchers/2/activation', {}, {}, method='PATCH')).status_code, 200)
+                for path in ('/api/v1/admin/vouchers/2/funding-drafts', '/api/v1/orders/checkout', '/api/v1/wallet/topup'):
+                    self.assertEqual(self.client.post(path, json={}).status_code, 403)
+                with patch.object(settings, 'commercial_data_mode', 'LIVE'):
+                    self.assertEqual(self.client.post('/api/v1/vouchers', json={}).status_code, 403)
 
     def test_safe_mutations_and_read_projections(self):
         for method,path in [('post','/auth/register'),('put','/auth/me'),('post','/cart/items'),

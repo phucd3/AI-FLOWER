@@ -29,7 +29,7 @@ export function vietnamWallTime(value) {
   return roundtrip === value ? value + ':00+07:00' : null
 }
 
-export function voucherPayload(draft, { role, shops, products, variants }) {
+export function voucherPayload(draft, { role, shops, products, variants, academic = false }) {
   const errors = {}
   const body = { is_active: draft.is_active, scope: draft.scope }
   for (const [key, min, max] of [['code', 3, 40], ['name', 1, 160]]) {
@@ -49,7 +49,10 @@ export function voucherPayload(draft, { role, shops, products, variants }) {
   ]) {
     const raw = draft[key].trim()
     if (!raw && !required) continue
-    if (!/^[0-9]{1,10}(?:\.[0-9]{1,2})?$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+    const wholeVnd = academic && (key !== 'discount_value' || draft.discount_type === 'FIXED')
+    if (wholeVnd && !/^[0-9]{1,10}$/.test(raw)) {
+      errors[key] = 'Nhập số tiền nguyên VND.'
+    } else if (!/^[0-9]{1,10}(?:\.[0-9]{1,2})?$/.test(raw) || Number(raw) < min || Number(raw) > max) {
       errors[key] = 'Nhập số từ ' + min.toLocaleString('vi-VN') + ' đến ' + max.toLocaleString('vi-VN') + '. Dùng dấu chấm cho phần lẻ, tối đa 2 chữ số.'
     }
     body[key] = raw

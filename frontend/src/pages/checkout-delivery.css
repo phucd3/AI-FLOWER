@@ -8,6 +8,14 @@
 .checkoutPage .checkoutAddressSave { display: grid; gap: .45rem; justify-items: start; }
 .checkoutPage .checkoutAddressSave small { color: var(--c-muted); font-size: .82rem; }
 .checkoutPage .checkoutAddressSave .formError { margin: 0; width: 100%; }
+.checkoutPage .checkoutDateControl { position: relative; }
+.checkoutPage .checkoutDateControl input {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 14px; border-radius: 10px;
+  border: 1px solid var(--c-border); font: inherit; font-size: .88rem; color: transparent; background: var(--c-canvas);
+}
+.checkoutPage .checkoutDateDisplay { position: absolute; inset-inline-start: 14px; top: 50%; transform: translateY(-50%);
+  pointer-events: none; font-size: .88rem; color: var(--c-text); }
+.checkoutPage .checkoutDateHint { display: block; margin-top: 4px; font-size: .72rem; color: var(--c-muted); }
 .checkoutPage .settingsNotice a { text-decoration: underline; text-underline-offset: 3px; font-weight: 700; }
 .checkoutPage .checkoutSlots { margin: 0; border: 0; padding: 0; min-inline-size: 0; }
 .checkoutPage .checkoutSlots legend, .checkoutPage .checkoutVoucher { font-size: .86rem; font-weight: 650; color: var(--c-text); }

@@ -6,9 +6,7 @@ from typing import Any
 from sqlalchemy import or_, Date, case, cast, func, literal_column, select, text
 
 from app.models import AvailabilityCalendar, Delivery, DeliverySlot, InventoryBatch, ProductVariant, Shop
-
-
-VIETNAM_TIME = timezone(timedelta(hours=7))
+from app.services.delivery_service import VIETNAM_TIME
 
 
 def business_date(instant=None):

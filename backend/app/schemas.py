@@ -706,6 +706,7 @@ class VoucherOut(BaseModel):
     variant_ids: list[int] = Field(default_factory=list)
     target_segment: str | None = None
     allow_partial_discount: bool = False
+    can_toggle_academic_activation: bool = False
 
 
 class VoucherApplyOut(BaseModel):

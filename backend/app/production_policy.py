@@ -135,6 +135,12 @@ class ProductionWritePolicy:
                 demo_read_transaction.reset(token)
         elif any(re.fullmatch(methods, method) and re.fullmatch(pattern, path) for methods, pattern in SAFE_WRITES):
             return await self.app(scope, receive, send)
+        elif settings.academic_seller_voucher_writes_available and (
+            (method == 'POST' and path == '/vouchers')
+            or (method == 'PATCH' and re.fullmatch(r'/seller/vouchers/[1-9][0-9]*/activation', path))
+        ):
+            # The routes enforce Seller, shop ownership and Academic DB provenance.
+            return await self.app(scope, receive, send)
         elif method == 'POST':
             from app.services import limited_payos, payos_orders
             if limited_payos.configured() and path == '/payments/payos/webhook':

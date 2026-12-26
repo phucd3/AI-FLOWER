@@ -69,3 +69,12 @@ def test_switch_to_route_only_profile_can_be_authorized():
                             vietmap_max_retries=0)
     assert cfg.road_distance_provider == "vietmap"
     assert not cfg.vietmap_address_api_key.get_secret_value()
+
+
+def test_seller_voucher_writes_are_default_off_and_require_exact_academic_profile():
+    assert not academic_settings().academic_seller_voucher_writes_available
+    enabled = academic_settings(self_hosted_academic_seller_vouchers_enabled=True)
+    assert enabled.academic_seller_voucher_writes_available and enabled.commercial_operational_guard_enabled
+    with pytest.raises(ValidationError, match="Seller voucher writes require"):
+        academic_settings(commercial_runtime_platform="SELF_HOSTED", self_hosted_academic_host=None,
+                          self_hosted_academic_features_enabled=True, self_hosted_academic_seller_vouchers_enabled=True)

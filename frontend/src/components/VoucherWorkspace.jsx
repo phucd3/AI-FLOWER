@@ -40,7 +40,39 @@ function VoucherPublicationAction({ voucher }) {
   </div>
 }
 
-function VoucherList({ rows, shops, productNames, variantNames, communityEnabled }) {
+function VoucherActivation({ voucher, onChanged }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const busy = useRef(false)
+  async function change() {
+    if (busy.current) return
+    busy.current = true
+    setPending(true)
+    setError('')
+    try {
+      const updated = await api.setAcademicVoucherActivation(voucher.id, !voucher.is_active)
+      if (updated?.id !== voucher.id || updated.is_active === voucher.is_active) {
+        throw new Error('Unexpected voucher activation state')
+      }
+      onChanged(updated)
+    } catch (failure) {
+      setError(failure.status === 422 ? 'Không thể bật voucher đã hết hạn.'
+        : 'Chưa đổi được trạng thái voucher. Hãy làm mới danh sách và thử lại.')
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
+  return <div>
+    <button type="button" className="secondary" onClick={change} disabled={pending}
+      aria-label={(voucher.is_active ? 'Tắt voucher ' : 'Bật voucher ') + voucher.code}>
+      {pending ? 'Đang lưu…' : voucher.is_active ? 'Tắt voucher' : 'Bật voucher'}
+    </button>
+    {error && <p role="alert">{error}</p>}
+  </div>
+}
+
+function VoucherList({ rows, shops, productNames, variantNames, communityEnabled, academicWritable, onActivationChanged }) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
@@ -76,6 +108,8 @@ function VoucherList({ rows, shops, productNames, variantNames, communityEnabled
             <div><dt>Lượt dùng</dt><dd>{row.used_count}/{row.usage_limit ?? 'không giới hạn'}</dd></div>
             {row.funded_by && <div><dt>Ngân sách</dt><dd>{money(row.budget_vnd)} · {fundingLabels[row.funded_by] ?? row.funded_by}</dd></div>}
           </dl>
+          {academicWritable && row.can_toggle_academic_activation === true &&
+            <VoucherActivation voucher={row} onChanged={onActivationChanged}/>}
           {communityEnabled && <VoucherPublicationAction voucher={row}/>}
         </li>
       })}
@@ -171,8 +205,10 @@ function CatalogPicker({ role, draft, sellerProducts, sellerCatalogReady, onSele
   </fieldset>
 }
 
-function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, onCreated, onCancel, writable }) {
-  const [draft, setDraft] = useState(() => newVoucher(role, role === 'SELLER' ? shops[0] : null))
+function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, onCreated, onCancel, writable, academic }) {
+  const [draft, setDraft] = useState(() => ({
+    ...newVoucher(role, role === 'SELLER' ? shops[0] : null), ...(academic ? { funded_by: 'SELLER' } : {}),
+  }))
   const [selected, setSelected] = useState({ product_ids: new Map(), variant_ids: new Map() })
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
@@ -180,7 +216,7 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
   const submit = async event => {
     event.preventDefault()
     if (!writable || pending.current) return
-    const { body, errors: validation } = voucherPayload(draft, { role, shops, products: selected.product_ids, variants: selected.variant_ids })
+    const { body, errors: validation } = voucherPayload(draft, { role, shops, academic, products: selected.product_ids, variants: selected.variant_ids })
     setErrors(validation)
     if (Object.keys(validation).length) return
     pending.current = true
@@ -258,7 +294,7 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
             <option value="ALL">Mọi sản phẩm trong phạm vi</option><option value="SELECTED">Sản phẩm hoặc SKU được chọn</option>
           </select>
         </label>
-        {selectField('funded_by', [
+        {academic ? <p>Nguồn tài trợ học thuật: nhà bán</p> : selectField('funded_by', [
           <option key="none" value="">Không khai báo ngân sách riêng</option>,
           ...Object.entries(fundingLabels).filter(([source]) => draft.scope === 'PLATFORM'
             ? source === 'PLATFORM' : role === 'ADMIN' || source === 'SELLER').map(([source, label]) =>
@@ -275,7 +311,7 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
               onClick={() => select(type, entry, { id })}>Bỏ chọn</button>
           </li>))}</ul>}
       </>}
-      {draft.funded_by && <label className="voucherCheckbox">
+      {draft.funded_by && !academic && <label className="voucherCheckbox">
         <input type="checkbox" checked={draft.allow_partial_discount}
           onChange={event => update('allow_partial_discount', event.target.checked)}/>
         Cho phép giới hạn mức giảm theo giá trị thanh toán tối thiểu
@@ -304,8 +340,11 @@ export default function VoucherWorkspace({ role, sellerShop, sellerProducts = []
   const [references, setReferences] = useState({ products: new Map(), variants: new Map() })
   const listRequest = useRef(null)
   const hasOperations = Object.hasOwn(storefrontMode ?? {}, 'operations')
+  const academicWritable = role === 'SELLER' && storefrontModeStatus === 'ready'
+    && storefrontMode?.demo_read_only === false && storefrontMode?.operations?.operational_guard === true
+    && storefrontMode.operations.academic_seller_voucher_writes === true
   const writable = storefrontModeStatus === 'ready' && storefrontMode?.demo_read_only === false
-    && (!hasOperations || storefrontMode.operations?.operational_guard === false)
+    && (!hasOperations || storefrontMode.operations?.operational_guard === false || academicWritable)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -356,6 +395,10 @@ export default function VoucherWorkspace({ role, sellerShop, sellerProducts = []
     setCreated('Đã tạo voucher ' + row.code + '.' + (row.is_active ? '' : ' Voucher hiện chưa hiệu lực.'))
     setCreating(false)
   }
+  const activationChanged = (row) => {
+    listRequest.current?.abort()
+    setRows(old => (old ?? []).map(record => record.id === row.id ? row : record))
+  }
   return <section className="roleCard voucherWorkspace" aria-labelledby="voucher-heading">
     <div className="voucherToolbar">
       <h3 id="voucher-heading">Mã ưu đãi</h3>
@@ -371,8 +414,11 @@ export default function VoucherWorkspace({ role, sellerShop, sellerProducts = []
     {shopFailure && <p role="alert">Chưa tải được cửa hàng. Làm mới danh sách để thử lại.</p>}
     {created && <p role="status">{created}</p>}
     {creating && <CreateVoucherForm role={role} shops={ownedShops} sellerProducts={sellerProducts}
-      sellerCatalogReady={sellerCatalogReady} writable={writable} onCreated={createdVoucher} onCancel={() => setCreating(false)}/>}
+      sellerCatalogReady={sellerCatalogReady} writable={writable} academic={academicWritable}
+      onCreated={createdVoucher} onCancel={() => setCreating(false)}/>}
     {failure && <p role="alert">{failure}{rows && ' Danh sách bên dưới là kết quả lần tải trước.'}</p>}
-    {rows ? <VoucherList {...{ rows, productNames, variantNames }} shops={ownedShops} communityEnabled={writable && storefrontMode?.community_enabled === true}/> : !failure && <p role="status">Đang tải voucher…</p>}
+    {rows ? <VoucherList {...{ rows, productNames, variantNames, academicWritable }} shops={ownedShops}
+      onActivationChanged={activationChanged} communityEnabled={writable && storefrontMode?.community_enabled === true}/>
+      : !failure && <p role="status">Đang tải voucher…</p>}
   </section>
 }
