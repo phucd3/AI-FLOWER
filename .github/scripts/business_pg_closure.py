@@ -108,7 +108,7 @@ def groups_for(skipped):
         if not re.fullmatch(r"test_[a-z0-9_]+", module) or not parts:
             raise ValueError("Cannot bind skipped node to a source test")
         group = mapping.get(module, "image-vector" if module.startswith(
-            ("test_image_", "test_standalone_visual_search")) else "catalog")
+            ("test_image_", "test_standalone_visual_search", "test_self_hosted_runtime")) else "catalog")
         tests = plans[group][3]
         filename = module + ".py"
         if filename not in tests:

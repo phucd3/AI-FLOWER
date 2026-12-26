@@ -17,6 +17,17 @@ REUSED_DATABASE_HOST = "pgvector.railway.internal"
 EMBEDDING_NAMESPACE = "gemini-retrieval-commercial-v1"
 
 
+def verify_deployment(settings):
+    if settings.commercial_runtime_platform == "SELF_HOSTED":
+        from app.self_hosted_runtime import verify_local_identity
+
+        return verify_local_identity(settings.commercial_data_mode, settings.media_root)
+    reuse = settings.commercial_railway_reuse_staging
+    verify_environment(reuse_staging=reuse)
+    verify_storage(reuse_staging=reuse)
+    return None
+
+
 def verify_environment(*, reuse_staging=False, migration=False):
     environment = "staging" if reuse_staging else "commercial-live"
     if os.environ.get("RAILWAY_ENVIRONMENT_NAME") != environment:

@@ -1,0 +1,125 @@
+services:
+  postgres:
+    image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -f /var/lib/postgresql/data/PG_VERSION
+        test "$$(cat /var/lib/postgresql/data/PG_VERSION)" = 16
+        exec docker-entrypoint.sh postgres
+    restart: unless-stopped
+    stop_grace_period: 60s
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [database]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -d, ai_flower_commercial]
+      interval: 15s
+      timeout: 4s
+      retries: 4
+      start_period: 30s
+  api:
+    image: ${API_IMAGE:?certified API digest required}
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    command: [python, -m, uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --no-proxy-headers]
+    env_file:
+      - ${SELF_HOSTED_STATE:?absolute state directory required}/api.env
+    environment:
+      APP_ENV: commercial_live
+      COMMERCIAL_RUNTIME_PLATFORM: SELF_HOSTED
+      COMMERCIAL_RAILWAY_REUSE_STAGING: "false"
+      MEDIA_ROOT: /srv/ai-flower-commercial-media
+    volumes:
+      - media:/srv/ai-flower-commercial-media
+      - type: bind
+        source: ${SELF_HOSTED_STATE}/identity.json
+        target: /etc/ai-flower/identity.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from http.client import HTTPConnection
+          conn = HTTPConnection("127.0.0.1", 8000, timeout=3)
+          conn.request("GET", "/ready", headers={"Host": "healthcheck.aiflower.internal"})
+          raise SystemExit(conn.getresponse().status != 200)
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    networks: [database, app, outbound]
+  web:
+    image: ${WEB_IMAGE:?certified web digest required}
+    user: "10001:10001"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - ${SELF_HOSTED_STATE}/web.env
+    environment:
+      COMMERCIAL_BUILD: "true"
+      BACKEND_UPSTREAM: api:8000
+      PORT: "8080"
+      ACADEMIC_TRUSTED_PROXIES: ${TUNNEL_IP:?connector static IP required}/32
+      STOREFRONT_CLIENT_IP_HEADER: CF-Connecting-IP
+    ports:
+      - "127.0.0.1:${LOOPBACK_PORT:?loopback port required}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app, edge]
+  tunnel:
+    profiles: [tunnel]
+    image: ${TUNNEL_IMAGE:?cloudflared digest required}
+    command: [tunnel, --no-autoupdate, --config, /run/cloudflare/config.yml, run]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${SELF_HOSTED_STATE}/tunnel
+        target: /run/cloudflare
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      edge:
+        ipv4_address: ${TUNNEL_IP}
+
+networks:
+  database:
+    internal: true
+  app:
+    internal: true
+  outbound: {}
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:?separate edge subnet required}
+
+volumes:
+  postgres:
+    external: true
+    name: ${PG_VOLUME:?restored PostgreSQL volume required}
+  media:
+    external: true
+    name: ${MEDIA_VOLUME:?restored media volume required}

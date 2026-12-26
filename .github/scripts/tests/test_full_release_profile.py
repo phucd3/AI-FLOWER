@@ -53,6 +53,7 @@ class FullReleaseProfile(unittest.TestCase):
             "test_external_refund_workflow::test_browser": "Requires actual browser",
             "test_customer_checkout::test_bridge": "Requires actual Chrome or Edge and admitted PostgreSQL",
             "test_standalone_visual_search::test_exact_vectors": "Requires image-vector PostgreSQL",
+            "test_self_hosted_runtime::test_writer_fences_media_and_postgresql_until_clean_exit": "Requires PostgreSQL",
             "test_finance_migration_pg::test_same_node[id1]": "Requires PostgreSQL",
         })
         pg_cases = tests["catalog"][3]
@@ -61,6 +62,8 @@ class FullReleaseProfile(unittest.TestCase):
         self.assertNotIn("test_customer_checkout.py::test_bridge", pg_cases)
         self.assertIn("test_finance_migration_pg.py::test_same_node[id1]", pg_cases)
         self.assertIn("test_standalone_visual_search.py::test_exact_vectors", tests["image-vector"][3])
+        self.assertIn("test_self_hosted_runtime.py::test_writer_fences_media_and_postgresql_until_clean_exit",
+                      tests["image-vector"][3])
         self.assertIn("test_payos_checkout.py", tests["payos"][3])
         for module in ("test_prepaid_driver_payos_pg", "test_external_mixed_cart", "test_local_shipping_checkout_pg",
                        "test_local_shipping_funding_pg", "test_local_shipping_settlement_pg",

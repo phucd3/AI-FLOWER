@@ -1,0 +1,6 @@
+tunnel: REPLACE_WITH_EXISTING_DEDICATED_TUNNEL_UUID
+credentials-file: /run/cloudflare/credentials.json
+ingress:
+  - hostname: test.aiflower.id.vn
+    service: http://web:8080
+  - service: http_status:404

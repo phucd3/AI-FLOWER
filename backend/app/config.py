@@ -98,6 +98,7 @@ class Settings(BaseSettings):
     policy_provider_payout_enabled: bool = False
     commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
+    commercial_runtime_platform: Literal["RAILWAY", "SELF_HOSTED"] = "RAILWAY"
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)
@@ -528,6 +529,8 @@ class Settings(BaseSettings):
             if any(forbidden_payos):
                 raise ValueError("Nonfinancial operational launch keeps checkout, provider and wallet financial writes closed")
         if not self.commercial_live:
+            if self.commercial_runtime_platform == "SELF_HOSTED":
+                raise ValueError("SELF_HOSTED requires APP_ENV=commercial_live")
             if self.commercial_public_email_signup_enabled:
                 raise ValueError("Commercial public email signup requires APP_ENV=commercial_live")
             if self.commercial_railway_reuse_staging:
@@ -542,8 +545,17 @@ class Settings(BaseSettings):
         from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, REUSED_DATABASE_HOST, REUSED_MEDIA_PATH, RUNTIME_ROLE
 
         url = make_url(self.database_url)
+        self_hosted = self.commercial_runtime_platform == "SELF_HOSTED"
+        if self_hosted and self.commercial_railway_reuse_staging:
+            raise ValueError("SELF_HOSTED cannot reuse Railway staging")
+        if self_hosted:
+            expected_origin = ("https://aiflower.id.vn" if self.commercial_data_mode == "LIVE"
+                               else "https://test.aiflower.id.vn")
+            if self.frontend_origins != [expected_origin]:
+                raise ValueError("SELF_HOSTED requires its exact TEST or LIVE storefront origin")
+        private_host = url.host == "postgres" if self_hosted else (url.host or "").endswith(".railway.internal")
         if (url.get_backend_name() != "postgresql" or url.database != DATABASE or url.username != RUNTIME_ROLE or not url.password
-                or not (url.host or "").endswith(".railway.internal") or url.port not in (None, 5432) or url.query):
+                or not private_host or url.port not in (None, 5432) or url.query):
             raise ValueError("Commercial mode requires its private PostgreSQL database and runtime role")
         if self.commercial_railway_reuse_staging and url.host != REUSED_DATABASE_HOST:
             raise ValueError("Staging reuse requires the approved private PostgreSQL service")

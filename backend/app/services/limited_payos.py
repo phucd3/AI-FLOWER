@@ -39,7 +39,10 @@ def merchant_ready() -> bool:
                        (settings.payos_client_id, settings.payos_api_key, settings.payos_checksum_key))):
         return False
     try:
-        commercial_runtime.verify_environment(reuse_staging=settings.commercial_railway_reuse_staging)
+        if settings.commercial_runtime_platform == "SELF_HOSTED":
+            commercial_runtime.verify_deployment(settings)
+        else:
+            commercial_runtime.verify_environment(reuse_staging=settings.commercial_railway_reuse_staging)
     except RuntimeError:
         return False
     return True

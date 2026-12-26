@@ -21,7 +21,7 @@
 	}
 	servers {
 		trusted_proxies static {$ACADEMIC_TRUSTED_PROXIES:127.0.0.1/32}
-		client_ip_headers X-Real-IP
+		client_ip_headers {$STOREFRONT_CLIENT_IP_HEADER:X-Real-IP}
 		trusted_proxies_strict
 	}
 }
@@ -72,6 +72,8 @@ http://:{$PORT:8080} {
 		expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$VISUAL_SEARCH_LOOPBACK_CAMERA_TEST:false}" == "true"`
 	}
 	header @loopback_visual_camera_test >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+	@self_hosted_camera expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$SELF_HOSTED_VISUAL_CAMERA_HOST:disabled.invalid}" == {http.request.host} && {http.request.uri.path}.matches("^/image-search/?$")`
+	header @self_hosted_camera >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
 	@noindex expression `"{$COMMERCIAL_BUILD:false}" == "true" && !("{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/")`
 	header @noindex X-Robots-Tag "noindex, nofollow"
 	@canonical_home expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/"`

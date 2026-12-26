@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, ExitStack
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -17,12 +17,11 @@ from pathlib import Path
 from app.schema_upgrade import verify_schema_ready
 from app.config import settings
 from app.production_policy import ProductionWritePolicy, operational_guard, capability_projection
-from app import commercial_runtime
+from app import commercial_runtime, self_hosted_runtime
 
-if settings.commercial_railway_reuse_staging:
+if settings.commercial_railway_reuse_staging or settings.commercial_runtime_platform == "SELF_HOSTED":
     # Routes initialize media directories at import time.
-    commercial_runtime.verify_environment(reuse_staging=True)
-    commercial_runtime.verify_storage(reuse_staging=True)
+    commercial_runtime.verify_deployment(settings)
 
 from app.api.onboarding import purge_registrations, router as onboarding_router
 from app.api.catalog_admin import router as catalog_admin_router
@@ -110,17 +109,36 @@ def _cleanup_location_history():
     finally:
         db.close()
 
-async def _driver_offer_worker():
+async def _driver_offer_worker(stop=None):
     next_cleanup = asyncio.get_running_loop().time()
-    while True:
+    while stop is None or not stop.is_set():
         await asyncio.to_thread(_expire_driver_offers)
         if asyncio.get_running_loop().time() >= next_cleanup:
             await asyncio.to_thread(_cleanup_location_history)
             next_cleanup = asyncio.get_running_loop().time() + max(60, settings.location_retention_cleanup_interval_seconds)
-        await asyncio.sleep(15)
+        if stop is None:
+            await asyncio.sleep(15)
+        else:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=15)
+            except TimeoutError:
+                pass
+
+
+async def _watch_self_hosted_writer(pid):
+    while True:
+        await asyncio.sleep(3)
+        try:
+            if await asyncio.wait_for(asyncio.to_thread(self_hosted_runtime.writer_lock_held, engine, pid), timeout=5):
+                continue
+        except (SQLAlchemyError, TimeoutError):
+            pass
+        logger.critical("SELF_HOSTED writer lock lost. Stopping the process.")
+        os._exit(1)
 
 @asynccontextmanager
 async def lifespan(app):
+    local_system_id = None
     if os.environ.get("APP_ENV", "").strip().lower() == "integration-test":
         integration_support = str(Path(__file__).resolve().parents[1] / "tests" / "integration")
         if integration_support not in sys.path:
@@ -131,8 +149,7 @@ async def lifespan(app):
         install_write_guard(engine)
     if settings.commercial_live:
         reuse = settings.commercial_railway_reuse_staging
-        commercial_runtime.verify_environment(reuse_staging=reuse)
-        commercial_runtime.verify_storage(reuse_staging=reuse)
+        local_system_id = commercial_runtime.verify_deployment(settings)
         commercial_runtime.verify_database(engine, reuse_staging=reuse)
     if "sqlite" not in settings.database_url:
         verify_schema_ready()
@@ -153,16 +170,35 @@ async def lifespan(app):
         from app.railway_academic import verify_runtime
         verify_runtime(engine)
     configured_road_provider(settings)
-    worker = None if settings.recovery_mode or settings.demo_read_only or operational_guard() else asyncio.create_task(_driver_offer_worker())
-    try:
-        yield
-    finally:
-        if worker is not None:
-            worker.cancel()
-            try:
-                await worker
-            except asyncio.CancelledError:
-                pass
+    with ExitStack() as runtime:
+        watch = None
+        if local_system_id:
+            pid = runtime.enter_context(self_hosted_runtime.hold_writer_lock(engine, settings.media_root, local_system_id))
+            app.state.writer_pid = pid
+            watch = asyncio.create_task(_watch_self_hosted_writer(pid))
+        stop = asyncio.Event()
+        worker = (None if settings.recovery_mode or settings.demo_read_only or operational_guard()
+                  else asyncio.create_task(_driver_offer_worker(stop)))
+        try:
+            yield
+        finally:
+            stop.set()
+            if worker is not None:
+                if local_system_id:
+                    await worker
+                else:
+                    worker.cancel()
+                    try:
+                        await worker
+                    except asyncio.CancelledError:
+                        pass
+            if watch is not None:
+                watch.cancel()
+                try:
+                    await watch
+                except asyncio.CancelledError:
+                    pass
+                app.state.writer_pid = None
 
 api_app=FastAPI(
     title="AI FLOWER Marketplace API", version="3.5.0", lifespan=lifespan,
@@ -257,7 +293,7 @@ def _is_private_delivery_media(path: str) -> bool:
 class PublicMediaFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         # Delivery evidence is private and is served only by authorized API routes.
-        if _is_private_delivery_media(path):
+        if _is_private_delivery_media(path) or path == self_hosted_runtime.MEDIA_MARKER:
             return Response(status_code=404)
         return await super().get_response(path, scope)
 
@@ -343,6 +379,9 @@ def ready():
         headers["Retry-After"] = "60"
         return JSONResponse(status_code=503, content={"status": "recovery"}, headers=headers)
     try:
+        if settings.commercial_runtime_platform == "SELF_HOSTED":
+            if not self_hosted_runtime.writer_lock_held(engine, getattr(api_app.state, "writer_pid", None)):
+                return JSONResponse(status_code=503, content={"status": "unavailable"}, headers=headers)
         with engine.connect() as connection:
             connection.execute(text("SELECT 1")).scalar_one()
     except SQLAlchemyError:
@@ -366,7 +405,8 @@ if settings.protected_storefront:
         api_app.middleware_stack,
         allowed_hosts=[
             *(urlsplit(origin).hostname for origin in allowed_origins),
-            "healthcheck.railway.app",
+            ("healthcheck.aiflower.internal" if settings.commercial_runtime_platform == "SELF_HOSTED"
+             else "healthcheck.railway.app"),
         ],
         www_redirect=False,
     )
