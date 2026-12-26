@@ -3,6 +3,7 @@
 These helpers do not compute checkout quotes or change inventory/payment state.
 """
 from datetime import date
+from dataclasses import dataclass
 from decimal import Decimal
 import re
 import unicodedata
@@ -10,6 +11,13 @@ import unicodedata
 
 _NUMERIC_DATE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b")
 WOMENS_DAY = (8, 3)
+MATERIAL_LABELS = {"WAX": "hoa sáp", "FRESH": "hoa tươi"}
+_MATERIAL = re.compile(r"\b(?:hoa(?:\s+(?:hong|tulip|ly|cuc|lan))?|chat lieu)\s+(sap|tuoi)\b")
+_MATERIAL_CODE = {"sap": "WAX", "tuoi": "FRESH"}
+_MATERIAL_RESET = re.compile(r"\b(?:chat lieu nao cung duoc|khong quan trong chat lieu|bo yeu cau chat lieu)\b")
+_MATERIAL_NEGATION = re.compile(r"\b(?:khong(?: can| muon| lay| chon| dung| thich)?|tranh|bo)\s*$")
+_MATERIAL_SOFT = re.compile(r"\b(?:uu tien|thich|neu co|tot nhat la)\s*$")
+_MATERIAL_ALTERNATIVE = re.compile(r"^\s*(?:(?:thi|cung|van)\s+)?(?:duoc|ok)\b")
 _TOTAL_BUDGET = re.compile(
     r"\b(?:ca don|tat ca)\b|\btong(?=\s*(?:<=|>=)|\s+(?:\d|"
     r"(?:tien|gia|chi phi|cong|ngan sach|duoi|tren|toi da|khong qua|dung qua|"
@@ -20,6 +28,47 @@ _TOTAL_BUDGET = re.compile(
 def _normalized(value: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
                    if unicodedata.category(c) != "Mn")
+
+
+@dataclass(frozen=True)
+class MaterialIntent:
+    required: frozenset[str] = frozenset()
+    excluded: frozenset[str] = frozenset()
+    preferred: str | None = None
+
+    def allows(self, material: str | None) -> bool:
+        return material not in self.excluded and (not self.required or material in self.required)
+
+    def missing_reply(self) -> str:
+        if self.required:
+            label = " hoặc ".join(MATERIAL_LABELS[item] for item in sorted(self.required))
+            return f"Mình chưa tìm thấy mẫu {label} đáp ứng yêu cầu về chất liệu và các điều kiện đã chọn."
+        return "Mình chưa tìm thấy mẫu đáp ứng yêu cầu loại trừ chất liệu và các điều kiện đã chọn."
+
+
+def material_intent(turns: list[str]) -> MaterialIntent:
+    """Keep the latest explicit user choice across follow-ups without trusting model text."""
+    intent = MaterialIntent()
+    for turn in turns:
+        normalized = _normalized(turn)
+        if _MATERIAL_RESET.search(normalized):
+            intent = MaterialIntent()
+        required, excluded = set(), set()
+        preferred = None
+        mentions = list(_MATERIAL.finditer(normalized))
+        for i, match in enumerate(mentions):
+            before = normalized[mentions[i - 1].end() if i else 0:match.start()]
+            after = normalized[match.end():mentions[i + 1].start() if i + 1 < len(mentions) else None]
+            code = _MATERIAL_CODE[match.group(1)]
+            if _MATERIAL_NEGATION.search(before):
+                excluded.add(code)
+            elif _MATERIAL_SOFT.search(before):
+                preferred = code
+            elif not _MATERIAL_ALTERNATIVE.match(after):
+                required.add(code)
+        if mentions:
+            intent = MaterialIntent(frozenset(required), frozenset(excluded), preferred)
+    return intent
 
 
 def _money_suffix(text: str) -> bool:

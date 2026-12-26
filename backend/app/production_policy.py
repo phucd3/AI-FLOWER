@@ -101,8 +101,10 @@ class ProductionWritePolicy:
             return await self.app(scope, receive, send)
         guarded = operational_guard()
         if scope['type'] == 'websocket':
-            # No unreviewed alternate writer; existing authorized HTTP fallback remains.
-            if guarded:
+            # The sole guarded TEST exception is the read-only delivery notification stream.
+            academic_delivery_stream = (settings.self_hosted_academic_features_available
+                                        and re.fullmatch(r'/api/v1/orders/[1-9][0-9]*/delivery/stream', scope['path']))
+            if guarded and not academic_delivery_stream:
                 return await send({'type': 'websocket.close', 'code': 1013})
             return await self.app(scope, receive, send)
         if not scope['path'].startswith(PREFIX + '/'):
@@ -110,7 +112,8 @@ class ProductionWritePolicy:
         path = scope['path'].removeprefix(PREFIX).rstrip('/')
         method = scope['method']
         visual_lookup = (method == 'POST' and path == '/catalog/image-search'
-                         and settings.live_standalone_image_search_available)
+                         and (settings.live_standalone_image_search_available
+                              or settings.self_hosted_academic_image_search_available))
         if not guarded and not visual_lookup:
             return await self.app(scope, receive, send)
         if settings.recovery_mode:

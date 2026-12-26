@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
     commercial_runtime_platform: Literal["RAILWAY", "SELF_HOSTED"] = "RAILWAY"
+    self_hosted_academic_features_enabled: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
     commercial_terms_version: str = Field(default="", max_length=32)
@@ -357,6 +358,19 @@ class Settings(BaseSettings):
                 and not self.commercial_vision_customer_uploads_enabled)
 
     @property
+    def self_hosted_academic_features_available(self) -> bool:
+        return (self.self_hosted_academic_features_enabled and self.commercial_live
+                and self.commercial_runtime_platform == "SELF_HOSTED"
+                and self.commercial_data_mode == "TEST" and self.commercial_operational_guard_enabled
+                and self.frontend_origins == ["https://test.aiflower.id.vn"]
+                and not self.recovery_mode and not self.demo_read_only)
+
+    @property
+    def self_hosted_academic_image_search_available(self) -> bool:
+        return (self.self_hosted_academic_features_available and self.ai_local_visual_search_enabled
+                and self.ai_standalone_image_search_enabled)
+
+    @property
     def mixed_checkout_available(self) -> bool:
         return (self.mixed_checkout_enabled and self.commercial_live and self.commercial_data_mode == "TEST"
                 and self.commercial_checkout_enabled and not self.commercial_operational_guard_enabled
@@ -446,6 +460,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.self_hosted_academic_features_enabled and (
+            not self.self_hosted_academic_features_available
+            or self.commercial_vision_customer_uploads_enabled
+            or self.payos_isolated_pilot_test_enabled
+            or any(secret.get_secret_value() for secret in (
+                self.payos_client_id, self.payos_api_key, self.payos_checksum_key,
+                self.payos_payout_client_id, self.payos_payout_api_key, self.payos_payout_checksum_key,
+            ))
+        ):
+            raise ValueError("Self-hosted academic features require protected TEST with the operational guard, no external Vision and no merchant credentials")
         if self.ai_standalone_image_search_live_enabled and not self.live_standalone_image_search_available:
             raise ValueError("LIVE standalone image search requires Commercial LIVE with local visual search and no raw Vision uploads")
         if self.shipping_voucher_hold_enabled and not self.shipping_voucher_preview_enabled:

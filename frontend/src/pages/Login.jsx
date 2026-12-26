@@ -41,7 +41,12 @@ export default function Login() {
   const [shaking, setShaking] = useState(false)
 
   useEffect(() => {
-    if (user) navigate(loginDestination(user.role, location.state?.from), { replace: true })
+    if (user) {
+      const destination = loginDestination(user.role, location.state?.from)
+      // Load the image-search document with its path-specific camera policy.
+      if (destination === '/image-search') window.location.replace(destination)
+      else navigate(destination, { replace: true })
+    }
   }, [user, navigate, location.state])
 
   const fail = message => {

@@ -117,8 +117,8 @@ from app.services.embedding_service import (EmbeddingProviderError, configured_e
     product_embedding_document, sanitize_embedding_text)
 from app.services.ai_quantity_service import (QuantityRequirement, match_quantity_variants,
     parse_quantity_requirement)
-from app.services.assistant_constraints import (WOMENS_DAY, budget_price, budget_scope, numeric_delivery_date,
-    without_numeric_dates, womens_day_occasion)
+from app.services.assistant_constraints import (MATERIAL_LABELS, WOMENS_DAY, budget_price, budget_scope,
+    material_intent, numeric_delivery_date, without_numeric_dates, womens_day_occasion)
 from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
 from app.services import academic_gemini, commercial_vision
 from app.services.vision_retrieval import describe_vision, rank_vision_matches
@@ -234,14 +234,17 @@ async def delivery_stream(websocket: WebSocket, order_id: int):
     try:
         protocols = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
         token = next((value for value in protocols if value and value != "flowerai"), "")
+        academic_stream = settings.self_hosted_academic_features_available
         if settings.protected_storefront:
             if not (proxy_authenticated(websocket.headers) and storefront_origin_matches(websocket)):
                 await websocket.close(code=4403)
                 return
             token = websocket.cookies.get(ACADEMIC_SESSION, "")
-        if "flowerai" not in protocols:
+        if "flowerai" not in protocols or (academic_stream and protocols != ["flowerai"]):
             await websocket.close(code=4401)
             return
+        if academic_stream:
+            db.execute(text("SET TRANSACTION READ ONLY"))
         try:
             user = current_user(token, db)
         except HTTPException:
@@ -253,6 +256,8 @@ async def delivery_stream(websocket: WebSocket, order_id: int):
             return
         def current_scope():
             with SessionLocal() as session:
+                if academic_stream:
+                    session.execute(text("SET TRANSACTION READ ONLY"))
                 return _delivery_stream_scope(session, order_id, current_user(token, session))
         await delivery_streams.connect(order_id, websocket, allowed_delivery_ids, current_scope)
     finally:
@@ -4495,6 +4500,8 @@ def _parse_ai_context(message: str, conversation: list[dict]):
     import re
     flowers = [("hoa hong", "Hoa hồng"), ("hong do", "Hoa hồng"), ("rose", "Hoa hồng"), ("huong duong", "Hướng dương"), ("sunflower", "Hướng dương"), ("tulip", "Tulip"), ("baby", "Baby"), ("cam tu cau", "Cẩm tú cầu"), ("ly", "Ly"), ("lan", "Lan"), ("cuc", "Cúc"), ("cam chuong", "Cẩm chướng"), ("mau don", "Mẫu đơn"), ("bo hon hop", "Bó hỗn hợp"), ("lavender", "Lavender"), ("oai huong", "Lavender"), ("sen da", "Sen đá"), ("xuong rong", "Xương rồng")]
     recent = conversation[-8:]
+    material = material_intent([str(turn.get("content", "")) for turn in recent
+                                if turn.get("role") == "user"] + [message])
     if settings.commercial_live:
         # A new flower-and-price search starts a fresh set of filters.
         # A price-only follow-up still inherits this latest search.
@@ -4741,7 +4748,7 @@ def _parse_ai_context(message: str, conversation: list[dict]):
             "budget_order_total": counted_budget and price_scope == "order_total",
             "budget_unit_clarification": counted_budget and price_scope in {"explicit_unit", "ambiguous"},
             "color": color, "flower_type": flower_type, "occasion": occasion, "city": city,
-            "catalog_occasion": catalog_occasion,
+            "catalog_occasion": catalog_occasion, "material": material,
             "excluded_flowers": sorted(excluded_flowers), "catalog_intent": catalog_intent,
             "district": district,
             "requested_date": requested_date, "date_label": date_label,
@@ -4783,6 +4790,9 @@ def _matches_ai_flower_type(product, hay: str, requested_type: str) -> bool:
 
 
 def _matches_catalog_intent(product, ctx):
+    material = ctx.get("material")
+    if material is not None and not material.allows(getattr(product, "material_type", None)):
+        return False
     return catalog_constraints(ctx.get('catalog_intent', {}),
         tuple(getattr(product,field,None) for field in ('name','description','flower_type','occasion','color')),
         flower=getattr(product,'flower_type',None), color=getattr(product,'color',None))
@@ -4798,6 +4808,17 @@ def _primary_catalog_flower(product, requested_type):
         color = getattr(product,'color',None)
         return catalog_matches(parse_catalog_query(requested_type)[0], (product.name,"",leading_type,"",color), flower=leading_type,color=color)
     return _matches_ai_flower_type(product, _norm_text(leading_type), requested_type)
+
+
+def _assistant_material_reply(ctx, cards, reply):
+    material = ctx.get("material")
+    if material is None:
+        return reply
+    if not cards and (material.required or material.excluded):
+        return f"{material.missing_reply()} {reply}"
+    if cards and material.preferred and any(card.material_type != material.preferred for card in cards):
+        return f"{reply} Chất liệu ưu tiên là {MATERIAL_LABELS[material.preferred]}. Các mẫu khác được ghi rõ chất liệu để bạn cân nhắc."
+    return reply
 
 
 def _product_ai_card(product, db: Session, requested_date=None, reason=None, *, variants=None, availability_snapshot=None):
@@ -5049,7 +5070,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
             generic_terms.update({"ma", "minh", "ban", "duoc", "voi", "tam", "bat", "xin", "nay", "ay", "gio"})
             generic_terms.update(alias.split()[0] for aliases in _AI_CATALOG_OCCASION_ALIASES.values() for alias in aliases)
         modifier = re.search(r"\bhoa\s+([a-z]+)", current)
-        if not ctx["flower_type"] and modifier and modifier.group(1) not in generic_terms:
+        if not ctx["flower_type"] and modifier and modifier.group(1) not in generic_terms | {"sap"}:
             return AIChatOut(intent="FLOWER_CLARIFICATION", reply="Mình chưa xác nhận được loại hoa bạn yêu cầu trong danh mục.")
     shop_rows = db.scalars(select(Shop).where(Shop.status == "ACTIVE").order_by(Shop.id)).all()
     if ctx["city"] or ctx["district"]:
@@ -5069,6 +5090,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
 
     for product in rows:
         if strict_recommendations and not any((ctx["flower_type"], ctx["excluded_flowers"], ctx["occasion"], ctx["color"],
+                ctx["material"].required, ctx["material"].excluded, ctx["material"].preferred,
                 ctx["referenced_product_ids"], re.search(r"\b(?:hoa|bo qua|lang qua)\b", current))):
             continue
         if not _matches_catalog_intent(product, ctx):
@@ -5249,6 +5271,9 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         ))
     else:
         scored.sort(key=lambda x: x[0], reverse=True)
+    preferred_material = ctx["material"].preferred
+    if preferred_material and not ctx["sort_preference"]:
+        scored.sort(key=lambda row: row[1].material_type != preferred_material)
     cards = []
     for _, product, reasons, eligible, eligibility_reason, matched, quantity_decision, variants, min_price in scored[:payload.max_products]:
         card_date = delivery_date if delivery_constraint else None
@@ -5317,6 +5342,8 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         suggestions = ["So sánh các mẫu trong ngân sách", "Mẫu nào giao ngày mai?", "Mẫu nào nhiều đánh giá hơn?", "Tư vấn giúp tôi chọn theo dịp tặng"]
     else:
         suggestions = ["Hoa hồng đỏ dưới 500k", "So sánh các mẫu phù hợp", "Mẫu nào giao hôm nay?", "Tư vấn giúp tôi chọn theo dịp tặng"]
+    if intent != "SHOP_SEARCH":
+        reply = _assistant_material_reply(ctx, cards, reply)
     comparison = {"product_ids": [p.id for p in cards[:4]], "criteria": ["Giá", "Đánh giá", "Lượt đánh giá", "Biến thể", "Khả năng giao hàng"]} if ctx["comparison"] else None
     return AIChatOut(reply=reply, intent=intent if cards or intent == "SHOP_SEARCH" else "NO_MATCH", products=cards, shops=shop_cards if intent == "SHOP_SEARCH" and (ctx["city"] or ctx["district"]) else [], suggestions=suggestions, comparison=comparison)
 
@@ -5661,7 +5688,8 @@ def _search_catalog(payload, user, db, ctx):
             ranked_cards.append((ranking_score, card))
 
         if not ranked_cards:
-            if settings.commercial_live and (fallback.products or ctx["budget"] is not None):
+            if settings.commercial_live and (fallback.products or ctx["budget"] is not None or
+                                             ctx["material"].required or ctx["material"].excluded):
                 return fallback
             return AIChatOut(intent="NO_MATCH", reply="Chưa có sản phẩm đáp ứng các điều kiện đã kiểm tra.",
                              retrieval_mode="semantic", semantic_enabled=True)
@@ -5680,6 +5708,9 @@ def _search_catalog(payload, user, db, ctx):
                          if ctx.get("budget_order_total") else Decimal(str(variant["price"]))) - ctx["budget"])
                     for variant in item[1].variants),
             ))
+        preferred_material = ctx["material"].preferred
+        if preferred_material and not ctx["sort_preference"]:
+            ranked_cards.sort(key=lambda item: item[1].material_type != preferred_material)
         cards = [card for _, card in ranked_cards[:payload.max_products]]
         if not any(card.relevance_score is not None for card in cards):
             return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
@@ -5698,7 +5729,7 @@ def _search_catalog(payload, user, db, ctx):
         intent = "PRODUCT_SEARCH" if fallback.intent in {"NO_MATCH", "DELIVERY_CLARIFICATION"} else fallback.intent
         comparison = (fallback.comparison.model_copy(update={"product_ids": [card.id for card in cards[:4]]})
                       if fallback.comparison else None)
-        return AIChatOut(reply=reply, intent=intent, products=cards, shops=fallback.shops,
+        return AIChatOut(reply=_assistant_material_reply(ctx, cards, reply), intent=intent, products=cards, shops=fallback.shops,
                          suggestions=fallback.suggestions, comparison=comparison,
                          retrieval_mode="semantic", semantic_enabled=True)
     except (EmbeddingProviderError, SQLAlchemyError, ValueError) as exc:
@@ -5787,7 +5818,8 @@ def ai_capabilities():
                                   'download_required':True,'weights_bytes':63267466,
                                   'requires_active_customer':True,'species_recognition':False},
             'standalone_visual_search': {'enabled': _standalone_visual_search_enabled(),
-                                         'requires_active_customer': settings.live_standalone_image_search_available},
+                                         'requires_active_customer': (settings.live_standalone_image_search_available
+                                                                      or settings.self_hosted_academic_image_search_available)},
             'external_vision':{'enabled':bool(settings.commercial_live and settings.commercial_vision_customer_uploads_enabled
                                               and settings.ai_gemini_vision_enabled and not settings.recovery_mode),
                                'requires_explicit_consent':True}}
@@ -5929,7 +5961,7 @@ def _local_visual_search(vector,ctx,db,image_sha256=None, *, filters=None):
 
 
 def _standalone_visual_search_enabled():
-    return settings.live_standalone_image_search_available or (
+    return settings.live_standalone_image_search_available or settings.self_hosted_academic_image_search_available or (
         settings.commercial_live and settings.commercial_data_mode == 'TEST'
         and settings.ai_local_visual_search_enabled and settings.ai_standalone_image_search_enabled
         and not settings.recovery_mode and not settings.commercial_operational_guard_enabled
@@ -5962,10 +5994,10 @@ def _validate_visual_descriptor(vector, descriptor):
 
 @router.post('/catalog/image-search', response_model=AIChatOut)
 def catalog_image_search(payload: CatalogImageSearchIn, request: Request, db: Session = Depends(get_db)):
-    """Catalog lookup accepting a local embedding only. LIVE requires an active Customer."""
+    """Catalog lookup accepting a local embedding only."""
     if not _standalone_visual_search_enabled():
         raise HTTPException(503, 'Tìm ảnh sản phẩm chưa khả dụng.')
-    if settings.live_standalone_image_search_available:
+    if settings.live_standalone_image_search_available or settings.self_hosted_academic_image_search_available:
         principal = current_user(request_token(request, None), db)
         if principal.role != 'CUSTOMER':
             raise HTTPException(403, 'Chỉ tài khoản Khách hàng được tìm ảnh sản phẩm.')
