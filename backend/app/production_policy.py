@@ -67,6 +67,14 @@ COD_WRITES = (
     ('POST', r'/orders/(?P<order>[1-9][0-9]*)/receipt/handoffs/[1-9][0-9]*/confirm'),
 )
 
+PREPAID_PILOT_FULFILLMENT = (
+    ('PATCH', r'/seller/orders/(?P<parcel>[1-9][0-9]*)/status'),
+    ('POST', r'/admin/delivery-jobs/(?P<job>[1-9][0-9]*)/(?:assign|release-driver)'),
+    ('POST', r'/drivers/jobs/(?P<job>[1-9][0-9]*)/(?:accept|reject|arrived-shop|picked-up|arrived-customer|complete|failed-attempt|complete-return|photos|review-return)'),
+    ('DELETE', r'/drivers/jobs/(?P<job>[1-9][0-9]*)/photos/[1-9][0-9]*'),
+    ('POST', r'/delivery-incidents/(?P<parcel>[1-9][0-9]*)/return-inspection'),
+)
+
 
 def operational_guard() -> bool:
     return settings.commercial_live and settings.commercial_operational_guard_enabled
@@ -89,19 +97,26 @@ class ProductionWritePolicy:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if not operational_guard() or scope['type'] not in {'http', 'websocket'}:
+        if scope['type'] not in {'http', 'websocket'}:
             return await self.app(scope, receive, send)
+        guarded = operational_guard()
         if scope['type'] == 'websocket':
             # No unreviewed alternate writer; existing authorized HTTP fallback remains.
-            return await send({'type': 'websocket.close', 'code': 1013})
+            if guarded:
+                return await send({'type': 'websocket.close', 'code': 1013})
+            return await self.app(scope, receive, send)
+        if not scope['path'].startswith(PREFIX + '/'):
+            return await self.app(scope, receive, send)
         path = scope['path'].removeprefix(PREFIX).rstrip('/')
         method = scope['method']
-        if not scope['path'].startswith(PREFIX + '/'):
+        visual_lookup = (method == 'POST' and path == '/catalog/image-search'
+                         and settings.live_standalone_image_search_available)
+        if not guarded and not visual_lookup:
             return await self.app(scope, receive, send)
         if settings.recovery_mode:
             response = JSONResponse({'detail': 'Hệ thống đang bảo trì.'}, 503, headers={'Retry-After': '60'})
             return await response(scope, receive, send)
-        read_only = method in {'GET', 'HEAD'} or (method == 'POST' and path == '/admin/payments/payos/lookup')
+        read_only = visual_lookup or method in {'GET', 'HEAD'} or (method == 'POST' and path == '/admin/payments/payos/lookup')
         # OAuth callback and the existing shop-code allocator are reviewed, nonfinancial writes.
         if method == 'GET' and (path == '/auth/social/google/callback' or path == '/seller/shop'):
             read_only = False
@@ -142,6 +157,40 @@ class ProductionWritePolicy:
                             return payos_orders.guarded_pilot_order_id_allowed(db, order_id)
                     if await run_in_threadpool(pilot_eligible):
                         return await self.app(scope, receive, send)
+        if settings.payos_limited_live_fulfillment_enabled:
+            from app.services import limited_payos
+            for required_method, pattern in PREPAID_PILOT_FULFILLMENT:
+                match = re.fullmatch(pattern, path)
+                if method == required_method and match:
+                    kind, value = next(iter(match.groupdict().items()))
+                    from starlette.concurrency import run_in_threadpool
+
+                    action = path.rsplit('/', 1)[-1]
+                    review_only_route = action in {'review-return', 'return-inspection'}
+                    review_allowed = method == 'POST' and action in {
+                        'review-return', 'photos', 'complete-return', 'return-inspection',
+                    }
+
+                    def paid_order_scope():
+                        from app.database import SessionLocal
+                        with SessionLocal() as db:
+                            order_id = commercial_cod.resource_order(db, kind, int(value))
+                            if not review_only_route and limited_payos.paid_fulfillment_allowed(db, order_id):
+                                return order_id, False
+                            if review_allowed and limited_payos.paid_fulfillment_allowed(db, order_id, review_return=True):
+                                return order_id, True
+                            return None
+
+                    if (order_scope := await run_in_threadpool(paid_order_scope)) is not None:
+                        allowed_order, review_return = order_scope
+                        token = limited_payos.fulfillment_order.set(allowed_order)
+                        review_token = limited_payos.review_return_only.set(review_return)
+                        try:
+                            return await self.app(scope, receive, send)
+                        finally:
+                            limited_payos.review_return_only.reset(review_token)
+                            limited_payos.fulfillment_order.reset(token)
+                    break
         if commercial_cod.enabled():
             if method == 'POST' and path in {'/orders/checkout', '/delivery-estimate', '/delivery-quote', '/orders/external/quote', '/drivers/status', '/drivers/location', '/admin/finance/confirmation'}:
                 return await self.app(scope, receive, send)

@@ -349,7 +349,7 @@ def continue_delivery(local_target, funded_checkout, order, net, source, entitle
         """), {"id": parcel}).one()
         assert entry == (money, goods_due, entitlement, remittance, support)
         assert local_shipping_funding.balance_breakdown(db, 3) == (0, 8_703 if source == "SELLER_FUNDED" else 0)
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(timezone(timedelta(hours=7))).date()
     params = {"start": (today-timedelta(days=1)).isoformat(), "end": (today+timedelta(days=1)).isoformat()}
     mis_before = checked(client.get("/api/v1/admin/mis/finance", params=params))
     before = next(row for row in mis_before["rows"] if row["seller_order_id"] == parcel)

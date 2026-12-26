@@ -148,6 +148,7 @@ def reconcile_parcel(db: Session, parcel_id, actor, custody, evidence, shipping_
             or order.payment_status != payment.status
             or not payment.paid_at or not payment.transaction_code or payment.method not in {"COD", "WALLET", "PAYOS"}):
         raise HTTPException(409, "Đơn chưa có thanh toán đủ đã xác minh hoặc cần đối soát hoàn tiền")
+    reconciliation.validate_live_payos_collection(db, order)
     seller = db.get(Seller, parcel.seller_id)
     if not seller or not seller.user or seller.user.status != "ACTIVE" or seller.user.role != "SELLER":
         raise HTTPException(409, "Tài khoản Seller không khả dụng")

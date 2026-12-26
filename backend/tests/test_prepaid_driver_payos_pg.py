@@ -403,7 +403,7 @@ def exercise_prepaid_delivery(prepaid_driver_target, shipping_order_target, fund
 
     actor[0] = 1
     assert confirmed(funded_checkout, settle_url, settlement | {'custody': 'DIRECT'})[0].status_code == 409
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(timezone(timedelta(hours=7))).date()
     report_query = {'start': (today - timedelta(days=1)).isoformat(), 'end': (today + timedelta(days=1)).isoformat()}
     if source:
         candidates = checked(client.get('/api/v1/admin/finance/settlements'))

@@ -7,6 +7,7 @@ from threading import Barrier
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
+import json
 import os
 import secrets
 
@@ -51,6 +52,46 @@ def create_response(key, data, link=LINK):
     return signed(key, dict(orderCode=data['orderCode'], amount=data['amount'], status='PENDING', currency='VND',
                             paymentLinkId=link, checkoutUrl=f'https://pay.payos.vn/web/{link}',
                             qrCode='00020101021238570010'))
+
+
+@pytest.mark.parametrize('mode', ['TEST', 'LIVE'])
+def test_unmatched_callback_cannot_ack_commercial_live_payment(monkeypatch, mode):
+    db = SimpleNamespace(rollback=lambda: pytest.fail('Valid notification should not roll back'))
+    key = secrets.token_hex(16)
+    monkeypatch.setattr(payos_routes, 'settings', SimpleNamespace(commercial_live=True, commercial_data_mode=mode))
+    monkeypatch.setattr(payos_routes, 'operational_guard', lambda: False)
+    monkeypatch.setattr(payos_routes, '_require_order_ledger', lambda _: None)
+    monkeypatch.setattr(payos_routes, 'gateway', lambda: PayOSCheckout('fixture', 'fixture', key))
+    monkeypatch.setattr(payos_routes.payment_policy, 'mock_reconciliation_available', lambda _: False)
+    monkeypatch.setattr(payos_routes.limited_payos, 'configured', lambda: False)
+    monkeypatch.setattr(payos_routes.funding, 'schema_exists', lambda _: False)
+    monkeypatch.setattr(payos_routes, 'payos_attempt_by_code', lambda *_: None)
+    payload = json.dumps(signed(key, dict(orderCode=1000000000000, amount=66200,
+        currency='VND', paymentLinkId=LINK, code='00', reference='fixture-pay-ref'))).encode()
+    if mode == 'TEST':
+        assert payos_routes._receive_notification(payload, db) is None
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            payos_routes._receive_notification(payload, db)
+        assert rejected.value.status_code == 503
+        assert rejected.value.detail == 'PAYMENT_REFERENCE_NOT_FOUND'
+        assert rejected.value.headers == {'Retry-After': '60'}
+
+
+@pytest.mark.parametrize('changes', [{}, {'amount': 66201}, {'currency': 'USD'}, {'reference': ''}])
+def test_early_callback_validated_before_retry_even_without_test_inbox(monkeypatch, changes):
+    key = secrets.token_hex(16)
+    adapter = PayOSCheckout('fixture', 'fixture', key)
+    intent = PaymentIntent('1000000000000', 'fixture', 66200)
+    data = dict(orderCode=int(intent.reference), amount=intent.amount_vnd,
+                currency='VND', paymentLinkId=LINK, code='00', reference='fixture-pay-ref') | changes
+    monkeypatch.setattr(payos_routes.financial_ledger_w03, 'active', lambda _: False)
+    db = SimpleNamespace(commit=lambda: pytest.fail('Unbound callback must not commit'))
+    if 'currency' in changes or 'reference' in changes:
+        with pytest.raises(PaymentProtocolError):
+            payos_routes._keep_early_callback(db, adapter, signed(key, data), data, intent)
+    else:
+        assert payos_routes._keep_early_callback(db, adapter, signed(key, data), data, intent) is None
 
 
 def test_sdk_wire_format_and_duplicate_json_rejected():
@@ -591,6 +632,78 @@ def test_pg_timeout_reconcile_late_payment_and_rollback_guard(pilot, monkeypatch
         connection.execute(down)
     connection.execute('ROLLBACK')
     assert connection.execute('SELECT count(*) FROM external_payment_receipts').fetchone()[0] >= 1
+
+
+@pytest.mark.parametrize('response_lost', [False, True])
+def test_pg_direct_cancel_requires_reconciliation_once_payos_attempt_exists(pilot, monkeypatch, response_lost):
+    sessions, key, (order_id, buyer_id, _, _) = pilot
+    link = uuid4().hex
+
+    def transport(_method, _path, data, _headers):
+        if response_lost:
+            raise PayOSUnavailable('Synthetic lost response')
+        return create_response(key, data, link)
+
+    _, attempt = _create(pilot, monkeypatch, transport)
+    assert attempt['status'] == ('UNKNOWN' if response_lost else 'PENDING')
+    assert bool(attempt['provider_link_id']) is not response_lost
+    with sessions() as db, pytest.raises(HTTPException) as rejected:
+        routes.cancel_order(order_id, db.get(User, buyer_id), db)
+    assert rejected.value.status_code == 409
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        assert order.status == 'PENDING_PAYMENT'
+        assert order.payment.status == 'PENDING'
+        assert not order.items[0].inventory_reservation.get('released', False)
+        assert db.get(ProductVariant, order.items[0].variant_id).stock_quantity == 1
+        assert payos_attempt(db, order_id)['status'] == attempt['status']
+
+
+def test_pg_direct_cancel_unissued_payos_order_releases_reservation(pilot):
+    sessions, _, (order_id, buyer_id, _, _) = pilot
+    with sessions() as db:
+        assert payos_attempt(db, order_id) is None
+        order = routes.cancel_order(order_id, db.get(User, buyer_id), db)
+        assert order.status == order.payment.status == 'CANCELLED'
+        assert order.items[0].inventory_reservation['released']
+        assert db.get(ProductVariant, order.items[0].variant_id).stock_quantity == 2
+
+
+def test_pg_direct_cancel_cannot_race_a_paid_payos_callback(pilot, monkeypatch):
+    sessions, key, (order_id, buyer_id, _, _) = pilot
+    link = uuid4().hex
+    _, attempt = _create(pilot, monkeypatch, lambda _method, _path, data, _headers: create_response(key, data, link))
+    transfer = 'bank-' + secrets.token_hex(10)
+    event = dict(orderCode=int(attempt['reference']), amount=125000, currency='VND', paymentLinkId=link,
+                 code='00', reference=transfer)
+    body = json.dumps(signed(key, event)).encode()
+    barrier = Barrier(2, timeout=10)
+
+    def cancel():
+        with sessions() as db:
+            buyer = db.get(User, buyer_id)
+            barrier.wait()
+            with pytest.raises(HTTPException) as rejected:
+                routes.cancel_order(order_id, buyer, db)
+            assert rejected.value.status_code == 409
+
+    def receive():
+        with sessions() as db:
+            barrier.wait()
+            payos_routes._receive_notification(body, db)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cancel_result, receive_result = pool.submit(cancel), pool.submit(receive)
+        cancel_result.result(timeout=20)
+        receive_result.result(timeout=20)
+    with sessions() as db:
+        order = db.get(Order, order_id)
+        assert order.status == 'CONFIRMED'
+        assert order.payment.status == 'PAID'
+        assert not order.items[0].inventory_reservation.get('released', False)
+        assert db.execute(text(
+            'SELECT disposition FROM public.external_payment_receipts WHERE attempt_id=:id'
+        ), {'id': attempt['id']}).scalars().all() == ['APPLIED']
 
 
 def test_pg_verified_unpaid_cancellation_releases_inventory_once(pilot, monkeypatch):

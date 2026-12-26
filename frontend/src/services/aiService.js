@@ -186,12 +186,12 @@ export async function sendAIImage(file, conversation = [], signal, { localModel,
 }
 
 
-export async function searchCatalogImage(embedding, filters, signal) {
+export async function searchCatalogImage(embedding, filters, signal, requiresCustomer = false) {
   const result = normalizeImageSearchResult(await api.catalogImageSearch({
     local_embedding: embedding.vector,
     local_model: embedding.model,
     local_image_sha256: embedding.image_sha256,
     ...filters,
-  }, signal))
+  }, signal, requiresCustomer))
   return { status: result.image_status, message: result.reply, products: enrichProducts(result.products) }
 }

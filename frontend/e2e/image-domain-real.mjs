@@ -15,7 +15,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 process.env.VITE_COMMERCIAL_LIVE = 'true'
 process.env.VITE_ACADEMIC_DEMO = 'false'
 const { createServer } = await import('vite')
-const vite = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+// Prebundle the lazy worker dependency before opening the widget. A late Vite
+// optimizer reload would reset the conversation during the first image search.
+const vite = await createServer({
+  root,
+  cacheDir: path.join(out, 'vite-cache'),
+  optimizeDeps: { include: ['onnxruntime-web/wasm'] },
+  server: { host: '127.0.0.1', port: 0, hmr: false },
+  logLevel: 'error',
+})
 await vite.listen()
 const origin = `http://127.0.0.1:${vite.httpServer.address().port}`
 const tokenScript = "import os,psycopg;from types import SimpleNamespace;from app.auth import create_token;c=psycopg.connect(os.environ['IMAGE_VECTOR_POSTGRES_URL']);uid,role,sv=c.execute('SELECT id,role,session_version FROM users WHERE id=3').fetchone();print(create_token(SimpleNamespace(id=uid,role=role,session_version=sv)))"

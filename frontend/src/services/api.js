@@ -456,8 +456,8 @@ export const api = {
   searchCatalogSemantically: (body, signal) => requestWithDeadline('/ai/search', signal, 20000, {
     method: 'POST', body: JSON.stringify(body),
   }),
-  catalogImageSearch: (payload, signal) => request('/catalog/image-search', {
-    method: 'POST', body: JSON.stringify(payload), credentials: 'omit', signal,
+  catalogImageSearch: (payload, signal, requiresCustomer = false) => request('/catalog/image-search', {
+    method: 'POST', body: JSON.stringify(payload), credentials: requiresCustomer ? 'same-origin' : 'omit', signal,
   }),
   aiCapabilities: signal => request('/ai/capabilities', { signal }),
   aiImageSearch: (file, conversation = [], signal, local) => {
@@ -517,6 +517,7 @@ export const api = {
   driverConfirmAdvanceReturn: (id, file, amount) => uploadFile(`/drivers/jobs/${id}/cod-advance-return-confirm`, file, {amount}, 'evidence_file'),
   driverReportFailedAttempt: (id, body) => request(`/drivers/jobs/${id}/failed-attempt`, {method:'POST',body:JSON.stringify(body)}),
   driverCompleteReturn: id => request(`/drivers/jobs/${id}/complete-return`, {method:'POST'}),
+  driverPayosReviewReturn: id => request(`/drivers/jobs/${id}/review-return`, {method:'POST'}),
   driverDeletePhoto: (jobId, photoId) => request(`/drivers/jobs/${jobId}/photos/${photoId}`,{method:'DELETE'}),
   driverGetPhotos: (id) => request(`/drivers/jobs/${id}/photos`),
   driverStatus: body => request('/drivers/status',{method:'POST',body:JSON.stringify(body)}),

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import and_, case, func, not_, or_, select, text, true, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.services import product_chat_policy
 from app.auth import (
@@ -100,7 +100,7 @@ from app.services.email_service import EmailDeliveryError, send_otp_email
 from app.services.grabexpress_service import verify_signature as verify_grab_signature, webhook_fields as grab_webhook_fields
 from app.services import delivery_attempts as attempts, dispatch_cutoff
 from app.services.driver_service import (ACTIVE_JOB_STATUSES, TRANSITIONS, DriverWorkflowError, accept_job, begin_driver_search, _assign_locked_driver, standard_sla_window,
-    complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
+    begin_payos_review_return, complete_job, complete_job_with_photos, complete_failed_return, count_job_photos, customer_otp, dispatch_pickup_verified,
     _set_delivery_otp,
     ensure_delivery_job, prepare_live_dispatch, record_transition, reject_job, report_failed_delivery)
 from app.services.delivery_geofence import (
@@ -117,6 +117,8 @@ from app.services.embedding_service import (EmbeddingProviderError, configured_e
     product_embedding_document, sanitize_embedding_text)
 from app.services.ai_quantity_service import (QuantityRequirement, match_quantity_variants,
     parse_quantity_requirement)
+from app.services.assistant_constraints import (WOMENS_DAY, budget_price, budget_scope, numeric_delivery_date,
+    without_numeric_dates, womens_day_occasion)
 from app.services.vector_search_service import semantic_candidate_ids, upsert_product_embedding
 from app.services import academic_gemini, commercial_vision
 from app.services.vision_retrieval import describe_vision, rank_vision_matches
@@ -125,7 +127,7 @@ from app.services.payos_orders import (
     LINK_LIFETIME, checkout_amount_allowed, checkout_available as payos_checkout_available, slot_start, whole_vnd,
 )
 from app.commercial_runtime import order_origin
-from app.services.payment_attempts import payos_attempt, payos_routing_quote, record_payos_routing_quote
+from app.services.payment_attempts import payos_attempt, payos_routing_quote, payos_schema_exists, record_payos_routing_quote
 from app.services.payment_providers import PaymentProtocolError
 
 router = APIRouter()
@@ -326,9 +328,13 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
     share_location = not settings.commercial_live or (active and job.driver and job.driver.status in {"AVAILABLE", "BUSY"})
     share_recipient = not (settings.commercial_live and driver_view and not active)
     sla_start, sla_deadline = standard_sla_window(delivery) if delivery else (None, None)
+    payment_review_return = False
+    if (driver_view and settings.payos_limited_live_fulfillment_enabled and order
+            and job.status in {'DRIVER_TO_CUSTOMER', 'ARRIVED_AT_CUSTOMER'} and job.picked_up_at
+            and (job_session := object_session(job)) is not None):
+        payment_review_return = limited_payos.paid_fulfillment_allowed(job_session, order.id, review_return=True)
     cod_data = cod.job_cod(job)
     if driver_view and cod_data and job.status == "DELIVERED" and settings.commercial_live:
-        from sqlalchemy.orm import object_session
         from app.services import local_shipping_remittance
 
         db = object_session(job)
@@ -342,6 +348,7 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
         "order_id": order.id if order else None, "order_code": order.order_code if order else None,
         "seller_order_id": seller_order.id if seller_order else None,
         "cod": cod_data,
+        "payment_review_return": payment_review_return,
         "driver_id": job.driver_id, "assigned_at": job.assigned_at, "accepted_at": job.accepted_at,
         "picked_up_at": job.picked_up_at, "delivered_at": job.delivered_at,
         "delivery": {
@@ -388,7 +395,7 @@ def _driver_job_payload(job: DeliveryJob, *, driver_view: bool = False) -> dict:
 def _lock_job_order(db: Session, job_id: int) -> None:
     _acquire_sqlite_write_lock(db, "Another delivery or payment update is in progress")
     dispatch_cutoff.lock_order_for_job(db, job_id)
-    commercial_cod.require_resource(db, 'job', job_id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job_id)
 
 
 def _get_driver_job(db: Session, job_id: int, lock: bool = False, lock_order: bool = False) -> DeliveryJob:
@@ -536,7 +543,9 @@ def _advance_driver_job(job_id: int, user: User, db: Session, expected: str, tar
             _set_delivery_otp(job, timedelta(minutes=15))
         if target == "PICKED_UP":
             job.picked_up_at = _legacy_utc_now()
-            inventory_costing_service.record_pickup(db, job.delivery.seller_order, transition)
+            parcel = job.delivery.seller_order
+            if parcel is None or db.info.get('payos_pilot_fulfillment_order_id') != parcel.order_id:
+                inventory_costing_service.record_pickup(db, parcel, transition)
             record_transition(db, job, "DRIVER_TO_CUSTOMER", user.id)
             if job.delivery and job.delivery.seller_order:
                 job.delivery.seller_order.status = "DELIVERING"
@@ -598,7 +607,7 @@ def driver_complete_job(job_id: int, payload: dict | None = Body(default=None), 
                            "checked_at": _legacy_utc_now().isoformat()},
         ))
         parcel = job.delivery.seller_order if job.delivery else None
-        if parcel:
+        if parcel and db.info.get('payos_pilot_fulfillment_order_id') != parcel.order_id:
             db.flush()
             commercial_loyalty.sync_order_award(db, parcel.order)
         db.commit()
@@ -641,9 +650,24 @@ def driver_complete_failed_return(job_id: int, user: User = Depends(current_user
     try:
         complete_failed_return(db, job, profile, user.id)
         parcel = job.delivery.seller_order if job.delivery else None
-        if parcel:
+        if parcel and db.info.get('payos_pilot_fulfillment_order_id') != parcel.order_id:
             db.flush()
             commercial_loyalty.sync_order_award(db, parcel.order)
+        db.commit()
+    except DriverWorkflowError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, exc.message)
+    _publish_delivery_update(job)
+    return _driver_job_payload(job, driver_view=True)
+
+
+@router.post("/drivers/jobs/{job_id}/review-return")
+def driver_payos_review_return(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_driver(user, db)
+    job = _get_driver_job(db, job_id, lock=True, lock_order=True)
+    profile = _require_driver(user, db, lock=True)
+    try:
+        begin_payos_review_return(db, job, profile, user.id)
         db.commit()
     except DriverWorkflowError as exc:
         db.rollback()
@@ -736,13 +760,7 @@ def _is_pickup_upload(job: DeliveryJob) -> bool:
 
 
 def _count_current_cycle_pickup_photos(db: Session, job: DeliveryJob) -> int:
-    photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
-    return sum(
-        1 for photo in photos
-        if attempts.current_photo(job, photo) and _photo_phase(photo, job) == "PICKUP"
-        and (job.assigned_at is None or photo.uploaded_at is not None and photo.uploaded_at >= job.assigned_at)
-        and (not settings.commercial_live or attempts.photo_bytes_available(photo))
-    )
+    return count_job_photos(db, job, "PICKUP")
 
 
 def _photo_payload(photo: DeliveryPhoto) -> dict:
@@ -784,12 +802,15 @@ async def driver_upload_photo(
     ct, ext = _validated_photo(data, file.filename or "", (file.content_type or "").lower())
     digest = hashlib.sha256(data).hexdigest() if request_key else None
     requested_phase = (phase or ("PICKUP" if _is_pickup_upload(job) else "DELIVERY")).strip().upper()
+    if limited_payos.review_return_only.get() and requested_phase != 'RETURN_TO_SHOP':
+        raise HTTPException(409, 'Đơn đang đối soát. Chỉ được tải ảnh bàn giao lại cho shop.')
     if request_key:
         prior = next((event.metadata_json for event in job.events if event.event_type == "PHOTO_UPLOADED"
                       and event.metadata_json.get("request_key") == request_key), None)
         if prior:
             photo = db.get(DeliveryPhoto, prior["photo_id"])
-            if (not photo or not attempts.current_photo(job, photo) or photo.driver_id != profile.id
+            current = attempts.current_pickup_photo if prior.get("phase") == "PICKUP" else attempts.current_photo
+            if (not photo or not current(job, photo) or photo.driver_id != profile.id
                     or prior.get("sha256") != digest or phase and requested_phase != prior.get("phase")):
                 raise HTTPException(409, "Mã gửi ảnh đã dùng cho ảnh khác hoặc lần giao đã đóng.")
             return _upload_result(db, job, photo, prior["phase"])
@@ -806,7 +827,8 @@ async def driver_upload_photo(
         raise HTTPException(409, "Ảnh không đúng giai đoạn hiện tại của chuyến giao.")
     if settings.commercial_live:
         uploaded = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job_id)).all()
-        total = sum(1 for photo in uploaded if attempts.current_photo(job, photo) and _photo_phase(photo, job) == requested_phase)
+        current = attempts.current_pickup_photo if requested_phase == "PICKUP" else attempts.current_photo
+        total = sum(1 for photo in uploaded if current(job, photo) and _photo_phase(photo, job) == requested_phase)
         if total >= _MAX_JOB_PHOTOS_PER_PHASE:
             raise HTTPException(409, f"Mỗi bước được gửi tối đa {_MAX_JOB_PHOTOS_PER_PHASE} ảnh.")
     distance_meters = None
@@ -1914,7 +1936,8 @@ def admin_list_delivery_jobs(user: User = Depends(current_user), db: Session = D
             approval = _incident_refund_approval(db, job.id)
             preview["pending_approval"] = not approval or approval.metadata_json.get("amount") != preview["amount"]
         operations = operations_capabilities.for_parcel(job.delivery.seller_order if job.delivery else None, user, eligible)
-        if preview and not operations['business_write_allowed']:
+        if preview and (not operations['business_write_allowed'] or (
+                commercial_cod.guarded() and is_payos_delivery(job.delivery))):
             preview['eligible'] = False
         output.append({**_driver_job_payload(job), "failed_return_refund": preview, "operations": operations})
     return output
@@ -2191,13 +2214,17 @@ def delivery_incident(parcel_id: int, user: User = Depends(current_user), db: Se
                      "previous": event.metadata_json.get("previous"), "updated": event.metadata_json.get("updated")}
                     for event in reversed(job.events) if event.event_type in {
                         "INCIDENT_SCHEDULE_PROPOSED", attempts.SCHEDULE_ACCEPTED, attempts.RETRY_EVENT,
-                        "FAILED_DELIVERY_RETURN_STARTED", "FAILED_DELIVERY_RETURNED", "FAILED_RETURN_REFUNDED",
+                        "FAILED_DELIVERY_RETURN_STARTED", "PAYOS_REVIEW_RETURN_STARTED", "FAILED_DELIVERY_RETURNED", "FAILED_RETURN_REFUNDED",
                         "ADMIN_PREPAID_CANCELLED", "ADMIN_INCIDENT_CANCELLED", "ADMIN_DRIVER_RELEASED",
                         "ADMIN_INCIDENT_DRIVER_ASSIGNED", "INCIDENT_RETURN_INSPECTED"}][:30] if job else [],
         "requests": _incident_requests(job, audit, refund, proposal, cases, user) if job else [],
         **parcel_sla(delivery, parcel.status, _legacy_utc_now()),
     }
-    return operations_capabilities.mask_locked_incident(payload, operations)
+    masked = operations_capabilities.mask_locked_incident(payload, operations)
+    if (user.role == "SELLER" and job and job.status == "FAILED" and return_evidence
+            and limited_payos.paid_fulfillment_allowed(db, order.id, review_return=True)):
+        masked["can_inspect_return"] = True
+    return masked
 
 
 @router.post("/delivery-incidents/{parcel_id}/request")
@@ -2331,7 +2358,8 @@ def inspect_incident_return(parcel_id: int, photo_id: Annotated[int, Body()],
     if not photo or _photo_phase(photo, job) != "RETURN_TO_SHOP":
         raise HTTPException(422, "Chọn chứng từ trả thuộc lần giao này")
     path = Path(photo.file_path).resolve()
-    if path.parent != _MEDIA_DIR.resolve() or not path.is_file():
+    if (path.parent != _MEDIA_DIR.resolve() or not path.is_file()
+            or limited_payos.review_return_only.get() and not attempts.photo_bytes_available(photo)):
         raise HTTPException(409, "Không đọc được ảnh trả hàng")
     if len(reason.strip()) < 5:
         raise HTTPException(422, "Nhập ghi chú kiểm hàng")
@@ -2687,7 +2715,7 @@ def admin_assign_driver(job_id: int, payload: AdminAssignDriverIn, user: User = 
     reason = payload.reason.strip() if payload.reason else None
     if reason is not None and len(reason) < 5:
         raise HTTPException(422, "Nhập lý do phân công ít nhất 5 ký tự")
-    commercial_cod.require_resource(db, 'job', job_id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job_id)
     provider = _road_distance_provider()
     prepared = None
     if isinstance(provider, MotorcycleRouteProvider):
@@ -2818,11 +2846,12 @@ def customer_delivery_otp(order_id: int, user: User = Depends(current_user), db:
         raise HTTPException(404, "Order not found")
     jobs = db.scalars(select(DeliveryJob).join(Delivery).join(SellerOrder).where(SellerOrder.order_id == order.id)).all()
     response = []
+    payment_review = limited_payos.paid_fulfillment_allowed(db, order.id, review_return=True)
     for job in jobs:
         code = None
         show_code = (job.status == "ARRIVED_AT_CUSTOMER" if settings.commercial_live
                      else job.status not in {"DELIVERED", "CANCELLED", "FAILED", "EXPIRED"})
-        if job.otp_hash and show_code:
+        if job.otp_hash and show_code and not payment_review:
             try:
                 code = customer_otp(job)
             except DriverWorkflowError:
@@ -4280,7 +4309,7 @@ def _parse_vietnamese_budget(message: str) -> dict:
     """Parse Vietnamese VND amounts while retaining existing target/max/min semantics."""
     import re
 
-    normalized = _norm_text(message)
+    normalized = without_numeric_dates(_norm_text(message))
     digit_number = r"\d+(?:[.,]\d+)*"
     # Common one-word Vietnamese numerals cover natural phrases such as
     # “ba trăm nghìn” and “một triệu”. This is deliberately not a full
@@ -4393,6 +4422,9 @@ def _parse_vietnamese_budget(message: str) -> dict:
         prefix = normalized[: match.start()]
         qualifier_matches = list(qualifier_pattern.finditer(prefix))
         qualifier = qualifier_matches[-1].group("qualifier") if qualifier_matches else None
+        if qualifier and not re.fullmatch(r"[\s:：]*(?:(?:la|muc|gia)\b[\s:：]*){0,2}",
+                                          prefix[qualifier_matches[-1].end():]):
+            qualifier = None
         digits = re.sub(r"[.,]", "", raw_number)
         is_word_number = raw_number in number_word_values
         plausible = bool(raw_unit) or (
@@ -4441,6 +4473,24 @@ def _has_delivery_deadline(normalized: str) -> bool:
     ))
 
 
+_AI_CATALOG_OCCASION_ALIASES = {
+    "Sinh nhật": ("sinh nhat", "hoa sinh nhat"),
+    "Cưới": ("dam cuoi", "hoa cuoi", "le cuoi"),
+    "Khai trương": ("khai truong",),
+    "Tốt nghiệp": ("tot nghiep",),
+    "Kỷ niệm": ("ky niem",),
+    "Giáng sinh": ("giang sinh", "noel", "christmas"),
+    "Tình yêu": ("tinh yeu", "valentine", "to tinh"),
+    "8/3": ("08/03", "ngay quoc te phu nu", "quoc te phu nu"),
+}
+
+
+def _matches_ai_catalog_occasion(product, occasion: str) -> bool:
+    tags = re.split(r"[,;|\n]|(?<!\d)/|/(?!\d)", _norm_text(product.occasion))
+    accepted_tags = {_norm_text(occasion), *_AI_CATALOG_OCCASION_ALIASES[occasion]}
+    return any(tag.strip() in accepted_tags for tag in tags)
+
+
 def _parse_ai_context(message: str, conversation: list[dict]):
     import re
     flowers = [("hoa hong", "Hoa hồng"), ("hong do", "Hoa hồng"), ("rose", "Hoa hồng"), ("huong duong", "Hướng dương"), ("sunflower", "Hướng dương"), ("tulip", "Tulip"), ("baby", "Baby"), ("cam tu cau", "Cẩm tú cầu"), ("ly", "Ly"), ("lan", "Lan"), ("cuc", "Cúc"), ("cam chuong", "Cẩm chướng"), ("mau don", "Mẫu đơn"), ("bo hon hop", "Bó hỗn hợp"), ("lavender", "Lavender"), ("oai huong", "Lavender"), ("sen da", "Sen đá"), ("xuong rong", "Xương rồng")]
@@ -4484,12 +4534,15 @@ def _parse_ai_context(message: str, conversation: list[dict]):
     turns = [*previous, message]
     budget_reset = r"\b(?:bo|xoa) (?:gioi han gia|ngan sach)|\bkhong gioi han (?:gia|ngan sach)|\bgia nao cung duoc\b"
     parsed_budget = _parse_vietnamese_budget("")
+    price_scope = None
     for turn in turns:
         normalized_turn = _norm_text(turn)
         if re.search(budget_reset, normalized_turn):
             parsed_budget = _parse_vietnamese_budget("")
+            price_scope = None
         budget_update = _parse_vietnamese_budget(turn)
         if budget_update["budget"] is not None:
+            price_scope = budget_scope(turn) or price_scope
             previous_mode = parsed_budget["budget_mode"]
             if (budget_update["budget_mode"] == "target" and previous_mode in {"max", "min"}
                     and re.search(r"\b(?:tang|nang|giam|ha|doi)\b", normalized_turn)
@@ -4546,7 +4599,23 @@ def _parse_ai_context(message: str, conversation: list[dict]):
         if mentioned:
             flower_type = mentioned
             excluded_flowers.discard(mentioned)
-    occasion = first_match(occasions, current_norm, normalized)
+    catalog_occasion = None
+    if settings.commercial_live:
+        event_phrases = [(alias, event) for event, aliases in _AI_CATALOG_OCCASION_ALIASES.items()
+                         if event != "8/3" for alias in aliases]
+        occasion = None
+        for turn in reversed(turns):
+            # Accent folding turns both "cuối" and "cưới" into "cuoi".
+            turn_norm = _norm_text(re.sub(r"\bcuối\b", " ", turn, flags=re.IGNORECASE))
+            if "cưới" not in turn.casefold():
+                turn_norm = re.sub(r"\bcuoi(?=\s+(?:tuan|thang|nam|ngay)\b)", " ", turn_norm)
+            catalog_occasion = "8/3" if womens_day_occasion(turn) else first_match(event_phrases, "", turn_norm)
+            turn_occasion = catalog_occasion or first_match(occasions, turn_norm, "")
+            if turn_occasion:
+                occasion = turn_occasion
+                break
+    else:
+        occasion = first_match(occasions, current_norm, normalized)
     # One taxonomy contract for text, semantic, hybrid and image candidates.
     # Ordinary conversational words are not catalogue AND terms; only the
     # explicit species, palette and composition intent is carried here.
@@ -4609,13 +4678,10 @@ def _parse_ai_context(message: str, conversation: list[dict]):
         if "ngay kia" in date_text:
             requested_date, date_label = today + timedelta(days=2), "ngày kia"
             continue
-        matches = list(re.finditer(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b", turn))
-        if matches:
-            m = matches[-1]
-            day, month = int(m.group(1)), int(m.group(2)); year = int(m.group(3) or today.year)
-            try:
-                requested_date = date(year, month, day); date_label = requested_date.strftime("%d/%m/%Y")
-            except ValueError: pass
+        numeric_date = numeric_delivery_date(turn, today, gift_days={WOMENS_DAY})
+        if numeric_date is not None:
+            requested_date = numeric_date
+            date_label = requested_date.strftime("%d/%m/%Y")
 
     comparison = any(k in current_norm for k in ["so sanh", "khac nhau", "nen chon gi", "chon gi", "compare"])
     positions = [int(match) for match in re.findall(r"\b(?:mau|sp|san pham)\s*(?:thu)?\s*(\d+)", current_norm)]
@@ -4667,11 +4733,15 @@ def _parse_ai_context(message: str, conversation: list[dict]):
     elif any(k in current_norm for k in ["danh gia cao", "rating cao", "diem cao"]):
         sort_preference = "rating"
 
+    counted_budget = not settings.academic_demo and budget is not None and quantity_requirement.status == "CLEAR"
     return {"context": context, "normalized": normalized, "current_norm": current_norm,
             "budget": budget, "budget_mode": budget_mode,
             "budget_min": parsed_budget["budget_min"], "budget_max": parsed_budget["budget_max"],
             "budget_strict_min": parsed_budget["budget_strict_min"],
+            "budget_order_total": counted_budget and price_scope == "order_total",
+            "budget_unit_clarification": counted_budget and price_scope in {"explicit_unit", "ambiguous"},
             "color": color, "flower_type": flower_type, "occasion": occasion, "city": city,
+            "catalog_occasion": catalog_occasion,
             "excluded_flowers": sorted(excluded_flowers), "catalog_intent": catalog_intent,
             "district": district,
             "requested_date": requested_date, "date_label": date_label,
@@ -4870,20 +4940,30 @@ def _apply_quantity_eligibility(card: AIProductCard, requirement: QuantityRequir
 
 
 def _eligible_ai_variants(variants, ctx, quantity_decision, db, *, availability_snapshot=None):
+    if ctx.get("budget_unit_clarification"):
+        return []
     selected_variant = quantity_decision["selected_variant"]
+    order_quantity = quantity_decision.get("order_quantity")
     if ctx["quantity_requirement"].status == "CLEAR":
-        if not quantity_decision["eligible_to_order"] or selected_variant is None:
+        if (not quantity_decision["eligible_to_order"] or selected_variant is None
+                or type(order_quantity) is not int or order_quantity < 1):
             return []
         variants = [selected_variant]
     elif ctx["quantity_requirement"].status != "NOT_SPECIFIED":
         return []
 
-    quantity = quantity_decision["order_quantity"] or 1
+    quantity = order_quantity or 1
     available = []
     dates_open = not (ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"])
     for variant in variants:
+        price = variant.price
+        if ctx.get("budget_order_total"):
+            try:
+                price = budget_price(price, quantity, order_total=True)
+            except ValueError:
+                continue
         if not _passes_hard_budget_filter(
-            [variant.price], ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
+            [price], ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
             strict_min=ctx.get("budget_strict_min", False),
         ):
             continue
@@ -4936,6 +5016,9 @@ def _standalone_container_reply() -> AIChatOut:
 
 def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recommendations=False, context=None):
     ctx = context if context is not None else _parse_ai_context(payload.message, payload.conversation)
+    if ctx.get("budget_unit_clarification"):
+        return AIChatOut(intent="QUANTITY_CLARIFICATION",
+                         reply="Bạn xác nhận giúp mình tổng ngân sách tiền hoa cho số lượng cần đặt.")
     if ctx["delivery_deadline"] or ctx["unsupported_time"]:
         return AIChatOut(
             intent="DELIVERY_CLARIFICATION",
@@ -4964,6 +5047,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         }
         if settings.commercial_live:
             generic_terms.update({"ma", "minh", "ban", "duoc", "voi", "tam", "bat", "xin", "nay", "ay", "gio"})
+            generic_terms.update(alias.split()[0] for aliases in _AI_CATALOG_OCCASION_ALIASES.values() for alias in aliases)
         modifier = re.search(r"\bhoa\s+([a-z]+)", current)
         if not ctx["flower_type"] and modifier and modifier.group(1) not in generic_terms:
             return AIChatOut(intent="FLOWER_CLARIFICATION", reply="Mình chưa xác nhận được loại hoa bạn yêu cầu trong danh mục.")
@@ -4975,6 +5059,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     delivery_constraint = bool(ctx["requested_date"] or ctx["requested_time_slot"] or ctx["delivery_type"])
     delivery_date = ctx["requested_date"] or _business_today()
     quantity_requirement = ctx["quantity_requirement"]
+    catalog_occasion = ctx.get("catalog_occasion")
     if strict_recommendations and ctx["delivery_type"] in {"EXPRESS", "FAST"}:
         return AIChatOut(intent="DELIVERY_CLARIFICATION",
                          reply="Cần xác minh địa chỉ và năng lực giao nhanh trước khi gợi ý sản phẩm.")
@@ -4987,6 +5072,8 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
                 ctx["referenced_product_ids"], re.search(r"\b(?:hoa|bo qua|lang qua)\b", current))):
             continue
         if not _matches_catalog_intent(product, ctx):
+            continue
+        if catalog_occasion and not _matches_ai_catalog_occasion(product, catalog_occasion):
             continue
         if not _shop_matches_area(product.shop, ctx["city"], ctx["district"]):
             continue
@@ -5008,7 +5095,10 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
             if re.search(r"(?<!\w)" + re.escape(_norm_text(ctx["color"])) + r"(?!\w)", color_source):
                 score += 5; reasons.append(ctx["color"])
             else: continue
-        if ctx["occasion"] and _norm_text(ctx["occasion"]) in hay: score += 4; reasons.append(ctx["occasion"])
+        occasion_matches = bool(catalog_occasion or (ctx["occasion"] and _norm_text(ctx["occasion"]) in hay))
+        if occasion_matches:
+            score += 4
+            reasons.append(ctx["occasion"])
 
         quantity_decision = _quantity_eligibility(
             product, quantity_requirement, db, ctx["requested_date"],
@@ -5024,7 +5114,7 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         if ctx["city"] or ctx["district"]: matched.append("khu vực")
         if ctx["flower_type"]: matched.append("loại hoa")
         if ctx["color"]: matched.append("màu sắc")
-        if ctx["occasion"] and _norm_text(ctx["occasion"]) in hay: matched.append("dịp tặng")
+        if occasion_matches: matched.append("dịp tặng")
 
         eligible_to_order = quantity_decision["eligible_to_order"]
         eligibility_reason = quantity_decision["eligibility_reason"]
@@ -5109,13 +5199,17 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         if ctx["budget"] is not None:
             selected_variant = quantity_decision.get("selected_variant")
             prices = [selected_variant.price] if selected_variant else ([v.price for v in variants] or [min_price])
+            if ctx.get("budget_order_total"):
+                order_quantity = quantity_decision.get("order_quantity")
+                if selected_variant is None or type(order_quantity) is not int or order_quantity < 1:
+                    continue
+                prices = [budget_price(selected_variant.price, order_quantity, order_total=True)]
             budget_ok = _passes_hard_budget_filter(
                 prices, ctx["budget"], ctx["budget_mode"], ctx["budget_min"], ctx["budget_max"],
                 strict_min=ctx.get("budget_strict_min", False),
             )
             if ctx["budget_mode"] == "target":
-                budget_reference_price = quantity_decision.get("selected_variant").price if quantity_decision.get("selected_variant") else min_price
-                budget_ok = budget_reference_price <= ctx["budget"]
+                budget_ok = min(prices) <= ctx["budget"]
             if budget_ok: score += 5; reasons.append(f"từ {min_price:,.0f}đ")
             if budget_ok and ctx["budget_mode"] != "target":
                 matched.append("ngân sách")
@@ -5136,7 +5230,11 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
         scored = [row for row in scored if row[1].id in allowed_ids]
 
     if ctx["sort_preference"] == "price":
-        scored.sort(key=lambda row: (row[-1], -_review_score(row[1])))
+        scored.sort(key=lambda row: (
+            budget_price(row[-1], row[-3]["order_quantity"], order_total=True)
+            if ctx.get("budget_order_total") else row[-1],
+            -_review_score(row[1]),
+        ))
     elif ctx["sort_preference"] == "reviews":
         scored.sort(key=lambda x: int(x[1].review_count or 0), reverse=True)
     elif ctx["sort_preference"] == "rating":
@@ -5144,7 +5242,9 @@ def _deterministic_chat(payload: AIChatMessageIn, db: Session, *, strict_recomme
     elif settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target" and not ctx["occasion"]:
         scored.sort(key=lambda row: (
             not _primary_catalog_flower(row[1], ctx["flower_type"]),
-            min((abs(variant.price - ctx["budget"]) for variant in row[-2]), default=abs(row[-1] - ctx["budget"])),
+            min((abs((budget_price(variant.price, row[-3]["order_quantity"], order_total=True)
+                      if ctx.get("budget_order_total") else variant.price) - ctx["budget"])
+                 for variant in row[-2]), default=abs(row[-1] - ctx["budget"])),
             -row[0],
         ))
     else:
@@ -5274,6 +5374,20 @@ def _commercial_budget_reply(ctx, cards):
         constraint = f"tối đa {amount}"
     else:
         constraint = f"tầm {amount}"
+    if ctx.get("budget_order_total"):
+        if not cards:
+            return (f"Mình chưa tìm được mẫu {flower} có tổng tiền hoa {constraint} cho số lượng yêu cầu. "
+                    "Bạn có thể đổi số lượng hoặc ngân sách.")
+        first = cards[0]
+        selected = next((variant for variant in first.variants
+                         if variant.get("id") == first.selected_variant_id), None)
+        if selected is not None and first.selected_variant_order_quantity:
+            quantity = first.selected_variant_order_quantity
+            unit_price = Decimal(str(selected["price"]))
+            total = budget_price(unit_price, quantity, order_total=True)
+            return (f"Mẫu {first.name}: {quantity} × {vnd(unit_price)} = {vnd(total)} tiền hoa, "
+                    "chưa gồm phí giao và ưu đãi. Kiểm tra tổng thanh toán tại bước thanh toán.")
+        return "Mình chưa xác minh được tổng tiền hoa cho số lượng yêu cầu."
     if not cards:
         return (f"Mình chưa tìm được mẫu {flower} {constraint} đáp ứng các điều kiện hiện tại. "
                 "Bạn có thể điều chỉnh mức giá hoặc bỏ giới hạn giá để xem thêm.")
@@ -5306,7 +5420,8 @@ def ai_search(payload: AISearchIn, user: User = Depends(current_user), db: Sessi
         raise HTTPException(403, "Customer role required")
     ctx = _parse_ai_context(payload.message, payload.conversation)
     result = _search_catalog(payload, user, db, ctx)
-    result = academic_gemini.commercial_advice(result, ctx)
+    if not ctx.get("budget_order_total"):
+        result = academic_gemini.commercial_advice(result, ctx)
     if settings.commercial_live and result.products and db.get_bind().dialect.name == "postgresql":
         try:
             db.execute(text("INSERT INTO public.commercial_ai_advice (customer_id, gemini_used) VALUES (:id, :gemini)"),
@@ -5436,6 +5551,7 @@ def _search_catalog(payload, user, db, ctx):
 
         ranked_cards = []
         quantity_requirement = ctx["quantity_requirement"]
+        catalog_occasion = ctx.get("catalog_occasion")
         for product in ordered:
             if settings.academic_demo and academic_gemini.controlled_document(product) is None:
                 continue
@@ -5448,7 +5564,8 @@ def _search_catalog(payload, user, db, ctx):
             variants = _eligible_ai_variants(variants, ctx, quantity_decision, db)
             if not variants:
                 continue
-            prices = [variant.price for variant in variants]
+            prices = [budget_price(variant.price, quantity_decision["order_quantity"], order_total=True)
+                      if ctx.get("budget_order_total") else variant.price for variant in variants]
             document = product_embedding_document(product)
             hay = _norm_text(document)
             if not _matches_catalog_intent(product, ctx):
@@ -5461,7 +5578,9 @@ def _search_catalog(payload, user, db, ctx):
             color_source = _norm_text(product.color or product.name)
             if ctx["color"] and not re.search(r"(?<!\w)" + re.escape(_norm_text(ctx["color"])) + r"(?!\w)", color_source):
                 continue
-            if ctx["occasion"] and _norm_text(ctx["occasion"]) not in hay:
+            if catalog_occasion and not _matches_ai_catalog_occasion(product, catalog_occasion):
+                continue
+            if not catalog_occasion and ctx["occasion"] and _norm_text(ctx["occasion"]) not in hay:
                 continue
             requested_date = ctx["requested_date"]
             matched = []
@@ -5547,16 +5666,27 @@ def _search_catalog(payload, user, db, ctx):
             return AIChatOut(intent="NO_MATCH", reply="Chưa có sản phẩm đáp ứng các điều kiện đã kiểm tra.",
                              retrieval_mode="semantic", semantic_enabled=True)
         ranked_cards.sort(key=lambda item: item[0], reverse=True)
-        if (settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target"
+        commercial_price_sort = settings.commercial_live and ctx["sort_preference"] == "price"
+        if commercial_price_sort:
+            ranked_cards.sort(key=lambda item: (
+                budget_price(item[1].min_price, item[1].selected_variant_order_quantity, order_total=True)
+                if ctx.get("budget_order_total") else item[1].min_price
+            ))
+        elif (settings.commercial_live and ctx["budget"] is not None and ctx["budget_mode"] == "target"
                 and not (ctx["sort_preference"] or ctx["occasion"])):
             ranked_cards.sort(key=lambda item: (
                 not _primary_catalog_flower(item[1], ctx["flower_type"]),
-                min(abs(Decimal(str(variant["price"])) - ctx["budget"]) for variant in item[1].variants),
+                min(abs((budget_price(variant["price"], item[1].selected_variant_order_quantity, order_total=True)
+                         if ctx.get("budget_order_total") else Decimal(str(variant["price"]))) - ctx["budget"])
+                    for variant in item[1].variants),
             ))
         cards = [card for _, card in ranked_cards[:payload.max_products]]
         if not any(card.relevance_score is not None for card in cards):
             return fallback.model_copy(update={"retrieval_mode": "deterministic_fallback", "semantic_enabled": False})
         reply = "Mình tìm thấy sản phẩm theo ý nghĩa yêu cầu và đã lọc bằng giá, trạng thái shop, biến thể và điều kiện giao hàng hiện có."
+        if commercial_price_sort:
+            reply = ("Mình đã xếp các mẫu phù hợp từ tổng tiền hoa thấp đến cao, chưa gồm phí giao và ưu đãi."
+                     if ctx.get("budget_order_total") else "Mình đã xếp các mẫu phù hợp từ giá biến thể thấp đến cao.")
         if suggestion:
             reply += f" Bạn có thể cân nhắc dịp {suggestion.lower()}."
         if quantity_requirement.status == "UNIT_UNCLEAR":
@@ -5656,7 +5786,8 @@ def ai_capabilities():
                                   'descriptor':descriptor,'dimensions':768,'image_sent_to_provider':False,
                                   'download_required':True,'weights_bytes':63267466,
                                   'requires_active_customer':True,'species_recognition':False},
-            'standalone_visual_search': {'enabled': _standalone_visual_search_enabled()},
+            'standalone_visual_search': {'enabled': _standalone_visual_search_enabled(),
+                                         'requires_active_customer': settings.live_standalone_image_search_available},
             'external_vision':{'enabled':bool(settings.commercial_live and settings.commercial_vision_customer_uploads_enabled
                                               and settings.ai_gemini_vision_enabled and not settings.recovery_mode),
                                'requires_explicit_consent':True}}
@@ -5798,10 +5929,12 @@ def _local_visual_search(vector,ctx,db,image_sha256=None, *, filters=None):
 
 
 def _standalone_visual_search_enabled():
-    return bool(settings.commercial_live and settings.commercial_data_mode == 'TEST'
-                and settings.ai_local_visual_search_enabled and settings.ai_standalone_image_search_enabled
-                and not settings.recovery_mode and not settings.commercial_operational_guard_enabled
-                and not settings.demo_read_only)
+    return settings.live_standalone_image_search_available or (
+        settings.commercial_live and settings.commercial_data_mode == 'TEST'
+        and settings.ai_local_visual_search_enabled and settings.ai_standalone_image_search_enabled
+        and not settings.recovery_mode and not settings.commercial_operational_guard_enabled
+        and not settings.demo_read_only
+    )
 
 
 class CatalogImageSearchIn(BaseModel):
@@ -5828,10 +5961,14 @@ def _validate_visual_descriptor(vector, descriptor):
 
 
 @router.post('/catalog/image-search', response_model=AIChatOut)
-def catalog_image_search(payload: CatalogImageSearchIn, db: Session = Depends(get_db)):
-    """Public TEST catalog lookup. The request carries a vector, never image pixels."""
+def catalog_image_search(payload: CatalogImageSearchIn, request: Request, db: Session = Depends(get_db)):
+    """Catalog lookup accepting a local embedding only. LIVE requires an active Customer."""
     if not _standalone_visual_search_enabled():
         raise HTTPException(503, 'Tìm ảnh sản phẩm chưa khả dụng.')
+    if settings.live_standalone_image_search_available:
+        principal = current_user(request_token(request, None), db)
+        if principal.role != 'CUSTOMER':
+            raise HTTPException(403, 'Chỉ tài khoản Khách hàng được tìm ảnh sản phẩm.')
     try:
         _validate_visual_descriptor(payload.local_embedding, payload.local_model)
     except ValueError:
@@ -8638,6 +8775,9 @@ def checkout(payload:CheckoutIn,response:Response,user:User=Depends(current_user
             allocation = {}
             reserve_variant_stock(db, ci.variant_id, ci.quantity, required_date=date.fromisoformat(packing_by_shop[ci.product.shop_id]["arrives_to"]) if is_external else payload.requested_delivery_date,
                                   allocation=allocation)
+            if live_payos_pilot and settings.payos_limited_live_fulfillment_enabled and allocation.get('source') == 'BATCH':
+                db.rollback()
+                raise HTTPException(409, 'SKU pilot chưa được nghiệm thu xuất kho theo lô.')
             calendar = reserve_variant_capacity(
                 db,
                 ci.variant_id,
@@ -9020,17 +9160,10 @@ def cancel_order(order_id: int, user: User = Depends(current_user), db: Session 
             raise HTTPException(409, "Đơn hàng đã được lấy hoặc đang giao, không thể hủy")
 
     if order.payment and order.payment.method == "PAYOS":
-        from app.services import payos_orders
-        if payos_orders.guarded_pilot_order_allowed(db, order) and payos_attempt(db, order.id, lock=True):
-            raise HTTPException(409, "Cần xác minh kết quả payOS trước khi hủy đơn pilot đã tạo link.")
-        external_voucher = order.delivery_type == 'EXTERNAL' and (
-            shipping_voucher_orders.order_snapshot(db, order.id) or carrier_voucher_stack.active_shop(db, order.id))
-        held_goods_voucher = order.voucher_code and mixed_voucher_reservations.has_bound_order(db, order.id)
-        domestic_voucher = local_shipping_vouchers.prepaid(local_shipping_vouchers.order_snapshot(db, order.id))
-        if (held_goods_voucher or external_voucher or domestic_voucher) and payos_attempt(db, order.id, lock=True):
-            raise HTTPException(409, "Cần xác minh thu tiền payOS trước khi hủy nhóm dùng voucher.")
-        if loyalty_checkout.has_redemption(db, order.id) and payos_attempt(db, order.id, lock=True):
-            raise HTTPException(409, "Cần xác minh trạng thái thu tiền payOS trước khi giải phóng điểm")
+        # A persisted attempt may be payable even if its link has not returned.
+        # Verified terminal-unpaid observations already cancel under this same order lock.
+        if not payos_schema_exists(db) or payos_attempt(db, order.id, lock=True):
+            raise HTTPException(409, "Cần quản trị viên đối soát payOS trước khi hủy đơn có yêu cầu thanh toán.")
     _cancel_locked_order(db, order, user.id)
     db.commit()
     db.refresh(order)
@@ -9741,7 +9874,7 @@ def _locked_parcel(db: Session, parcel_id: int, seller: Seller | None) -> Seller
                                                  SellerOrder.order_id == parent_id).with_for_update())
     if parcel is None:
         raise HTTPException(404, "Seller order not found")
-    commercial_cod.require_order(db, parent_id)
+    commercial_cod.require_fulfillment_order(db, parent_id)
     if parcel.fulfillment_method!='INTERNAL':raise HTTPException(409,'Kiện qua hãng dùng quy trình vận chuyển ngoài, không dùng Driver/COD nội bộ.')
     return parcel
 

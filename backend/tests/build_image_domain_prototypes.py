@@ -30,4 +30,4 @@ for domain,concepts in [('IN_DOMAIN',positive),('OUT_OF_DOMAIN',negative)]:
   value=vectors.mean(axis=0);value=value/np.linalg.norm(value)
   rows.append(dict(domain=domain,concept=concept,prompts=prompts,vector=value.tolist()))
 value=dict(version='siglip2-domain-prototypes-v1',image_weights_sha256='03e61be280fb24114facd87a1e1e6b2b654aad49845686da2f930c72740914aa',text_weights_sha256=TEXT_SHA,tokenizer_sha256=TOKEN_SHA,model_revision='dedd1e35000301332db9d8d769b3c0f9d5af72ad',license='Apache-2.0',source='https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX',shared_output='pooler_output',dimensions=768,prototypes=rows)
-out=ROOT/'backend/app/services/image_domain_prototypes.json';out.write_text(json.dumps(value,indent=2)+'\n',encoding='utf8');print(json.dumps(dict(path=str(out),sha256=hashlib.sha256(out.read_bytes()).hexdigest(),count=len(rows))))
+out=ROOT/'backend/app/services/image_domain_prototypes.json';out.write_text(json.dumps(value,indent=2)+'\n',encoding='utf8',newline='\n');print(json.dumps(dict(path=str(out),sha256=hashlib.sha256(out.read_bytes()).hexdigest(),count=len(rows))))

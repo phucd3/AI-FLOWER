@@ -28,6 +28,49 @@ def test_unqualified_classifier_must_not_claim_out_of_domain(monkeypatch):
  assert domain.classify_image_domain([1.]+[0.]*767).status=='AMBIGUOUS'
 
 
+@pytest.mark.parametrize(
+    ('change', 'expected_status', 'expected_reason'),
+    [
+        ('lf', 'IN_DOMAIN', 'flower_related_semantic_support'),
+        ('crlf', 'AMBIGUOUS', 'domain_classifier_not_qualified'),
+        ('changed', 'AMBIGUOUS', 'domain_classifier_not_qualified'),
+        ('missing_prototypes', 'AMBIGUOUS', 'domain_classifier_unavailable'),
+        ('missing_policy', 'AMBIGUOUS', 'domain_classifier_unavailable'),
+        ('wrong_checksum', 'AMBIGUOUS', 'domain_classifier_not_qualified'),
+    ],
+)
+def test_image_domain_integrity_is_identical_on_windows_and_linux(
+    monkeypatch, tmp_path, change, expected_status, expected_reason,
+):
+    policy_path = tmp_path / 'image_domain_policy.json'
+    prototype_path = tmp_path / 'image_domain_prototypes.json'
+    source = Path(domain.__file__).parent
+    policy = json.loads((source / policy_path.name).read_bytes())
+    raw = (source / prototype_path.name).read_bytes()
+    assert b'\r' not in raw
+    if change == 'crlf':
+        raw = raw.replace(b'\n', b'\r\n')
+    elif change == 'changed':
+        pack = json.loads(raw)
+        pack['prototypes'].reverse()
+        raw = (json.dumps(pack) + '\n').encode()
+    elif change == 'wrong_checksum':
+        policy['prototype_sha256'] = '0' * 64
+    if change != 'missing_prototypes':
+        prototype_path.write_bytes(raw)
+    if change != 'missing_policy':
+        policy_path.write_text(json.dumps(policy), encoding='utf-8', newline='\n')
+
+    monkeypatch.setattr(domain, '__file__', str(tmp_path / 'image_domain_service.py'))
+    monkeypatch.setattr(domain, 'domain_scores', lambda vector: (0.9, 0.1))
+    domain.prototypes.cache_clear()
+    try:
+        decision = domain.classify_image_domain([1.] + [0.] * 767)
+        assert (decision.status, decision.reason) == (expected_status, expected_reason)
+    finally:
+        domain.prototypes.cache_clear()
+
+
 def test_strict_image_input_rejects_mime_spoof_and_low_quality_without_domain_claim():
  from io import BytesIO
  from PIL import Image

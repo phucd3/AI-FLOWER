@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
@@ -28,7 +28,7 @@ from app.services.routing_location_service import (
     original_pickup_revision, verified_payos_route,
 )
 from app.services.order_state_service import aggregate_order_status
-from app.services.delivery_attempts import current_photo, express_outside_window, pending_cancellation, pending_cancellation_clause, photo_bytes_available, rescheduled_express
+from app.services.delivery_attempts import current_photo, current_pickup_photo, express_outside_window, pending_cancellation, pending_cancellation_clause, photo_bytes_available, rescheduled_express
 from app.services.road_distance_service import MotorcycleRouteProvider, get_road_distance_km, RoadDistanceError, RoadDistanceProvider
 
 ACTIVE_JOB_STATUSES = {
@@ -77,9 +77,13 @@ class DriverWorkflowError(Exception):
 
 def record_transition(db: Session, job: DeliveryJob, target: str, actor_user_id: int | None,
                       event_type: str | None = None, metadata: dict | None = None) -> DeliveryEvent:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     source = job.status
-    if target not in TRANSITIONS.get(source, set()):
+    from app.services import limited_payos
+
+    review_return = (limited_payos.review_return_only.get() and event_type == 'PAYOS_REVIEW_RETURN_STARTED'
+                     and source == 'DRIVER_TO_CUSTOMER' and target == 'RETURN_PENDING')
+    if target not in TRANSITIONS.get(source, set()) and not review_return:
         raise DriverWorkflowError("INVALID_TRANSITION", f"Cannot transition delivery job from {source} to {target}")
     # Assignment alone cannot stop an issued offer or an Admin override.
     if (settings.commercial_live and target in ((ACTIVE_JOB_STATUSES - {"RETURN_PENDING"}) | {"DELIVERED"})
@@ -320,6 +324,8 @@ def _live_dispatch_inputs(db, job, driver, *, lock=False):
         joinedload(DeliveryJob.delivery).joinedload(Delivery.shop),
         joinedload(DeliveryJob.delivery).joinedload(Delivery.seller_order).joinedload(SellerOrder.order),
     ).where(DeliveryJob.driver_id == driver.id, DeliveryJob.status.in_(ACTIVE_JOB_STATUSES))).all()
+    if db.info.get('payos_pilot_fulfillment_order_id') is not None and active:
+        return None  # A paid pilot cannot update the route of another delivery.
     if (len(active) >= STANDARD_MAX_PARCELS or driver.status not in {"AVAILABLE", "BUSY"}
             or not job.delivery or job.delivery.provider == "GRABEXPRESS" or any(not row.delivery for row in active)):
         return None
@@ -348,7 +354,7 @@ def prepare_live_dispatch(db, job, driver, provider):
     if settings.commercial_live and pending_cancellation(db, job):
         db.rollback()
         return None
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     driver_id = driver.id
     inputs = _live_dispatch_inputs(db, job, driver)
     # This entry point owns a read phase. No ORM object crosses the network boundary.
@@ -365,7 +371,7 @@ def prepare_live_dispatch(db, job, driver, provider):
 
 def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int | None,
                           road_provider: RoadDistanceProvider | None = None, *, prepared=None) -> bool:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     delivery = db.scalar(select(Delivery).options(
         joinedload(Delivery.shop), joinedload(Delivery.seller_order).joinedload(SellerOrder.order)
     ).where(Delivery.id == job.delivery_id).with_for_update(of=Delivery).execution_options(populate_existing=True))
@@ -376,6 +382,19 @@ def _assign_locked_driver(db: Session, job: DeliveryJob, driver: DriverProfile, 
     standard = bool(delivery and delivery.delivery_type in {"STANDARD", "SCHEDULED"})
     active = int(db.scalar(select(func.count(DeliveryJob.id)).where(DeliveryJob.driver_id == driver.id,
                               DeliveryJob.status.in_(ACTIVE_JOB_STATUSES))) or 0)
+    if db.info.get('payos_pilot_fulfillment_order_id') is not None and active:
+        return False
+    if active and settings.payos_limited_live_fulfillment_enabled:
+        from app.services import limited_payos
+
+        if limited_payos.verified_database(db) and db.scalar(text("""
+            SELECT EXISTS (SELECT FROM public.limited_live_payos_pilot lp
+              JOIN public.seller_orders s ON s.order_id=lp.order_id
+              JOIN public.deliveries d ON d.seller_order_id=s.id
+              JOIN public.delivery_jobs j ON j.delivery_id=d.id
+              WHERE j.driver_id=:driver_id AND j.id<>:job_id AND j.status=ANY(:active_statuses))
+        """), {'driver_id': driver.id, 'job_id': job.id, 'active_statuses': sorted(ACTIVE_JOB_STATUSES)}):
+            return False
     if active >= STANDARD_MAX_PARCELS or (driver.status not in {"AVAILABLE", "BUSY"}):
         return False
     route = None
@@ -462,7 +481,9 @@ def _dispatch_candidates(db, job, *, lock=False):
 
 def dispatch_job(db: Session, job: DeliveryJob, actor_user_id: int | None = None,
                  road_provider: RoadDistanceProvider | None = None) -> DriverProfile | None:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
+    if db.info.get('payos_pilot_fulfillment_order_id') is not None:
+        return job.driver  # Manual Admin assignment only for the approved paid pilot.
     if job.status != "SEARCHING_DRIVER":
         return job.driver
     if (dispatch_cutoff.dispatch_closed(job.delivery)
@@ -598,7 +619,7 @@ def reassign_timed_out_jobs(db: Session, road_provider: RoadDistanceProvider | N
 
 
 def accept_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     if job.driver_id != driver.id or job.status != "DRIVER_ASSIGNED":
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     accepted_at = _utcnow()
@@ -639,7 +660,7 @@ def reject_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_
 
 def complete_job(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int, otp: str) -> None:
     """Legacy OTP-based completion — kept for backward compatibility only."""
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "ARRIVED_AT_CUSTOMER":
@@ -672,13 +693,14 @@ def _photo_phase_from_events(job: DeliveryJob, photo: DeliveryPhoto) -> str:
 
 def count_job_photos(db: Session, job: DeliveryJob, phase: str) -> int:
     photos = db.scalars(select(DeliveryPhoto).where(DeliveryPhoto.delivery_job_id == job.id)).all()
-    return sum(1 for photo in photos if current_photo(job, photo) and _photo_phase_from_events(job, photo) == phase
+    current = current_pickup_photo if phase == "PICKUP" else current_photo
+    return sum(1 for photo in photos if current(job, photo) and _photo_phase_from_events(job, photo) == phase
                and (not settings.commercial_live or photo_bytes_available(photo)))
 
 
 def complete_job_with_photos(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
     """Photo-based delivery completion (replaces OTP requirement)."""
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status == "DELIVERED":
@@ -762,7 +784,7 @@ def _finalize_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
 
 def report_failed_delivery(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int,
                            reason_code: str, contact_outcome: str) -> None:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "ARRIVED_AT_CUSTOMER":
@@ -778,8 +800,25 @@ def report_failed_delivery(db: Session, job: DeliveryJob, driver: DriverProfile,
         job.delivery.status = "RETURN_PENDING"
 
 
+def begin_payos_review_return(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
+    from app.services import limited_payos
+
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
+    if not (limited_payos.review_return_only.get() and commercial_cod.guarded()
+            and db.info.get('payos_pilot_fulfillment_order_id') is not None):
+        raise DriverWorkflowError("PAYOS_REVIEW_REQUIRED", "Đơn này chưa có yêu cầu đối soát trả về shop.", 403)
+    if job.driver_id != driver.id:
+        raise DriverWorkflowError("JOB_NOT_ASSIGNED", "Không tìm thấy chuyến giao.", 404)
+    if job.status == 'RETURN_PENDING':
+        return
+    if job.status not in {'DRIVER_TO_CUSTOMER', 'ARRIVED_AT_CUSTOMER'} or not job.picked_up_at:
+        raise DriverWorkflowError("INVALID_TRANSITION", "Chuyến chưa ở chặng có thể bàn giao về shop.")
+    record_transition(db, job, 'RETURN_PENDING', actor_user_id, event_type='PAYOS_REVIEW_RETURN_STARTED')
+    job.delivery.status = 'RETURN_PENDING'
+
+
 def complete_failed_return(db: Session, job: DeliveryJob, driver: DriverProfile, actor_user_id: int) -> None:
-    commercial_cod.require_resource(db, 'job', job.id)
+    commercial_cod.require_fulfillment_resource(db, 'job', job.id)
     if job.driver_id != driver.id:
         raise DriverWorkflowError("JOB_NOT_ASSIGNED", "This job is not assigned to this driver", 404)
     if job.status != "RETURN_PENDING":

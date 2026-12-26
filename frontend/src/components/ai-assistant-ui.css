@@ -163,7 +163,7 @@
 .assistant-ui .chatHead { gap:10px; min-height:76px; padding:15px 18px; }
 .assistant-ui .chatHead .aiAvatar { width:42px; height:42px; border:1px solid #ecdee4; border-radius:15px; background:#f7eef2; color:#87566d; }
 .assistant-ui .chatHeadTitle b { font-family:inherit; font-size:13px; font-weight:750; letter-spacing:.065em; line-height:1.5; }
-.assistant-ui .chatHeadTitle b .assistantBrandSuffix { display:inline; margin-left:3px; color:#867783; font-size:12px; font-weight:450; letter-spacing:0; }
+.assistant-ui .chatHeadTitle b .assistantBrandSuffix { display:inline; margin-left:3px; color:#786674; font-size:12px; font-weight:450; letter-spacing:0; }
 .assistant-ui .chatHeadTitle .assistantAvailability { display:flex; align-items:center; gap:5px; font-size:11px; color:#827983; }
 .assistantAvailability i { width:5px; height:5px; border-radius:50%; background:#7c9b82; }
 .assistant-ui .chatHead :is(.iconButton,.close,.continueChat) { width:34px; min-width:34px; min-height:36px; height:36px; padding:8px; border-color:transparent; border-radius:10px; background:transparent; color:#8b7d86; }
@@ -330,4 +330,4 @@
 /* Secondary copy remains readable without flattening the visual hierarchy. */
 .assistant-ui .assistantEyebrow,.assistant-ui .assistantPromptCopy small,.assistant-ui .assistantWelcomeNote,.assistant-ui .retrievalMode,.assistant-ui .hint.assistantFooter,.assistant-ui .chatHeadTitle .assistantAvailability { color:#786674; }
 .assistant-ui .hint.assistantFooter,.assistant-ui .retrievalMode { font-size:10px; }
-.assistant-ui .recentHeader small,.assistant-ui .recentOpen small,.assistant-ui .recentEmpty,.assistant-ui .chatMetaGrid small { color:#80707c; }
+.assistant-ui .recentHeader small,.assistant-ui .recentOpen small,.assistant-ui .recentEmpty,.assistant-ui .chatMetaGrid small { color:#786674; }

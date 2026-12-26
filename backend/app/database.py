@@ -19,7 +19,8 @@ demo_read_transaction = ContextVar("demo_read_transaction", default=False)
 
 
 def set_read_only(_session, _transaction, connection):
-    if settings.commercial_live and settings.commercial_operational_guard_enabled:
+    if settings.commercial_live and (settings.commercial_operational_guard_enabled
+                                     or settings.live_standalone_image_search_available):
         connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     else:
         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
@@ -57,9 +58,12 @@ def protect_cod_scope_identity(db, _context, _instances):
     pilot_order_ids = {value for key in ('payos_pilot_creating_order_id', 'payos_pilot_mutation_order_id')
                        if (value := db.info.get(key)) is not None}
 
-    def require_guarded_order(order_id):
+    def require_guarded_order(order_id, *, fulfillment=False):
         if order_id not in pilot_order_ids:
-            commercial_cod.require_order(db, order_id)
+            if fulfillment:
+                commercial_cod.require_fulfillment_order(db, order_id)
+            else:
+                commercial_cod.require_order(db, order_id)
 
     for row in set(db.new) | set(db.dirty) | set(db.deleted):
         state = inspect(row)
@@ -90,18 +94,36 @@ def protect_cod_scope_identity(db, _context, _instances):
                 if all(db.info.get(key) is not row for key in ('cod_checkout_pending_order', 'payos_pilot_pending_order')):
                     raise HTTPException(409, 'Đơn mới phải được tạo qua checkout đã giới hạn.')
             else:
-                require_guarded_order(row.id)
-        elif isinstance(row, (Payment, SellerOrder, OrderItem)):
+                require_guarded_order(row.id, fulfillment=state.persistent and row not in db.deleted
+                                      and not any(attr.key != 'status' and attr.history.has_changes()
+                                                  for attr in state.attrs))
+        elif isinstance(row, (Payment, OrderItem)):
             require_guarded_order(row.order_id)
+        elif isinstance(row, SellerOrder):
+            allowed = {'status', 'seller_confirmed_at', 'seller_confirmed_by', 'prepared_at', 'prepared_by'}
+            require_guarded_order(row.order_id, fulfillment=state.persistent and row not in db.deleted
+                and not any(attr.key not in allowed and attr.history.has_changes() for attr in state.attrs))
         elif isinstance(row, Delivery):
-            require_guarded_order(commercial_cod.resource_order(db, 'parcel', row.seller_order_id))
+            allowed = {'status', 'job', 'driver_name', 'driver_phone', 'sla_started_at', 'sla_deadline_at',
+                       'sla_delivered_at', 'sla_breached'}
+            require_guarded_order(commercial_cod.resource_order(db, 'parcel', row.seller_order_id),
+                                  fulfillment=state.persistent and row not in db.deleted
+                                  and not any(attr.key not in allowed and attr.history.has_changes() for attr in state.attrs))
         elif isinstance(row, DeliveryEvent):
-            require_guarded_order(commercial_cod.resource_order(db, 'job', row.delivery_job_id))
-        elif isinstance(row, (DeliveryPhoto, DriverEarning)):
-            commercial_cod.require_resource(db, 'job', row.delivery_job_id)
+            require_guarded_order(commercial_cod.resource_order(db, 'job', row.delivery_job_id), fulfillment=row in db.new)
+        elif isinstance(row, DeliveryPhoto):
+            if row in db.new or row in db.deleted:
+                commercial_cod.require_fulfillment_resource(db, 'job', row.delivery_job_id)
+            else:
+                commercial_cod.require_resource(db, 'job', row.delivery_job_id)
+        elif isinstance(row, DriverEarning):
+            if row in db.new:
+                commercial_cod.require_fulfillment_resource(db, 'job', row.delivery_job_id)
+            else:
+                commercial_cod.require_resource(db, 'job', row.delivery_job_id)
         elif isinstance(row, DeliveryJob):
             parent = db.scalar(select(Delivery.seller_order_id).where(Delivery.id == row.delivery_id))
-            require_guarded_order(commercial_cod.resource_order(db, 'parcel', parent))
+            require_guarded_order(commercial_cod.resource_order(db, 'parcel', parent), fulfillment=row not in db.deleted)
 
 
 @event.listens_for(Session, 'before_commit')
@@ -112,7 +134,8 @@ def verify_guarded_order_contract(db):
     cod_order_ids = db.info.get('cod_creating_orders', ())
     pilot_order_ids = {value for key in ('payos_pilot_creating_order_id', 'payos_pilot_mutation_order_id')
                        if (value := db.info.get(key)) is not None}
-    if not cod_order_ids and not pilot_order_ids:
+    fulfillment_order_id = db.info.get('payos_pilot_fulfillment_order_id')
+    if not cod_order_ids and not pilot_order_ids and fulfillment_order_id is None:
         return
     from fastapi import HTTPException
     from app.services.payos_orders import guarded_pilot_order_id_allowed
@@ -123,6 +146,8 @@ def verify_guarded_order_contract(db):
     for order_id in pilot_order_ids:
         if not guarded_pilot_order_id_allowed(db, order_id):
             raise HTTPException(409, 'Đơn payOS nằm ngoài phạm vi pilot.')
+    if fulfillment_order_id is not None:
+        commercial_cod.require_fulfillment_order(db, fulfillment_order_id)
 
 
 @event.listens_for(Session, 'after_transaction_end')
@@ -134,3 +159,4 @@ def clear_guarded_order_scope(db, transaction):
         db.info.pop('payos_pilot_creating_order_id', None)
         db.info.pop('payos_pilot_mutation_order_id', None)
         db.info.pop('payos_pilot_cancel_order_id', None)
+        db.info.pop('payos_pilot_fulfillment_order_id', None)

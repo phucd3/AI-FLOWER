@@ -2,6 +2,8 @@
 
 ## Không gian ảnh cục bộ
 
+Profile tìm ảnh standalone trên Commercial LIVE cần opt-in, phiên Customer đang hoạt động, local visual search và tắt raw Vision uploads. API tìm ảnh dùng giao dịch PostgreSQL chỉ đọc với REPEATABLE READ trong cả hai chế độ. Profile có operational guard tiếp tục cấm public payOS. Profile payOS công khai phải qua quy trình nghiệm thu tài chính riêng.
+
 SigLIP 2 Q4 chạy bằng ONNX Runtime Web 1.31.1 trên CPU của trình duyệt.
 Không tải model vào Railway. Ảnh khách chỉ tồn tại trong bộ nhớ thiết bị;
 API nhận vector 768 chiều đã chuẩn hóa, không nhận ảnh ở chế độ cục bộ.
@@ -31,6 +33,13 @@ Mỗi lượt đọc cache/tải weights đều kiểm checksum trước inferen
    Có thể đặt `CHROME_PATH` trỏ Chrome sẵn có. Tool dùng đúng worker/preprocessing
    của query, kiểm đường dẫn/SHA/weights và chặn request bên ngoài.
 4. Trong thao tác release đã được phép, sau backup mã hóa và restore diễn tập,
+   chạy `catalog_image_indexing.preflight_public_image_vectors` trong giao dịch
+   PostgreSQL read-only, truyền manifest và `verified_image_hashes` là ánh xạ
+   URL ảnh công khai sang SHA-256 đo lại trực tiếp từ các byte media đã restore.
+   Preview kiểm namespace, 768 chiều, chuẩn vector, SHA-256 media, tính duy nhất
+   và fingerprint hiện tại của từng sản phẩm. Nếu có sai khác, dừng lại và tạo
+   embedding mới từ snapshot đã xác minh. Chạy preview sát thời điểm import.
+   Trong giao dịch release được duyệt riêng,
    migration owner áp dụng `20261209_catalog_image_vectors.up.sql`.
    Dùng `catalog_image_indexing.import_public_image_vectors` trong transaction
    do caller quản lý, với bản ghi Admin ACTIVE thật. Tool không tự commit.

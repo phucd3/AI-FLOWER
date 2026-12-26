@@ -19,10 +19,28 @@ def schema_exists(db):
 
 
 def credit_prepaid_delivery(db, earning_id):
-    from app.commercial_cod import guarded
-    if guarded():
-        return  # COD cash custody must never create a prepaid wallet credit.
+    from app import commercial_cod
+    from app.services import limited_payos
+
+    order_id = None
+    if commercial_cod.guarded():
+        order_id = db.info.get('payos_pilot_fulfillment_order_id')
+        if order_id is None or limited_payos.fulfillment_order.get() != order_id:
+            return  # Guarded COD never creates a prepaid Driver credit.
+        earning = db.execute(text("""
+            SELECT s.order_id, e.driver_amount FROM public.driver_earnings e
+            JOIN public.delivery_jobs j ON j.id=e.delivery_job_id
+            JOIN public.deliveries d ON d.id=j.delivery_id
+            JOIN public.seller_orders s ON s.id=d.seller_order_id WHERE e.id=:id
+        """), {'id': earning_id}).one_or_none()
+        if earning is None or earning.order_id != order_id:
+            raise HTTPException(409, 'Bút toán tài xế ngoài đơn payOS đã duyệt.')
+        commercial_cod.require_fulfillment_order(db, order_id)
+        if earning.driver_amount == 0:
+            return  # The verified credit view admits positive amounts only.
     if not schema_exists(db):
+        if order_id is not None:
+            raise HTTPException(503, 'Chưa có sổ quyền lợi tài xế cho đơn payOS.')
         return
     credit = db.execute(text("""
         INSERT INTO public.driver_wallet_credits (earning_id, driver_id, amount, payment_method, created_at)
@@ -30,6 +48,13 @@ def credit_prepaid_delivery(db, earning_id):
         FROM public.verified_driver_wallet_earnings WHERE earning_id = :id
         ON CONFLICT (earning_id) DO NOTHING RETURNING driver_id,amount
     """), {'id': earning_id}).one_or_none()
+    if order_id is not None and not db.scalar(text("""
+        SELECT EXISTS (SELECT FROM public.driver_wallet_credits c
+            JOIN public.verified_driver_wallet_earnings v ON v.earning_id=c.earning_id
+                AND v.driver_id=c.driver_id AND v.amount=c.amount AND v.payment_method=c.payment_method
+            WHERE c.earning_id=:id AND c.payment_method='PAYOS')
+    """), {'id': earning_id}):
+        raise HTTPException(409, 'Chưa xác minh được bút toán quyền lợi tài xế của đơn payOS.')
     if credit and settings.financial_ledger_w03_test_enabled:
         from app.services import financial_ledger_w03
 

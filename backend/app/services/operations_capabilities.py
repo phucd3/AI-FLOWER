@@ -18,7 +18,18 @@ INCIDENT_REASON = ('Tạo, xét duyệt yêu cầu sự cố, đổi lịch và 
 
 def eligible_orders(db, orders):
     ids = {order.id for order in orders if order is not None}
-    return commercial_cod.allowed_orders(db, ids) if commercial_cod.guarded() else ids
+    if not commercial_cod.guarded():
+        return ids
+    eligible = commercial_cod.allowed_orders(db, ids)
+    if ids and settings.payos_limited_live_fulfillment_enabled:
+        from sqlalchemy import text
+        from app.services import limited_payos
+
+        if limited_payos.verified_database(db):
+            order_id = db.scalar(text("SELECT order_id FROM public.limited_live_payos_pilot"))
+            if order_id in ids and limited_payos.paid_fulfillment_allowed(db, order_id):
+                eligible.add(order_id)
+    return eligible
 
 
 def for_parcel(parcel, user, eligible):
@@ -64,7 +75,7 @@ def for_parcel(parcel, user, eligible):
                                         'ARRIVED_AT_SHOP', 'PICKED_UP', 'DRIVER_TO_CUSTOMER',
                                         'ARRIVED_AT_CUSTOMER', 'DELIVERED', 'RETURN_PENDING', 'FAILED'}
                                     and not any(event.event_type == cod.RETURN_PAID for event in job.events))
-    result['can_finance_review'] = bool(financial_reconciliation.enabled()
+    result['can_finance_review'] = bool((incident_open or payment.method == 'COD') and financial_reconciliation.enabled()
                                         and financial_reconciliation.can_review(user))
     result['can_reconcile_payos'] = bool(not commercial_cod.guarded() and payment.method == 'PAYOS'
                                           and financial_reconciliation.enabled()

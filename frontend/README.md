@@ -15,8 +15,7 @@ Run `npm run build` with `VITE_COMMERCIAL_LIVE=true` and `VITE_ACADEMIC_DEMO=fal
 
 Create `.env` from `.env.example` if the backend is not at `http://localhost:8000`.
 
-Demo customer: `customer@example.com` / `password123`
-Demo seller: `seller@example.com` / `password123`
+Create disposable demo accounts with the [Academic dataset harness](../docs/ACADEMIC_DATASET.md).
 
 ## Implemented flow
 - Backend product catalog

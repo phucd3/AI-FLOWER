@@ -5,10 +5,13 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi import Response
+from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -16,7 +19,7 @@ from app import academic_limits
 from app.api import payos_routes, routes
 from app.auth import hash_password
 from app.config import Settings, settings
-from app.models import Cart, CartItem, CheckoutRequest, CustomerAddress, DeliverySlot, DeliveryZone, Order, Payment, ProductVariant, RoutingLocationApproval, Shop, User, WalletTransaction
+from app.models import Cart, CartItem, CheckoutRequest, CustomerAddress, DeliverySlot, DeliveryZone, DriverProfile, InventoryBatch, Order, Payment, ProductVariant, RoutingLocationApproval, Shop, User, WalletTransaction
 from app.services import finance_approval, limited_payos, payos_orders
 from app.services.payment_attempts import payos_routing_schema_exists
 from app.services.payos import PayOSCheckout, PayOSUnavailable
@@ -368,6 +371,195 @@ def test_guarded_live_race_recovers_and_drains_after_link_created(limited_live_p
     with pytest.raises(DBAPIError, match='LIMITED_LIVE_PAYOS_PILOT_HISTORY_REQUIRES_COMPATIBLE_RUNTIME'), sessions.begin() as db:
         script(db, f'{MIGRATION}.down.sql')
     assert receipts(sessions) == [(2000, 'APPLIED')]
+
+
+def test_admin_proactively_recovers_pilot_without_webhook_redelivery(limited_live_payos, monkeypatch):
+    client_for, sessions, request, old_id, key, calls, bank = limited_live_payos
+    path = 'admin/payments/payos/pilot-recovery'
+    admin, buyer = client_for(1), client_for()
+    assert buyer.get(path).status_code == 403
+    assert admin.get(path).json() == {'attempt': None}
+    created = create(buyer, payload_for_amount(buyer, request))
+    assert created.status_code == 201, created.text
+    order_id = created.json()['id']
+    bank['ambiguous_create'] = True
+    link = buyer.post(f'orders/{order_id}/payments/payos')
+    assert link.status_code == 202 and len(calls) == 1
+    monkeypatch.setattr(settings, 'payos_limited_live_create_enabled', False)
+    with monkeypatch.context() as outage:
+        outage.setattr(settings, 'payos_limited_live_webhook_enabled', False)
+        assert buyer.post('payments/payos/webhook', json=webhook(key, calls)).status_code == 503
+        assert receipts(sessions) == []
+        state = admin.get(path)
+        assert state.status_code == 200 and state.headers['Cache-Control'] == 'no-store'
+        assert state.json() == {'attempt': {
+            'order_id': order_id, 'status': 'UNKNOWN', 'provider_link_bound': False, 'requires_review': True,
+        }}
+        assert bank['queries'] == 0
+        bank['status'] = 'PAID'
+        for _ in range(2):
+            replay = reconcile(admin, sessions, order_id)
+            assert replay.status_code == 200 and replay.json()['status'] == 'PAID', replay.text
+        assert bank['queries'] == 2 and len(calls) == 1
+        assert receipts(sessions) == [(2000, 'APPLIED')]
+        assert admin.get(path).json()['attempt'] == {
+            'order_id': order_id, 'status': 'PAID', 'provider_link_bound': True, 'requires_review': False,
+        }
+    assert buyer.post('payments/payos/webhook', json=webhook(key, calls)).status_code == 204
+    assert receipts(sessions) == [(2000, 'APPLIED')]
+    verify_one(sessions, order_id, old_id, 'PAID')
+
+
+@pytest.mark.parametrize('review_after_pickup', [False, True], ids=['delivered', 'review-return'])
+def test_paid_pilot_fulfillment_under_guard(limited_live_payos, monkeypatch, tmp_path, request, review_after_pickup):
+    client_for, sessions, order_request, old_id, key, calls, _ = limited_live_payos
+    approval = use_standard_tariff(monkeypatch, order_request)
+    media = tmp_path / 'delivery_photos'
+    media.mkdir()
+    monkeypatch.setattr(settings, 'media_root', tmp_path)
+    monkeypatch.setattr(routes, '_MEDIA_DIR', media)
+    with sessions.begin() as db:
+        script(db, '20261129_driver_wallet.up.sql')
+        db.add(User(id=4, full_name='Fixture Driver', email='driver-live-pilot@example.invalid',
+                    password_hash='fixture', role='DRIVER'))
+        db.flush()
+        driver = DriverProfile(user_id=4, full_name='Fixture Driver', phone='0900000004',
+                               status='AVAILABLE', current_lat=Decimal('21.03'), current_lng=Decimal('105.85'),
+                               location_updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        db.add(driver)
+        db.flush()
+        driver_id = driver.id
+
+    def drop_wallet_fixture():
+        with sessions.begin() as db:
+            db.execute(text("DROP VIEW public.verified_driver_wallet_earnings"))
+            db.execute(text("DROP TABLE public.driver_withdrawals, public.driver_bank_accounts, public.driver_wallet_credits"))
+
+    request.addfinalizer(drop_wallet_fixture)
+    buyer, seller, admin, driver = (client_for(i) for i in (2, 3, 1, 4))
+
+    def ok(result, status=200):
+        assert result.status_code == status, result.text
+        return result.json()
+
+    order_id = ok(create(buyer, payload_for_amount(buyer, order_request, approval.amount_vnd)), 201)['id']
+    with sessions() as db:
+        parcel_id = db.get(Order, order_id).seller_orders[0].id
+    prepare = f'seller/orders/{parcel_id}/status'
+    monkeypatch.setattr(settings, 'payos_limited_live_fulfillment_enabled', True)
+    assert seller.patch(prepare, params={'status': 'PREPARING'}).status_code == 403
+    ok(buyer.post(f'orders/{order_id}/payments/payos'))
+    assert buyer.post('payments/payos/webhook', json=webhook(key, calls)).status_code == 204
+    with monkeypatch.context() as default_off:
+        default_off.setattr(settings, 'payos_limited_live_fulfillment_enabled', False)
+        assert seller.patch(prepare, params={'status': 'PREPARING'}).status_code == 403
+    assert buyer.patch(prepare, params={'status': 'PREPARING'}).status_code == 403
+    for state in ('PREPARING', 'READY'):
+        ok(seller.patch(prepare, params={'status': state}))
+    with sessions() as db:
+        job_id = db.get(Order, order_id).seller_orders[0].delivery.job.id
+    job = f'drivers/jobs/{job_id}'
+    assign = f'admin/delivery-jobs/{job_id}/assign'
+    assert seller.post(assign, json={'driver_id': driver_id}).status_code == 403
+    ok(admin.post(assign, json={'driver_id': driver_id}))
+    assert ok(driver.post(f'{job}/accept'))['cod'] is None
+    ok(driver.post(f'{job}/arrived-shop'))
+    image = BytesIO()
+    Image.new('RGB', (3, 3), 'red').save(image, format='PNG')
+    evidence = ('fixture.png', image.getvalue(), 'image/png')
+
+    def photos(phase, latitude, longitude):
+        for uploaded in range(1, 3):
+            proof = ok(driver.post(f'{job}/photos', files={'file': evidence},
+                                   data={'phase': phase, 'latitude': latitude, 'longitude': longitude}), 201)
+            assert proof['total_photos'] == uploaded, proof
+
+    with sessions() as db:
+        assigned_at = db.get(Order, order_id).seller_orders[0].delivery.job.assigned_at
+    assert assigned_at is not None
+    with monkeypatch.context() as upload_clock:
+        # Only the upload process sees the clock step. Pickup is a later HTTP
+        # request and must count evidence committed after assignment.
+        upload_clock.setattr(routes, '_legacy_utc_now', lambda: assigned_at - timedelta(seconds=5))
+        photos('PICKUP', '21.03', '105.85')
+    ok(driver.post(f'{job}/picked-up'))
+    assert driver.post(f'{job}/review-return').status_code == 403
+    if review_after_pickup:
+        extra_amount = approval.amount_vnd + 1
+        assert buyer.post('payments/payos/webhook', json=webhook(
+            key, calls, amount=extra_amount, reference='FIXTURE-EXTRA-AFTER-PICKUP'
+        )).status_code == 204
+        assert ok(driver.get(job))['payment_review_return'] is True
+        assert buyer.post(f'{job}/review-return').status_code == 403
+        assert driver.post(f'{job}/arrived-customer').status_code == 403
+        assert driver.post(f'{job}/complete', json={}).status_code == 403
+        assert ok(driver.post(f'{job}/review-return'))['status'] == 'RETURN_PENDING'
+        assert ok(driver.post(f'{job}/review-return'))['status'] == 'RETURN_PENDING'
+        assert driver.post(f'{job}/complete-return').status_code == 422
+        assert driver.post(f'{job}/photos', files={'file': evidence}, data={'phase': 'DELIVERY'}).status_code == 409
+        returned = ok(driver.post(f'{job}/photos', files={'file': evidence},
+                                  data={'phase': 'RETURN_TO_SHOP'}), 201)
+        assert ok(driver.post(f'{job}/complete-return'))['status'] == 'FAILED'
+        payload = {'photo_id': returned['id'], 'condition': 'GOOD', 'reason': 'Fixture nhận lại hàng'}
+        assert admin.post(f'delivery-incidents/{parcel_id}/return-inspection', json=payload).status_code == 403
+        incident = ok(seller.get(f'delivery-incidents/{parcel_id}'))
+        assert incident['can_inspect_return'] and not incident['can_prepare_failed_refund']
+        with sessions() as db:
+            media_path = Path(db.scalar(text('SELECT file_path FROM public.delivery_photos WHERE id=:id'),
+                                        {'id': returned['id']}))
+        returned_bytes = media_path.read_bytes()
+        media_path.write_bytes(returned_bytes[:-1])
+        assert seller.post(f'delivery-incidents/{parcel_id}/return-inspection', json=payload).status_code == 409
+        media_path.write_bytes(returned_bytes)
+        inspection = ok(seller.post(f'delivery-incidents/{parcel_id}/return-inspection', json=payload))
+        assert ok(seller.post(f'delivery-incidents/{parcel_id}/return-inspection', json=payload)) == inspection
+        assert admin.post(f'admin/finance/parcels/{parcel_id}/reconciliation', json={}).status_code == 403
+        verify_one(sessions, order_id, old_id, 'PAID', approval.amount_vnd)
+        assert sorted(receipts(sessions)) == [(approval.amount_vnd, 'APPLIED'), (extra_amount, 'REVIEW')]
+        with sessions() as db:
+            assert db.get(Order, order_id).status == 'FAILED'
+            assert db.scalar(text('SELECT count(*) FROM public.driver_wallet_credits')) == 0
+            assert db.scalar(text("SELECT count(*) FROM public.delivery_events "
+                                  "WHERE event_type='PAYOS_REVIEW_RETURN_STARTED'")) == 1
+        return
+    ok(driver.post(f'{job}/arrived-customer'))
+    photos('DELIVERY', '21.04', '105.86')
+    code = ok(buyer.get(f'orders/{order_id}/delivery-otp'))['jobs'][0]['otp_code']
+    assert ok(driver.post(f'{job}/complete', json={'otp': code, 'latitude': 21.04, 'longitude': 105.86}))['cod'] is None
+    assert driver.post(f'{job}/cod-collection').status_code == 403
+    assert admin.post(f'admin/finance/settlements/{parcel_id}', json={}).status_code == 403
+    assert admin.post(f'admin/finance/parcels/{parcel_id}/reconciliation', json={}).status_code == 403
+    verify_one(sessions, order_id, old_id, 'PAID', approval.amount_vnd)
+    with sessions() as db:
+        assert db.get(Order, order_id).status == 'DELIVERED'
+        credit = db.execute(text("SELECT amount,payment_method FROM public.driver_wallet_credits")).one()
+        assert credit == (Decimal('7200'), 'PAYOS')
+
+
+def test_fulfillment_pilot_rejects_batch_before_consuming_slot_or_contacting_provider(limited_live_payos, monkeypatch):
+    client_for, sessions, request, old_id, _, calls, _ = limited_live_payos
+    buyer = client_for()
+    with sessions.begin() as db:
+        db.add(InventoryBatch(variant_id=1, batch_code='PILOT-LOT-TEST', quantity=10,
+                              available_quantity=10, status='ACTIVE',
+                              expires_at=datetime.now(timezone.utc).date()+timedelta(days=30)))
+    payload = payload_for_amount(buyer, request)
+    monkeypatch.setattr(settings, 'payos_limited_live_fulfillment_enabled', True)
+    rejected = create(buyer, payload)
+    assert rejected.status_code == 409 and 'xuất kho theo lô' in rejected.text
+    with sessions() as db:
+        assert db.scalars(select(Order.id)).all() == [old_id]
+        assert db.scalar(select(InventoryBatch.available_quantity)) == 10
+        assert not db.scalar(text('SELECT count(*) FROM public.limited_live_payos_pilot'))
+    with monkeypatch.context() as before_fulfillment:
+        before_fulfillment.setattr(settings, 'payos_limited_live_fulfillment_enabled', False)
+        created = create(buyer, payload_for_amount(buyer, request))
+    assert created.status_code == 201, created.text
+    link = buyer.post(f"orders/{created.json()['id']}/payments/payos")
+    assert link.status_code == 409 and 'xuất kho theo lô' in link.text
+    assert calls == [] and receipts(sessions) == []
+    with sessions() as db:
+        assert not db.scalar(text('SELECT count(*) FROM public.external_payment_attempts'))
 
 
 @pytest.mark.parametrize('outcome', ['cancel', 'late', 'wrong-amount', 'ambiguous-link'])

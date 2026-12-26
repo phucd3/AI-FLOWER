@@ -502,6 +502,13 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
   }
 
   const renderButtons = () => {
+    if (job.payment_review_return === true) {
+      return <>
+        <p role="status">Thanh toán đang đối soát. Giữ nguyên hàng và bàn giao lại cho cửa hàng.</p>
+        <button type="button" className="btnAction primary" disabled={busy}
+          onClick={() => handleAction(() => api.driverPayosReviewReturn(job.id))}>Trả hàng về cửa hàng</button>
+      </>
+    }
     if (job.status === 'DRIVER_ASSIGNED') {
       return (
         <>
@@ -614,7 +621,7 @@ function ActiveJobCard({ job, onAction, busy, setBusy, setError }) {
         </div>
 
         <DriverCashForm key={job.id} job={job} advance onAction={onAction} busy={busy} />
-        {job.status === 'ARRIVED_AT_CUSTOMER' && <DeliveryReceipt role="DRIVER" id={job.id} />}
+        {job.status === 'ARRIVED_AT_CUSTOMER' && !job.payment_review_return && <DeliveryReceipt role="DRIVER" id={job.id} />}
         <AdvanceReturn key={'return-' + job.id} cod={job.cod} id={job.id} status={job.status} reload={() => onAction(async () => {})} />
         <div className="driverActions">
           {renderButtons()}

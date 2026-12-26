@@ -15,7 +15,7 @@ from app.commercial_runtime import EMBEDDING_NAMESPACE
 from app.config import settings
 from app.database import Base
 from app.models import Delivery, FinancialCase, Order, OrderItem, Payment, Product, ProductVariant, SellerOrder, SellerSettlement, User
-from app.schemas import AIChatOut, AIProductCard, AISearchIn
+from app.schemas import AIChatMessageIn, AIChatOut, AIProductCard, AISearchIn
 from app.services import academic_gemini
 from app.services.intent_model import IntentModelError
 from test_academic_gemini import demo_rose
@@ -98,6 +98,111 @@ def test_commercial_search_sends_only_enums_and_rechecks_stock(demo_db, monkeypa
     count = len(calls)
     assert routes.ai_search(payload, customer, db).retrieval_mode == "deterministic_fallback"
     assert len(calls) == count
+
+
+@pytest.mark.parametrize(("occasion_query", "occasion_tags"), [
+    ("sinh nhật", "Kỷ niệm, Sinh nhật"),
+    ("đám cưới", "Cưới"),
+    ("Noel", "Giáng sinh"),
+])
+@pytest.mark.parametrize("semantic", [False, True])
+def test_commercial_assistant_grounds_event_budget_and_stock_in_catalog(
+    demo_db, monkeypatch, semantic, occasion_query, occasion_tags,
+):
+    db = demo_db["db"]
+    different_event, _ = demo_rose(db)
+    different_event.occasion = "Khai trương"
+    different_event.description = f"Không dành cho {occasion_query}."
+    matching = Product(
+        shop_id=different_event.shop_id, name="Bó hồng dịp tặng", flower_type="Hoa hồng",
+        color="Đỏ", base_price=110000, occasion=occasion_tags,
+        variants=[
+            ProductVariant(name="Bó nhỏ", price=110000, stock_quantity=0),
+            ProductVariant(name="Bó vừa", price=190000, stock_quantity=4),
+            ProductVariant(name="Bó lớn", price=240000, stock_quantity=8),
+        ],
+    )
+    db.add(matching)
+    db.commit()
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_semantic_search_enabled", semantic)
+    monkeypatch.setattr(settings, "ai_embedding_min_cosine", .8)
+    provider = SimpleNamespace(model_name="gemini-embedding-2", version=EMBEDDING_NAMESPACE,
+                               embed_text=lambda _: [1.0])
+    monkeypatch.setattr(routes, "configured_embedding_provider", lambda: provider if semantic else None)
+    monkeypatch.setattr(routes, "semantic_candidate_ids",
+                        lambda *args: [(different_event.id, .99), (matching.id, .91)])
+    message = f"Hoa {occasion_query} dưới 200k"
+    customer = demo_db["users"]["customer"]
+    public_chat = routes.ai_chat(AIChatMessageIn(message=message), db)
+    search = routes.ai_search(AISearchIn(message=message), customer, db)
+    assert search.retrieval_mode == ("semantic" if semantic else "deterministic_fallback")
+    for result in (public_chat, search):
+        assert [card.id for card in result.products] == [matching.id]
+        card = result.products[0]
+        assert card.min_price == card.max_price == 190000
+        assert [(variant["name"], variant["price"], variant["stock_quantity"]) for variant in card.variants] == [
+            ("Bó vừa", 190000, 4),
+        ]
+        assert {"dịp tặng", "ngân sách"} <= set(card.matched_constraints)
+        assert card.eligible_to_order is None
+
+    matching.variants[1].stock_quantity = 0
+    db.commit()
+    assert not routes.ai_chat(AIChatMessageIn(message=message), db).products
+    assert not routes.ai_search(AISearchIn(message=message), customer, db).products
+
+
+def test_commercial_semantic_followup_sorts_referenced_products_by_verified_price(demo_db, monkeypatch):
+    db = demo_db["db"]
+    higher, _ = demo_rose(db)
+    lower = Product(
+        shop_id=higher.shop_id, name="Hồng đỏ giá thấp", flower_type="Hoa hồng", color="Đỏ", base_price=160000,
+        variants=[ProductVariant(name="Bó nhỏ", price=160000, stock_quantity=4)],
+    )
+    unreferenced = Product(
+        shop_id=higher.shop_id, name="Hồng đỏ ngoài nhóm", flower_type="Hoa hồng", color="Đỏ", base_price=130000,
+        variants=[ProductVariant(name="Bó nhỏ", price=130000, stock_quantity=4)],
+    )
+    db.add_all([lower, unreferenced])
+    db.commit()
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    monkeypatch.setattr(settings, "ai_semantic_search_enabled", True)
+    monkeypatch.setattr(settings, "ai_embedding_min_cosine", .8)
+    provider = SimpleNamespace(model_name="gemini-embedding-2", version=EMBEDDING_NAMESPACE,
+                               embed_text=lambda _: [1.0])
+    monkeypatch.setattr(routes, "configured_embedding_provider", lambda: provider)
+    monkeypatch.setattr(routes, "semantic_candidate_ids",
+                        lambda *args: [(higher.id, .99), (unreferenced.id, .95), (lower.id, .90)])
+    result = routes.ai_search(AISearchIn(
+        message="Mẫu nào rẻ hơn?",
+        conversation=[{"role": "user", "content": "Gợi ý hoa hồng đỏ."},
+                      {"role": "assistant", "product_ids": [higher.id, lower.id]}],
+    ), demo_db["users"]["customer"], db)
+
+    assert result.retrieval_mode == "semantic"
+    assert [card.id for card in result.products] == [lower.id, higher.id]
+    assert [card.min_price for card in result.products] == [160000, 180000]
+
+
+def test_commercial_assistant_current_recipient_overrides_previous_catalog_event(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "commercial_live")
+    previous = [{"role": "user", "content": "Hoa sinh nhật dưới 200k."}]
+
+    followup = routes._parse_ai_context("Đổi sang hoa tặng mẹ.", previous)
+    assert followup["occasion"] == "Tặng mẹ"
+    assert followup["catalog_occasion"] is None
+    assert followup["budget"] == 200000
+
+    explicit_event = routes._parse_ai_context("Hoa tốt nghiệp tặng mẹ.", previous)
+    assert explicit_event["occasion"] == explicit_event["catalog_occasion"] == "Tốt nghiệp"
+    retained_event = routes._parse_ai_context("Mẫu nào rẻ hơn?", previous)
+    assert retained_event["occasion"] == retained_event["catalog_occasion"] == "Sinh nhật"
+    for message in ("Hoa cuối tuần.", "Hoa cuoi tuan."):
+        calendar_phrase = routes._parse_ai_context(message, [])
+        assert calendar_phrase["occasion"] is calendar_phrase["catalog_occasion"] is None
+    wedding = routes._parse_ai_context("Hoa cưới tuần sau.", [])
+    assert wedding["occasion"] == wedding["catalog_occasion"] == "Cưới"
 
 
 def test_mis_admin_aggregates_real_methods_only_and_filters_period(monkeypatch):

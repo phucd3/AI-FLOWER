@@ -1,0 +1,9 @@
+# Integrated source handoff — 2026-12-26
+
+Source base: existing 983-file submission backup. The uploaded partial ZIP SHA256 was verified against the Owner-provided digest and its CRC passed. Source members from that ZIP were overlaid into a new Documents tree; original base-only files were retained. The embedded integration-handoff patch/evidence directory was excluded.
+
+The source tree retains `frontend/src/data/locations.js`, both academic catalog images, original docs and configuration. The AI zero-cost operations document received the candidate public-image preflight delta from CANDIDATE.patch. Three browser regression cases from MAIN.patch were added to `frontend/e2e/account-wallet.mjs`: API-authoritative payment state and ownership, selectable COD/Wallet versus disabled external methods, and explicit payOS-link creation. Candidate payment and financial source was taken from the integrated partial ZIP; no main payment code was overlaid.
+
+Verification evidence: the partial ZIP SHA256 matched; both input ZIPs passed CRC; source paths were checked for traversal; the final tree received a source manifest and high-confidence secret-pattern scan. The uploaded frontend report recorded 199 PASS / 4 FAIL. The catalog-image failure is addressed by restoring the original catalog assets; the location test failure is addressed by restoring `locations.js`. The other two failures were missing installed `vite` and `jsqr`; both are declared in the project manifests/lockfile. These fixes were not rerun.
+
+Not certified: no build, frontend test, browser E2E, backend runtime, PostgreSQL 16 + pgvector, payment regression, AI inference, dependency install, or independent review was run on this host. Security Hold remains. This archive is an integrated submission candidate, not a verified release.

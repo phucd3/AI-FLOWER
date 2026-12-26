@@ -9,8 +9,11 @@ import secrets
 import socket
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from xml.etree import ElementTree as ET
+
+from w08_browser_closure import PROFILES as BROWSER_PROFILES
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,8 +45,10 @@ def cases(path):
     result = {}
     for case in ET.parse(path).iter("testcase"):
         parts = case.attrib["classname"].split(".")
-        first = next(i for i, part in enumerate(parts)
-                     if part.startswith("test_") or part == "payos_migration_rehearsal")
+        first = next((i for i, part in enumerate(parts)
+                      if part.startswith("test_") or part == "payos_migration_rehearsal"), None)
+        if first is None:
+            raise ValueError("JUnit test node has no recognized source module")
         key = "::".join([*parts[first:], case.attrib["name"]])
         if key in result:
             raise ValueError("Duplicate JUnit test node")
@@ -69,9 +74,10 @@ def full_certification():
     return True
 
 
-def requires_browser(reason):
+def requires_browser(node, reason):
     reason = reason.lower()
-    return any(browser in reason for browser in ("browser", "actual chrome", "actual edge", "playwright"))
+    return node in BROWSER_PROFILES or any(
+        browser in reason for browser in ("browser", "actual chrome", "actual edge", "playwright"))
 
 
 def sanitize_junit(source, destination):
@@ -95,7 +101,7 @@ def groups_for(skipped):
     mapping = {test.removesuffix(".py"): group for group, (_, _, _, tests) in plans.items() for test in tests}
     for node, reason in sorted(skipped.items()):
         module, *parts = node.split("::")
-        if requires_browser(reason):
+        if requires_browser(node, reason):
             # Browser bridges remain an explicit blocker until their own
             # admitted fixture produces an exact passing node receipt.
             continue
@@ -110,6 +116,22 @@ def groups_for(skipped):
     return plans
 
 
+def isolate_catalog_modules(plans):
+    """A failed setup or teardown must not leave schema for unrelated suites."""
+    isolated = {}
+    for group, (role, database, port, tests) in plans.items():
+        if group != "catalog":
+            isolated[group] = (role, database, port, tests)
+            continue
+        modules = {}
+        for test in tests:
+            module = test.partition("::")[0].removesuffix(".py")
+            modules.setdefault(module, []).append(test)
+        for module, selected in modules.items():
+            isolated[f"catalog-{module.replace('_', '-')}"] = (role, database, port, selected)
+    return isolated
+
+
 def test_command(tests, junit):
     base = ROOT / "backend/tests"
     return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--tb=no",
@@ -119,8 +141,10 @@ def test_command(tests, junit):
             ]]
 
 
-def main():
-    full = full_certification()
+def main(local_preflight=False):
+    if local_preflight and os.environ.get("GITHUB_ACTIONS"):
+        raise ValueError("Local preflight is unavailable in Hosted CI")
+    full = local_preflight or full_certification()
     if not full and os.environ.get("GITHUB_REF_NAME") != "codex/business-qa":
         raise ValueError("Explicit business QA branch required")
     revision = os.environ["GITHUB_SHA"]
@@ -136,15 +160,16 @@ def main():
         raise ValueError("Backend unit suite failed")
     skipped = {key: reason for key, (status, reason) in baseline.items() if status == "SKIP"}
     expected = set(skipped)
-    planned = groups_for(skipped) if full else GROUPS
+    planned = isolate_catalog_modules(groups_for(skipped)) if full else GROUPS
     if not expected:
         raise ValueError("Expected the real PostgreSQL-dependent unit inventory")
     subprocess.run(["docker", "pull", POSTGRES], check=True, timeout=120)
     # Exact hostname checks in the two unit fixtures remain enabled. These
     # aliases address loopback-only ports in this ephemeral hosted Linux runner.
     aliases = "127.0.0.1 image-vector-test-db operations-upgrade-test-db\n"
-    subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=aliases, text=True,
-                   check=True, stdout=subprocess.DEVNULL, timeout=10)
+    if not local_preflight:
+        subprocess.run(["sudo", "tee", "-a", "/etc/hosts"], input=aliases, text=True,
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
     for alias in ("image-vector-test-db", "operations-upgrade-test-db"):
         if socket.gethostbyname(alias) != "127.0.0.1":
             raise ValueError("Disposable PostgreSQL alias is not loopback")
@@ -193,7 +218,7 @@ def main():
                 env.update(FLOWER_PAYOS_TEST_DSN=f"postgresql://{role}@127.0.0.1:{port}/{database}", FLOWER_PAYOS_TEST_MARKER=marker)
             elif group == "image-vector":
                 env["IMAGE_VECTOR_POSTGRES_URL"] = f"postgresql+psycopg://{role}@image-vector-test-db:{port}/{database}"
-            elif group == "catalog":
+            elif group.startswith("catalog-"):
                 # Fixture checks exact database/user/loopback and an empty
                 # schema before creating anything. The host publish is loopback.
                 env.update(CATALOG_UPGRADE_POSTGRES_URL=f"postgresql+psycopg://{role}@127.0.0.1:{port}/{database}",
@@ -202,12 +227,13 @@ def main():
                 env["OPERATIONS_UPGRADE_POSTGRES_URL"] = f"postgresql+psycopg://{role}@operations-upgrade-test-db:{port}/{database}"
             directory = out/group
             directory.mkdir()
-            raw_junit = directory/"raw-results.xml"
             started = datetime.now(timezone.utc).isoformat()
-            command = test_command(tests, raw_junit)
-            result = subprocess.run(command, env=env, cwd=ROOT/"backend", capture_output=True, timeout=1200)
-            actual = cases(raw_junit)
-            sanitize_junit(raw_junit, directory/"results.xml")
+            with TemporaryDirectory(prefix="flower-pg-junit-") as private:
+                raw_junit = Path(private) / "raw-results.xml"
+                command = test_command(tests, raw_junit)
+                result = subprocess.run(command, env=env, cwd=ROOT/"backend", capture_output=True, timeout=1200)
+                actual = cases(raw_junit)
+                sanitize_junit(raw_junit, directory/"results.xml")
             passed = {node for node, (value, _) in actual.items() if value == "PASS"}
             assertions = {node: value for node, (value, _) in actual.items()}
             reports.append(dict(group=group, identity=identity, started=started,
@@ -220,7 +246,15 @@ def main():
                 if label != run_id:
                     raise ValueError("Refuse cleanup of a foreign PostgreSQL fixture")
                 docker(["rm", "--force", name])
-    missing = {key: "Requires admitted browser evidence" if requires_browser(skipped[key])
+    browser_nodes = {key for key in expected if requires_browser(key, skipped[key])}
+    browser = {}
+    if full and browser_nodes and os.environ.get("W08_BROWSER_CLOSURE") == "1":
+        from w08_browser_closure import run_bridges
+        browser = run_bridges(ROOT, revision, browser_nodes, cases, POSTGRES)
+        for key, receipt in browser.items():
+            if receipt["status"] == "PASS":
+                completed[key] = "PASS"
+    missing = {key: "Requires admitted browser evidence" if key in browser_nodes
                else "Selected PostgreSQL fixture did not pass"
                for key in sorted(expected) if completed.get(key) != "PASS"}
     suite_results = {module: sum(node.startswith(module + "::") and value == "PASS"
@@ -229,8 +263,10 @@ def main():
     failed = sorted(node for node, value in completed.items() if value != "PASS")
     missing_suites = {module: minimum for module, minimum in PAYMENT_SUITES.items()
                       if full and suite_results[module] < minimum}
-    report = dict(sha=revision, postgres=POSTGRES, expected_skips=sorted(expected), groups=reports,
+    report = dict(sha=revision, scope="LOCAL_PREFLIGHT" if local_preflight else "HOSTED_CI",
+                  postgres=POSTGRES, expected_skips=sorted(expected), groups=reports,
                   passed_skipped_nodes=sorted(expected - set(missing)), unresolved=missing, failed_or_skipped=failed,
+                  browser_receipts=browser,
                   required_payments=suite_results, missing_payment_suites=missing_suites,
                   completed_at=datetime.now(timezone.utc).isoformat())
     (out/"closure.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -242,6 +278,8 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--sanitize-junit":
         sanitize_junit(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1:] == ["--local-preflight"]:
+        main(local_preflight=True)
     elif len(sys.argv) == 1:
         main()
     else:

@@ -16,7 +16,7 @@ export function contactError(kind, value) {
   return /^(?:0(?:[35789][0-9]{8}|2[0-9]{9})|\+[1-9][0-9]{7,14})$/.test(number) ? '' : message
 }
 
-export default function ContactFieldError({ kind = 'name', value, showEmpty = false }) {
+export default function ContactFieldError({ kind = 'name', value, showEmpty = false, id }) {
   const error = value || showEmpty ? contactError(kind, value) : ''
-  return error ? <small role="alert" style={{ color: 'var(--c-danger, #992e26)' }}>{error}</small> : null
+  return error ? <small id={id} role="alert" style={{ color: 'var(--c-danger, #992e26)' }}>{error}</small> : null
 }

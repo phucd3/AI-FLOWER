@@ -29,7 +29,20 @@ for(const [width,height]of [[360,800],[390,844],[768,1024],[1024,768],[1280,720]
   if(path.endsWith('/products'))return ok(products)
   return ok([])
  })
- await page.goto(origin+'/ai');await page.getByLabel('Mô tả hoa muốn tìm').fill('Tìm hoa hồng');await page.getByRole('button',{name:'Gửi câu hỏi',exact:true}).click();await page.getByText('Các sản phẩm dưới đây lấy từ catalog TEST.',{exact:true}).waitFor()
+ await page.goto(origin+'/ai')
+ if(phase==='after'&&width===390){
+  const birthday=page.getByRole('button',{name:/^Mừng sinh nhật.*tông hồng/})
+  await page.getByRole('button',{name:/^Lời chúc gửi trao.*Viết điều bạn muốn nói/}).waitFor()
+  await birthday.focus()
+  assert(await birthday.evaluate(button=>button===document.activeElement))
+  await page.keyboard.press('Enter')
+  await page.getByText('Gợi ý hoa sinh nhật màu hồng',{exact:true}).waitFor()
+  await page.getByText('Các sản phẩm dưới đây lấy từ catalog TEST.',{exact:true}).waitFor()
+ }else{
+  await page.getByLabel('Mô tả hoa muốn tìm').fill('Tìm hoa hồng')
+  await page.getByRole('button',{name:'Gửi câu hỏi',exact:true}).click()
+  await page.getByText('Các sản phẩm dưới đây lấy từ catalog TEST.',{exact:true}).waitFor()
+ }
  await page.locator('input[type=file]').setInputFiles({name:'TEST.png',mimeType:'image/png',buffer:png})
  await page.getByRole('button',{name:'Tìm ảnh tương đồng',exact:true}).waitFor()
  const boxes=await page.evaluate(()=>{const box=s=>{const e=document.querySelector(s),r=e?.getBoundingClientRect();return r?{x:r.x,y:r.y,w:r.width,h:r.height,bottom:r.bottom}:null};const a=box('.imagePreview'),c=box('.chatInput');return{panel:box('.chatPanel'),messages:box('.chatBody'),attachment:a,composer:c,overlap:!!a&&!!c&&Math.min(a.bottom,c.bottom)>Math.max(a.y,c.y)+1,overflow:document.documentElement.scrollWidth>innerWidth+1,composerVisible:!!c&&c.bottom<=innerHeight+1}})

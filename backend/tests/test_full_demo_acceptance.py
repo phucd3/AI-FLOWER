@@ -1059,18 +1059,20 @@ class TestFullDemoAcceptance:
         assert provider.calls == calls
         provider.unavailable = False
         db.get(DispatchRouteClaim, job_id).retry_after = datetime(2000, 1, 1)
+        # Evidence from a previous assignment precedes the new assignment event.
+        old_upload_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=10)
+        for _ in range(2):
+            photo = DeliveryPhoto(delivery_job_id=job.id, driver_id=driver.id, file_path="fixture-old-pickup.png",
+                                  original_filename="fixture-old-pickup.png", content_type="image/png",
+                                  file_size_bytes=1, uploaded_at=old_upload_time)
+            db.add(photo)
+            db.flush()
+            db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="PHOTO_UPLOADED",
+                                 to_status="ARRIVED_AT_SHOP", metadata_json={"phase": "PICKUP", "photo_id": photo.id}))
         db.commit()
         assert process_live_dispatch(db, provider) == job_id
         assert job.route_eta_minutes == 26 + routes.settings.delivery_preparation_minutes
         job.status = "ARRIVED_AT_SHOP"
-        for _ in range(2):
-            photo = DeliveryPhoto(delivery_job_id=job.id, driver_id=driver.id, file_path="fixture-old-pickup.png",
-                                  original_filename="fixture-old-pickup.png", content_type="image/png",
-                                  file_size_bytes=1, uploaded_at=job.assigned_at - timedelta(minutes=10))
-            db.add(photo)
-            db.flush()
-            db.add(DeliveryEvent(delivery_id=job.delivery_id, delivery_job_id=job.id, event_type="PHOTO_UPLOADED",
-                                 to_status=job.status, metadata_json={"phase": "PICKUP", "photo_id": photo.id}))
         db.commit()
         with pytest.raises(HTTPException, match="ảnh pickup hợp lệ") as old_photos:
             routes.admin_update_job_status(job.id, AdminJobStatusIn(status="PICKED_UP", reason="fixture reason"), operator, db)

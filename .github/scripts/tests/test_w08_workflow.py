@@ -57,6 +57,43 @@ class W08Workflow(unittest.TestCase):
         self.assertIn('verify_pair(evidence, revision, transferred=True)', text)
         self.assertIn('scan_pair(', text)
 
+    def test_mandatory_uploads_follow_their_successful_producers(self):
+        workflow = (ROOT / '.github/workflows/checkout-address-release-regression.yml').read_text()
+        steps = {}
+        for section in workflow.split('      - name: ')[1:]:
+            name, body = section.split('\n', 1)
+            steps[name] = body
+        expected = {
+            'Upload isolated Academic regression evidence': ['academic_regression'],
+            'Upload PREP-03C browser evidence': ['commercial_browser'],
+            'Upload W08 wallet four-role screenshots': ['wallet_regression'],
+            'Upload operational Browser evidence': ['w07_operational'],
+            'Upload Business QA qualification evidence': ['business_admin', 'business_voucher', 'business_auth'],
+        }
+        for step, producer_ids in expected.items():
+            with self.subTest(upload=step):
+                conditions = steps[step].splitlines()[0].strip()
+                for producer in producer_ids:
+                    self.assertIn(f"steps.{producer}.outcome == 'success'", conditions)
+                    self.assertEqual(workflow.count(f'        id: {producer}\n'), 1)
+                self.assertIn('if-no-files-found: error', steps[step])
+        self.assertIn('if: always()', steps['Enforce Final TEST RC security policy'])
+        self.assertIn('rc_security_gate.py', steps['Enforce Final TEST RC security policy'])
+
+    def test_local_preflight_requires_the_bound_scan_gate(self):
+        script = (ROOT / '.github/scripts/w08_linux_preflight.sh').read_text()
+        self.assertIn('if "$go_done" && "$scan_done"; then', script)
+        self.assertIn('run_gate scanner-and-runtime-admission', script)
+        self.assertIn('verify_pair(sys.argv[1], sys.argv[2], sealed=False)', script)
+        self.assertIn('blocked scanner-and-runtime-admission', script)
+        self.assertIn("! -name '*-raw.xml' ! -name 'raw-*.xml'", script)
+
+    def test_pg_raw_junit_stays_outside_the_published_evidence_tree(self):
+        script = (ROOT / '.github/scripts/business_pg_closure.py').read_text()
+        self.assertIn('with TemporaryDirectory(prefix="flower-pg-junit-") as private:', script)
+        self.assertIn('raw_junit = Path(private) / "raw-results.xml"', script)
+        self.assertIn('sanitize_junit(raw_junit, directory/"results.xml")', script)
+
 
 if __name__ == '__main__':
     unittest.main()

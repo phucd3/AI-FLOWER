@@ -13,7 +13,6 @@ detecting that exceptional case belongs to the offline media manifest check.
 from dataclasses import dataclass
 import math
 import re
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from sqlalchemy import bindparam, select, text
@@ -89,6 +88,30 @@ def catalog_image_snapshots(db, product_ids):
     return result
 
 
+def _catalog_image_input(product_id, image_url, image_sha256, catalog_fingerprint, vector):
+    literal = _vector(vector)
+    _ids([product_id])
+    if not isinstance(image_sha256, str) or not re.fullmatch('[0-9a-f]{64}', image_sha256):
+        raise ValueError('Invalid public image SHA256')
+    if not isinstance(catalog_fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', catalog_fingerprint):
+        raise ValueError('Invalid catalog image fingerprint')
+    if not isinstance(image_url, str) or len(image_url) > 1000:
+        raise ValueError('Invalid public image URL')
+    # Only managed public image paths are indexable. No remote URLs, private
+    # proof routes, data URLs, traversal, fragment, credentials or query strings.
+    if not re.fullmatch(r'/media/(?:[0-9a-f]{32}|product-[1-9][0-9]*-[0-9a-f]{64})\.(?:jpg|png|webp)', image_url):
+        raise ValueError('Only managed public catalog images can be indexed')
+    embedded_hash = re.search(r'product-[1-9][0-9]*-([0-9a-f]{64})\.', image_url)
+    if embedded_hash and embedded_hash[1] != image_sha256:
+        raise ValueError('Immutable image filename disagrees with content SHA256')
+    return literal
+
+
+def _require_current_catalog_image(snapshot, image_url, catalog_fingerprint):
+    if not snapshot or image_url not in snapshot.image_urls or catalog_fingerprint != snapshot.fingerprint:
+        raise ValueError('Public catalog image changed or is ineligible')
+
+
 def upsert_catalog_image_embedding(db, *, actor: User, product_id, image_url, image_sha256,
                                    catalog_fingerprint, vector, model_id=MODEL_ID,
                                    model_revision=MODEL_REVISION, weights_sha256=WEIGHTS_SHA256,
@@ -102,28 +125,11 @@ def upsert_catalog_image_embedding(db, *, actor: User, product_id, image_url, im
     if not isinstance(actor, User) or actor.role != 'ADMIN' or actor.status != 'ACTIVE':
         raise HTTPException(403, 'Active Admin required for offline image indexing')
     descriptor = _namespace(model_id, model_revision, weights_sha256, preprocessing_version)
-    literal = _vector(vector)
-    _ids([product_id])
-    if not isinstance(image_sha256, str) or not re.fullmatch('[0-9a-f]{64}', image_sha256):
-        raise ValueError('Invalid public image SHA256')
-    if not isinstance(catalog_fingerprint, str) or not re.fullmatch('[0-9a-f]{64}', catalog_fingerprint):
-        raise ValueError('Invalid catalog image fingerprint')
-    if not isinstance(image_url, str) or len(image_url) > 1000:
-        raise ValueError('Invalid public image URL')
-    parsed = urlsplit(image_url)
-    # Only managed public image paths are indexable. No remote URLs, private
-    # proof routes, data URLs, traversal, fragment, credentials or query strings.
-    if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment
-            or not re.fullmatch(r'/media/(?:[0-9a-f]{32}|product-[1-9][0-9]*-[0-9a-f]{64})\.(?:jpg|png|webp)', parsed.path)):
-        raise ValueError('Only managed public catalog images can be indexed')
-    embedded_hash = re.search(r'product-[1-9][0-9]*-([0-9a-f]{64})\.', parsed.path)
-    if embedded_hash and embedded_hash[1] != image_sha256:
-        raise ValueError('Immutable image filename disagrees with content SHA256')
+    literal = _catalog_image_input(product_id, image_url, image_sha256, catalog_fingerprint, vector)
     if db.scalar(select(User.id).where(User.id == actor.id, User.role == 'ADMIN', User.status == 'ACTIVE')) is None:
         raise HTTPException(403, 'Persistent active Admin required for offline image indexing')
     snapshot = catalog_image_snapshots(db, [product_id]).get(product_id)
-    if not snapshot or image_url not in snapshot.image_urls or catalog_fingerprint != snapshot.fingerprint:
-        raise ValueError('Public catalog image changed or is ineligible')
+    _require_current_catalog_image(snapshot, image_url, catalog_fingerprint)
     # Lock the product so a normal catalog update cannot interleave with the
     # final fingerprint recheck and publication. No row is created automatically.
     row = db.execute(text(f"""SELECT {_FINGERPRINT} FROM public.products p

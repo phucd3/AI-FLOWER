@@ -104,12 +104,12 @@ export async function verifyQa09(browser, origin) {
       role = 'CUSTOMER'
       await page.goto(origin + '/ai')
       const first = page.waitForRequest(r => r.url().endsWith('/ai/search'))
-      await page.getByRole('button', { name: 'Hoa tặng mẹ dưới 500.000 ₫' }).click()
+      await page.getByRole('button', { name: /Hoa tặng mẹ.*Dưới 500\.000 ₫/ }).click()
       await first
       await page.getByRole('button', { name: 'Cuộc trò chuyện mới', exact: true }).click()
       await page.getByText(/Cuộc trò chuyện mới đã sẵn sàng/).waitFor()
       const second = page.waitForResponse(r => r.url().endsWith('/ai/search'))
-      await page.getByRole('button', { name: 'Hoa tặng mẹ dưới 500.000 ₫' }).click()
+      await page.getByRole('button', { name: /Hoa tặng mẹ.*Dưới 500\.000 ₫/ }).click()
       await second
       await page.getByText('Không tìm được hoa đủ điều kiện QA09').waitFor()
       oldAI.release()

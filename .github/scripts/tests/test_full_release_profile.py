@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from business_pg_closure import cases, full_certification, groups_for, sanitize_junit
+from business_pg_closure import cases, full_certification, groups_for, isolate_catalog_modules, sanitize_junit
 from w07_registry import require_publication_scope
 
 
@@ -80,3 +80,17 @@ class FullReleaseProfile(unittest.TestCase):
             sanitize_junit(source, public)
             self.assertEqual(cases(public), {"test_order::refund": ("FAIL", "")})
             self.assertNotIn("fixture private", public.read_text(encoding="utf-8"))
+
+    def test_catalog_modules_get_independent_databases_and_keep_exact_selectors(self):
+        skipped = {
+            "test_external_refund_workflow::test_concurrency": "Requires PostgreSQL",
+            "test_external_costing::test_change": "Requires PostgreSQL",
+            "test_external_finance::test_browser_real_finance_fixture": "",
+        }
+        planned = groups_for(skipped)
+        isolated = isolate_catalog_modules(planned)
+        catalog = {group: tests for group, (_, _, _, tests) in isolated.items() if group.startswith("catalog-")}
+        self.assertEqual(catalog["catalog-test-external-costing"], ["test_external_costing.py::test_change"])
+        self.assertEqual(catalog["catalog-test-external-refund-workflow"], ["test_external_refund_workflow.py::test_concurrency"])
+        self.assertEqual(sorted(test for group in catalog.values() for test in group), sorted(planned["catalog"][3]))
+        self.assertNotIn("catalog-test-external-finance", catalog)

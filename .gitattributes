@@ -1,8 +1,13 @@
 # Executed directly in Linux images, including clean Windows checkouts.
 frontend/healthcheck.sh text eol=lf
+# The image-domain policy binds the exact bytes of its prototype JSON.
+backend/app/services/image_domain_policy.json text eol=lf
+backend/app/services/image_domain_prototypes.json text eol=lf
 # Preserve legacy CRLF files; check actual trailing spaces/tabs while recognizing CRLF.
 .gitignore -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 backend/tests/integration/run_wallet_policy_w02.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/tests/test_payos_checkout.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/tests/test_delivery_photo_security.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/.dockerignore -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/Dockerfile -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 frontend/e2e/account-wallet.mjs -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
@@ -46,6 +51,9 @@ frontend/test/vietnamTime.test.js text eol=lf
 frontend/e2e/demo-diagnostics.mjs text eol=lf
 frontend/test/demoDiagnostics.test.js text eol=lf
 backend/app/api/routes.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/app/api/payos_routes.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/app/database.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+backend/app/services/driver_service.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 backend/app/config.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 backend/app/schemas.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 backend/app/services/embedding_service.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -8,19 +8,38 @@ const source = readFileSync(new URL('../src/services/api.js', import.meta.url), 
   .replaceAll('import.meta.env', '({ VITE_COMMERCIAL_LIVE: "true" })')
   .replace(/^export \{ API_BASE \}\s*$/m, '')
   .replace(/\bexport /g, '')
-function client(status, payload) {
+function client(status, payload, responseHeaders = {}) {
   let calls = 0
+  const requests = []
   const storage = { getItem: () => null, removeItem() {}, setItem() {} }
   const events = []
   let reloads = 0
   const { api, request, setToken, getToken } = new Function('fetch', 'localStorage', 'window', 'CustomEvent', 'FormData', 'API_BASE', 'evidenceURL',
-    source + '\nreturn { api, request, setToken, getToken }')(async () => {
+    source + '\nreturn { api, request, setToken, getToken }')(async (url, options) => {
       calls++
-      return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json', 'Retry-After': '7' } })
+      requests.push({ url, options })
+      return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json', 'Retry-After': '7', ...responseHeaders } })
     }, storage, { dispatchEvent(event) { events.push(event) }, location: { reload() { reloads++ } } },
     class { constructor(type, options) { this.type = type; this.detail = options?.detail } }, FormData, '/api/v1', value => value)
-  return { api, request, setToken, getToken, events, reloads: () => reloads, calls: () => calls }
+  return { api, request, setToken, getToken, events, requests, reloads: () => reloads, calls: () => calls }
 }
+
+test('catalog image search sends same-origin credentials and a session marker only for authenticated mode', async () => {
+  const c = client(200, { id: 1, role: 'CUSTOMER' }, { 'X-AI-Flower-Session': 'fixture-session-marker' })
+  await c.api.me()
+  const payload = { local_embedding: [1], local_image_sha256: 'fixture' }
+  await c.api.catalogImageSearch(payload)
+  await c.api.catalogImageSearch(payload, undefined, true)
+  const [, guest, customer] = c.requests
+  assert.equal(guest.url, '/api/v1/catalog/image-search')
+  assert.equal(customer.url, guest.url)
+  assert.equal(guest.options.credentials, 'omit')
+  assert.equal(guest.options.headers['X-AI-Flower-Session'], undefined)
+  assert.equal(customer.options.credentials, 'same-origin')
+  assert.equal(customer.options.headers['X-AI-Flower-Session'], 'fixture-session-marker')
+  assert.equal(customer.options.headers.Authorization, undefined)
+  assert.deepEqual(JSON.parse(customer.options.body), payload)
+})
 for (const status of [401, 429, 500]) {
   test(`malformed ${status} login response preserves status and does not retry POST`, async () => {
     for (const payload of [null, [], 'unexpected', { detail: [null] }, { detail: [{ other: 'internal' }] }]) {

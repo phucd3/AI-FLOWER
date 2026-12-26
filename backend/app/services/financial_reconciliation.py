@@ -1,6 +1,7 @@
 """Reviewed exceptions to seller settlement. All writes join the caller's transaction."""
 
 from decimal import Decimal, ROUND_DOWN
+import re
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -8,7 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.models import Delivery, FinancialCase, Order, Seller, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
+from app.models import Delivery, FinancialCase, Order, Seller, SellerFinanceEvent, SellerObligationEntry, SellerOrder, SellerSettlement, Wallet, WalletTransaction
 from app.services import (cod_service as cod, commercial_loyalty, commercial_money, commercial_subsidies,
                           commercial_vouchers, finance_approval, cod_failed_advance)
 from app.services.wallet_service import get_or_create_wallet, total_refunded
@@ -143,11 +144,71 @@ def funding_only(details):
     return bool(details.get("refund_lines")) and Decimal(details["goods"]) == ZERO and Decimal(details["freight"]) == ZERO
 
 
+def _live_payos_order(order):
+    return (settings.commercial_live and settings.commercial_data_mode == "LIVE"
+            and order.payment is not None and order.payment.method == "PAYOS")
+
+
+def validate_live_payos_collection(db, order):
+    """A paid flag alone must not fund a refund or Seller settlement on LIVE."""
+    payment = order.payment
+    if not _live_payos_order(order):
+        return
+    from app.services.payment_attempts import payos_schema_exists
+
+    if not payos_schema_exists(db):
+        raise HTTPException(503, "Chưa xác minh được sổ giao dịch payOS.")
+    if not (payment.status in {"PAID", "PARTIALLY_REFUNDED", "REFUNDED"}
+            and order.payment_status == payment.status and payment.paid_at
+            and payment.transaction_code and payment.amount == order.total_amount):
+        raise HTTPException(409, "Thiếu giao dịch payOS đã xác minh.")
+    order_refund_w03.validate_payos_receipt(db, order)
+    unresolved = db.scalar(text("""
+        SELECT EXISTS (
+            SELECT FROM public.external_payment_receipts receipt
+            JOIN public.external_payment_attempts attempt
+              ON attempt.id=receipt.attempt_id AND attempt.provider=receipt.provider
+            WHERE attempt.order_id=:order_id AND attempt.provider='PAYOS'
+              AND receipt.disposition='REVIEW'
+        )
+    """), {"order_id": order.id})
+    if unresolved:
+        raise HTTPException(409, "Đơn payOS còn khoản tiền cần đối soát trước khi quyết toán hoặc hoàn tiền.")
+
+
+def require_live_payos_refund_proof(db, order, row, external, gross, movement_ref, transfer_proof):
+    if not _live_payos_order(order) or gross <= ZERO:
+        return
+    # Called after review and before changing any balance or paid status.
+    proof = transfer_proof or {}
+    image_types = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+    content_type = image_types.get(proof.get("proof_extension"))
+    digest = proof.get("proof_sha256")
+    if (not external or not movement_ref or not content_type or proof.get("proof_type") != content_type
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise HTTPException(409, "Cần hoàn qua kênh gốc và có ảnh xác nhận ngân hàng đã chuyển tiền.")
+    approval = db.scalar(select(SellerFinanceEvent.id).where(
+        SellerFinanceEvent.subject_type == "RECONCILE", SellerFinanceEvent.subject_id == row.id,
+        SellerFinanceEvent.action == "APPROVED"))
+    if approval is None:
+        raise HTTPException(409, "Cần duyệt hồ sơ trước khi ghi nhận chuyển tiền hoàn qua ngân hàng.")
+    from app.services.external_refund_workflow import execution_state
+
+    if execution_state(db, row) == "FAILED_VERIFIED":
+        raise HTTPException(409, "Giao dịch đã xác minh chưa chi; đóng hồ sơ trước khi ghi giao dịch mới.")
+    if db.scalar(text("""
+        SELECT EXISTS (SELECT FROM public.external_payment_receipts
+            WHERE provider='PAYOS' AND lower(transaction_id)=lower(:reference))
+    """), {"reference": movement_ref}):
+        raise HTTPException(409, "Không dùng mã giao dịch tiền vào payOS làm chứng từ hoàn.")
+
+
 def validate_refund(db, order, parcel, details, *, excluding=None):
     """The order is locked before reading any historic customer credit or applied case."""
     payment = order.payment
     from app.services import external_finance
     from app.services import local_goods_vouchers, local_shipping_remittance, local_shipping_vouchers
+    validate_live_payos_collection(db, order)
     carrier=external_finance.external(parcel)
     prepaid_freight = not carrier and local_shipping_vouchers.prepaid(local_shipping_vouchers.snapshot(db, parcel.id))
     if prepaid_freight:
@@ -358,7 +419,7 @@ def submit_case(db, parcel_id, kind, actor, key, reason, evidence, values):
     return row
 
 
-def apply_refund(db, order, parcel, row, actor):
+def apply_refund(db, order, parcel, row, actor, *, movement_ref=None, transfer_proof=None):
     from app.commercial_cod import require_finance_closed
     require_finance_closed()
     from app.services import seller_finance_service as finance
@@ -372,6 +433,7 @@ def apply_refund(db, order, parcel, row, actor):
     paid, prior, settled = validate_refund(db, order, parcel, details, excluding=row.id)
     local_reversal = {key: details[key] for key in local_shipping_remittance.REVERSAL_FIELDS if key in details}
     amount = Decimal(details["goods"]) + Decimal(details["freight"])
+    require_live_payos_refund_proof(db, order, row, destination == "ORIGINAL", amount, movement_ref, transfer_proof)
     share = Decimal(details["seller_share"])
     subsidy_reversed = points_reversed = subsidy_relief = ZERO
     from app.services import external_refund_workflow as workflow
@@ -496,7 +558,10 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
         is_local_payos = candidate is not None and row.kind == "REFUND" and local_shipping_vouchers.prepaid(
             local_shipping_vouchers.snapshot(db, candidate.id)
         )
-        if candidate is not None and (external_finance.external(candidate) or is_local_payos):
+        live_payos_cash = (_live_payos_order(order) and row.kind == "REFUND"
+                           and row.details.get("channel") == "PAYOS"
+                           and Decimal(row.details["goods"]) + Decimal(row.details["freight"]) > ZERO)
+        if live_payos_cash or (candidate is not None and (external_finance.external(candidate) or is_local_payos)):
             from app.services.external_refund_workflow import reject_allowed
             reject_allowed(db,row)
         if movement_ref or verified_amount is not None:
@@ -511,7 +576,8 @@ def decide_case(db, case_id, actor, target, reason, evidence, movement_ref, veri
             raise HTTPException(409, "Không dùng giao dịch thu tiền làm chứng từ hoàn")
         if external and w03.active(db):
             w03.claim_external_proof(db, movement_ref, "ORDER_REFUND", row.id)
-        outcome.update(apply_refund(db, order, parcel, row, actor))
+        outcome.update(apply_refund(db, order, parcel, row, actor,
+                                    movement_ref=movement_ref, transfer_proof=transfer_proof))
         if external and w03.active(db):
             w03.post(db,"ORDER_EXTERNAL_REFUND",row.id,"ORDER_REFUND_PAYABLE",
                      "BANK" if row.details["funded_by"]=="PLATFORM" else "SELLER_CASH",

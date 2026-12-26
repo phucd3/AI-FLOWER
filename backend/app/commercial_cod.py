@@ -103,6 +103,26 @@ def require_resource(db, kind, resource_id):
         require_order(db, resource_order(db, kind, resource_id))
 
 
+def require_fulfillment_order(db, order_id):
+    if not guarded():
+        return
+    from app.services import limited_payos
+
+    if order_id is not None and limited_payos.fulfillment_order.get() == order_id:
+        with db.no_autoflush:
+            if limited_payos.paid_fulfillment_allowed(db, order_id,
+                                                       review_return=limited_payos.review_return_only.get()):
+                db.info['payos_pilot_fulfillment_order_id'] = order_id
+                return
+    require_order(db, order_id)
+
+
+def require_fulfillment_resource(db, kind, resource_id):
+    if guarded():
+        with db.no_autoflush:
+            require_fulfillment_order(db, resource_order(db, kind, resource_id))
+
+
 def require_finance_closed():
     if guarded():
         raise HTTPException(403, 'Chức năng ví, hoàn tiền hoặc chi tiền này chưa được mở.')

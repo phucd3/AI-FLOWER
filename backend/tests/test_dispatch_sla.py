@@ -30,6 +30,7 @@ class Rows:
 class RouteDB:
     def __init__(self, jobs):
         self.jobs = jobs
+        self.info = {}
 
     def scalars(self, _statement):
         return Rows(self.jobs)

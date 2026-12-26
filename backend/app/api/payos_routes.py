@@ -17,7 +17,9 @@ from app.models import Order, User
 from app.config import settings
 from app.services import finance_approval, financial_ledger_w03, limited_payos, payment_policy, payos_lookup
 from app.services import wallet_funding as funding
-from app.services.payment_attempts import payos_attempt, payos_attempt_by_code, payos_schema_exists, record_payos_receipt
+from app.services.payment_attempts import (
+    payos_attempt, payos_attempt_by_code, payos_review_required, payos_schema_exists, record_payos_receipt,
+)
 from app.services.payment_providers import PaymentProtocolError
 from app.services.payos import MAX_BODY, PayOSAmountMismatch, PayOSUnavailable, decode_payload, order_code
 from app.services.payos_description import ORDER_PREFIX, PaymentDescriptionRangeError, payment_lookup_fields
@@ -286,6 +288,16 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
             raise HTTPException(409, limited_payos.REAPPROVAL_REQUIRED)
         require_limited_payos_current_quote(db, order, approval, route_probe)
     payos_orders.require_pilot_skus(item.variant_id for item in order.items)
+    if live_pilot and settings.payos_limited_live_fulfillment_enabled and any(
+        (item.inventory_reservation or {}).get('source') == 'BATCH' for item in order.items
+    ):
+        raise HTTPException(409, 'SKU pilot chưa được nghiệm thu xuất kho theo lô.')
+    if live_pilot and settings.payos_limited_live_fulfillment_enabled and not db.scalar(text("""
+        SELECT has_table_privilege(to_regclass('public.driver_wallet_credits'), 'SELECT')
+           AND has_table_privilege(to_regclass('public.driver_wallet_credits'), 'INSERT')
+           AND has_table_privilege(to_regclass('public.verified_driver_wallet_earnings'), 'SELECT')
+    """)):
+        raise HTTPException(503, 'Chưa có sổ quyền lợi tài xế cho đơn payOS.')
     minimum_order_payable.require_minimum(order.total_amount, minimum_order_payable.minimum_for("PAYOS"))
     if not live_pilot and not checkout_amount_allowed(order.total_amount):
         raise HTTPException(409, "PAYOS_PILOT_AMOUNT_LIMIT")
@@ -314,16 +326,15 @@ def create_link(order_id: int, response: Response, user: User = Depends(current_
 
 
 def _keep_early_callback(db, adapter, body, data, intent):
-    if not financial_ledger_w03.active(db):
-        return
     provisional = replace(intent, provider_link_id=data.get("paymentLinkId"))
     try:
         result = adapter.verify_notification(provisional, body)
         ref, amount = result.transaction_id, intent.amount_vnd
     except PayOSAmountMismatch as exc:
         ref, amount = exc.transaction_id, exc.amount_vnd
-    financial_ledger_w03.retain_callback(db, ref, data["orderCode"], provisional.provider_link_id, amount)
-    db.commit()
+    if financial_ledger_w03.active(db):
+        financial_ledger_w03.retain_callback(db, ref, data["orderCode"], provisional.provider_link_id, amount)
+        db.commit()
 
 
 def _receive_notification(raw: bytes, db: Session):
@@ -361,9 +372,9 @@ def _receive_notification(raw: bytes, db: Session):
                         funding.apply_observation(db, row, observation)
                     db.commit()
                     return
-            if mock:
+            if mock or (settings.commercial_live and settings.commercial_data_mode == "LIVE"):
                 raise HTTPException(503, 'PAYMENT_REFERENCE_NOT_FOUND', headers={'Retry-After': '60'})
-            return  # Preserve the deployed provider's sample protocol outside W02.
+            return  # Preserve compatibility with sample notifications outside Commercial LIVE.
         order = _payos_order(db, hint['order_id'])
         attempt = payos_attempt_by_code(db, str(code), lock=True)
         if not attempt['provider_link_id']:
@@ -422,3 +433,26 @@ def reconcile(order_id: int, user: User = Depends(current_user), db: Session = D
         raise HTTPException(409, 'Kết quả payOS chưa đủ để xác nhận. Cần đối soát thủ công.') from None
     order = _payos_order(db, order_id)
     return payment_view(db, order, payos_attempt(db, order_id), can_create=False)
+
+
+@router.get('/admin/payments/payos/pilot-recovery')
+def pilot_recovery(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Find the retained pilot independently of webhook delivery and order-list pagination."""
+    if user.role != 'ADMIN' or user.status != 'ACTIVE' or user.id not in settings.financial_admin_user_ids:
+        raise HTTPException(403, 'Financial Admin role required')
+    if not settings.payos_limited_live_reconcile_enabled or not limited_payos.configured():
+        raise _offline()
+    _require_order_ledger(db)
+    response.headers['Cache-Control'] = 'no-store'
+    order_id = limited_payos.reconcile_order_id(db, user)
+    if order_id is None:
+        return {'attempt': None}
+    attempt = payos_attempt(db, order_id)
+    if attempt is None:
+        raise _offline()
+    return {'attempt': {
+        'order_id': order_id,
+        'status': attempt['status'],
+        'provider_link_bound': bool(attempt['provider_link_id']),
+        'requires_review': payos_review_required(db, attempt['id']) or attempt['status'] == 'UNKNOWN',
+    }}

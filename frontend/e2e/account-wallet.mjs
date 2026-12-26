@@ -55,10 +55,19 @@ async function setup(t, mobile = false, role = 'CUSTOMER', logoutStatus = 204, t
       assert.equal(route.request().headers().authorization, `Bearer ${token}`)
       return route.fulfill({ status: logoutStatus })
     }
+    if (path === 'orders/43') return route.fulfill({ status: 404, json: { detail: 'Order not found' } })
+    if (path === 'orders/44/payments/payos') {
+      const create = route.request().method() === 'POST'
+      return route.fulfill({ json: { status: 'PENDING', can_create: !create,
+        checkout_url: create ? `https://pay.payos.vn/web/${'a'.repeat(32)}` : null } })
+    }
     const data = {
       'auth/me': { id: 1, role, full_name: 'Account Fixture', email },
       'wallet/me': { balance: 100000, is_active: true, demo_topup_enabled: false },
-      cart: { items: [] },
+      'orders/42': { order_code: 'ORD-FIXTURE', payment_status: calls[path] === 1 ? 'PENDING' : 'PAID' },
+      'orders/44': { order_code: 'ORD-PAYOS-FIXTURE', payment_status: 'UNPAID', payment: { method: 'PAYOS' } },
+      cart: { items: [{ id: 1, product_id: 2, variant_id: 3, name: 'Hoa mẫu', variant_name: 'Bó nhỏ',
+        quantity: 1, unit_price: '100000', line_total: '100000' }] },
       'admin/summary': {},
       'seller/shop': {},
     }
@@ -179,3 +188,47 @@ for (const timezoneId of ['UTC', 'Asia/Ho_Chi_Minh', 'America/New_York']) {
     })
   }
 }
+
+
+test('payment return trusts the order API, ignores browser status, and hides foreign orders', async t => {
+  const { page, calls } = await setup(t, true)
+  await page.goto(new URL('/orders/42/payment?status=PAID', origin).href)
+  await page.getByRole('heading', { name: 'Đang chờ thanh toán' }).waitFor()
+  assert.equal(await page.getByRole('heading', { name: 'Đã thanh toán', exact: true }).count(), 0)
+  await page.getByRole('button', { name: 'Kiểm tra lại' }).click()
+  await page.getByRole('heading', { name: 'Đã thanh toán', exact: true }).waitFor()
+  assert.equal(calls['orders/42'], 2)
+  await page.goto(new URL('/orders/43/payment?status=PAID', origin).href)
+  await page.getByText('Không tìm thấy đơn hàng của bạn.').waitFor()
+  assert.equal(await page.getByRole('heading', { name: 'Đã thanh toán', exact: true }).count(), 0)
+})
+
+test('external Checkout methods are disabled while COD and Wallet can be selected', async t => {
+  const { page, calls } = await setup(t, true)
+  await page.goto(new URL('/checkout', origin).href)
+  const wallet = page.getByRole('radio', { name: /Ví điện tử AI FLOWER/ })
+  const cod = page.getByRole('radio', { name: /Thanh toán tiền mặt/ })
+  await wallet.waitFor()
+  for (const name of [/VietQR/, /Ví MoMo/, /Thẻ ATM/]) {
+    assert.equal(await page.getByRole('radio', { name }).isDisabled(), true)
+  }
+  await cod.check()
+  assert.equal(await cod.isChecked(), true)
+  await wallet.check()
+  assert.equal(await wallet.isChecked(), true)
+  assert.equal(calls['orders/checkout'] || 0, 0)
+})
+
+test('VietQR result offers a hosted link only after an explicit backend request', async t => {
+  const { page, calls } = await setup(t, true)
+  await page.goto(new URL('/orders/44/payment?status=PAID', origin).href)
+  const create = page.getByRole('button', { name: 'Tạo link VietQR' })
+  await create.waitFor()
+  const link = page.getByRole('link', { name: 'Mở trang thanh toán payOS' })
+  assert.equal(await link.count(), 0)
+  await create.click()
+  await link.waitFor()
+  assert.equal(await link.getAttribute('href'), `https://pay.payos.vn/web/${'a'.repeat(32)}`)
+  assert.equal(calls['orders/44/payments/payos'], 2)
+  assert.equal(await page.getByRole('heading', { name: 'Đã thanh toán', exact: true }).count(), 0)
+})

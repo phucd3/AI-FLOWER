@@ -296,10 +296,13 @@ export default function Register() {
             value={form.full_name}
             onChange={event => set('full_name', event.target.value)}
             minLength="2"
+            maxLength={120}
+            aria-invalid={Boolean(form.full_name && contactError('name', form.full_name))}
+            aria-describedby={form.full_name && contactError('name', form.full_name) ? 'register-name-error' : undefined}
             required
             autoComplete="name"
           />
-          <ContactFieldError value={form.full_name} />
+          <ContactFieldError id="register-name-error" value={form.full_name} />
           <AuthField
             label="Email"
             icon={<Mail size={16} />}

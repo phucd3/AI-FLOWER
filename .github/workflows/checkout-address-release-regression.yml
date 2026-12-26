@@ -21,6 +21,14 @@ on:
         description: 'Publish the W08 certified pair after all mandatory gates (never deploy)'
         type: boolean
         default: false
+      export_certified_pair:
+        description: 'Export the sealed pair as a downloadable artifact without GHCR (separate Owner approval)'
+        type: boolean
+        default: false
+      export_max_bytes:
+        description: 'Owner-approved maximum uncompressed bytes for this export only'
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -40,6 +48,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
+      - name: Validate archive-only export request
+        if: github.event_name == 'workflow_dispatch' && inputs.export_certified_pair
+        shell: bash
+        env:
+          PUBLISH_HOTFIX: ${{ inputs.publish_hotfix }}
+          EXPORT_MAX_BYTES: ${{ inputs.export_max_bytes }}
+        run: |
+          [[ "$FLOWER_FULL_CERTIFICATION" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$PUBLISH_HOTFIX" == false ]]
+          [[ "$EXPORT_MAX_BYTES" =~ ^[1-9][0-9]{0,11}$ ]]
       - name: Require full certification for canonical Go snapshot
         if: env.FLOWER_GO_CANONICAL_SNAPSHOT == '1'
         shell: bash
@@ -319,6 +337,7 @@ jobs:
             > "$RUNNER_TEMP/qa10-dependencies/build-contract.json"
 
       - name: Academic HTTPS four-role schema and AI fallback regression
+        id: academic_regression
         run: |
           evidence="$RUNNER_TEMP/w08-academic"
           mkdir -p "$evidence/screenshots"
@@ -334,7 +353,7 @@ jobs:
           python -B backend/tests/integration/run_academic_public.py
 
       - name: Upload isolated Academic regression evidence
-        if: always()
+        if: steps.academic_regression.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa') && 1 || 90 }}
@@ -472,6 +491,7 @@ jobs:
         run: python -B backend/tests/integration/run_disposable.py --target test_customer_address_integrity.py
 
       - name: PostgreSQL 16 and browser commercial integration
+        id: commercial_browser
         env:
           COMMERCIAL_TEST_CATALOG_BASELINE_IMAGE: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || contains(fromJSON('["codex/final-rc-closure-test","codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/commercial-ui-ux-test","codex/business-qa"]'), github.ref_name)) && 'ai-flower-commercial-api:catalog-baseline' || '' }}
           COMMERCIAL_TEST_ROLLBACK_API_IMAGE: ai-flower-commercial-api:rollback
@@ -555,7 +575,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload PREP-03C browser evidence
-        if: always() && (env.FLOWER_FULL_CERTIFICATION == '1' || contains(fromJSON('["codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/commercial-ui-ux-test","codex/business-qa"]'), github.ref_name))
+        if: steps.commercial_browser.outcome == 'success' && (env.FLOWER_FULL_CERTIFICATION == '1' || contains(fromJSON('["codex/commercial-terms-v2-test","codex/no-driver-cutoff-test","codex/demo-read-only-test","codex/defense-hardening-test","codex/w07-release-candidate","codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/commercial-ui-ux-test","codex/business-qa"]'), github.ref_name))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa') && 1 || 90 }}
@@ -568,6 +588,7 @@ jobs:
           python backend/tests/integration/run_disposable.py --payos-only
 
       - name: W08 wallet schema encrypted restore and four-role financial regression
+        id: wallet_regression
         shell: pwsh
         env:
           W041_EVIDENCE_DIR: ${{ runner.temp }}/w08-wallet-screenshots
@@ -580,7 +601,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'W08 REVIEW controls failed' }
 
       - name: Upload W08 wallet four-role screenshots
-        if: always()
+        if: steps.wallet_regression.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa') && 1 || 90 }}
@@ -682,7 +703,7 @@ jobs:
           python .github/scripts/w07_cod_contract.py "$RUNNER_TEMP/demo-public-images"
 
       - name: Upload operational Browser evidence
-        if: always() && (env.FLOWER_FULL_CERTIFICATION == '1' || contains(fromJSON('["codex/official-cod-release-candidate","codex/commercial-ui-ux-test","codex/business-qa"]'), github.ref_name))
+        if: steps.w07_operational.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa') && 1 || 90 }}
@@ -693,6 +714,7 @@ jobs:
           if-no-files-found: error
 
       - name: Business QA Admin navigation on exact candidate images
+        id: business_admin
         if: env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa'
         env:
           BUSINESS_ADMIN_EVIDENCE: ${{ runner.temp }}/business-admin-browser
@@ -700,15 +722,17 @@ jobs:
         run: python -B .github/scripts/business_admin_browser.py
 
       - name: Business QA voucher creation and mixed-cart checkout on exact candidate images
+        id: business_voucher
         if: env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa'
         run: python -B backend/tests/integration/run_commercial_release.py --reuse-staging --voucher-evidence "$RUNNER_TEMP/business-voucher-browser"
 
       - name: Business QA authentication resilience on exact candidate images
+        id: business_auth
         if: env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa'
         run: python -B backend/tests/integration/run_commercial_release.py --reuse-staging --auth-evidence "$RUNNER_TEMP/business-auth-browser"
 
       - name: Upload Business QA qualification evidence
-        if: always() && (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa')
+        if: steps.business_admin.outcome == 'success' && steps.business_voucher.outcome == 'success' && steps.business_auth.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: ${{ (env.FLOWER_FULL_CERTIFICATION == '1' || github.ref_name == 'codex/business-qa') && 1 || 90 }}
@@ -747,7 +771,7 @@ jobs:
           python .github/scripts/w07_scan.py "$RUNNER_TEMP/demo-public-images" pre
           python .github/scripts/w07_seal.py "$RUNNER_TEMP/demo-public-images"
       - name: Upload certified archives
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && !inputs.export_certified_pair && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: w07-certified-pair-${{ github.sha }}-${{ github.run_attempt }}
@@ -769,6 +793,37 @@ jobs:
             ${{ runner.temp }}/demo-public-images/scan-pre-*/*
           if-no-files-found: error
 
+      - name: Stage verified archives for archive-only export
+        id: w08_archive_export
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.export_certified_pair && !inputs.publish_hotfix && inputs.full_certification && inputs.expected_sha == github.sha && github.run_attempt == '1' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.secret-scan.result == 'success' && needs.backend-unit.result == 'success' && needs.regression.result == 'success' && steps.w07_certify.outcome == 'success'
+        shell: bash
+        env:
+          EXPORT_MAX_BYTES: ${{ inputs.export_max_bytes }}
+        run: |
+          [[ "$EXPORT_MAX_BYTES" =~ ^[1-9][0-9]{0,11}$ ]]
+          source_dir="$RUNNER_TEMP/demo-public-images"
+          export_dir="$RUNNER_TEMP/w08-archive-export"
+          files=(backend.tar frontend.tar w07-artifacts.json go-db.zip)
+          total_bytes=0
+          for file in "${files[@]}"; do
+            [[ -s "$source_dir/$file" && -f "$source_dir/$file" && ! -L "$source_dir/$file" ]]
+            file_bytes=$(stat -c '%s' -- "$source_dir/$file")
+            total_bytes=$((total_bytes + file_bytes))
+          done
+          (( total_bytes <= EXPORT_MAX_BYTES ))
+          mkdir -- "$export_dir"
+          for file in "${files[@]}"; do
+            cp -- "$source_dir/$file" "$export_dir/$file"
+          done
+      - name: Export certified archives without GHCR
+        if: success() && steps.w08_archive_export.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: w08-export-certified-pair-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/w08-archive-export/
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Produce sanitized pre diagnostics
         # Best effort during soft cancellation; runner loss/hard kill cannot upload.
         # Keep success certification/archive uploads success-only above.
@@ -788,7 +843,7 @@ jobs:
 
   w07-hotfix-registry:
     name: W08 GHCR post-pull certification
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.full_certification && inputs.expected_sha == github.sha) || (!inputs.full_certification && contains(fromJSON('["codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/business-qa"]'), github.ref_name))) && github.repository == 'phucd3/AI-FLOWER'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && !inputs.export_certified_pair && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.full_certification && inputs.expected_sha == github.sha) || (!inputs.full_certification && contains(fromJSON('["codex/w08-urgent-final-test","codex/official-cod-release-candidate","codex/business-qa"]'), github.ref_name))) && github.repository == 'phucd3/AI-FLOWER'
     needs: [w07-hotfix-certification]
     runs-on: ubuntu-24.04
     timeout-minutes: 35

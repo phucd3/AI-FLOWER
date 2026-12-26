@@ -17,8 +17,10 @@ const accepted = new Set(['EXACT_MATCH', 'HIGH_CONFIDENCE_SIMILAR'])
 
 export default function ImageSearchPage() {
   const navigate = useNavigate()
-  const { user } = useStore()
+  const { user, loading } = useStore()
   const [model, setModel] = useState(undefined)
+  const [requiresCustomer, setRequiresCustomer] = useState(false)
+  const canSearch = model && (!requiresCustomer || user?.role === 'CUSTOMER')
   const [photo, setPhoto] = useState(null)
   const [frame, setFrame] = useState(ORIGINAL_FRAME)
   const [camera, setCamera] = useState(false)
@@ -48,6 +50,7 @@ export default function ImageSearchPage() {
     api.aiCapabilities(controller.signal).then(data => {
       if (!controller.signal.aborted) {
         setModel(data.standalone_visual_search?.enabled === true ? localImageCapability(data) : null)
+        setRequiresCustomer(data.standalone_visual_search?.requires_active_customer === true)
       }
     }).catch(() => { if (!controller.signal.aborted) setModel(null) })
     return () => {
@@ -124,7 +127,7 @@ export default function ImageSearchPage() {
   }
 
   async function search(selectedFrame = frame) {
-    if (!photo || !model || pending.current || decoding || camera) return
+    if (!photo || !canSearch || pending.current || decoding || camera) return
     if (draft) finishCrop(true)
     const controller = new AbortController()
     pending.current = controller
@@ -148,7 +151,7 @@ export default function ImageSearchPage() {
         return
       }
       setProgress('Đang đối chiếu các mẫu hoa…')
-      const found = await searchCatalogImage(embedding, {}, controller.signal)
+      const found = await searchCatalogImage(embedding, {}, controller.signal, requiresCustomer)
       if (pending.current === controller) setResult(found)
     } catch (error) {
       if (pending.current === controller) setError(imageSearchError(error))
@@ -185,7 +188,7 @@ export default function ImageSearchPage() {
           onFile={() => fileInput.current.click()} onNativeCapture={() => nativeInput.current.click()}/> :
           editing ? <VisualSearchCrop bitmap={photo.bitmap} frame={draft} onChange={setDraft}
             onApply={() => finishCrop(true)} onCancel={() => finishCrop(false)}
-            onSearch={() => search(draft)} searchDisabled={!model}/> :
+            onSearch={() => search(draft)} searchDisabled={!canSearch}/> :
           <div className="vsDrop" onDragOver={event => event.preventDefault()}
             onDrop={event => { event.preventDefault(); replacePhoto(event.dataTransfer.files[0]) }}>
             {photo ? <div className="vsPhoto">
@@ -193,7 +196,7 @@ export default function ImageSearchPage() {
                 <canvas className="vsPreview" ref={preview} role="img" aria-label="Vùng ảnh sẽ dùng để tìm"/>
                 <span className="vsCropBadge"><Crop size={16}/> Chỉnh vùng ảnh</span>
               </button>
-              <button className="vsPrimary vsImageSearch" type="button" disabled={!model || decoding} onClick={() => search()}>
+              <button className="vsPrimary vsImageSearch" type="button" disabled={!canSearch || decoding} onClick={() => search()}>
                 <Search size={17} aria-hidden="true"/> Tìm sản phẩm
               </button>
             </div> :
@@ -206,7 +209,11 @@ export default function ImageSearchPage() {
 
         {!editing && <div className="vsSearchActions">
           {model === null && <p role="status">Tìm ảnh chưa khả dụng trên môi trường này. <Link to="/search">Tìm bằng mô tả</Link></p>}
-          {model && <small className="vsNote">Ảnh xử lý trên thiết bị. Lần đầu có thể tải mô hình khoảng 63 MB.</small>}
+          {model && requiresCustomer && !loading && !user && <p role="status">
+            <Link to="/login" state={{ from: '/image-search' }}>Đăng nhập tài khoản Khách hàng</Link> để tìm ảnh.
+          </p>}
+          {model && requiresCustomer && user && !canSearch && <p role="status">Tính năng tìm ảnh dành cho Khách hàng.</p>}
+          {canSearch && <small className="vsNote">Ảnh xử lý trên thiết bị. Lần đầu có thể tải mô hình khoảng 63 MB.</small>}
           {decoding && <p role="status">Đang đọc ảnh…</p>}
           {error && <p role="alert" className="vsError">{error}</p>}
         </div>}

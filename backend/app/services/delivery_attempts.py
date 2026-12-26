@@ -13,6 +13,7 @@ from app.services.wallet_service import total_refunded
 
 RETRY_EVENT = "DELIVERY_RETRY_STARTED"
 SCHEDULE_ACCEPTED = "INCIDENT_SCHEDULE_ACCEPTED"
+ASSIGNMENT_EVENT = "DRIVER_ASSIGNED"
 
 
 def attempt_marker(job):
@@ -24,6 +25,25 @@ def current_photo(job, photo):
     marker = attempt_marker(job)
     return marker is None or any(event.id > marker.id and event.event_type == "PHOTO_UPLOADED"
         and (event.metadata_json or {}).get("photo_id") == photo.id for event in job.events)
+
+
+def current_pickup_photo(job, photo):
+    if not current_photo(job, photo):
+        return False
+    assignment = max((event for event in job.events if event.event_type == ASSIGNMENT_EVENT),
+                     key=lambda event: event.id, default=None)
+    if assignment is None:
+        # Older jobs have no assignment event. Preserve their timestamp boundary.
+        return job.assigned_at is None or (
+            photo.uploaded_at is not None and photo.uploaded_at >= job.assigned_at
+        )
+    driver_id = (assignment.metadata_json or {}).get("driver_id")
+    if driver_id is None or driver_id != job.driver_id or photo.driver_id != driver_id:
+        return False
+    # The parent/job lock serializes assignment and upload. Their event IDs
+    # attest that order even when host clocks differ or step backwards.
+    return any(event.id > assignment.id and event.event_type == "PHOTO_UPLOADED"
+               and (event.metadata_json or {}).get("photo_id") == photo.id for event in job.events)
 
 
 def photo_bytes_available(photo):

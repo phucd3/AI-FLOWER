@@ -281,7 +281,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
         <h2>Hoa đẹp cho<br/><span className="assistantWelcomeAccent">điều bạn muốn nói.</span></h2>
         <p>Kể mình nghe về người nhận, dịp tặng hay ngân sách.<br className="assistantDesktopBreak"/> Cùng tìm một mẫu hoa phù hợp nhé.</p>
         <div className="assistantPromptGrid" aria-label="Câu hỏi gợi ý">
-          {QUICK_QUESTIONS.map((question, index) => <button type="button" key={question} aria-label={question} disabled={loading} onClick={() => send(question)}>
+          {QUICK_QUESTIONS.map((question, index) => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>
             <span className={`assistantPromptIcon tone${index}`}>{index === 0 ? <Heart size={18}/> : index === 1 ? <Gift size={18}/> : <Sparkles size={18}/>}</span>
             <span className="assistantPromptCopy"><b>{['Hoa tặng mẹ','Mừng sinh nhật','Lời chúc gửi trao'][index]}</b><small>{['Dưới 500.000 ₫','Nhẹ nhàng, tông hồng','Viết điều bạn muốn nói'][index]}</small></span><ArrowUpRight size={15}/>
           </button>)}

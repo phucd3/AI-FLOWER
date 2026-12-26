@@ -6,11 +6,15 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
+from app import database
 from app.api import routes
+from app.auth import ACADEMIC_SESSION, create_token
 from app.config import settings
 from app.database import get_db
-from app.models import DeliverySlot, Product, ProductVariant, ShopDeliveryClosure
+from app.models import DeliverySlot, Product, ProductVariant, Seller, Shop, ShopDeliveryClosure, User
+from app.production_policy import ProductionWritePolicy
 from app.upload_limits import CommercialUploadLimit
 from test_image_family_metadata import prepare
 from test_image_vector_store import image_pg, index
@@ -51,7 +55,7 @@ def storefront(image_pg, monkeypatch):
     app.dependency_overrides[get_db] = session
     payload = dict(local_embedding=photo['vector'], local_model=routes._local_visual_descriptor(),
                    local_image_sha256=photo['sha256'])
-    return TestClient(app), payload
+    return TestClient(app, base_url='https://fixture.example'), payload
 
 
 def test_guest_filters_and_explicit_image_statuses(storefront):
@@ -95,3 +99,61 @@ def test_catalog_request_bounds_and_environment_gate(storefront, monkeypatch):
             config.setattr(settings, flag, value)
             assert client.post(endpoint, json=payload).status_code == 503
             assert client.get('/api/v1/ai/capabilities').json()['standalone_visual_search']['enabled'] is False
+
+
+@pytest.mark.parametrize('guarded', [True, False])
+def test_live_customer_matches_multiple_shops_in_postgres_read_only(storefront, image_pg, monkeypatch, guarded):
+    client, payload = storefront
+    client.app.add_middleware(ProductionWritePolicy)
+    sessions, _ = image_pg
+    with sessions.begin() as db:
+        customer = User(id=5, full_name='Fixture Customer', email='live-visual-customer@example.com',
+                        password_hash='unused', role='CUSTOMER', status='ACTIVE')
+        db.add(customer)
+        db.add(User(id=6, full_name='Fixture Seller', email='live-visual-seller@example.com',
+                    password_hash='unused', role='SELLER', status='ACTIVE'))
+        db.add(User(id=7, full_name='Fixture Driver', email='live-visual-driver@example.com',
+                    password_hash='unused', role='DRIVER', status='ACTIVE'))
+        db.flush()
+        db.add(Seller(id=2, user_id=6, business_name='Fixture Seller'))
+        db.flush()
+        db.add(Shop(id=2, seller_id=2, name='Fixture Second Shop', status='ACTIVE'))
+        db.flush()
+        db.get(Product, 2).shop_id = 2
+        token = create_token(customer)
+        denied_tokens = [create_token(db.get(User, user_id)) for user_id in (1, 6, 7)]
+
+    client.app.dependency_overrides.pop(get_db)
+    monkeypatch.setattr(database, 'SessionLocal', sessions)
+    for name, value in {
+        'commercial_data_mode': 'LIVE', 'commercial_operational_guard_enabled': guarded,
+        'ai_standalone_image_search_live_enabled': True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    real_search = routes._local_visual_search
+
+    def verify_transaction(vector, ctx, db, digest, *, filters):
+        assert db.scalar(text('SHOW transaction_read_only')) == 'on'
+        assert db.scalar(text('SHOW transaction_isolation')) == 'repeatable read'
+        return real_search(vector, ctx, db, digest, filters=filters)
+
+    monkeypatch.setattr(routes, '_local_visual_search', verify_transaction)
+    assert client.post('/api/v1/catalog/image-search', json=payload).status_code == 401
+    for denied_token in denied_tokens:
+        client.cookies.set(ACADEMIC_SESSION, denied_token)
+        assert client.post('/api/v1/catalog/image-search', json=payload).status_code == 403
+    client.cookies.set(ACADEMIC_SESSION, token)
+    response = client.post('/api/v1/catalog/image-search', json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()['vision_status'] == 'EXACT_MATCH'
+    assert [product['id'] for product in response.json()['products']] == [1, 2]
+
+    def reject_write(_vector, _ctx, db, _digest, *, filters):
+        db.execute(text('UPDATE orders SET status = status WHERE false'))
+        pytest.fail('PostgreSQL accepted an UPDATE in the visual-search session')
+
+    monkeypatch.setattr(routes, '_local_visual_search', reject_write)
+    assert client.post('/api/v1/catalog/image-search', json=payload).status_code == 403
+    with sessions() as db:
+        assert db.scalar(text('SELECT count(*) FROM orders')) == 0
+        assert db.scalar(text('SELECT count(*) FROM wallet_transactions')) == 0

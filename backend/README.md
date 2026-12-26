@@ -14,7 +14,7 @@ Each Seller Order receives its own delivery/tracking record. This supports a mul
 ### Internal delivery
 The Seller marks the parcel ready, then the existing driver workflow handles assignment, pickup and photo-based completion or return. Use `ROAD_DISTANCE_PROVIDER=simulated_demo` only in the isolated demo for route estimates. VIETMAP is configured separately for verified motorcycle routing when approved.
 
-For pre-cutover GrabExpress bookings, keep the callback signing secret in the backend secret store while a callback obligation exists. The [deployment runbook](../docs/DEPLOYMENT_RUNBOOK.md#kiểm-kê-grab-trước-cutover) covers the read-only inventory and reconciliation.
+For pre-cutover GrabExpress bookings, keep the callback signing secret in the backend secret store while a callback obligation exists. Use the operations deployment runbook for inventory and reconciliation.
 
 ### AI demo features
 - Buyer AI chat and image search are available from the AI page and product discovery flow.
@@ -29,20 +29,20 @@ For pre-cutover GrabExpress bookings, keep the callback signing secret in the ba
 
 Do not use `docker compose up --build` as the migration command. First provision a disposable PostgreSQL database reachable only on loopback, with a name beginning `ai_flower_dev_`. Keep its credentials and the required JWT/OTP secrets in local process environment or an approved local secret store; do not commit them.
 
-From PowerShell, set `APP_ENV=development`, `AI_FLOWER_DEV_DATABASE_NAME` to the exact DEV database name, and `DATABASE_URL` plus the required secret settings through that local mechanism. Then run:
+From the extracted project root in PowerShell, set `APP_ENV=development`, `AI_FLOWER_DEV_DATABASE_NAME` to the exact DEV database name, and `DATABASE_URL` plus the required secret settings through that local mechanism. Then run:
 
 ```powershell
-Set-Location C:\AI-FLOWER\backend
+Set-Location backend
 python -m app.schema_upgrade --dev-database-name $env:AI_FLOWER_DEV_DATABASE_NAME
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 The schema command refuses non-development mode, a non-loopback database host, or a database name that does not exactly match the explicit DEV target. API import/startup does not run schema DDL; startup checks that the required ORM tables and columns already exist and exits with a schema-readiness error if they do not.
 
-In a second terminal, set the frontend API base to the local API and run:
+In a second terminal at the project root, set the frontend API base to the local API and run:
 
 ```powershell
-Set-Location C:\AI-FLOWER\frontend
+Set-Location frontend
 $env:VITE_API_BASE = 'http://127.0.0.1:8000/api/v1'
 npm run dev -- --host 127.0.0.1
 ```
@@ -53,7 +53,7 @@ Swagger: http://127.0.0.1:8000/docs
 
 ### Legacy Compose
 
-Both container entry points start the API directly. Schema preparation and any seed are separate, explicit operations. Retain the database volume and verify its target before use. The container build context includes only application Python sources, the Dockerfile and the runtime requirements. See [deployment runbook](../docs/DEPLOYMENT_RUNBOOK.md) before operating an existing installation.
+Both container entry points start the API directly. Schema preparation and any seed are separate, explicit operations. Retain the database volume and verify its target before use. The container build context includes only application Python sources, the Dockerfile and the runtime requirements. The [website status](../docs/WEBSITE_STATUS.md) records the deployment gates.
 
 
 ## Important

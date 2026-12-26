@@ -48,31 +48,45 @@ try {
     assert.equal(await page.locator('.fullChat .chatBody').evaluate(body => getComputedStyle(body).maxHeight), 'none')
     await page.locator('.chatProduct').first().scrollIntoViewIfNeeded()
     await page.screenshot({ path: `${screenshotsDir}/AI_ASSISTANT_${width}.png`, fullPage: true })
-    const redPng = await page.evaluate(() => {
+    const imageFixture = async detailed => page.evaluate(detailed => {
       const canvas = document.createElement('canvas')
-      canvas.width = canvas.height = 32
+      const size = detailed ? 96 : 32
+      canvas.width = canvas.height = size
       const ctx = canvas.getContext('2d')
       ctx.fillStyle = '#d52232'
-      ctx.fillRect(0, 0, 32, 32)
+      ctx.fillRect(0, 0, size, size)
+      if (detailed) {
+        ctx.fillStyle = '#a21828'
+        for (let x = 8; x < size; x += 16) ctx.fillRect(x, 0, 7, size)
+      }
       return canvas.toDataURL('image/png').split(',')[1]
-    })
-    await page.locator('input[type="file"]').setInputFiles({
-      name: 'red-fixture.png', mimeType: 'image/png', buffer: Buffer.from(redPng, 'base64'),
-    })
-    const [palette] = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/api/v1/ai/image-search')),
-      page.getByRole('button', { name: 'Phân tích ảnh' }).click(),
-    ])
-    assert.equal(palette.status(), 200)
-    const paletteResult = await palette.json()
-    assert.equal(paletteResult.retrieval_mode, 'color_fallback')
-    assert.deepEqual(paletteResult.products.map(product => product.name), ['Bó hồng Academic'])
-    await page.getByText('Gợi ý theo tông màu ảnh').waitFor()
+    }, detailed)
+    const analyzeImage = async detailed => {
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'red-fixture.png', mimeType: 'image/png', buffer: Buffer.from(await imageFixture(detailed), 'base64'),
+      })
+      const [response] = await Promise.all([
+        page.waitForResponse(item => item.url().endsWith('/api/v1/ai/image-search')),
+        page.getByRole('button', { name: 'Phân tích ảnh' }).click(),
+      ])
+      assert.equal(response.status(), 200)
+      return response.json()
+    }
+    const lowQuality = await analyzeImage(false)
+    assert.equal(lowQuality.retrieval_mode, 'image_quality')
+    assert.deepEqual(lowQuality.products, [])
+    // An unreviewed image must not produce catalog matches based on color alone.
+    const unreviewed = await analyzeImage(true)
+    assert.equal(unreviewed.retrieval_mode, 'image_domain_unavailable')
+    assert.equal(unreviewed.vision_status, 'AMBIGUOUS')
+    assert.equal(unreviewed.vision_reason, 'domain_classifier_unavailable')
+    assert.deepEqual(unreviewed.products, [])
+    await page.getByText(/Chưa đủ bằng chứng để xác định sản phẩm từ ảnh này/).waitFor()
     await input.fill('Giao trước 17h được không?')
     await input.press('Enter')
     await page.getByText(/chưa thể xác nhận giao trước giờ/).waitFor()
     await context.close()
-    console.log(`PASS AI Assistant at ${width}px with real local catalog, transparent fallback and delivery clarification`)
+    console.log(`PASS AI Assistant at ${width}px with text fallback, image rejection and delivery clarification`)
   }
 } catch (error) {
   await startup?.save(screenshotsDir, 'academic-ai-startup-failure.json').catch(() => {})

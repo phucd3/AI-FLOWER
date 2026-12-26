@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.models import Order, Product, ProductVariant, Seller, Shop, User, WalletTransaction
+from app.services.catalog_image_indexing import preflight_public_image_vectors
 from app.services import image_vector_store as store
 
 
@@ -116,6 +117,67 @@ def index(db, pid, vector, sha=None):
     return store.upsert_catalog_image_embedding(db, actor=db.get(User, 1), product_id=pid,
         image_url=snapshot.image_urls[0], image_sha256=sha or str(pid) * 64,
         catalog_fingerprint=snapshot.fingerprint, vector=vector)
+
+
+def offline_image_manifest(snapshots):
+    return {
+        'model': store._namespace(store.MODEL_ID, store.MODEL_REVISION, store.WEIGHTS_SHA256,
+                                  store.PREPROCESSING_VERSION),
+        'results': [
+            {'id': snapshot.product_id, 'image_url': snapshot.image_urls[0], 'image_sha256': 'a' * 64,
+             'catalog_fingerprint': snapshot.fingerprint, 'vector': unit()}
+            for snapshot in snapshots
+        ],
+    }
+
+
+@pytest.mark.parametrize('field, mutation, message', [
+    ('model', {'weights_sha256': '0' * 64}, 'namespace'),
+    ('row', {'id': []}, 'identity'),
+    ('row', {'vector': [1.0]}, '768'),
+    ('row', {'image_url': ' /media/' + '1' * 32 + '.jpg'}, 'managed public catalog images'),
+    ('row', {'image_url': '/media/product-1-' + 'f' * 64 + '.jpg'}, 'disagrees'),
+    ('hashes', {}, 'missing or changed'),
+    ('hashes', {'/media/' + '1' * 32 + '.jpg': 'b' * 64}, 'missing or changed'),
+    ('repeat', {}, 'Duplicate'),
+])
+def test_image_import_preflight_rejects_invalid_batch_before_database(field, mutation, message):
+    snapshot = store.CatalogImageSnapshot(1, 'c' * 64, ('/media/' + '1' * 32 + '.jpg',))
+    manifest = offline_image_manifest([snapshot])
+    hashes = {snapshot.image_urls[0]: 'a' * 64}
+    if field == 'model':
+        manifest['model'].update(mutation)
+    elif field == 'row':
+        manifest['results'][0].update(mutation)
+    elif field == 'hashes':
+        hashes = mutation
+    else:
+        manifest['results'] *= 2
+    with pytest.raises(ValueError, match=message):
+        preflight_public_image_vectors(NoDatabase(), manifest=manifest, verified_image_hashes=hashes)
+
+
+def test_postgres_image_import_preflight_uses_current_catalog_without_writes(image_pg):
+    sessions, engine = image_pg
+    migrate(engine)
+    with sessions.begin() as db:
+        snapshots = store.catalog_image_snapshots(db, [1, 2])
+        manifest = offline_image_manifest(snapshots.values())
+        hashes = {row['image_url']: row['image_sha256'] for row in manifest['results']}
+    with sessions.begin() as db:
+        db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        assert db.scalar(text('SHOW transaction_read_only')) == 'on'
+        assert preflight_public_image_vectors(db, manifest=manifest, verified_image_hashes=hashes) == {
+            'image_count': 2, 'product_count': 2,
+        }
+        assert db.scalar(text('SELECT count(*) FROM product_image_embeddings')) == 0
+    with sessions.begin() as db:
+        db.get(ProductVariant, 2).image_urls = ['/media/' + 'b' * 32 + '.jpg']
+    with sessions.begin() as db:
+        db.execute(text('SET TRANSACTION READ ONLY'))
+        with pytest.raises(ValueError, match='changed or is ineligible'):
+            preflight_public_image_vectors(db, manifest=manifest, verified_image_hashes=hashes)
+        assert db.scalar(text('SELECT count(*) FROM product_image_embeddings')) == 0
 
 
 def test_postgres_migration_idempotence_ranking_scope_stale_images_and_runtime_select_only(image_pg):

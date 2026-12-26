@@ -1,6 +1,7 @@
 """Tests for BL-312 TEST-only isolated payOS pilot guard and SKU allowlist."""
 
 from decimal import Decimal
+from secrets import token_hex
 import pytest
 from fastapi import HTTPException
 
@@ -21,14 +22,14 @@ def _base_commercial_env(**overrides):
         commercial_pilot_customer_ids=[2],
         commercial_pilot_total_vnd=2000,
         commercial_pilot_customer_daily_vnd=2000,
-        commercial_proxy_secret="AbCdEfGh12345678IjKlMnOp90123456",
+        commercial_proxy_secret=token_hex(32),
         database_url="postgresql+psycopg://flower_commercial_api:pw@pgvector.railway.internal/ai_flower_commercial",
         media_root="/srv/ai-flower-commercial-media",
         cors_frontend_origins="https://pilot.flower.test",
-        jwt_secret="test-jwt-secret-0123456789abcdef0123456789",
+        jwt_secret=token_hex(32),
         jwt_expire_minutes=30,
-        delivery_otp_secret="test-otp-secret-0123456789abcdef0123456789",
-        delivery_otp_legacy_secret="test-legacy-otp-0123456789abcdef0123456789",
+        delivery_otp_secret=token_hex(32),
+        delivery_otp_legacy_secret=token_hex(32),
         road_distance_provider="vietmap",
         vietmap_api_key="test-vietmap-key",
         delivery_calendar_enabled=True,

@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     commercial_vision_timeout_seconds: float = Field(default=20, ge=5, le=20)
     ai_local_visual_search_enabled: bool = False
     ai_standalone_image_search_enabled: bool = False
+    ai_standalone_image_search_live_enabled: bool = False
     # Opt-in qualification only; never available on LIVE or Academic.
     marketplace_community_enabled: bool = False
     mixed_checkout_enabled: bool = False
@@ -176,6 +177,7 @@ class Settings(BaseSettings):
     payos_limited_live_create_enabled: bool = False
     payos_limited_live_webhook_enabled: bool = False
     payos_limited_live_reconcile_enabled: bool = False
+    payos_limited_live_fulfillment_enabled: bool = False
     payos_limited_live_after_order_id: int | None = Field(default=None, ge=0)
     payos_limited_live_quote: LimitedLivePayOSQuote | None = None
     commercial_seller_pickup_confirmation_enabled: bool = False
@@ -346,6 +348,14 @@ class Settings(BaseSettings):
         return self.commercial_live and self.commercial_demo_read_only
 
     @property
+    def live_standalone_image_search_available(self) -> bool:
+        return (self.ai_standalone_image_search_live_enabled and self.commercial_live
+                and self.commercial_data_mode == "LIVE"
+                and self.ai_local_visual_search_enabled and self.ai_standalone_image_search_enabled
+                and not self.recovery_mode and not self.demo_read_only
+                and not self.commercial_vision_customer_uploads_enabled)
+
+    @property
     def mixed_checkout_available(self) -> bool:
         return (self.mixed_checkout_enabled and self.commercial_live and self.commercial_data_mode == "TEST"
                 and self.commercial_checkout_enabled and not self.commercial_operational_guard_enabled
@@ -435,6 +445,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
+        if self.ai_standalone_image_search_live_enabled and not self.live_standalone_image_search_available:
+            raise ValueError("LIVE standalone image search requires Commercial LIVE with local visual search and no raw Vision uploads")
         if self.shipping_voucher_hold_enabled and not self.shipping_voucher_preview_enabled:
             raise ValueError("Shipping voucher holds require the TEST shipping voucher preview")
         if self.shipping_voucher_preview_enabled and not self.mixed_checkout_available:
@@ -464,7 +476,7 @@ class Settings(BaseSettings):
             self.payos_limited_live_create_enabled, self.payos_limited_live_webhook_enabled,
             self.payos_limited_live_reconcile_enabled,
         )
-        if any(live_pilot_actions) and not self.payos_limited_live_pilot_enabled:
+        if (any(live_pilot_actions) or self.payos_limited_live_fulfillment_enabled) and not self.payos_limited_live_pilot_enabled:
             raise ValueError("Limited LIVE payOS actions require the dedicated pilot profile")
         if self.payos_limited_live_pilot_enabled:
             private_owner = set(self.payos_pilot_customer_ids)

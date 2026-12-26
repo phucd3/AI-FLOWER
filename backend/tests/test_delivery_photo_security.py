@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -63,6 +64,49 @@ def test_reassigned_arrived_at_shop_job_treats_new_photo_as_pickup_despite_old_p
     assert _photo_phase(photo, job) == "PICKUP"
     db = SimpleNamespace(scalars=lambda *_: SimpleNamespace(all=lambda: [photo]))
     assert _count_current_cycle_pickup_photos(db, job) == 1
+
+
+def test_pickup_counts_committed_current_assignment_evidence_despite_clock_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes.settings, "app_env", "commercial_live")
+    monkeypatch.setattr(routes.settings, "media_root", tmp_path)
+    media = tmp_path / "delivery_photos"
+    media.mkdir()
+    boundary = datetime(2026, 12, 23, 4, 0, 5)
+    image = _jpeg_bytes()
+
+    def photo(photo_id, uploader, timestamp, *, write_bytes=True):
+        path = media / f"{photo_id}.jpg"
+        if write_bytes:
+            path.write_bytes(image)
+        return SimpleNamespace(id=photo_id, driver_id=uploader, uploaded_at=timestamp,
+                               file_path=str(path), file_size_bytes=len(image))
+
+    def event(event_id, event_type, **metadata):
+        return SimpleNamespace(id=event_id, event_type=event_type, metadata_json=metadata)
+
+    earlier = photo(10, 7, boundary + timedelta(seconds=10))
+    current_one = photo(11, 7, boundary - timedelta(seconds=5))
+    current_two = photo(12, 7, boundary - timedelta(seconds=4))
+    missing = photo(13, 7, boundary + timedelta(seconds=2), write_bytes=False)
+    wrong_driver = photo(14, 6, boundary + timedelta(seconds=3))
+    job = SimpleNamespace(id=9, driver_id=7, status="ARRIVED_AT_SHOP", assigned_at=boundary, picked_up_at=None,
+                          events=[event(16, "DRIVER_ASSIGNED", driver_id=7),
+                                  event(17, "PHOTO_UPLOADED", photo_id=10, phase="PICKUP"),
+                                  event(18, "ADMIN_DRIVER_RELEASED", previous_driver_id=7),
+                                  event(20, "DRIVER_ASSIGNED", driver_id=7),
+                                  event(21, "PHOTO_UPLOADED", photo_id=11, phase="PICKUP"),
+                                  event(22, "PHOTO_UPLOADED", photo_id=12, phase="PICKUP"),
+                                  event(23, "PHOTO_UPLOADED", photo_id=13, phase="PICKUP"),
+                                  event(24, "PHOTO_UPLOADED", photo_id=14, phase="PICKUP")])
+    photos = [current_one, current_two]
+    db = SimpleNamespace(scalars=lambda *_: SimpleNamespace(all=lambda: photos))
+    assert routes._count_current_cycle_pickup_photos(db, job) == 2
+    photos.extend([earlier, missing, wrong_driver])
+    assert routes._count_current_cycle_pickup_photos(db, job) == 2
+    assert routes.count_job_photos(db, job, "PICKUP") == 2
+    (media / "11.jpg").unlink()
+    assert routes._count_current_cycle_pickup_photos(db, job) == 1
+    assert routes.count_job_photos(db, job, "PICKUP") == 1
 
 
 def test_shop_arrival_is_never_classified_as_delivery_upload_even_with_stale_picked_at():

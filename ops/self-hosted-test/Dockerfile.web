@@ -1,8 +1,0 @@
-ARG FLOWER_TEST_WEB_BASE
-FROM ${FLOWER_TEST_WEB_BASE}
-ARG FLOWER_TEST_REVISION
-LABEL org.opencontainers.image.revision=${FLOWER_TEST_REVISION} org.aiflower.scope=self-hosted-test
-USER 0
-RUN rm -rf /srv && mkdir /srv
-COPY --chown=10001:10001 dist/ /srv/
-USER 10001:10001

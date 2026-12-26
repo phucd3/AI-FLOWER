@@ -43,19 +43,40 @@ def runs(condition, outcome):
         return outcome != "cancelled"
     if (
         condition
-        == ("github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && github.actor == github.repository_owner"
+        == ("github.event_name == 'workflow_dispatch' && inputs.publish_hotfix && !inputs.export_certified_pair && github.actor == github.repository_owner"
             " && github.triggering_actor == github.repository_owner")
     ):
         return outcome == "success"  # permitted event/input/actor in this fixture
+    if condition == "success() && steps.w08_archive_export.outcome == 'success'":
+        return outcome == "success"
     raise ValueError("Unexpected workflow condition; contract needs review")
 
 
 class GoWorkflowFailures(unittest.TestCase):
+    def test_archive_export_requires_success_and_cannot_publish_to_ghcr(self):
+        stage, _ = workflow_step("Stage verified archives for archive-only export")
+        upload, block = workflow_step("Export certified archives without GHCR")
+        for required in (
+            "success()", "inputs.export_certified_pair", "!inputs.publish_hotfix",
+            "inputs.full_certification", "inputs.expected_sha == github.sha",
+            "github.run_attempt == '1'", "github.actor == github.repository_owner",
+            "github.triggering_actor == github.repository_owner",
+            "needs.secret-scan.result == 'success'", "needs.backend-unit.result == 'success'",
+            "needs.regression.result == 'success'", "steps.w07_certify.outcome == 'success'",
+        ):
+            self.assertIn(required, stage)
+        self.assertIn("retention-days: 1", block)
+        text = (ROOT / ".github/workflows/checkout-address-release-regression.yml").read_text()
+        registry = text.split("  w07-hotfix-registry:\n", 1)[1].split("    needs:", 1)[0]
+        self.assertIn("inputs.publish_hotfix && !inputs.export_certified_pair", registry)
+        self.assertTrue(runs(upload, "success"))
+
     def test_failure_cancel_timeout_skip_upload_only_allowlisted_diagnostic(self):
         generate, _ = workflow_step("Produce sanitized pre diagnostics")
         upload, block = workflow_step("Upload sanitized pre diagnostics")
         certified, _ = workflow_step("Upload certification evidence")
         archives, _ = workflow_step("Upload certified archives")
+        archive_only, _ = workflow_step("Export certified archives without GHCR")
         path_line = re.search(r"^          path: (.+)$", block, re.M).group(1)
         for outcome in ("success", "failure", "cancelled", "timeout", "skipped"):
             with self.subTest(
@@ -90,6 +111,7 @@ class GoWorkflowFailures(unittest.TestCase):
                 if outcome != "success":
                     self.assertFalse(runs(certified, outcome))
                     self.assertFalse(runs(archives, outcome))
+                    self.assertFalse(runs(archive_only, outcome))
 
     @unittest.skipIf(os.name == "nt", "Bash shell integration runs on Linux")
     def test_stale_init_failure_does_not_finish_or_mutate_old_evidence(self):

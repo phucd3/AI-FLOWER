@@ -10,7 +10,7 @@ out=ROOT/'output/marketplace-upgrade'/('postgres-'+datetime.now(timezone.utc).st
 out.mkdir(parents=True)
 name='flower-marketplace-pg-'+uuid4().hex[:12]
 label=uuid4().hex
-image='pgvector/pgvector:0.8.7-pg16-bookworm'
+image=os.environ.get('FLOWER_BROWSER_POSTGRES_IMAGE','pgvector/pgvector:0.8.7-pg16-bookworm')
 tools='ai-flower-w07-ci04:test-tools'
 password=secrets.token_hex(24)
 tests=['tests/test_catalog_taxonomy.py','tests/test_catalog_verified_sales_search.py',
@@ -141,7 +141,11 @@ def command(*args,**kwargs):
         raise RuntimeError('Docker operation failed: '+args[0])
     return result
 try:
-    receipt['postgres_image']=json.loads(command('image','inspect',image).stdout)[0]['Id']
+    postgres_image=json.loads(command('image','inspect',image).stdout)[0]
+    if '@' in image:
+        assert image in postgres_image['RepoDigests']
+    receipt['postgres_image_ref']=image
+    receipt['postgres_image']=postgres_image['Id']
     receipt['tools_image']=json.loads(command('image','inspect',tools).stdout)[0]['Id']
     command('run','-d','--pull=never','--name',name,'--label','ai-flower.marketplace='+label,'--network','none',
             '--memory','512m','--cpus','1','--pids-limit','100','--tmpfs','/var/lib/postgresql/data:rw,nosuid,size=512m',
@@ -155,6 +159,8 @@ try:
     metadata=json.loads(command('inspect',name).stdout)[0]
     assert metadata['HostConfig']['NetworkMode']=='none' and not metadata['HostConfig'].get('PortBindings')
     assert metadata['Config']['Labels']['ai-flower.marketplace']==label
+    receipt['postgres_running_image']=metadata['Image']
+    assert receipt['postgres_running_image']==receipt['postgres_image']
     identity=command('exec',name,'psql','-XqAt','-U','catalog_fixture','-d','catalog_upgrade_test','-c',
                      "SELECT json_build_object('database',current_database(),'user',current_user,'system',(pg_control_system()).system_identifier::text,'tables',(SELECT count(*) FROM pg_tables WHERE schemaname='public'))").stdout
     receipt['database_identity']=json.loads(identity)

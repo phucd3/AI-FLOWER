@@ -1,5 +1,6 @@
 """Dedicated guarded LIVE payOS scope. The retained order is the one-use ticket."""
 
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 
@@ -10,6 +11,8 @@ from app import commercial_runtime
 from app.config import settings
 
 REAPPROVAL_REQUIRED = "PAYOS_PILOT_REAPPROVAL_REQUIRED"
+fulfillment_order = ContextVar("payos_pilot_fulfillment_order", default=None)
+review_return_only = ContextVar("payos_pilot_review_return_only", default=False)
 
 
 def configured() -> bool:
@@ -116,6 +119,39 @@ def reconcile_order_id(db, user) -> int | None:
     if order_allowed(db, order_id) and payos_attempt(db, order_id):
         return order_id
     return None
+
+
+def paid_fulfillment_allowed(db, order_id, *, review_return=False) -> bool:
+    if not settings.payos_limited_live_fulfillment_enabled or not order_allowed(db, order_id):
+        return False
+    from app.services.payment_attempts import payos_schema_exists
+
+    return payos_schema_exists(db) and bool(db.scalar(text("""
+        SELECT EXISTS (
+            SELECT FROM public.limited_live_payos_pilot lp
+            JOIN public.orders o ON o.id=lp.order_id AND o.payment_status='PAID'
+            JOIN public.payments p ON p.order_id=lp.order_id AND p.method='PAYOS'
+                AND p.status='PAID' AND p.paid_at IS NOT NULL
+            JOIN public.external_payment_attempts a ON a.order_id=lp.order_id
+                AND a.provider='PAYOS' AND a.status='PAID' AND a.provider_link_id IS NOT NULL
+                AND a.amount_vnd=lp.amount_vnd AND p.transaction_code='PAYOS-' || a.reference
+            JOIN public.external_payment_receipts r ON r.provider=a.provider AND r.attempt_id=a.id
+                AND r.transaction_id=a.provider_transaction_id AND r.disposition='APPLIED'
+                AND r.amount_vnd=lp.amount_vnd
+            WHERE lp.order_id=:id AND lp.approved_quote IS NOT NULL
+              AND NOT EXISTS (SELECT FROM public.order_items i WHERE i.order_id=o.id
+                  AND i.inventory_reservation->>'source'='BATCH')
+              AND EXISTS (SELECT FROM public.external_payment_receipts pending
+                WHERE pending.attempt_id=a.id AND pending.disposition='REVIEW') = :review_return
+              AND (NOT :review_return OR EXISTS (
+                  SELECT FROM public.seller_orders s
+                  JOIN public.deliveries d ON d.seller_order_id=s.id
+                  JOIN public.delivery_jobs j ON j.delivery_id=d.id
+                  WHERE s.order_id=o.id AND j.driver_id IS NOT NULL AND j.picked_up_at IS NOT NULL
+                    AND j.status IN ('DRIVER_TO_CUSTOMER','ARRIVED_AT_CUSTOMER','RETURN_PENDING','FAILED')
+              ))
+        )
+        """), {'id': order_id, 'review_return': review_return}))
 
 
 def checkout_customer(db, customer_id: int) -> bool:

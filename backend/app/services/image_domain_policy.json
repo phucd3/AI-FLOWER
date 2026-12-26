@@ -4,7 +4,7 @@
   "minimum_negative_gap": 0.02,
   "version": "siglip2-domain-v1",
   "qualified": true,
-  "prototype_sha256": "3e820738c8dd3ea59a3d40fad8ceef504422ad762e333d40f6acce9909651f8e",
+  "prototype_sha256": "c8d932708e1b068db79f7eeaa5af8286a1057cdc75f7738bb52476325498daf6",
   "validation": {
     "queries": 153,
     "positive_images": 83,

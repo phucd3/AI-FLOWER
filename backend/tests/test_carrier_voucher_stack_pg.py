@@ -1,6 +1,6 @@
 """Actual checkout, Payment and refund for three independent voucher layers."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import secrets
 from uuid import uuid4
@@ -222,7 +222,7 @@ def test_three_layer_carrier_paid_cancellation_refunds_cash_and_tracks_original_
         assert db.scalars(select(Voucher.used_count).where(Voucher.code.in_(["SHOP-STACK", "TEST-M2-FUND"]))).all() == [1, 1]
         assert db.scalar(select(WalletTransaction.id)) is None
     actor[0] = 1
-    today = date.today()
+    today = datetime.now(timezone(timedelta(hours=7))).date()
     mis = client.get("/api/v1/admin/mis/finance", params={"start": (today - timedelta(days=1)).isoformat(),
                                                           "end": (today + timedelta(days=1)).isoformat()})
     assert mis.status_code == 200, mis.text
