@@ -19,7 +19,7 @@ from app.config import settings
 from app.production_policy import ProductionWritePolicy, operational_guard, capability_projection
 from app import commercial_runtime, self_hosted_runtime
 
-if settings.commercial_railway_reuse_staging or settings.commercial_runtime_platform == "SELF_HOSTED":
+if settings.commercial_railway_reuse_staging or settings.self_hosted:
     # Routes initialize media directories at import time.
     commercial_runtime.verify_deployment(settings)
 
@@ -353,6 +353,8 @@ def health(): return {"status":"ok","version":"3.5.0"}
 @api_app.get("/api/v1/storefront-mode")
 def storefront_mode():
     result = {"demo_read_only": settings.demo_read_only}
+    if settings.self_hosted_academic:
+        result["academic_test"] = True
     if settings.mixed_checkout_available:
         result["mixed_checkout_enabled"] = True
         if settings.shipping_voucher_hold_enabled and not settings.financial_ledger_w03_test_enabled:
@@ -379,7 +381,7 @@ def ready():
         headers["Retry-After"] = "60"
         return JSONResponse(status_code=503, content={"status": "recovery"}, headers=headers)
     try:
-        if settings.commercial_runtime_platform == "SELF_HOSTED":
+        if settings.self_hosted:
             if not self_hosted_runtime.writer_lock_held(engine, getattr(api_app.state, "writer_pid", None)):
                 return JSONResponse(status_code=503, content={"status": "unavailable"}, headers=headers)
         with engine.connect() as connection:
@@ -405,7 +407,7 @@ if settings.protected_storefront:
         api_app.middleware_stack,
         allowed_hosts=[
             *(urlsplit(origin).hostname for origin in allowed_origins),
-            ("healthcheck.aiflower.internal" if settings.commercial_runtime_platform == "SELF_HOSTED"
+            ("healthcheck.aiflower.internal" if settings.self_hosted
              else "healthcheck.railway.app"),
         ],
         www_redirect=False,

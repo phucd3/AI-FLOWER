@@ -56,7 +56,9 @@ export default function Layout({ children }) {
   const isBackOffice = Boolean(user && user.role !== 'CUSTOMER' && !isAuthPage)
   const demoNotice = demoReadOnly
     ? <p className="commercialTermsNotice" role="status">Chế độ trình diễn · Chỉ xem dữ liệu, giao dịch không được thực hiện.</p>
-    : null
+    : storefrontMode?.academic_test === true
+      ? <p className="commercialTermsNotice" role="status">Website học thuật · Dữ liệu và đơn hàng thử nghiệm. Không thu tiền.</p>
+      : null
 
   useEffect(() => {
     setMenuOpen(false)

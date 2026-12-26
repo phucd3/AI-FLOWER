@@ -1,0 +1,24 @@
+services:
+  api:
+    environment:
+      COMMERCIAL_RUNTIME_PLATFORM: SELF_HOSTED_ACADEMIC
+      COMMERCIAL_DATA_MODE: TEST
+      SELF_HOSTED_ACADEMIC_HOST: ${SELF_HOSTED_ACADEMIC_HOST:?select the approved academic hostname}
+      CORS_FRONTEND_ORIGINS: https://${SELF_HOSTED_ACADEMIC_HOST:?select the approved academic hostname}
+      COMMERCIAL_OPERATIONAL_GUARD_ENABLED: "true"
+    networks: !override [database, app]
+  web:
+    environment:
+      SELF_HOSTED_ACADEMIC_HOST: ${SELF_HOSTED_ACADEMIC_HOST:?select the approved academic hostname}
+      SELF_HOSTED_ACADEMIC_CONNECTOR_IP: ${TUNNEL_IP:?connector static IP required}
+      SELF_HOSTED_VISUAL_CAMERA_HOST: ${SELF_HOSTED_ACADEMIC_HOST:?select the approved academic hostname}
+      COMMERCIAL_HOMEPAGE_INDEX: "false"
+  tunnel:
+    command: [tunnel, --no-autoupdate, --config, /run/cloudflare/academic-config.yml, run]
+    networks:
+      connector_outbound: {}
+
+networks:
+  edge:
+    internal: true
+  connector_outbound: {}

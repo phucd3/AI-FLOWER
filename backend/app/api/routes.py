@@ -183,8 +183,9 @@ def _shop_road_estimate(shop: Shop, latitude: Decimal, longitude: Decimal, depar
     return _road_estimate((shop.latitude, shop.longitude, latitude, longitude), departure)
 
 
-def _road_estimate(points, departure=None) -> tuple[Decimal, int]:
-    provider = _road_distance_provider()
+def _road_estimate(points, departure=None, *, academic_preview=False) -> tuple[Decimal, int]:
+    provider = (configured_road_provider(settings, reuse_academic_estimates=True) if academic_preview
+                else _road_distance_provider())
     if isinstance(provider, MotorcycleRouteProvider):
         route = provider.route(*points, departure_at=departure)
         return route.distance_km, ceil(route.duration_seconds / 60) + settings.delivery_preparation_minutes
@@ -7769,22 +7770,27 @@ def _routing_points(db, address, shops):
     return destination, pickups, points
 
 
-def _fetch_road_estimates(db, points, delivery_date, time_slot):
+def _fetch_road_estimates(db, points, delivery_date, time_slot, *, academic_preview=False):
     try:
         departure = _slot_departure(delivery_date, normalize_slot(time_slot))
     except DeliveryValidationError as exc:
         raise HTTPException(400, exc.message)
+    if academic_preview:
+        return _fetch_road_points(db, points, departure, academic_preview=True)
     return _fetch_road_points(db, points, departure)
 
 
-def _fetch_road_points(db, points, departure=None):
+def _fetch_road_points(db, points, departure=None, *, academic_preview=False):
     # Close the auth/request read transaction before provider timeouts or retries.
     # Only scalars cross this boundary. The caller rereads and verifies them.
     db.rollback()
     estimates, failures = {}, {}
     for shop_id, coordinates in points.items():
         try:
-            estimates[shop_id] = _road_estimate(coordinates, departure)
+            if academic_preview:
+                estimates[shop_id] = _road_estimate(coordinates, departure, academic_preview=True)
+            else:
+                estimates[shop_id] = _road_estimate(coordinates, departure)
         except RoadDistanceError as exc:
             failures[shop_id] = exc.code
     return estimates, failures
@@ -7886,7 +7892,10 @@ def delivery_estimate(address_id: Annotated[int, Query(gt=0)], cart_item_ids: st
         return {"reason": "CART_EMPTY", "shops": [], "fees": {}}
     if not signature[0]:
         return {"reason": "DESTINATION_COORDINATES_MISSING", "shops": [], "fees": {}}
-    estimates, failures = _fetch_road_points(db, points)
+    if settings.self_hosted_academic:
+        estimates, failures = _fetch_road_points(db, points, academic_preview=True)
+    else:
+        estimates, failures = _fetch_road_points(db, points)
     address, items, shops, _, current = _estimate_inputs(db, customer_id, address_id, wanted)
     if current != signature:
         raise HTTPException(409, "DELIVERY_QUOTE_CHANGED")
@@ -8047,7 +8056,10 @@ def delivery_quote(
     if live_routing:
         snapshot = _routing_points(db, saved_address, shops)
         destination_revision, pickup_revisions, points = snapshot
-        estimates, failures = _fetch_road_estimates(db, points, delivery_date, time_slot)
+        if settings.self_hosted_academic:
+            estimates, failures = _fetch_road_estimates(db, points, delivery_date, time_slot, academic_preview=True)
+        else:
+            estimates, failures = _fetch_road_estimates(db, points, delivery_date, time_slot)
         saved_address = _quote_address(db, customer_id, address_id)
         cart_items, shops = _quote_cart(db, customer_id, wanted)
         if _routing_points(db, saved_address, shops) != snapshot:

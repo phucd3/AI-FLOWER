@@ -1,0 +1,13 @@
+tunnel: REPLACE_WITH_APPROVED_DEDICATED_ACADEMIC_TUNNEL_UUID
+credentials-file: /run/cloudflare/credentials.json
+ingress:
+  - hostname: REPLACE_WITH_APPROVED_ACADEMIC_HOST
+    service: http://web:8080
+    originRequest:
+      httpHostHeader: REPLACE_WITH_APPROVED_ACADEMIC_HOST
+      access:
+        required: true
+        teamName: REPLACE_WITH_CLOUDFLARE_TEAM_NAME
+        audTag:
+          - REPLACE_WITH_ACADEMIC_ACCESS_APPLICATION_AUDIENCE
+  - service: http_status:404

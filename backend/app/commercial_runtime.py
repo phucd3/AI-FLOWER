@@ -18,7 +18,7 @@ EMBEDDING_NAMESPACE = "gemini-retrieval-commercial-v1"
 
 
 def verify_deployment(settings):
-    if settings.commercial_runtime_platform == "SELF_HOSTED":
+    if settings.self_hosted:
         from app.self_hosted_runtime import verify_local_identity
 
         return verify_local_identity(settings.commercial_data_mode, settings.media_root)

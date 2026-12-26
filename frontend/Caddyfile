@@ -9,6 +9,7 @@
 				request>headers>X-Commercial-Proxy-Key delete
 				request>headers>Authorization delete
 				request>headers>Cookie delete
+				request>headers>Cf-Access-Jwt-Assertion delete
 				request>headers>Sec-WebSocket-Protocol delete
 				request>headers>X-Finance-Confirmation delete
 				resp_headers>Set-Cookie delete
@@ -74,12 +75,28 @@ http://:{$PORT:8080} {
 	header @loopback_visual_camera_test >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
 	@self_hosted_camera expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$SELF_HOSTED_VISUAL_CAMERA_HOST:disabled.invalid}" == {http.request.host} && {http.request.uri.path}.matches("^/image-search/?$")`
 	header @self_hosted_camera >Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
-	@noindex expression `"{$COMMERCIAL_BUILD:false}" == "true" && !("{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/")`
+	@academic_origin expression `"{$SELF_HOSTED_ACADEMIC_HOST:}" != ""`
+	header @academic_origin Cache-Control "private, no-store"
+	@noindex expression `"{$COMMERCIAL_BUILD:false}" == "true" && ("{$SELF_HOSTED_ACADEMIC_HOST:}" != "" || !("{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/"))`
 	header @noindex X-Robots-Tag "noindex, nofollow"
 	@canonical_home expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/"`
 	header @canonical_home Link "<https://aiflower.id.vn/>; rel=canonical"
 
-	@robots_public expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/robots.txt"`
+	# Only the Access-verified connector may reach this opt-in storefront.
+	@academic_wrong_host expression `"{$SELF_HOSTED_ACADEMIC_HOST:}" != "" && {http.request.host} != "{$SELF_HOSTED_ACADEMIC_HOST:}" && {http.request.uri.path} != "/frontend-health"`
+	handle @academic_wrong_host {
+		respond 421
+	}
+	@academic_direct_request {
+		expression `"{$SELF_HOSTED_ACADEMIC_HOST:}" != ""`
+		not path /frontend-health
+		not remote_ip {$SELF_HOSTED_ACADEMIC_CONNECTOR_IP:0.0.0.0}/32
+	}
+	handle @academic_direct_request {
+		respond 403
+	}
+
+	@robots_public expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$SELF_HOSTED_ACADEMIC_HOST:}" == "" && "{$COMMERCIAL_HOMEPAGE_INDEX:false}" == "true" && {http.request.host} == "aiflower.id.vn" && {http.request.uri.path} == "/robots.txt"`
 	handle @robots_public {
 		respond "User-agent: *
 Disallow: /
@@ -106,6 +123,7 @@ Disallow: /
 		reverse_proxy {$BACKEND_UPSTREAM} {
 			header_up X-Forwarded-Proto https
 			header_up -X-Forwarded-For
+			header_up -Cf-Access-Jwt-Assertion
 			header_up X-Academic-Proxy-Key {env.ACADEMIC_PROXY_SECRET}
 			header_up X-Commercial-Proxy-Key {env.COMMERCIAL_PROXY_SECRET}
 			header_up X-Academic-Client-IP {client_ip}
@@ -113,7 +131,7 @@ Disallow: /
 	}
 
 	handle /assets/* {
-		@hashed expression `"{$COMMERCIAL_BUILD:false}" == "true" && {http.request.uri.path}.matches("^/assets/[^/]+-[A-Za-z0-9_-]{8}[.][a-z0-9]+$")`
+		@hashed expression `"{$COMMERCIAL_BUILD:false}" == "true" && "{$SELF_HOSTED_ACADEMIC_HOST:}" == "" && {http.request.uri.path}.matches("^/assets/[^/]+-[A-Za-z0-9_-]{8}[.][a-z0-9]+$")`
 		header @hashed Cache-Control "public, max-age=31536000, immutable" {
 			match {
 				status 2xx

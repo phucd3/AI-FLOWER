@@ -98,7 +98,8 @@ class Settings(BaseSettings):
     policy_provider_payout_enabled: bool = False
     commercial_public_checkout_enabled: bool = False
     commercial_railway_reuse_staging: bool = False
-    commercial_runtime_platform: Literal["RAILWAY", "SELF_HOSTED"] = "RAILWAY"
+    commercial_runtime_platform: Literal["RAILWAY", "SELF_HOSTED", "SELF_HOSTED_ACADEMIC"] = "RAILWAY"
+    self_hosted_academic_host: Literal["aiflower.id.vn", "test.aiflower.id.vn"] | None = None
     self_hosted_academic_features_enabled: bool = False
     commercial_data_mode: Literal["TEST", "LIVE"] = "TEST"
     commercial_proxy_secret: SecretStr = SecretStr("")
@@ -358,11 +359,21 @@ class Settings(BaseSettings):
                 and not self.commercial_vision_customer_uploads_enabled)
 
     @property
+    def self_hosted(self) -> bool:
+        return self.commercial_runtime_platform in {"SELF_HOSTED", "SELF_HOSTED_ACADEMIC"}
+
+    @property
+    def self_hosted_academic(self) -> bool:
+        return self.commercial_runtime_platform == "SELF_HOSTED_ACADEMIC"
+
+    @property
     def self_hosted_academic_features_available(self) -> bool:
-        return (self.self_hosted_academic_features_enabled and self.commercial_live
-                and self.commercial_runtime_platform == "SELF_HOSTED"
+        academic_host = (self.self_hosted_academic_host if self.self_hosted_academic
+                         else "test.aiflower.id.vn")
+        return ((self.self_hosted_academic or self.self_hosted_academic_features_enabled)
+                and self.commercial_live and self.self_hosted and academic_host is not None
                 and self.commercial_data_mode == "TEST" and self.commercial_operational_guard_enabled
-                and self.frontend_origins == ["https://test.aiflower.id.vn"]
+                and self.frontend_origins == [f"https://{academic_host}"]
                 and not self.recovery_mode and not self.demo_read_only)
 
     @property
@@ -460,7 +471,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_commercial_settings(self) -> "Settings":
-        if self.self_hosted_academic_features_enabled and (
+        if self.self_hosted_academic_host and not self.self_hosted_academic:
+            raise ValueError("An academic hostname requires the SELF_HOSTED_ACADEMIC platform")
+        if (self.self_hosted_academic or self.self_hosted_academic_features_enabled) and (
             not self.self_hosted_academic_features_available
             or self.commercial_vision_customer_uploads_enabled
             or self.payos_isolated_pilot_test_enabled
@@ -470,6 +483,26 @@ class Settings(BaseSettings):
             ))
         ):
             raise ValueError("Self-hosted academic features require protected TEST with the operational guard, no external Vision and no merchant credentials")
+        if self.self_hosted_academic and (
+            self.public_registration_enabled or self.social_google_enabled or self.social_google_public_signup_enabled
+            or self.commercial_public_checkout_enabled or self.commercial_public_email_signup_enabled
+            or self.payos_enabled or self.payos_reconciliation_enabled or self.payos_limited_live_pilot_enabled
+            or self.commercial_public_payos_enabled or self.payos_payout_enabled
+            or self.ai_gemini_embedding_enabled or self.ai_semantic_search_enabled or self.ai_gemini_llm_enabled
+            or self.ai_gemini_vision_enabled or self.ai_gemini_seller_copilot_enabled
+            or self.ai_gemini_admin_logistics_copilot_enabled or self.ai_generation_provider != "gemini"
+            or self.smtp_username.strip() or any(secret.get_secret_value() for secret in (
+                self.smtp_password, self.resend_api_key, self.social_google_client_secret,
+                self.social_facebook_app_secret, self.grab_webhook_secret, self.seller_bank_encryption_key,
+                self.ai_gemini_api_key, self.ai_embedding_api_key, self.ai_openrouter_api_key,
+                self.vietmap_address_api_key,
+            ))
+        ):
+            raise ValueError("SELF_HOSTED_ACADEMIC requires private TEST checkout without external payment, sign-up or AI credentials")
+        if self.self_hosted_academic and self.vietmap_api_key.get_secret_value() and (
+            self.road_distance_provider != "vietmap" or self.vietmap_max_retries != 0
+        ):
+            raise ValueError("SELF_HOSTED_ACADEMIC VIETMAP credentials require Route-only use with retries disabled")
         if self.ai_standalone_image_search_live_enabled and not self.live_standalone_image_search_available:
             raise ValueError("LIVE standalone image search requires Commercial LIVE with local visual search and no raw Vision uploads")
         if self.shipping_voucher_hold_enabled and not self.shipping_voucher_preview_enabled:
@@ -553,7 +586,7 @@ class Settings(BaseSettings):
             if any(forbidden_payos):
                 raise ValueError("Nonfinancial operational launch keeps checkout, provider and wallet financial writes closed")
         if not self.commercial_live:
-            if self.commercial_runtime_platform == "SELF_HOSTED":
+            if self.self_hosted:
                 raise ValueError("SELF_HOSTED requires APP_ENV=commercial_live")
             if self.commercial_public_email_signup_enabled:
                 raise ValueError("Commercial public email signup requires APP_ENV=commercial_live")
@@ -569,11 +602,12 @@ class Settings(BaseSettings):
         from app.commercial_runtime import DATABASE, EMBEDDING_NAMESPACE, MEDIA_PATH, REUSED_DATABASE_HOST, REUSED_MEDIA_PATH, RUNTIME_ROLE
 
         url = make_url(self.database_url)
-        self_hosted = self.commercial_runtime_platform == "SELF_HOSTED"
+        self_hosted = self.self_hosted
         if self_hosted and self.commercial_railway_reuse_staging:
             raise ValueError("SELF_HOSTED cannot reuse Railway staging")
         if self_hosted:
-            expected_origin = ("https://aiflower.id.vn" if self.commercial_data_mode == "LIVE"
+            expected_origin = (f"https://{self.self_hosted_academic_host}" if self.self_hosted_academic
+                               else "https://aiflower.id.vn" if self.commercial_data_mode == "LIVE"
                                else "https://test.aiflower.id.vn")
             if self.frontend_origins != [expected_origin]:
                 raise ValueError("SELF_HOSTED requires its exact TEST or LIVE storefront origin")
