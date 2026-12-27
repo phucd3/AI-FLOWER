@@ -30,7 +30,7 @@ try {
     const path = url.pathname.slice('/api/v1'.length)
     const ok = json => route.fulfill({ json })
     if (path === '/auth/me') return ok({ id: 71, role: 'CUSTOMER', full_name: 'Khách Kiểm Thử' })
-    if (path === '/storefront-mode') return ok({ demo_read_only: false, operations: { operational_guard: true, cod_checkout: true } })
+    if (path === '/storefront-mode') return ok({ demo_read_only: false, academic_test: true, operations: { operational_guard: true, cod_checkout: true } })
     if (path === '/cart') return ok({ items: cart })
     if (path === '/customer/addresses') return ok([oldAddress])
     if (path === '/locations/address-reverse') {
@@ -45,7 +45,7 @@ try {
       return ok({ ...oldAddress, ...body, routing_verified: returnedVerification, location_verification_token: null })
     }
     if (path === '/delivery-slots') return ok({ checkout_allowed: true, server_time: new Date().toISOString(),
-      slots: [{ slot: '19:00-20:00', available: true }] })
+      slots: [{ slot: '19:00-20:00', available: true, remaining_capacity: 3 }] })
     if (path === '/delivery-estimate') {
       estimates.push(url.searchParams.get('address_id'))
       return ok({ fees: { EXPRESS: 15000, STANDARD: 9000 } })
@@ -93,6 +93,7 @@ try {
   assert(writes.every(body => body.location_verification_confirmed === true && body.location_verification_token === proof))
   const submit = page.getByRole('button', { name: /Xác nhận đặt hàng/ })
   await submit.locator('xpath=self::button[not(@disabled)]').waitFor()
+  await page.getByText('Còn 3 chỗ', { exact: true }).waitFor()
   assert(estimates.every(id => id === '901') && estimates.length > 0)
   assert(quotes.every(query => query.address_id === '901' && query.time_slot === '19:00-20:00') && quotes.length > 0)
   if (screenshots) await page.screenshot({ path: join(screenshots, 'checkout-verified-mobile.png'), fullPage: true })

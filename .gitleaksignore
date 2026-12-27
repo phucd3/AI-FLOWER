@@ -6,3 +6,8 @@
 
 # Historical false positive: a disposable QA-11 idempotency label, not a credential.
 39b35a437f25cb3a73d15fa4a89effbc3691ea3d:backend/tests/integration/commercial_history_rehearsal.py:generic-api-key:295
+
+# Both findings are the SHA-256 of the SigLIP2 tokenizer.json asset.
+# The prototype builder checks the public model artifact against this digest.
+357b3d4413f731c4b244c69642d92922e4fe962a:backend/tests/build_image_domain_prototypes.py:generic-api-key:12
+357b3d4413f731c4b244c69642d92922e4fe962a:backend/app/services/image_domain_prototypes.json:generic-api-key:5

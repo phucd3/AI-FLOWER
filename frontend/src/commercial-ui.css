@@ -226,11 +226,11 @@
   background: #fff;
   color: #563044;
   font-weight: 700;
-  transform: translateY(-150%);
+  clip-path: inset(50%);
 }
 
 .storefrontSkip:focus {
-  transform: none;
+  clip-path: none;
   outline: 3px solid #563044;
   outline-offset: 2px;
 }

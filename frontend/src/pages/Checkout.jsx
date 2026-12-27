@@ -495,9 +495,7 @@ function InternalCheckout({ group } = {}) {
       setLocationVerificationSource('')
       setLocationVerificationConfirmed(false)
       const verification = addressApprovalMessage(saved)
-      setAddressSaveMessage(saved.routing_verified
-        ? `${verification} Hệ thống đang tính tuyến giao.`
-        : `Địa chỉ đã lưu. ${verification}`)
+      setAddressSaveMessage(`Địa chỉ đã lưu. ${verification}`)
     } catch (error) {
       setAddressSaveError(error.message || 'Chưa lưu được địa chỉ.')
     } finally {
