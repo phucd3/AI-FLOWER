@@ -33,7 +33,7 @@ from app.api import onboarding
 from app.models import DeliveryQuoteRedemption
 from app.models import User, CustomerAddress, EmailOtp, Seller, Shop, RoutingLocationApproval, DeliverySlot, DeliveryZone, DriverProfile, DriverLocation, DeliveryJob, DeliveryEvent, DeliveryPhoto, DriverEarning, Category, Product, ProductVariant, ProductOption, InventoryBatch, Wishlist, Cart, CartItem, Order, OrderItem, SellerOrder, AvailabilityCalendar, Payment, Delivery, Conversation, Message, Review, Voucher, VoucherRedemption, CheckoutRequest, OrderStatus, can_transition, Wallet, WalletTransaction, ALLOWED_PHOTO_EXTENSIONS, MIN_DELIVERY_PHOTOS
 from app.models import FinancialCase, SellerFinanceEvent, DeliveryAppointment, DeliveryPackingSnapshot, SellerSettlement, ShopDeliveryClosure, VariantShippingProfile
-from app.schemas import CART_INTEGER_MAX, CartPositiveInteger, DirectStockIn, MixedVoucherPlanId
+from app.schemas import CART_INTEGER_MAX, CartPositiveInteger, DirectStockIn, MixedVoucherPlanId, ReceiptAmount, VoucherScheduleDateTime
 from app.schemas import SellerProductOut
 from app.schemas import RegisterIn, LoginIn, ResetPasswordIn, ProfileUpdateIn, ChangePasswordIn, UserOut, TokenOut, CategoryOut, ProductOut, CartItemIn, CartItemQuantityIn, CheckoutIn, CustomerAddressIn, CustomerAddressOut, OrderOut, AIChatMessageIn, AISearchIn, AIChatOut, AIProductCard, AIShopCard, ConversationCreateIn, MessageCreateIn, ProductMessageIn, QuoteCreateIn, MessageOut, ConversationOut, ShopOut, ShopUpsertIn, DeliverySlotsConfigIn, DeliveryZoneIn, DeliveryZoneOut, DeliveryZoneUpdateIn, DeliveryOut, DriverCreateIn, DriverStatusIn, DriverLocationIn, DeliveryOtpIn, ProductCreateIn, ProductUpdateIn, SellerOrderManageOut, SellerOrderItemManageOut, InventoryBatchIn, InventoryBatchOut, ReviewCreateIn, ReviewOut, VoucherCreateIn, VoucherOut, VoucherApplyOut, ProductAICopyIn, ProductAICopyOut, AdminAssignDriverIn, AdminJobStatusIn, FailedDeliveryAttemptIn, SellerCODCollectionReportIn, AdminCODCollectionReviewIn, AdminFailedReturnRefundIn, WalletOut, WalletTopupIn, WalletTransactionOut, AdminWalletOut
 from app.services.wallet_service import get_or_create_wallet, topup_wallet, pay_with_wallet, refund_to_wallet, refund_seller_order_to_wallet, order_refund_filter, total_refunded
@@ -1091,13 +1091,13 @@ async def _driver_cod_handoff(job_id, amount, evidence_file, user, db, event_typ
 
 
 @router.post("/drivers/jobs/{job_id}/cod-advance", status_code=201)
-async def driver_cod_advance(job_id: int, amount: Decimal = Form(...), evidence_file: UploadFile = File(...),
+async def driver_cod_advance(job_id: int, amount: Annotated[ReceiptAmount, Form()], evidence_file: UploadFile = File(...),
                              user: User = Depends(current_user), db: Session = Depends(get_db)):
     return await _driver_cod_handoff(job_id, amount, evidence_file, user, db, cod.DRIVER_ADVANCE)
 
 
 @router.post("/drivers/jobs/{job_id}/cod-collection", status_code=201)
-async def driver_cod_collection(job_id: int, amount: Decimal = Form(...), evidence_file: UploadFile = File(...),
+async def driver_cod_collection(job_id: int, amount: Annotated[ReceiptAmount, Form()], evidence_file: UploadFile = File(...),
                                 user: User = Depends(current_user), db: Session = Depends(get_db)):
     return await _driver_cod_handoff(job_id, amount, evidence_file, user, db, cod.COLLECTION)
 
@@ -1105,9 +1105,9 @@ async def driver_cod_collection(job_id: int, amount: Decimal = Form(...), eviden
 @router.post("/seller/orders/{seller_order_id}/cod-collection/report", status_code=201)
 async def seller_report_cod_collection(
     seller_order_id: int,
+    amount: Annotated[ReceiptAmount, Form()],
     outcome: Literal["COLLECTED", "NOT_COLLECTED"] = Form(...),
     reason_code: Literal["FULL_AMOUNT_COLLECTED", "RECIPIENT_DID_NOT_PAY", "PARTIAL_AMOUNT", "OTHER"] = Form(...),
-    amount: Decimal = Form(...),
     evidence_file: UploadFile = File(...),
     note: Annotated[str, Form(max_length=300)] = "",
     user: User = Depends(current_user),
@@ -1178,7 +1178,7 @@ async def _return_advance(db, job, user, amount, evidence_file, *, confirm, pref
 
 
 @router.post("/seller/orders/{seller_order_id}/cod-advance-return", status_code=201)
-async def seller_return_cod_advance(seller_order_id: int, amount: Decimal = Form(...),
+async def seller_return_cod_advance(seller_order_id: int, amount: Annotated[ReceiptAmount, Form()],
                                     evidence_file: UploadFile = File(...), user: User = Depends(current_user),
                                     db: Session = Depends(get_db)):
     seller = _seller_for_user(user, db)
@@ -1192,7 +1192,7 @@ async def seller_return_cod_advance(seller_order_id: int, amount: Decimal = Form
 
 
 @router.post("/drivers/jobs/{job_id}/cod-advance-return-confirm", status_code=201)
-async def driver_confirm_cod_advance_return(job_id: int, amount: Decimal = Form(...),
+async def driver_confirm_cod_advance_return(job_id: int, amount: Annotated[ReceiptAmount, Form()],
                                             evidence_file: UploadFile = File(...), user: User = Depends(current_user),
                                             db: Session = Depends(get_db)):
     driver = _require_driver(user, db)
@@ -3853,6 +3853,12 @@ def _commit_catalog(db):
 
 
 def _validate_product_edit(db, payload, variants, options, product=None):
+    if payload.base_price != getattr(product, "base_price", None) and payload.base_price.as_tuple().exponent < 0:
+        raise HTTPException(422, "Giá bán mới phải là số nguyên VND.")
+    for rows, existing, label in ((payload.variants, variants, "biến thể"), (payload.options, options, "phụ kiện")):
+        for row in rows:
+            if row.price != getattr(existing.get(row.id), "price", None) and row.price.as_tuple().exponent < 0:
+                raise HTTPException(422, f"Giá {label} mới phải là số nguyên VND.")
     if not settings.commercial_live:
         return
     if payload.category_id is not None and not db.get(Category, payload.category_id):
@@ -3873,15 +3879,10 @@ def _validate_product_edit(db, payload, variants, options, product=None):
     sku_codes = [row.sku for row in payload.variants if row.sku]
     if len(sku_codes) != len(set(sku_codes)):
         raise HTTPException(422, "SKU bị trùng trong sản phẩm.")
-    if payload.base_price != getattr(product, "base_price", None) and payload.base_price % 1:
-        raise HTTPException(422, "Giá bán mới phải là số nguyên VND.")
     for rows, existing, label in ((payload.variants, variants, "biến thể"), (payload.options, options, "phụ kiện")):
         ids = [row.id for row in rows if row.id is not None]
         if len(ids) != len(set(ids)) or any(row_id not in existing for row_id in ids):
             raise HTTPException(422, f"Danh sách {label} có mã không hợp lệ hoặc bị trùng.")
-        for row in rows:
-            if row.price != getattr(existing.get(row.id), "price", None) and row.price % 1:
-                raise HTTPException(422, f"Giá {label} mới phải là số nguyên VND.")
     if set(options) - {row.id for row in payload.options}:
         raise HTTPException(422, "Phụ kiện đã lưu chưa hỗ trợ ngừng bán. Hãy giữ lại trong biểu mẫu.")
 
@@ -6970,8 +6971,8 @@ class ShippingVoucherIssueIn(BaseModel):
     shop_id: CartPositiveInteger | None = None
     customer_id: CartPositiveInteger | None = None
     destination_codes: list[Annotated[str, Field(pattern=r'^[0-9]{2}$')]] = Field(default_factory=list, max_length=34)
-    starts_at: datetime
-    ends_at: datetime
+    starts_at: VoucherScheduleDateTime
+    ends_at: VoucherScheduleDateTime
     min_subtotal_vnd: Annotated[int, Field(strict=True, ge=0, le=9_999_999_999)] = 0
     max_discount_vnd: Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)] | None = None
     fixed_vnd: Annotated[int, Field(strict=True, gt=0, le=9_999_999_999)] | None = None

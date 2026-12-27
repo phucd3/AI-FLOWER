@@ -31,8 +31,7 @@ import { changedPasswordError, confirmationError, PASSWORD_POLICY_HINT } from '.
 import { productPrice } from '../utils/storefrontProduct'
 import { WorkspaceNav, WorkspaceHeading, WorkspaceMetric, PriorityWork, OrderTimeline, OrderFilter } from '../components/RoleWorkspace'
 import { SELLER_WORKSPACES, workspaceGroups, workspaceParams, filterOrderRows, sellerFinanceSnapshot, overdueLabel, recordActionAvailable } from '../utils/roleWorkspace'
-import { CART_INTEGER_MAX } from '../utils/cartCheckout'
-import { hasHiddenCatalogText, validCatalogPrice, validInventory } from '../utils/businessInput'
+import { businessNumber, hasHiddenCatalogText, validCatalogPrice, validInventory } from '../utils/businessInput'
 import { businessDate } from '../utils/checkoutSchedule'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import { isSellerOrderActive, isSellerOrderOverdue, summarizeSellerOrders } from '../utils/sellerOrderSummary'
@@ -261,6 +260,7 @@ function ShopForm({ shop, onSaved }) {
   const [mapCoords, setMapCoords] = useState(null)
   const [locations, setLocations] = useState({})
   const [locating, setLocating] = useState(false)
+  const [pickupLookupPending, setPickupLookupPending] = useState(false)
   const [pickupEditing, setPickupEditing] = useState(!shop?.routing_verified)
   const [confirmPickup, setConfirmPickup] = useState(false)
   const [clockTick, setClockTick] = useState(Date.now())
@@ -335,6 +335,7 @@ function ShopForm({ shop, onSaved }) {
 
   const save = async event => {
     event.preventDefault()
+    if (pickupLookupPending) return
     if (pickupReviewRequired) {
       if (!hasLocationPin(form.latitude, form.longitude) || !form.city?.trim() || !form.address?.trim()) {
         setError('Nhập địa chỉ và kiểm tra vị trí trên bản đồ trước khi xác nhận.')
@@ -348,6 +349,7 @@ function ShopForm({ shop, onSaved }) {
   }
 
   const saveShop = async pickupConfirmed => {
+    if (pickupLookupPending) return
     if (!pickupEnabled && form.location_verification_token && !form.location_verification_confirmed) {
       setError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ cửa hàng trước khi lưu.')
       return
@@ -420,6 +422,7 @@ function ShopForm({ shop, onSaved }) {
           locationVerificationSource={form.verification_source || form.routing_verification_source}
           onInvalidateLocation={() => { setSaved(false); setForm(current => ({ ...current, location_verification_token: '', location_verification_confirmed: false })) }}
           onConfirmLocation={confirmed => setForm(current => ({ ...current, location_verification_confirmed: confirmed }))}
+          onLookupPending={setPickupLookupPending}
           onChangeAddress={value => setField('address', value)}
           onChangeWard={value => setField('ward', value)}
           onPickPlace={place => { setSaved(false); setForm(current => ({ ...current, ...place, location_verification_confirmed: false })) }}
@@ -465,10 +468,10 @@ function ShopForm({ shop, onSaved }) {
       ? 'Điền giờ mở, giờ đóng và công suất. Khi chưa có lịch riêng, hệ thống dùng các khung trong giờ hoạt động. Bán kính giao được lưu sẽ tạo vùng giao đầu tiên cho cửa hàng chưa có vùng.'
       : 'Shop dùng giờ mở cửa và đóng cửa ở trên. Không cần bật từng khung giờ riêng.'}</small></div><span className="settingsStatus">Tự động</span></div>
     <label className="fullField">Mô tả shop<textarea rows="3" value={form.description || ''} onChange={e => setField('description', e.target.value)} placeholder="Shop chuyên hoa tươi, hoa sinh nhật..." /></label>
-    <button className="primary saveBtn" disabled={saving || Boolean(!pickupEnabled && form.location_verification_token && !form.location_verification_confirmed)}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
+    <button className="primary saveBtn" disabled={saving || pickupLookupPending || Boolean(!pickupEnabled && form.location_verification_token && !form.location_verification_confirmed)}>{saving ? <Loader2 size={16} className="addressInputSpin" /> : <Save size={16} />}{saving ? 'Đang lưu...' : creating ? 'Tạo cửa hàng' : 'Lưu thông tin shop'}</button>
     {confirmPickup && <PickupConfirmation
       address={formatDeliveryAddress(form.address, form.district, form.city, form.ward)}
-      latitude={form.latitude} longitude={form.longitude} busy={saving}
+      latitude={form.latitude} longitude={form.longitude} busy={saving || pickupLookupPending}
       onCancel={() => setConfirmPickup(false)} onConfirm={() => saveShop(true)}/>}
   </form>
 }
@@ -806,8 +809,6 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
     saveLock.current = true
     setSaving(true); setError('')
     try {
-      const basePrice = Number(form.base_price)
-      const validPrice = (value, previous, minimum) => validCatalogPrice(value, previous, minimum, COMMERCIAL_LIVE)
       const labels = [form.name, ...form.variants.flatMap(v => [v.name, v.sku]), ...form.options.map(o => o.name)]
       if (labels.some(hasHiddenCatalogText) || /\0/.test(form.description ?? '')) {
         setError('Hãy xóa ký tự ẩn khỏi tên, SKU hoặc mô tả sản phẩm.')
@@ -824,16 +825,16 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
         setError('Tồn kho và số ngày phải là số nguyên từ 0 đến 2.147.483.647. Công suất nếu nhập phải từ 1 đến 2.147.483.647.')
         return
       }
-      if (!validPrice(form.base_price, product?.base_price, 0.01)) {
-        setError('Kiểm tra giá cơ bản. Giá mới của Commercial phải là số nguyên VND.')
+      if (!validCatalogPrice(form.base_price, product?.base_price, 0.01)) {
+        setError('Giá cơ bản mới phải là số nguyên VND từ 1 đến 9.999.999.999.')
         return
       }
-      if (form.variants.some(v => !validPrice(v.price, product?.variants.find(item => item.id === v.id)?.price, 0.01))) {
-        setError('Kiểm tra giá bán của từng biến thể.')
+      if (form.variants.some(v => !validCatalogPrice(v.price, product?.variants.find(item => item.id === v.id)?.price, 0.01))) {
+        setError('Giá bán mới của biến thể phải là số nguyên VND từ 1 đến 9.999.999.999.')
         return
       }
-      if (form.options.some(o => !o.name.trim() || !validPrice(o.price, product?.options.find(item => item.id === o.id)?.price, 0))) {
-        setError('Nhập tên và giá hợp lệ cho từng phụ kiện. Phụ kiện miễn phí có giá 0đ.')
+      if (form.options.some(o => !o.name.trim() || !validCatalogPrice(o.price, product?.options.find(item => item.id === o.id)?.price, 0))) {
+        setError('Nhập tên và giá nguyên VND cho từng phụ kiện. Phụ kiện miễn phí có giá 0đ.')
         return
       }
       if(form.variants.some(v=>v.availability_type==='SAME_DAY'&&(form.material_type!=='FRESH'||Number(v.stock_quantity||0)!==0||Number(v.minimum_preorder_days||0)!==0||Number(v.preparation_time_days||0)!==0))){
@@ -846,14 +847,14 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
       }
       const payload = {
         ...form,
-        base_price: basePrice,
+        base_price: String(form.base_price),
         material_type: form.material_type || null,
         category_id: form.category_id ? Number(form.category_id) : null,
         image_url: form.image_url || null,
         image_urls: (form.image_urls || []).slice(0, 1),
         video_urls: (form.video_urls || []).slice(0, 3),
-        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: Number(v.price), sku: v.sku?.trim() || null, ...(!COMMERCIAL_LIVE || !v.id ? { stock_quantity: Number(v.stock_quantity || 0) } : {}), availability_type: v.availability_type || 'IN_STOCK', shipping_method:v.shipping_method||'INTERNAL', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
-        options: form.options.filter(o => o.name.trim()).map(o => ({ ...(product && o.id ? { id: o.id } : {}), name: o.name.trim(), price: Number(o.price) })),
+        variants: form.variants.map(v => ({ ...(product && v.id ? { id: v.id } : {}), name: v.name.trim(), image_urls: (v.image_urls || []).slice(0, 1), price: String(v.price), sku: v.sku?.trim() || null, ...(!COMMERCIAL_LIVE || !v.id ? { stock_quantity: Number(v.stock_quantity || 0) } : {}), availability_type: v.availability_type || 'IN_STOCK', shipping_method:v.shipping_method||'INTERNAL', minimum_preorder_days: Number(v.minimum_preorder_days || 0), preparation_time_days: Number(v.preparation_time_days || 0), daily_capacity: v.daily_capacity ? Number(v.daily_capacity) : null })),
+        options: form.options.filter(o => o.name.trim()).map(o => ({ ...(product && o.id ? { id: o.id } : {}), name: o.name.trim(), price: String(o.price) })),
       }
       const result = product ? await api.updateSellerProduct(product.id, payload) : await api.createSellerProduct(payload)
       onSaved(result)
@@ -962,7 +963,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
               <div><h3>Giá và tồn kho</h3><small>Mỗi biến thể có giá, tồn kho và lịch giao riêng.</small></div>
               <button type="button" className="secondary smallBtn" onClick={() => update('variants', [...form.variants, emptyVariant()])}><Plus size={13} /> Thêm biến thể</button>
             </div>
-            <label>Giá cơ bản (đ)<input type="number" min="0.01" step="any" max="9999999999.99" required value={form.base_price ?? ''} onChange={e => update('base_price', e.target.value)} /></label>
+            <label>Giá cơ bản (đ)<input type="text" inputMode="numeric" required value={form.base_price ?? ''} onChange={e => update('base_price', e.target.value)} /></label>
             <div className="variantCards">
               {form.variants.map((variant, index) => <div key={index} className="variantCard">
                 <div className="variantCardHead">
@@ -971,14 +972,14 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
                 </div>
                 <div className="formGrid">
                   <label>Tên biến thể<input name="variantName" maxLength={100} required value={variant.name || ''} onChange={e => { e.target.setCustomValidity(''); updateRow('variants', index, 'name', e.target.value) }} placeholder="20 bông" /></label>
-                  <label>Giá (đ)<input required type="number" min="0.01" step="any" max="9999999999.99" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
+                  <label>Giá (đ)<input required type="text" inputMode="numeric" value={variant.price || ''} onChange={e => updateRow('variants', index, 'price', e.target.value)} /></label>
                   {COMMERCIAL_LIVE && variant.id ? <small>Điều chỉnh số lượng trong mục Tồn kho.</small>
-                    : <label>Tồn trực tiếp ban đầu<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required={COMMERCIAL_LIVE && variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>}
+                    : <label>Tồn trực tiếp ban đầu<input type="text" inputMode="numeric" required={variant.availability_type === 'IN_STOCK'} value={variant.stock_quantity ?? ''} onChange={e => updateRow('variants', index, 'stock_quantity', e.target.value)} /></label>}
                   <label>Loại hàng<select value={variant.availability_type || 'IN_STOCK'} onChange={e => updateRow('variants', index, 'availability_type', e.target.value)}><option value="IN_STOCK">Có sẵn</option><option value="PRE_ORDER">Đặt trước</option><option value="MADE_TO_ORDER">Làm theo đơn</option>{COMMERCIAL_LIVE&&<option value="SAME_DAY">Hoa trong ngày · theo lô ngày bán</option>}</select></label>
                   {externalAllowed&&<label>Phương thức vận chuyển<select aria-label="Phương thức vận chuyển" value={variant.shipping_method||'INTERNAL'} onChange={e=>updateRow('variants',index,'shipping_method',e.target.value)}><option value="INTERNAL">Giao nội thành</option><option value="EXTERNAL">Chỉ qua hãng vận chuyển</option><option value="BOTH">Nội thành hoặc qua hãng</option></select></label>}
-                  <label>Đặt trước tối thiểu (ngày)<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
-                  <label>Ngày chuẩn bị<input type="number" min="0" max={CART_INTEGER_MAX} step="1" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
-                  <label>Công suất / ngày<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Tham chiếu khi tạo lịch ngày" /></label>
+                  <label>Đặt trước tối thiểu (ngày)<input type="text" inputMode="numeric" value={variant.minimum_preorder_days ?? 0} onChange={e => updateRow('variants', index, 'minimum_preorder_days', e.target.value)} /></label>
+                  <label>Ngày chuẩn bị<input type="text" inputMode="numeric" value={variant.preparation_time_days ?? 0} onChange={e => updateRow('variants', index, 'preparation_time_days', e.target.value)} /></label>
+                  <label>Công suất / ngày<input type="text" inputMode="numeric" value={variant.daily_capacity ?? ''} onChange={e => updateRow('variants', index, 'daily_capacity', e.target.value)} placeholder="Tham chiếu khi tạo lịch ngày" /></label>
                   <label>SKU<input maxLength={80} value={variant.sku || ''} onChange={e => updateRow('variants', index, 'sku', e.target.value)} placeholder="Mã riêng (tuỳ chọn)" /></label>
                 </div>
                 <div className="imageUploadRow compact">
@@ -1008,7 +1009,7 @@ function ProductEditor({ product, onSaved, onCancel, library = [] }) {
             {form.options.length > 0 && <div className="optionRows">
               {form.options.map((option, index) => <div key={index} className="optionRow">
                 <label>Tên phụ kiện<input maxLength={100} required value={option.name || ''} onChange={e => updateRow('options', index, 'name', e.target.value)} /></label>
-                <label>Giá (đ)<input type="number" min="0" step="any" max="9999999999.99" required value={option.price ?? ''} onChange={e => updateRow('options', index, 'price', e.target.value)} /></label>
+                <label>Giá (đ)<input type="text" inputMode="numeric" required value={option.price ?? ''} onChange={e => updateRow('options', index, 'price', e.target.value)} /></label>
                 {COMMERCIAL_LIVE && option.id ? <small>Phụ kiện đã lưu chưa hỗ trợ ngừng bán.</small>
                   : <button type="button" className="iconBtn danger" onClick={() => update('options', form.options.filter((_, i) => i !== index))} aria-label="Xoá phụ kiện"><X size={14} /></button>}
               </div>)}
@@ -1273,6 +1274,10 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
   const createBatch = async event => {
     event.preventDefault()
     if (!variantId || mutationLock.current) return
+    if (!validInventory(batchForm.quantity, 1)) {
+      setError('Số lượng nhập lô phải là số nguyên từ 1 đến 2.147.483.647.')
+      return
+    }
     mutationLock.current = true
     setSaving(true); setError('')
     try {
@@ -1301,6 +1306,10 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
   const saveDirectStock = async event => {
     event.preventDefault()
     if (mutationLock.current || !directEdit || directEdit.id !== selected?.id) return
+    if (!validInventory(directEdit.value)) {
+      setError('Tồn trực tiếp phải là số nguyên từ 0 đến 2.147.483.647.')
+      return
+    }
     mutationLock.current = true
     setSaving(true); setError(''); setNotice('')
     try {
@@ -1371,7 +1380,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
               {notice && <p role="status">{notice}</p>}
               {COMMERCIAL_LIVE && selected && !selected.has_batches && selected.availability_type!=='SAME_DAY' && (
                 directEdit?.id === selected.id ? <form className="batchCreate" onSubmit={saveDirectStock}>
-                  <label>Tồn trực tiếp mới<input type="number" min="0" max={CART_INTEGER_MAX} step="1" required value={directEdit.value}
+                  <label>Tồn trực tiếp mới<input type="text" inputMode="numeric" required value={directEdit.value}
                     onChange={event => setDirectEdit({ ...directEdit, value: event.target.value })}/></label>
                   <button className="primary" disabled={busy}>Lưu tồn đã kiểm kê</button>
                   <button type="button" className="secondary" disabled={busy} onClick={() => setDirectEdit(null)}>Hủy</button>
@@ -1386,7 +1395,7 @@ function InventoryBatchManager({ products, onReload, onAddProduct }) {
                   <label>Mã lô<input value={batchForm.batch_code} onChange={e => setBatchForm({ ...batchForm, batch_code: e.target.value })} required maxLength={80} placeholder="VD: HONG-0410" /></label>
                   {selected?.availability_type==='SAME_DAY'&&<label>Ngày bán duy nhất<input type="date" min={businessDate()} max={batchForm.expires_at||undefined} value={batchForm.sale_date} onChange={e=>setBatchForm({...batchForm,sale_date:e.target.value})} required/></label>}
                   <label>Ngày hết hạn<input type="date" min={businessDate()} value={batchForm.expires_at} onChange={e => setBatchForm({ ...batchForm, expires_at: e.target.value })} required /></label>
-                  <label>Số lượng<input type="number" min="1" max={CART_INTEGER_MAX} step="1" value={batchForm.quantity} onChange={e => setBatchForm({ ...batchForm, quantity: e.target.value })} required /></label>
+                  <label>Số lượng<input type="text" inputMode="numeric" value={batchForm.quantity} onChange={e => setBatchForm({ ...batchForm, quantity: e.target.value })} required /></label>
                 </div>
                 <button className="primary saveBtn" disabled={busy || !selected || (COMMERCIAL_LIVE && (selected.costing_managed || !selected.has_batches && selected.stock_quantity > 0))}><Plus size={15} /> {saving ? 'Đang nhập...' : 'Nhập lô'}</button>
                 {error && <div className="formError" role="alert">{error}</div>}
@@ -1458,22 +1467,22 @@ function SellerCODReportForm({ order, onRefresh }) {
   const report = order.cod_collection_report
   const legacy = report?.kind === 'LEGACY_COLLECTION'
   const statusLabel = { PENDING: 'Chờ Admin duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Bị từ chối' }
+  const parsedAmount = businessNumber(amount, { minimum: 0.01, maximum: expected, fractionDigits: 2, wholeDigits: 12 })
 
   const submit = async event => {
     event.preventDefault()
     setError(''); setNotice('')
     if (!file) { setError('Hãy đính kèm ảnh bằng chứng trước khi gửi.'); return }
-    const numericAmount = outcome === 'NOT_COLLECTED' ? 0 : Number(amount)
-    if (outcome === 'COLLECTED' && (!Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > expected)) {
-      setError('Số tiền nhận phải lớn hơn 0 và không vượt tiền hoa của kiện hàng.'); return
+    if (outcome === 'COLLECTED' && !parsedAmount) {
+      setError('Nhập số tiền bằng chữ số, lớn hơn 0 và không vượt tiền hoa của kiện hàng.'); return
     }
     setBusy(true)
     try {
       await api.sellerReportCODCollection(order.id, file, {
         outcome,
-        amount: String(numericAmount),
+        amount: outcome === 'NOT_COLLECTED' ? '0' : parsedAmount.text,
         note: note.trim(),
-        reason_code: outcome === 'NOT_COLLECTED' ? 'OTHER' : numericAmount === expected ? 'FULL_AMOUNT_COLLECTED' : 'PARTIAL_AMOUNT',
+        reason_code: outcome === 'NOT_COLLECTED' ? 'OTHER' : parsedAmount.number === expected ? 'FULL_AMOUNT_COLLECTED' : 'PARTIAL_AMOUNT',
       })
       setNotice('Đã gửi báo cáo và bằng chứng cho Admin duyệt.')
       setFile(null)
@@ -1500,8 +1509,8 @@ function SellerCODReportForm({ order, onRefresh }) {
       <label>Kết quả ứng tiền<select value={outcome} onChange={e => setOutcome(e.target.value)}>
         <option value="COLLECTED">Đã nhận tiền hoa từ tài xế</option><option value="NOT_COLLECTED">Chưa nhận tiền ứng</option>
       </select></label>
-      {outcome === 'COLLECTED' && <label>Số tiền shop thực nhận (VND)<input type="number" inputMode="decimal" min="0.01" max={expected} step="0.01" value={amount} onChange={e => setAmount(e.target.value)} required /></label>}
-      {outcome === 'COLLECTED' && amount && <output>{money(amount)}</output>}
+      {outcome === 'COLLECTED' && <label>Số tiền shop thực nhận (VND)<input type="text" inputMode="decimal" maxLength={15} value={amount} onChange={e => setAmount(e.target.value)} required /></label>}
+      {outcome === 'COLLECTED' && parsedAmount && <output>{money(parsedAmount.number)}</output>}
       <label>Ghi chú<textarea maxLength={300} value={note} onChange={event => setNote(event.target.value)}/></label>
       <label>Ảnh chứng từ<input type="file" accept="image/jpeg,image/png,image/webp" onChange={pickEvidence} required/></label>
       {file && preview && <img className="sellerCodEvidence" src={preview} alt="Xem trước ảnh chứng từ"/>}

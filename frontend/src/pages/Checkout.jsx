@@ -10,7 +10,7 @@ import { deliveryInputError } from '../utils/businessInput'
 import { useStore } from '../context/StoreContext'
 import AddressField from '../components/AddressField'
 import CommercialLocationPicker, { hasLocationPin } from '../components/CommercialLocationPicker'
-import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, mergeProviderLocation } from '../utils/deliveryAddress'
+import { deliveryAddressDraft, deliveryAddressForStorage, formatDeliveryAddress, verifiedDeliveryAddressMatches } from '../utils/deliveryAddress'
 import { deliveryMethodLabel } from '../utils/deliveryMethod'
 import { businessDate, checkoutErrorMessage, deliveryReason, deliverySlotStatus, exactPayosPilotNotice, formatDeliveryDate, voucherMinimumNotice } from '../utils/checkoutSchedule'
 import { maskPhone } from '../utils/privacy'
@@ -146,6 +146,7 @@ function InternalCheckout({ group } = {}) {
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
   const [locationVerificationToken, setLocationVerificationToken] = useState('')
+  const [locationVerificationSource, setLocationVerificationSource] = useState('')
   const [locationVerificationConfirmed, setLocationVerificationConfirmed] = useState(false)
   const [quoteSnapshot, setQuote] = useState(null)
   const [quoteError, setQuoteError] = useState('')
@@ -166,6 +167,7 @@ function InternalCheckout({ group } = {}) {
   const [addressStatus, setAddressStatus] = useState('loading')
   const [addressAttempt, setAddressAttempt] = useState(0)
   const addressDraftTouched = useRef(false)
+  const markAddressTouched = () => { addressDraftTouched.current = true }
   const [scheduleNotice, setScheduleNotice] = useState('')
   const [quoteNeedsReview, setQuoteNeedsReview] = useState(false)
   const [payosAvailable, setPayosAvailable] = useState(false)
@@ -174,7 +176,7 @@ function InternalCheckout({ group } = {}) {
   const [addressSaveError, setAddressSaveError] = useState('')
   const [estimateSnapshot, setEstimate] = useState(null)
   const [estimateAttempt, retryEstimate] = useState(0)
-  const [refreshingAddress, setRefreshingAddress] = useState(false)
+  const [locationPending, setLocationPending] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -295,24 +297,25 @@ function InternalCheckout({ group } = {}) {
     group?.shopId, group?.voucherPlanId, shippingHoldId, shippingHoldId ? code : '', platformVoucherCode])
   const savedLocation = COMMERCIAL_LIVE ? addresses.find(item => String(item.id) === addressId) : null
   const storedPin = Boolean(savedLocation && hasLocationPin(savedLocation.latitude, savedLocation.longitude))
-  const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && storedPin && savedLocation.routing_verified
+  const quoteAddressReady = COMMERCIAL_LIVE ? !editingAddress && !locationPending &&
+    verifiedDeliveryAddressMatches(savedLocation, { address, ward, city, district, latitude, longitude })
     : Boolean(addressId || (address.trim() && latitude !== '' && longitude !== ''))
-  const estimateKey = JSON.stringify([user?.id, cartKey, addressId, estimateAttempt])
-  const estimate = !editingAddress && estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
+  const quoteAddress = [address, ward, city, district, latitude, longitude, savedLocation?.routing_verified,
+    savedLocation?.address, savedLocation?.latitude, savedLocation?.longitude]
+  const estimateKey = JSON.stringify([user?.id, cartKey, addressId, quoteAddress, estimateAttempt])
+  const estimate = quoteAddressReady && estimateSnapshot?.key === estimateKey ? estimateSnapshot : null
   const estimateFee = estimate?.value?.fees?.[deliveryType]
   useEffect(() => {
-    if (!COMMERCIAL_LIVE || !user || !cartKey || !storedPin || !selectionReady || cartNeedsReview) return
+    if (!COMMERCIAL_LIVE || !user || !cartKey || !quoteAddressReady || !selectionReady || cartNeedsReview) return
     const controller = new AbortController()
     const params = { address_id: addressId, ...(itemsParam ? { cart_item_ids: checkoutIds.join(',') } : {}) }
     api.deliveryEstimate(params, controller.signal)
       .then(value => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, value }) })
       .catch(error => { if (!controller.signal.aborted) setEstimate({ key: estimateKey, error: checkoutErrorMessage(error) }) })
     return () => controller.abort()
-  }, [estimateKey, storedPin, selectionReady, cartNeedsReview])
-  const quoteAddress = [address, ward, city, district, latitude, longitude, savedLocation?.routing_verified,
-    savedLocation?.address, savedLocation?.latitude, savedLocation?.longitude]
+  }, [estimateKey, quoteAddressReady, selectionReady, cartNeedsReview])
   const quoteKey = JSON.stringify([user?.id, cartKey, deliveryParams, quoteAddress, quoteAttempt])
-  const baseQuote = slotAvailable && !editingAddress && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
+  const baseQuote = slotAvailable && quoteAddressReady && quoteSnapshot?.key === quoteKey ? quoteSnapshot.value : null
   useEffect(() => {
     setQuote(null)
     setQuoteError('')
@@ -403,6 +406,9 @@ function InternalCheckout({ group } = {}) {
 
   const selectAddress = id => {
     const selected = addresses.find(x => String(x.id) === String(id))
+    markAddressTouched()
+    setLocationPending(false)
+    setLocationVerificationSource('')
     setAddressId(String(id))
     setEditingAddress(false)
     setAddressSaveMessage('')
@@ -433,6 +439,7 @@ function InternalCheckout({ group } = {}) {
   }
 
   const startAddressEdit = () => {
+    markAddressTouched()
     setEditingAddress(true)
     setAddressSaveMessage('')
     setAddressSaveError('')
@@ -442,51 +449,15 @@ function InternalCheckout({ group } = {}) {
   const setCommercialPin = ({ latitude: lat, longitude: lng }) => {
     startAddressEdit()
     setLocationVerificationToken('')
+    setLocationVerificationSource('')
     setLatitude(lat)
     setLongitude(lng)
   }
 
   const clearCommercialPin = () => setCommercialPin({ latitude: '', longitude: '' })
 
-  const refreshRoutingApproval = async () => {
-    setRefreshingAddress(true)
-    setAddressSaveError('')
-    try {
-      if (!savedLocation || !storedPin) return
-      const resolved = await api.reverseAddress(Number(savedLocation.latitude), Number(savedLocation.longitude))
-      if (!resolved.location_verification_token) {
-        setAddressSaveMessage('VIETMAP chưa trả kết quả đủ tin cậy. Hãy kiểm tra lại ghim hoặc thử lại.')
-        return
-      }
-      const next = mergeProviderLocation(deliveryAddressDraft(savedLocation), resolved)
-      const canonical = formatDeliveryAddress(next.address, next.district, next.city, next.ward)
-      if (!window.confirm(`Xác nhận ghim hiện tại đúng với địa chỉ nhận hàng:\n${canonical}`)) return
-      const body = {
-        recipient_name: savedLocation.recipient_name, recipient_phone: savedLocation.recipient_phone,
-        address: deliveryAddressForStorage(next), city: next.city, district: next.district,
-        latitude: resolved.latitude, longitude: resolved.longitude, note: savedLocation.note,
-        is_default: savedLocation.is_default, location_verification_token: resolved.location_verification_token,
-        location_verification_confirmed: true,
-      }
-      const issue = deliveryInputError(body) || contactError('name', body.recipient_name) || contactError('phone', body.recipient_phone)
-      if (issue) { setAddressSaveError(issue); return }
-      const updated = await api.updateAddress(savedLocation.id, body)
-      setAddresses(current => current.map(item => item.id === updated.id ? updated : item))
-      const draft = deliveryAddressDraft(updated)
-      setAddress(draft.address); setWard(draft.ward); setCity(updated.city || ''); setDistrict(updated.district || '')
-      setLatitude(updated.latitude ?? ''); setLongitude(updated.longitude ?? '')
-      setAddressSaveMessage(addressApprovalMessage(updated))
-      retryEstimate(value => value + 1)
-      setQuoteAttempt(value => value + 1)
-    } catch (error) {
-      setAddressSaveError(checkoutErrorMessage(error))
-    } finally {
-      setRefreshingAddress(false)
-    }
-  }
-
   const saveCommercialAddress = async () => {
-    if (savingAddress || refreshingAddress || (addressId && !editingAddress) || !hasLocationPin(latitude, longitude)) return
+    if (savingAddress || locationPending || (addressId && !editingAddress) || !hasLocationPin(latitude, longitude)) return
     setContactAttempted(true)
     if (contactError('name', name) || contactError('phone', phone)) return
     if (locationVerificationToken && !locationVerificationConfirmed) {
@@ -514,12 +485,14 @@ function InternalCheckout({ group } = {}) {
       setAddresses(current => current.some(item => item.id === saved.id)
         ? current.map(item => item.id === saved.id ? saved : item) : [saved, ...current])
       const draft = deliveryAddressDraft(saved)
-      setAddress(draft.address); setWard(draft.ward)
+      setAddress(draft.address); setWard(draft.ward); setCity(saved.city || ''); setDistrict(saved.district || '')
+      setLatitude(saved.latitude ?? ''); setLongitude(saved.longitude ?? '')
       setAddressId(String(saved.id))
       setEditingAddress(false)
       retryEstimate(value => value + 1)
       setQuoteAttempt(value => value + 1)
       setLocationVerificationToken('')
+      setLocationVerificationSource('')
       setLocationVerificationConfirmed(false)
       const verification = addressApprovalMessage(saved)
       setAddressSaveMessage(saved.routing_verified
@@ -771,7 +744,7 @@ function InternalCheckout({ group } = {}) {
               Chưa tải được sổ địa chỉ. <button type="button" className="secondary" onClick={() => setAddressAttempt(x => x + 1)}>Tải lại địa chỉ</button>
             </div>}
             {/* Recipient card */}
-            <section id={fieldId('checkout-shipping-address')} onChangeCapture={() => { addressDraftTouched.current = true }} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
+            <section id={fieldId('checkout-shipping-address')} onChangeCapture={markAddressTouched} style={{ background: 'var(--c-surface)', borderRadius: 'var(--r-xl)', padding: 28, border: '1px solid var(--c-border)', boxShadow: 'var(--shadow-card)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                 <div style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--c-primary-light)', color: 'var(--c-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <MapPin size={18} />
@@ -786,7 +759,7 @@ function InternalCheckout({ group } = {}) {
               {addresses.length > 0 && (
                 <div style={{ marginBottom: 18 }}>
                   <label htmlFor={fieldId('checkout-address-book')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Sổ địa chỉ đã lưu</label>
-                  <select id={fieldId('checkout-address-book')} value={addressId} disabled={savingAddress || refreshingAddress} onChange={e => selectAddress(e.target.value)}
+                  <select id={fieldId('checkout-address-book')} value={addressId} disabled={savingAddress} onChange={e => selectAddress(e.target.value)}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)' }}>
                     <option value="">+ Nhập địa chỉ mới</option>
                     {addresses.map(a => (
@@ -799,13 +772,13 @@ function InternalCheckout({ group } = {}) {
               <div className="checkoutFields">
                 <div>
                   <label htmlFor={fieldId('checkout-recipient')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Người nhận *</label>
-                  <input id={fieldId('checkout-recipient')} autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
+                  <input id={fieldId('checkout-recipient')} autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="Nguyễn Văn A" required readOnly={Boolean(savingAddress || (COMMERCIAL_LIVE && addressId))}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <ContactFieldError value={name} showEmpty={contactAttempted}/>
                 </div>
                 <div>
                   <label htmlFor={fieldId('checkout-phone')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Số điện thoại *</label>
-                  <input id={fieldId('checkout-phone')} type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(COMMERCIAL_LIVE && addressId)}
+                  <input id={fieldId('checkout-phone')} type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="09xx xxx xxx" required readOnly={Boolean(savingAddress || (COMMERCIAL_LIVE && addressId))}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.9rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }} />
                   <ContactFieldError kind="phone" value={phone} showEmpty={contactAttempted}/>
                 </div>
@@ -813,24 +786,29 @@ function InternalCheckout({ group } = {}) {
                 {COMMERCIAL_LIVE && addressId && <Link className="checkoutWideField" to="/settings#addresses">Sửa người nhận trong sổ địa chỉ</Link>}
                 <div className="checkoutWideField">
                   {COMMERCIAL_LIVE ? <CommercialLocationPicker ownerConfirmationAllowed={storefrontModeStatus==='ready'&&!storefrontMode?.demo_read_only&&(!storefrontMode?.operations||storefrontMode.operations.operational_guard===false)} key={addressId || 'new'} address={address} ward={ward} city={city} district={district}
-                    latitude={latitude} longitude={longitude} disabled={busy || savingAddress || refreshingAddress}
+                    latitude={latitude} longitude={longitude} disabled={busy || savingAddress}
                     locationVerificationToken={locationVerificationToken}
+                    locationVerificationSource={locationVerificationSource}
                     locationVerificationConfirmed={locationVerificationConfirmed}
-                    onInvalidateLocation={() => { setLocationVerificationToken(''); setLocationVerificationConfirmed(false); startAddressEdit() }}
+                    savedLocationVerified={!editingAddress && savedLocation?.routing_verified === true}
+                    onInteraction={markAddressTouched}
+                    onLookupPending={setLocationPending}
+                    onInvalidateLocation={() => { setLocationVerificationToken(''); setLocationVerificationSource(''); startAddressEdit() }}
                     onConfirmLocation={setLocationVerificationConfirmed}
                     onChangeAddress={value => { setAddress(value); startAddressEdit() }}
                     onChangeWard={value => { setWard(value); startAddressEdit() }}
                     onPickPlace={place => {
                       setAddress(place.address); setWard(place.ward); setCity(place.city); setDistrict(place.district); setCommercialPin(place)
                       setLocationVerificationToken(place.location_verification_token || '')
+                      setLocationVerificationSource(place.location_verification_source || '')
                       setLocationVerificationConfirmed(false)
                     }}
                     onPin={setCommercialPin}>
                     {(!addressId || editingAddress) && <div className="checkoutAddressSave">
                       <button type="button" className="primary"
-                        disabled={savingAddress || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)}
+                        disabled={savingAddress || locationPending || !hasLocationPin(latitude, longitude) || Boolean(locationVerificationToken && !locationVerificationConfirmed)}
                         onClick={saveCommercialAddress}>
-                        {savingAddress ? 'Đang lưu địa chỉ…' : 'Lưu địa chỉ để tính phí'}
+                        {savingAddress ? 'Đang lưu địa chỉ…' : locationVerificationToken ? 'Lưu điểm giao đã xác nhận' : 'Lưu địa chỉ chưa xác minh'}
                       </button>
                       {addressSaveError
                         ? <p className="formError" role="alert">{addressSaveError}</p>
@@ -849,7 +827,7 @@ function InternalCheckout({ group } = {}) {
 
                 <div>
                   <label htmlFor={fieldId('checkout-city')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Tỉnh / Thành phố *</label>
-                  <select id={fieldId('checkout-city')} value={city} disabled={savingAddress || refreshingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); setWard(''); clearCommercialPin() }}
+                  <select id={fieldId('checkout-city')} value={city} disabled={savingAddress} onChange={e => { setCity(e.target.value); setDistrict(''); setWard(''); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', fontSize: '0.88rem', background: 'var(--c-canvas)', boxSizing: 'border-box' }}>
                     <option value="">Chọn tỉnh / thành phố</option>
                     {(COMMERCIAL_LIVE && city && !cities.includes(city) ? [...cities, city] : cities).map(item => <option key={item}>{item}</option>)}
@@ -858,7 +836,7 @@ function InternalCheckout({ group } = {}) {
 
                 <div>
                   <label htmlFor={fieldId('checkout-district')} style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--c-muted)', marginBottom: 6 }}>Quận / Huyện</label>
-                  {COMMERCIAL_LIVE ? <input id={fieldId('checkout-district')} value={district} maxLength={100} disabled={savingAddress || refreshingAddress}
+                  {COMMERCIAL_LIVE ? <input id={fieldId('checkout-district')} value={district} maxLength={100} disabled={savingAddress}
                     onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 10, border: '1px solid var(--c-border)', boxSizing: 'border-box' }}/>
                     : <select id={fieldId('checkout-district')} value={district} disabled={!city} onChange={e => { setDistrict(e.target.value); clearCommercialPin() }}
@@ -873,10 +851,6 @@ function InternalCheckout({ group } = {}) {
                     <span>{!storedPin ? 'Địa chỉ đã lưu chưa có ghim. Hãy chọn vị trí trên bản đồ và lưu lại.'
                       : savedLocation.routing_verified ? 'Điểm giao đã được xác minh.'
                       : addressApprovalMessage(savedLocation)}</span>
-                    {storedPin && !savedLocation.routing_verified && <button type="button" className="secondary smallBtn"
-                      disabled={refreshingAddress} onClick={refreshRoutingApproval}>
-                      {refreshingAddress ? 'Đang kiểm tra…' : 'Kiểm tra xác minh'}
-                    </button>}
                   </div>}
                   {addressSaveError && addressId && !editingAddress && <p className="formError" role="alert">{addressSaveError}</p>}
                   {addressSaveMessage && <p role="status">{addressSaveMessage}</p>}
@@ -994,8 +968,8 @@ function InternalCheckout({ group } = {}) {
                     ))}
                   </div>
                   {COMMERCIAL_LIVE && <div className="checkoutEstimate" aria-label="Phí vận chuyển dự kiến">
-                    {storedPin && !estimate && <small role="status">Đang tính phí cả hai gói…</small>}
-                    {!storedPin && <small role="status">Lưu điểm giao đã ghim để xem phí dự kiến.</small>}
+                    {quoteAddressReady && !estimate && <small role="status">Đang tính phí cả hai gói…</small>}
+                    {!quoteAddressReady && <small role="status">Lưu điểm giao đã xác minh để xem phí dự kiến.</small>}
                     {(estimate?.error || estimate?.value?.reason) && <div className="checkoutSlotHelp">
                       <small role="status">{estimate.error || deliveryReason(estimate.value.reason)}</small>
                       <button type="button" className="secondary smallBtn" onClick={() => retryEstimate(value => value + 1)}>Tính lại phí dự kiến</button>
@@ -1222,7 +1196,7 @@ function InternalCheckout({ group } = {}) {
               {noteInvalid && <p role="alert">Ghi chú tối đa 2.000 ký tự. Hãy bỏ ký tự không được hỗ trợ nếu có.</p>}
               {!slotAvailable && <p role="status">Chọn ngày và khung giờ còn chỗ để đặt hàng.</p>}
               {COMMERCIAL_LIVE && !quoteAddressReady && <div className="settingsNotice" role="status">
-                <span>{addressId ? 'Điểm giao cần xác minh trước khi tính phí.' : 'Lưu điểm giao để tính phí.'}</span>
+                <span>{addressId ? 'Điểm giao cần xác minh trước khi tính phí.' : 'Lưu và xác minh điểm giao để tính phí.'}</span>
                 <a href={'#' + fieldId('checkout-shipping-address')}>Xem thông tin nhận hàng</a>
               </div>}
               {slotAvailable && quoteAddressReady && !quote && !quoteError && <p role="status">Đang tính phí giao hàng…</p>}

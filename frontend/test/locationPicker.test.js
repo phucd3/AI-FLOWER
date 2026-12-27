@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deliveryAddressForStorage, formatDeliveryAddress, hasLocationPin, locationSearchMatches, mergeProviderLocation } from '../src/utils/deliveryAddress.js'
+import { deliveryAddressForStorage, DEVICE_LOCATION_OPTIONS, deviceDeliveryLocation, formatDeliveryAddress, hasLocationPin,
+  locationSearchMatches, mergeProviderLocation, reverseDeliveryLocation, verifiedDeliveryAddressMatches } from '../src/utils/deliveryAddress.js'
 
 const draft = { address: '48 Ngọc Trục, ngách 3', ward: 'phường Đại Mỗ', city: 'Hà Nội', district: 'Nam Từ Liêm' }
 const nearby = { address: '50 Ngọc Trục, phường Đại Mỗ', street_detail: '50 Ngọc Trục',
@@ -82,5 +83,47 @@ test('search response is validated before setting render state and duplicate ref
     [{ ref_id: 'a', label: 'Địa chỉ A' }])
   for (const bad of [null, {}, 1, 'items', [null], [{ ref_id: 1, label: 'A' }], [{ ref_id: 'a', label: '' }]]) {
     assert.throws(() => locationSearchMatches(bad), TypeError)
+  }
+})
+
+test('fresh accurate device coordinates are retained exactly in latitude/longitude order', () => {
+  const now = 1760000000000
+  const coords = { latitude: 10.821451282, longitude: 106.625617181, accuracy: 19.1 }
+  assert.deepEqual(DEVICE_LOCATION_OPTIONS, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })
+  assert.deepEqual(deviceDeliveryLocation({ coords, timestamp: now }, now), {
+    status: 'ready', point: { latitude: 10.8214513, longitude: 106.6256172 }, accuracy: 20,
+  })
+  assert.equal(deviceDeliveryLocation({ coords: { ...coords, latitude: coords.longitude }, timestamp: now }, now).status, 'invalid')
+  for (const timestamp of [undefined, now - 15001, now + 2001]) {
+    assert.deepEqual(deviceDeliveryLocation({ coords, timestamp }, now), { status: 'stale' })
+  }
+  for (const accuracy of [101, null, NaN, 0]) {
+    assert.equal(deviceDeliveryLocation({ coords: { ...coords, accuracy }, timestamp: now }, now).status, 'imprecise')
+  }
+})
+
+test('reverse response binds to the requested pin and keeps manually edited detail only on explicit retry', () => {
+  const point = { latitude: nearby.latitude, longitude: nearby.longitude }
+  const areaOnly = { ...nearby, street_detail: '', address: 'phường Đại Mỗ' }
+  assert.equal(reverseDeliveryLocation(draft, point, { ...nearby, latitude: 21.0001001 }), null)
+  assert.equal(reverseDeliveryLocation(draft, point, areaOnly).address, '')
+  const corrected = reverseDeliveryLocation(draft, point, areaOnly, { keepManuallyEditedDetail: true })
+  assert.equal(corrected.address, draft.address)
+  assert.equal(corrected.latitude, point.latitude)
+  assert.equal(corrected.longitude, point.longitude)
+  assert.equal(corrected.location_verification_confirmed, false)
+  assert.equal(reverseDeliveryLocation(draft, point, nearby, { keepManuallyEditedDetail: true }).address, nearby.street_detail)
+})
+
+test('routing readiness requires backend verification and exact agreement with the saved draft', () => {
+  const pin = { ...draft, latitude: nearby.latitude, longitude: nearby.longitude }
+  const saved = { ...pin, address: deliveryAddressForStorage(pin), ward: undefined, latitude: String(pin.latitude), routing_verified: true }
+  assert.equal(verifiedDeliveryAddressMatches(saved, pin), true)
+  for (const routing_verified of [false, undefined, 'true']) {
+    assert.equal(verifiedDeliveryAddressMatches({ ...saved, routing_verified }, pin), false)
+  }
+  for (const edit of [{ latitude: 21.0001001 }, { longitude: 105.8001001 }, { city: 'Đà Nẵng' },
+    { district: '' }, { ward: 'phường Yên Hòa' }, { address: '49 Ngọc Trục' }]) {
+    assert.equal(verifiedDeliveryAddressMatches(saved, { ...pin, ...edit }), false)
   }
 })

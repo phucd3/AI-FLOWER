@@ -229,6 +229,21 @@ class TestWalletService:
         assert replay.id == original.id
         assert get_or_create_wallet(memory_db, 1).balance == 42
 
+    def test_new_wallet_topups_reject_fractional_vnd_and_keep_legacy_replay(self, memory_db):
+        wallet = get_or_create_wallet(memory_db, 1)
+        wallet.balance = Decimal("42.75")
+        original = WalletTransaction(wallet_id=wallet.id, tx_type="TOPUP", amount=wallet.balance,
+                                     balance_after=wallet.balance, status="COMPLETED", idempotency_key="legacy-decimal")
+        memory_db.add(original)
+        memory_db.commit()
+        assert topup_wallet(memory_db, 1, Decimal("42.75"), idempotency_key="legacy-decimal").id == original.id
+        for amount in (Decimal("42.75"), Decimal("42.00")):
+            with pytest.raises(HTTPException) as rejected:
+                topup_wallet(memory_db, 1, amount, idempotency_key="new-decimal")
+            assert rejected.value.status_code == 422
+        assert get_or_create_wallet(memory_db, 1).balance == Decimal("42.75")
+        assert memory_db.query(WalletTransaction).count() == 1
+
     def test_wallet_debit_replay_rejects_unsettled_ledger_record(self, memory_db):
         topup_wallet(memory_db, 1, Decimal("200000"))
         wallet = get_or_create_wallet(memory_db, 1)
@@ -296,7 +311,7 @@ class TestWalletService:
 
     def test_wallet_checkout_payment_and_cancel_refund(self, memory_db, monkeypatch):
         """Full end-to-end: topup -> checkout with WALLET -> cancel order -> automatic refund."""
-        today = routes._business_today()
+        delivery_day = routes._business_today() + timedelta(days=1)
         cust = memory_db.get(User, 1)
 
         # 1. Topup 1,000,000 VND
@@ -315,7 +330,7 @@ class TestWalletService:
             shipping_district="District 1",
             latitude=Decimal("10.7760"),
             longitude=Decimal("106.7000"),
-            requested_delivery_date=today,
+            requested_delivery_date=delivery_day,
             requested_time_slot="10:00-11:00",
             payment_method="WALLET",
             delivery_type="EXPRESS",
@@ -365,7 +380,7 @@ class TestWalletService:
 
     def test_wallet_checkout_insufficient_balance(self, memory_db, monkeypatch):
         """Checkout with WALLET fails with HTTP 400 when user has insufficient funds."""
-        today = routes._business_today()
+        delivery_day = routes._business_today() + timedelta(days=1)
         cust = memory_db.get(User, 1)
 
         # User has only 10,000 VND, but order costs ~125,000 VND
@@ -382,7 +397,7 @@ class TestWalletService:
             shipping_district="District 1",
             latitude=Decimal("10.7760"),
             longitude=Decimal("106.7000"),
-            requested_delivery_date=today,
+            requested_delivery_date=delivery_day,
             requested_time_slot="10:00-11:00",
             payment_method="WALLET",
             delivery_type="EXPRESS",

@@ -149,7 +149,7 @@ def api(tokens, origin):
     post(1, "RFM-POTENTIAL", 201, target_segment="POTENTIAL")
     post(1, "EXPIRING", 201, ends_at=(now + timedelta(minutes=5)).isoformat())
     post(1, "UNION", 201, product_ids=[1], variant_ids=[1])
-    post(1, "LIMITS", 201, budget_vnd=999999999999, discount_value="9999999999.99", usage_limit=2147483647)
+    post(1, "LIMITS", 201, budget_vnd=999999999999, discount_value="9999999999", usage_limit=2147483647)
     post(1, "INVALID-CAP", 422, max_discount=0)
     post(1, "INVALID-MIN", 422, min_subtotal=-1)
     post(1, "BUDGET-OVERFLOW", 422, budget_vnd=1000000000000)
@@ -157,7 +157,11 @@ def api(tokens, origin):
     post(1, "PRODUCT", 201, product_ids=[1], discount_type="PERCENTAGE",
          discount_value="12.50", max_discount=20000, min_subtotal=100000)
     post(1, "FULL", 201, discount_type="PERCENTAGE", discount_value=100, budget_vnd=100000)
-    post(1, "LEGACY", 201, discount_value="1000.75", budget_vnd=1000)
+    post(1, "FIXED-FRACTIONAL-WRITE", 422, discount_value="1000.75", budget_vnd=1000)
+    legacy = post(1, "LEGACY", 201, discount_value=1000, budget_vnd=1000)
+    with SessionLocal.begin() as db:
+        # Represent a historical row created before new integer VND validation.
+        db.get(Voucher, legacy["id"]).discount_value = Decimal("1000.75")
     mismatches = []
     for name, value in (("usage_limit", True), ("per_customer_limit", True), ("shop_id", True),
                         ("usage_limit", "2"), ("is_active", 1), ("discount_value", "1e3"),
@@ -392,21 +396,22 @@ def inventory():
 
 def main():
     tokens = bootstrap()
-    base = dict(code="POLICY", name="Fixture", discount_type="FIXED", discount_value="1000.75")
+    base = dict(code="POLICY", name="Fixture", discount_type="FIXED", discount_value="1000")
     from app.schemas import VoucherCreateIn
     from pydantic import ValidationError
 
     for profile in ("integration-test", "academic_demo", "commercial_live"):
         with patch.object(settings, "app_env", profile):
-            assert VoucherCreateIn(**base).discount_value == Decimal("1000.75")
+            assert VoucherCreateIn(**base).discount_value == Decimal("1000")
+            assert VoucherCreateIn(**(base | {"discount_type": "PERCENTAGE", "discount_value": "12.75"})).discount_value == Decimal("12.75")
             for invalid in ({"per_customer_limit": True}, {"shop_id": True, "scope": "SHOP"},
-                            {"discount_value": "1e3"}, {"is_active": 1}):
+                            {"discount_value": "1e3"}, {"discount_value": "1000.75"}, {"is_active": 1}):
                 try:
                     VoucherCreateIn(**(base | invalid))
                 except ValidationError:
                     continue
                 raise AssertionError((profile, invalid))
-    record("schema_profiles", profiles=3, invalid_per_profile=4, decimal_configuration=True)
+    record("schema_profiles", profiles=3, invalid_per_profile=5, whole_vnd=True, fractional_percent=True)
     # The same local policy fixture as test_full_demo_acceptance, scoped to this process.
     with patch.object(settings, "app_env", "commercial_live"):
         app = FastAPI()

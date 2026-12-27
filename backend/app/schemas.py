@@ -2,14 +2,23 @@ from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 import re
 from typing import Annotated, Literal
-from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, computed_field, field_serializer, field_validator, model_validator
 
 from app.config import settings
 from app.contact_validation import address_text, contact_phone, person_name
-from app.services.delivery_service import DeliveryValidationError, delivery_window
+from app.services.delivery_service import DeliveryValidationError, VIETNAM_TIME, delivery_window
 
 PersonalName = Annotated[str, BeforeValidator(person_name)]
 ContactPhone = Annotated[str, BeforeValidator(contact_phone)]
+
+
+def _receipt_amount(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value):
+        raise ValueError("Nhập số tiền VND bằng chữ số, tối đa hai chữ số phần lẻ cho chứng từ cũ.")
+    return value
+
+
+ReceiptAmount = Annotated[Decimal, BeforeValidator(_receipt_amount)]
 RecordId = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 
 
@@ -26,6 +35,30 @@ def _calendar_value(value, *, date_only=False):
 
 InputDate = Annotated[date, BeforeValidator(lambda value: _calendar_value(value, date_only=True))]
 InputDateTime = Annotated[datetime, BeforeValidator(_calendar_value)]
+
+
+def _voucher_timestamp(value):
+    if value is None or isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+        r"(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?",
+        value,
+    ):
+        raise ValueError("Nhập ngày và giờ voucher theo định dạng ISO 8601.")
+    return value
+
+
+def _voucher_vietnam_year(value):
+    # Check before timezone conversion to avoid underflow or overflow.
+    if 1999 <= value.year <= 2101:
+        aware = value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
+        if 2000 <= aware.astimezone(VIETNAM_TIME).year <= 2100:
+            return value
+    raise ValueError("Ngày, giờ voucher theo giờ Việt Nam phải từ năm 2000 đến 2100.")
+
+
+VoucherScheduleDateTime = Annotated[datetime, BeforeValidator(_voucher_timestamp), AfterValidator(_voucher_vietnam_year)]
 
 class RegisterIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -407,7 +440,7 @@ class CatalogNamedInput(BaseModel):
     @field_validator("price", "base_price", mode="before", check_fields=False)
     @classmethod
     def plain_price(cls, value):
-        if isinstance(value, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", value):
+        if type(value) not in {str, int, Decimal} or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", str(value)):
             raise ValueError("Giá cần là số thập phân thông thường, tối đa hai chữ số phần lẻ.")
         return value
 
@@ -617,8 +650,8 @@ class VoucherCreateIn(BaseModel):
     discount_value: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     max_discount: Decimal|None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     min_subtotal: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
-    starts_at: InputDateTime|None = None
-    ends_at: InputDateTime|None = None
+    starts_at: VoucherScheduleDateTime | None = None
+    ends_at: VoucherScheduleDateTime | None = None
     usage_limit: int|None = Field(default=None, strict=True, gt=0, le=2_147_483_647)
     per_customer_limit: int = Field(default=1, strict=True, ge=1, le=2_147_483_647)
     scope: str = "PLATFORM"
@@ -635,10 +668,13 @@ class VoucherCreateIn(BaseModel):
     @field_validator("discount_value", "max_discount", "min_subtotal", mode="before")
     @classmethod
     def voucher_decimal(cls, value):
-        # Keep two-place voucher configuration. Checkout applies the VND quantum.
-        if isinstance(value, str) and not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value.strip()):
-            raise ValueError("Giá trị voucher phải là số thập phân thông thường với tối đa hai chữ số phần lẻ.")
-        return value
+        # Decimal strings preserve the original notation of fractional percentages.
+        if value is None or (
+            type(value) in {str, int, Decimal}
+            and re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", str(value))
+        ):
+            return value
+        raise ValueError("Nhập chữ số. Phần trăm có thể dùng dấu chấm với tối đa hai chữ số phần lẻ.")
 
     @field_validator("discount_type")
     @classmethod
@@ -679,6 +715,11 @@ class VoucherCreateIn(BaseModel):
             raise ValueError("Phạm vi cửa hàng của voucher không hợp lệ")
         if self.discount_type == "PERCENTAGE" and self.discount_value > 100:
             raise ValueError("Mức giảm phần trăm phải từ trên 0 đến 100")
+        vnd_values = (self.max_discount, self.min_subtotal)
+        if self.discount_type == "FIXED":
+            vnd_values += (self.discount_value,)
+        if any(amount is not None and amount.as_tuple().exponent < 0 for amount in vnd_values):
+            raise ValueError("Các khoản tiền voucher phải là số nguyên VND.")
         if self.starts_at is not None and self.ends_at is not None and self.starts_at >= self.ends_at:
             raise ValueError("Hạn voucher phải sau thời điểm bắt đầu")
         if self.usage_limit is not None and self.per_customer_limit > self.usage_limit:
@@ -998,6 +1039,14 @@ class WalletTopupIn(BaseModel):
     amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2, description="Số tiền nạp (VND)")
     description: str | None = Field(default="Nạp tiền vào ví", max_length=255)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def topup_amount_format(cls, value):
+        # Plain fractional strings only reach the service's legacy replay check.
+        if type(value) not in {str, int, Decimal} or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", str(value)):
+            raise ValueError("Nhập số tiền nguyên VND bằng chữ số.")
+        return value
 
 
 class WalletTransactionOut(BaseModel):

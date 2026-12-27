@@ -73,6 +73,8 @@ def topup_wallet(
                 raise HTTPException(409, "Top-up amount differs from the original request")
             return existing_tx
 
+    if amount.as_tuple().exponent < 0:
+        raise HTTPException(422, "Số tiền nạp mới phải là số nguyên VND.")
     if not wallet.is_active:
         raise HTTPException(400, "Ví của bạn hiện đang bị khóa")
     if wallet.balance + amount > Decimal("999999999999.99"):

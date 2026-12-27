@@ -7,7 +7,7 @@ from app.config import settings
 from app.external_shipping_models import ExternalShipment,ExternalShippingTariff as Tariff,ExternalTariffRetirement as Retirement
 from app.models import CustomerAddress,DeliveryQuoteRedemption
 from app.services.admin_accounts_service import fingerprint
-from app.services.external_shipping_values import calculate,tariff_view,utc
+from app.services.external_shipping_values import calculate, tariff_clock, tariff_view, utc
 from app.services.parcel_pricing import shipping_profiles
 from app.services.shipping_regions import province_code
 from app.services.inventory_service import business_date,sellable_stock
@@ -43,8 +43,9 @@ def parcels(db,payload,shops,groups,user_id):
     validate_line_count([ci for rows in groups.values() for ci,*_ in rows])
     if payload.payment_method!='PAYOS':raise HTTPException(403,'Kiện ngoài chỉ dùng payOS được Backend xác minh; chưa hỗ trợ COD hoặc ví.')
     if set(payload.external_tariffs)!=set(shops):raise HTTPException(409,'Chọn đúng một biểu phí cho mỗi shop được checkout.')
-    if payload.external_dispatch_date<business_date():raise HTTPException(422,'Ngày bàn giao hãng không được ở quá khứ.')
-    now=datetime.now(timezone.utc);profiles=shipping_profiles(db,[ci for rows in groups.values() for ci,*_ in rows]);result={}
+    now = tariff_clock(db)
+    if payload.external_dispatch_date<business_date(now):raise HTTPException(422,'Ngày bàn giao hãng không được ở quá khứ.')
+    profiles=shipping_profiles(db,[ci for rows in groups.values() for ci,*_ in rows]);result={}
     for shop_id,shop in shops.items():
         items=[ci for ci,*_ in groups[shop_id]]
         if any(ci.variant.shipping_method not in {'EXTERNAL','BOTH'} for ci in items):raise HTTPException(409,'Có SKU chưa được Seller cho phép giao qua hãng; chọn riêng các sản phẩm phù hợp.')

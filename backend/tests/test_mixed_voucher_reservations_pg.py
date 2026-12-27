@@ -1212,7 +1212,9 @@ def test_shared_voucher_reconciles_with_verified_payment_and_finance(mixed_vouch
     with sessions.begin() as db:
         payos_orders.reserve_attempt(db, payos_orders.lock_order(db, oid))
     unresolved = client.post(f'/orders/{oid}/cancel')
-    assert unresolved.status_code == 409 and 'trước khi hủy nhóm' in unresolved.json()['detail']
+    assert unresolved.status_code == 409 and 'đối soát payOS' in unresolved.json()['detail']
+    with sessions() as db:
+        assert db.get(Order, oid).status == 'PENDING_PAYMENT'
     for _ in range(2):
         with sessions.begin() as db:
             parent = payos_orders.lock_order(db, oid)

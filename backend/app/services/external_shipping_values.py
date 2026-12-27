@@ -1,11 +1,17 @@
 """Shared immutable tariff projection and integer parcel arithmetic."""
-from datetime import timezone
+from datetime import datetime, timezone
 from fastapi import HTTPException
+from sqlalchemy import func, select
 from app.services.admin_accounts_service import fingerprint
 from app.services.parcel_pricing import stacked_geometry,volumetric_grams
 from app.services.delivery_tariff_service import DeliveryTariffError
 
 def utc(value):return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+def tariff_clock(db):
+    if db.bind.dialect.name == 'postgresql':
+        return utc(db.scalar(select(func.clock_timestamp())))
+    return datetime.now(timezone.utc)
 
 def tariff_view(row,retired=None):
     fields=('id','shop_id','carrier','service','region_version','origin_code','destination_code','included_g','step_g',

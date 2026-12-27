@@ -68,12 +68,14 @@ class OwnerConfirmationIn(ReverseIn):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     address: str = Field(min_length=5, max_length=255)
     city: str = Field(min_length=2, max_length=100)
-    district: str = Field(min_length=2, max_length=100)
+    district: str = Field(max_length=100)
     confirmed: bool = Field(strict=True)
 
     @field_validator('address', 'city', 'district')
     @classmethod
     def address_fields(cls, value, info):
+        if info.field_name == 'district' and value and len(value) < 2:
+            raise ValueError('Quận/huyện phải có ít nhất 2 ký tự hoặc để trống.')
         return address_text(value, required=info.field_name == 'address')
 
 
@@ -295,7 +297,7 @@ def reverse_address(payload: ReverseIn, user: User = Depends(current_user), key:
         # Reverse v4 distance is in km. A 250 m tolerance is too broad for a
         # delivery entrance; keep automatic verification within 50 m and make
         # the recipient explicitly confirm the displayed address/pin.
-        close_enough = math.isfinite(float(distance)) and 0 <= float(distance) <= REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM
+        close_enough = not isinstance(distance, bool) and 0 <= float(distance) <= REVERSE_AUTO_VERIFY_MAX_DISTANCE_KM
     except (TypeError, ValueError):
         close_enough = False
     result = provider_location(street, ward, district, city, latitude, longitude)

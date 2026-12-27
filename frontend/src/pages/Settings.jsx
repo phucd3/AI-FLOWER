@@ -36,6 +36,7 @@ export default function Settings() {
   const [addressesLoading, setAddressesLoading] = useState(true)
   const [addressesError, setAddressesError] = useState('')
   const [addressSaving, setAddressSaving] = useState(false)
+  const [addressLookupPending, setAddressLookupPending] = useState(false)
   const [addressMessage, setAddressMessage] = useState('')
   const [addressError, setAddressError] = useState('')
   const [deletingId, setDeletingId] = useState(null)
@@ -97,7 +98,7 @@ export default function Settings() {
 
   const saveAddress = async event => {
     event.preventDefault()
-    if (!address) return
+    if (!address || addressLookupPending) return
     if (contactError('name', address.recipient_name) || contactError('phone', address.recipient_phone)) return
     if (address.location_verification_token && !address.location_verification_confirmed) {
       setAddressError('Hãy xác nhận ghim trên bản đồ khớp với địa chỉ trước khi lưu.')
@@ -215,6 +216,7 @@ export default function Settings() {
               locationVerificationSource={address.verification_source || address.routing_verification_source}
               onInvalidateLocation={() => setAddress(current => ({ ...current, location_verification_token: '', location_verification_confirmed: false }))}
               onConfirmLocation={confirmed => setAddress(current => ({ ...current, location_verification_confirmed: confirmed }))}
+              onLookupPending={setAddressLookupPending}
               disabled={addressSaving}
               onChangeAddress={value => setAddress(current => ({ ...current, address: value, location_verification_confirmed: false }))}
               onChangeWard={ward => setAddress(current => ({ ...current, ward, location_verification_confirmed: false }))}
@@ -226,7 +228,7 @@ export default function Settings() {
         </div>
         {!COMMERCIAL_LIVE && <p className="settingsLocationNote">Vị trí bản đồ chưa được xác minh. Địa chỉ này không gán tọa độ tự động.</p>}
         {addressError && <div className="formError" role="alert">{addressError}</div>}
-        <div className="settingsActions"><button type="button" className="ghost" onClick={() => setAddress(null)}>Hủy</button><button className="primary" disabled={addressSaving}>{addressSaving ? 'Đang lưu…' : <><Save size={15}/> Lưu địa chỉ</>}</button></div>
+        <div className="settingsActions"><button type="button" className="ghost" onClick={() => setAddress(null)}>Hủy</button><button className="primary" disabled={addressSaving || addressLookupPending}>{addressSaving ? 'Đang lưu…' : <><Save size={15}/> Lưu địa chỉ</>}</button></div>
       </form>}
     </section>
 

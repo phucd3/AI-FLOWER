@@ -1,7 +1,7 @@
 import { clearPreviousImageCards } from '../utils/imageSearchResult'
 import { useEffect, useLayoutEffect, useRef, useState, useId } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
-import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2, PanelLeftClose, PanelLeftOpen, Maximize2, Square, Flower2, ArrowUpRight, Heart, Gift, ShieldCheck, ArrowUp } from 'lucide-react'
+import { Image, Send, Sparkles, X, RotateCcw, ShoppingBag, GitCompare, Clock3, MessageSquare, Trash2, PanelLeftClose, PanelLeftOpen, Maximize2, Square, Flower2, ArrowUpRight, Heart, Gift, ArrowUp } from 'lucide-react'
 import { sendAIMessage, sendAIImage, formatMoney, localImageCapability, imageSearchError } from '../services/aiService'
 import { api, COMMERCIAL_LIVE } from '../services/api'
 import { useStore } from '../context/StoreContext'
@@ -275,11 +275,9 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
       followLatest.current = body.scrollHeight - body.scrollTop - body.clientHeight < 64
       if (followLatest.current) setNewMessages(false)
     }}>
-      {showIntro && <section className="assistantWelcome" aria-label="Bắt đầu cùng AI FLOWER">
-        <div className="assistantWelcomeMark"><Flower2 size={38} strokeWidth={1.25}/><span><Sparkles size={13}/></span></div>
-        <span className="assistantEyebrow">MỘT CHÚT CẢM HỨNG, MỘT BÓ HOA ĐÚNG Ý</span>
-        <h2>Hoa đẹp cho<br/><span className="assistantWelcomeAccent">điều bạn muốn nói.</span></h2>
-        <p>Kể mình nghe về người nhận, dịp tặng hay ngân sách.<br className="assistantDesktopBreak"/> Cùng tìm một mẫu hoa phù hợp nhé.</p>
+      {showIntro && <section className="assistantWelcome" aria-label="Gợi ý bắt đầu hội thoại">
+        <h2>Bạn đang tìm hoa gì?</h2>
+        <p>Cho biết dịp tặng, màu sắc, chất liệu hoặc ngân sách để tìm mẫu trong danh mục.</p>
         <div className="assistantPromptGrid" aria-label="Câu hỏi gợi ý">
           {QUICK_QUESTIONS.map((question, index) => <button type="button" key={question} disabled={loading} onClick={() => send(question)}>
             <span className={`assistantPromptIcon tone${index}`}>{index === 0 ? <Heart size={18}/> : index === 1 ? <Gift size={18}/> : <Sparkles size={18}/>}</span>
@@ -287,7 +285,6 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
           </button>)}
           <button type="button" className="assistantImagePrompt" disabled={loading} onClick={() => fileRef.current?.click()}><span className="assistantPromptIcon tone3"><Image size={18}/></span><span className="assistantPromptCopy"><b>Tìm bằng hình ảnh</b><small>Chọn ảnh mẫu bạn thích</small></span><ArrowUpRight size={15}/></button>
         </div>
-        <div className="assistantWelcomeNote"><ShieldCheck size={13}/><span>Gợi ý từ các sản phẩm đang có trên AI FLOWER</span></div>
       </section>}
       {messages.map((m, i) => showIntro ? null : (
         <div key={i} className={`msg ${m.role} ${m.products?.length > 0 ? 'hasProducts' : ''}`}>
@@ -391,7 +388,7 @@ export default function AIChat({ full = false, hidden = false, standalone = fals
     </div>}
   </>
   return standalone && full ? <main className="aiPage">
-    <div className="assistantPageIntro"><div><span className="assistantPageEyebrow">AI FLOWER / KHÔNG GIAN CẢM HỨNG</span><h1 ref={headingRef} tabIndex={-1}>Trợ lý chọn hoa</h1></div><p><Flower2 size={16}/> Một lời nhắn, ngàn cách trao yêu thương.</p></div>
+    <div className="assistantPageIntro"><h1 ref={headingRef} tabIndex={-1}>Trợ lý chọn hoa</h1></div>
     {assistant}
   </main> : assistant
 }

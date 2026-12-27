@@ -20,7 +20,10 @@ try {
     await page.addInitScript(address => {
       sessionStorage.setItem('address-fixture', JSON.stringify({...address,proof:new URLSearchParams(location.search).has('guarded')?'':address.proof}))
       window.fixtureGps = []
-      navigator.geolocation.getCurrentPosition = (ok, deny) => window.fixtureGps.push({ ok, deny })
+      navigator.geolocation.getCurrentPosition = (ok, deny, options) => window.fixtureGps.push({ ok, deny, options })
+      window.deliverNewestFixtureGps = (latitude, longitude, accuracy = 15, age = 0) => window.fixtureGps.at(-1).ok({
+        coords: { latitude, longitude, accuracy }, timestamp: Date.now() - age,
+      })
     }, address)
     page.on('pageerror', error => pageErrors.push(error.message))
     await page.route('**/*', async route => {
@@ -60,11 +63,20 @@ try {
     const value = async () => JSON.parse(await output.textContent())
     assert.equal(await page.evaluate(() => fixtureGps.length), 0, 'GPS must not run on mount')
     await gps.click()
-    await page.evaluate(() => fixtureGps[0].ok({ coords: { latitude: 21.0001, longitude: 105.8001 } }))
+    await page.evaluate(() => deliverNewestFixtureGps(21.0001, 105.8001))
     await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
     assert.equal(await input.inputValue(), '50 Địa chỉ mới')
     assert.equal((await value()).ward, 'phường Mới')
     assert.equal((await value()).latitude, 21.0001)
+    assert.equal((await value()).longitude, 105.8001)
+    assert.deepEqual(await page.evaluate(() => fixtureGps[0].options), { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })
+    await page.getByText(/Sai số ước tính ±15 m/).waitFor()
+    const map = page.getByRole('region', { name: 'Bản đồ chọn vị trí' })
+    const marker = map.locator('.commercialLocationMarker')
+    await marker.waitFor()
+    const [bounds, pinBounds] = await Promise.all([map.boundingBox(), marker.boundingBox()])
+    assert(Math.abs(bounds.x + bounds.width / 2 - (pinBounds.x + pinBounds.width / 2)) < 4)
+    assert(Math.abs(bounds.y + bounds.height / 2 - (pinBounds.y + pinBounds.height)) < 4)
     assert.equal(await confirm.isChecked(), false)
     await confirm.check()
     await input.fill('50 Địa chỉ mới, ngõ 2')
@@ -73,8 +85,9 @@ try {
 
     reverseStatus = 500
     await gps.click()
-    await page.evaluate(() => fixtureGps[1].ok({ coords: { latitude: 21.0002, longitude: 105.8002 } }))
-    await page.getByText(/Chưa lấy được địa chỉ gần ghim/).waitFor()
+    await page.evaluate(() => deliverNewestFixtureGps(21.0002, 105.8002))
+    await page.getByText(/Chưa tra được địa chỉ gần ghim/).waitFor()
+    await page.getByText(/Địa chỉ chưa đồng bộ với ghim/).waitFor()
     assert.equal((await value()).latitude, 21.0002)
     assert.equal((await value()).longitude, 105.8002)
     assert.equal((await value()).proof, '')
@@ -97,7 +110,7 @@ try {
     assert.equal(reverseRequests.length, 2, 'Denied GPS must not transmit coordinates')
     await gps.click()
     await page.evaluate(() => fixtureGps[3].deny({ code: 3 }))
-    await page.getByText(/Chưa lấy được vị trí hiện tại/).waitFor()
+    await page.getByText(/Đã hết thời gian chờ vị trí/).waitFor()
     assert.equal(reverseRequests.length, 2, 'Timed-out GPS must not transmit coordinates')
 
     // A result from an aborted older GPS request must not replace newer input.
@@ -105,18 +118,46 @@ try {
     await input.fill('60 Địa chỉ do người dùng sửa')
     await gps.click()
     reverseStatus = 200
-    await page.evaluate(() => fixtureGps[5].ok({ coords: { latitude: 21.0003, longitude: 105.8003 } }))
+    await page.evaluate(() => deliverNewestFixtureGps(21.0003, 105.8003))
     await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
-    await page.evaluate(() => fixtureGps[4].ok({ coords: { latitude: 22, longitude: 106 } }))
+    await page.evaluate(() => fixtureGps[4].ok({ coords: { latitude: 22, longitude: 106, accuracy: 10 }, timestamp: Date.now() }))
     assert.equal((await value()).latitude, 21.0003)
     assert.equal(await input.inputValue(), '50 Địa chỉ mới')
 
     reverseStatus = 429
     await gps.click()
-    await page.evaluate(() => fixtureGps[6].ok({ coords: { latitude: 21.0004, longitude: 105.8004 } }))
-    await page.getByText(/Đã đạt giới hạn tìm kiếm tạm thời/).waitFor()
+    await page.evaluate(() => deliverNewestFixtureGps(21.0004, 105.8004))
+    await page.getByText(/Đã đạt giới hạn tìm kiếm/).waitFor()
     assert.equal((await value()).latitude, 21.0004)
     assert.equal((await value()).proof, '')
+
+    const reverseCount = reverseRequests.length
+    await gps.click()
+    await page.evaluate(() => deliverNewestFixtureGps(21.0005, 105.8005, 15, 30000))
+    await page.getByText(/thiết bị trả về vị trí cũ/i).waitFor()
+    assert.equal((await value()).latitude, 21.0004)
+    await gps.click()
+    await page.evaluate(() => deliverNewestFixtureGps(21.0006, 105.8006, 200))
+    await page.getByText(/Độ chính xác thiết bị chưa đủ/).waitFor()
+    assert.equal((await value()).latitude, 21.0006)
+    assert.equal(reverseRequests.length, reverseCount, 'Stale and low-accuracy GPS must not send a reverse request')
+    assert(await confirm.isDisabled())
+    assert(await page.getByRole('button', { name: 'Tra địa chỉ từ ghim' }).isDisabled())
+
+    reverseStatus = 200
+    let releaseReverse
+    delayedReverse = new Promise(resolve => { releaseReverse = resolve })
+    const staleReverse = page.waitForRequest(request => request.url().endsWith('/address-reverse'))
+    await gps.click()
+    await page.evaluate(() => deliverNewestFixtureGps(21.0007, 105.8007))
+    await staleReverse
+    await input.fill('60 Địa chỉ sửa trong khi đang tra')
+    releaseReverse()
+    assert.equal(await input.inputValue(), '60 Địa chỉ sửa trong khi đang tra')
+    assert.equal((await value()).proof, '')
+    await page.getByRole('button', { name: 'Tra địa chỉ từ ghim' }).click()
+    await page.getByText(/VIETMAP tìm thấy địa chỉ gần ghim/).waitFor()
+    assert.equal((await value()).latitude, 21.0007)
 
     searchResult = null
     await page.getByRole('button', { name: 'Tìm địa chỉ', exact: true }).click()

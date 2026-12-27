@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useStore } from '../context/StoreContext'
-import { vietnamDateTime } from '../utils/vietnamTime'
+import { voucherDateTime } from '../utils/vietnamTime'
 import { fundingLabels, newVoucher, voucherError, voucherLabels, voucherPayload, voucherStatus } from '../utils/voucherForm'
 import ShippingVoucherIssue from './ShippingVoucherIssue'
 import './voucher-workspace.css'
@@ -104,7 +104,7 @@ function VoucherList({ rows, shops, productNames, variantNames, communityEnabled
             <div><dt>Phạm vi</dt><dd>{row.scope === 'SHOP' ? shops.find(shop => shop.id === row.shop_id)?.name ?? 'Cửa hàng #' + row.shop_id : 'Toàn sàn'}</dd></div>
             <div><dt>Áp dụng</dt><dd>{filterText.length ? filterText.join(', ') : 'Mọi sản phẩm trong phạm vi'}
               {row.target_segment && ' · Phân khúc ' + row.target_segment}</dd></div>
-            <div><dt>Thời hạn</dt><dd>{row.starts_at ? vietnamDateTime(row.starts_at) : 'Ngay khi đủ điều kiện'} → {row.ends_at ? vietnamDateTime(row.ends_at) : 'Không giới hạn'}</dd></div>
+            <div><dt>Thời hạn</dt><dd>{row.starts_at ? voucherDateTime(row.starts_at) : 'Ngay khi đủ điều kiện'} → {row.ends_at ? voucherDateTime(row.ends_at) : 'Không giới hạn'}</dd></div>
             <div><dt>Lượt dùng</dt><dd>{row.used_count}/{row.usage_limit ?? 'không giới hạn'}</dd></div>
             {row.funded_by && <div><dt>Ngân sách</dt><dd>{money(row.budget_vnd)} · {fundingLabels[row.funded_by] ?? row.funded_by}</dd></div>}
           </dl>
@@ -179,7 +179,7 @@ function CatalogPicker({ role, draft, sellerProducts, sellerCatalogReady, onSele
     <div className="voucherToolbar">
       <label>Tìm sản phẩm{role === 'SELLER' ? ' hoặc SKU' : ''}
         <input type="search" value={query} maxLength={200} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-          if (event.key === 'Enter') { event.preventDefault(); addFilter() }
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addFilter() }
         }}/>
       </label>
       <button type="button" className="secondary" onClick={addFilter}>Tìm sản phẩm</button>
@@ -213,10 +213,12 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
+  const composing = useRef(false)
+  const validationContext = { role, shops, academic, products: selected.product_ids, variants: selected.variant_ids }
   const submit = async event => {
     event.preventDefault()
-    if (!writable || pending.current) return
-    const { body, errors: validation } = voucherPayload(draft, { role, shops, academic, products: selected.product_ids, variants: selected.variant_ids })
+    if (!writable || pending.current || composing.current) return
+    const { body, errors: validation } = voucherPayload(draft, validationContext)
     setErrors(validation)
     if (Object.keys(validation).length) return
     pending.current = true
@@ -260,27 +262,39 @@ function CreateVoucherForm({ role, shops, sellerProducts, sellerCatalogReady, on
     setSelected(old => ({ ...old, [field]: map }))
     update(field, [...map.keys()])
   }
-  const field = (key, props = {}) => <VoucherField key={key} name={key} draft={draft} errors={errors} onChange={update} {...props}/>
+  const validateField = (key, value) => {
+    if (composing.current) return
+    const message = voucherPayload({ ...draft, [key]: value }, validationContext).errors[key]
+    setErrors(old => {
+      const next = { ...old }
+      if (message) next[key] = message
+      else delete next[key]
+      return next
+    })
+  }
+  const field = (key, props = {}) => <VoucherField key={key} name={key} draft={draft} errors={errors}
+    onChange={update} onBlur={event => validateField(key, event.target.value)} {...props}/>
   const selectField = (key, options) => <label htmlFor={'voucher-' + key}>{voucherLabels[key]}
     <select id={'voucher-' + key} name={key} value={draft[key]} aria-invalid={Boolean(errors[key])}
       aria-describedby={errors[key] ? 'voucher-' + key + '-error' : undefined} onChange={event => update(key, event.target.value)}>{options}</select>
     {errors[key] && <span className="voucherError" id={'voucher-' + key + '-error'}>{errors[key]}</span>}
   </label>
   const selectedCount = draft.product_ids.length + draft.variant_ids.length
-  return <form className="voucherForm" aria-label="Tạo voucher" onSubmit={submit} noValidate>
+  return <form className="voucherForm" aria-label="Tạo voucher" onSubmit={submit} noValidate
+    onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}>
     <fieldset disabled={saving || !writable}>
       <legend>Tạo voucher</legend>
       <div className="voucherFields">
         {field('code', { required: true, autoComplete: 'off', maxLength: 40 })}
         {field('name', { required: true, maxLength: 160 })}
         {selectField('discount_type', [<option key="PERCENTAGE" value="PERCENTAGE">Phần trăm</option>, <option key="FIXED" value="FIXED">Số tiền cố định</option>])}
-        {field('discount_value', { required: true, inputMode: 'decimal', placeholder: draft.discount_type === 'PERCENTAGE' ? 'Ví dụ 10 (%)' : 'Ví dụ 10000 (đ)' })}
-        {field('max_discount', { inputMode: 'decimal' })}
-        {field('min_subtotal', { inputMode: 'decimal', placeholder: '0' })}
+        {field('discount_value', { required: true, inputMode: draft.discount_type === 'PERCENTAGE' ? 'decimal' : 'numeric', placeholder: draft.discount_type === 'PERCENTAGE' ? 'Ví dụ 10.25 (%)' : 'Ví dụ 10000 (đ)' })}
+        {field('max_discount', { inputMode: 'numeric' })}
+        {field('min_subtotal', { inputMode: 'numeric', placeholder: '0' })}
         {field('usage_limit', { inputMode: 'numeric' })}
         {field('per_customer_limit', { inputMode: 'numeric', required: true })}
-        {field('starts_at', { type: 'datetime-local' })}
-        {field('ends_at', { type: 'datetime-local' })}
+        {field('starts_at', { type: 'text', placeholder: 'dd/MM/yyyy HH:mm', autoComplete: 'off' })}
+        {field('ends_at', { type: 'text', placeholder: 'dd/MM/yyyy HH:mm', autoComplete: 'off' })}
         {role === 'ADMIN' && <label>Phạm vi
           <select value={draft.scope} onChange={event => update('scope', event.target.value)}>
             <option value="PLATFORM">Toàn sàn</option><option value="SHOP">Một cửa hàng</option>

@@ -55,9 +55,11 @@ export default function Layout({ children }) {
   const isAuthPage = ['/login', '/register', '/forgot-password'].includes(location.pathname)
   const isBackOffice = Boolean(user && user.role !== 'CUSTOMER' && !isAuthPage)
   const demoNotice = demoReadOnly
-    ? <p className="commercialTermsNotice" role="status">Chế độ trình diễn · Chỉ xem dữ liệu, giao dịch không được thực hiện.</p>
+    ? <small className="storefrontModeLabel" role="status">Trình diễn · Chỉ xem</small>
     : storefrontMode?.academic_test === true
-      ? <p className="commercialTermsNotice" role="status">Website học thuật · Dữ liệu và đơn hàng thử nghiệm. Không thu tiền.</p>
+      ? <small className="storefrontModeLabel" role="status" title="Dữ liệu học thuật. Thanh toán thật cần phê duyệt riêng.">
+        {storefrontMode.operations?.cod_checkout === true ? 'Học thuật · COD thử nghiệm' : 'Học thuật · COD chưa mở'}
+      </small>
       : null
 
   useEffect(() => {
@@ -123,7 +125,7 @@ export default function Layout({ children }) {
     return <div className={`backOfficeShell ${user?.role === 'ADMIN' ? 'adminShell' : user?.role === 'DRIVER' ? 'driverShell' : 'sellerShell'}${commercialClass}`}>
       {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
       <div className="backOfficeTopbar" role={COMMERCIAL_LIVE ? 'banner' : undefined}>
-        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small></div></Link>
+        <Link to={user?.role === 'DRIVER' ? '/driver' : '/'} className="brand"><span>🌸</span><div><b>AI FLOWER</b>{demoNotice || <small>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : user?.role === 'DRIVER' ? 'Trung tâm tài xế' : 'Trung tâm người bán'}</small>}</div></Link>
         {user?.role === 'SELLER' && location.pathname !== '/seller' && <nav className="backOfficeNav" aria-label="Điều hướng người bán">
           <Link to="/seller">Tổng quan</Link>
           <Link to="/seller?tab=shop">Thông tin shop</Link>
@@ -136,7 +138,7 @@ export default function Layout({ children }) {
         {user?.role === 'DRIVER' && <nav className="backOfficeNav" aria-label={COMMERCIAL_LIVE ? 'Điều hướng tài khoản tài xế' : 'Điều hướng tài xế'}><Link to="/driver">Bảng điều khiển</Link></nav>}
         <div className="backOfficeActions">{COMMERCIAL_LIVE && <NotificationBell user={user} data={notifications} />}<span title={user?.full_name}>{user?.full_name || 'Tài khoản'}</span><button type="button" onClick={signOut} title="Kết thúc các phiên đăng nhập hiện tại"><LogOut size={15}/> Đăng xuất</button></div>
       </div>
-      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{demoNotice}{children}</div>
+      <div className="backOfficeContent" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined}>{children}</div>
       <ToastHost />
       {COMMERCIAL_LIVE && user?.role === 'ADMIN' && <FinanceConfirmation />}
     </div>
@@ -145,7 +147,7 @@ export default function Layout({ children }) {
   return <div className={`app${commercialClass}${COMMERCIAL_LIVE && location.pathname === '/ai' ? ' assistantApp' : ''}`}>
     {COMMERCIAL_LIVE && <a className="storefrontSkip" href="#main-content" onClick={focusMainContent}>Chuyển đến nội dung</a>}
     <header className={scrolled ? 'isScrolled' : ''}>
-      <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b><small>Marketplace</small></div></Link>
+      <Link to="/" className="brand"><span>🌸</span><div><b>AI FLOWER</b>{demoNotice || <small>Marketplace</small>}</div></Link>
       <nav className="mainNav" aria-label="Điều hướng chính">
         {NAV_LINKS.map(link => <NavLink key={link.to} to={link.to} end={link.end}>{link.label}</NavLink>)}
         {roleLink && <NavLink to={roleLink.to}>{roleLink.icon} {roleLink.label}</NavLink>}
@@ -247,7 +249,7 @@ export default function Layout({ children }) {
       </button>}
     </aside>
 
-    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{demoNotice}{children}</div>
+    <div className="routeView" id="main-content" tabIndex={COMMERCIAL_LIVE ? -1 : undefined} key={location.pathname}>{children}</div>
     {!isAuthPage && floatingAssistantAllowed(location.pathname,user?.role) && <AIChat key={user?.id||'guest'} hidden={menuOpen||profileMenu.open} />}
     {!isAuthPage && showTop && <button type="button" className="toTop" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Về đầu trang" title="Về đầu trang"><ArrowUp size={17} /></button>}
 

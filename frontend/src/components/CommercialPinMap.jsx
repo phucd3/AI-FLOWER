@@ -21,7 +21,7 @@ function mapZoom(point, requestedZoom) {
   return Math.min(requestedZoom, 8)
 }
 
-export default function CommercialPinMap({ pin, center, zoom, disabled, onPin }) {
+export default function CommercialPinMap({ pin, center, zoom, disabled, focusPin, onPin }) {
   const container = useRef(null)
   const view = useRef(null)
   const markerRef = useRef(null)
@@ -144,12 +144,13 @@ export default function CommercialPinMap({ pin, center, zoom, disabled, onPin })
     } else {
       markerRef.current.setLatLng(position)
     }
-    if (disabled) markerRef.current.dragging.disable()
-    else markerRef.current.dragging.enable()
-    if (instance.getZoom() < 15 || !instance.getBounds().pad(-0.18).contains(position)) {
-      instance.setView(position, mapZoom(position, Math.max(17, instance.getZoom())))
-    }
-  }, [latitude, longitude, disabled])
+    instance.setView(position, mapZoom(position, Math.max(17, instance.getZoom())), { animate: false })
+  }, [latitude, longitude, focusPin])
+
+  useEffect(() => {
+    if (disabled) markerRef.current?.dragging.disable()
+    else markerRef.current?.dragging.enable()
+  }, [latitude, longitude, focusPin, disabled])
 
   return <div className="commercialLocationMapWrap">
     <div className="commercialLocationMapFrame">

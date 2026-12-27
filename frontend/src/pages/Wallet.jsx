@@ -7,6 +7,7 @@ import { ArrowUpRight, CreditCard, History, Plus, Shield, Wallet as WalletIcon, 
 import { api, COMMERCIAL_LIVE, FINANCE_W04_TEST } from '../services/api';
 import { useStore } from '../context/StoreContext';
 import { maskEmail } from '../utils/privacy';
+import { businessNumber } from '../utils/businessInput';
 import { qrSvgPath } from '../utils/qrSvg'
 import { vietnamDateTime } from '../utils/vietnamTime'
 import PayOSPaymentDetails from '../components/PayOSPaymentDetails';
@@ -101,8 +102,10 @@ export default function Wallet() {
   const displayedFunding = activeFunding || returnedFunding;
   const minTopup = COMMERCIAL_LIVE ? fundingOptions?.minimum_vnd : MIN_TOPUP;
   const maxTopup = COMMERCIAL_LIVE ? fundingOptions?.maximum_vnd : MAX_TOPUP;
-  const amount = Number(topupAmount);
-  const validAmount = /^\d+$/.test(topupAmount) && Number.isSafeInteger(amount) && Number.isSafeInteger(minTopup) && Number.isSafeInteger(maxTopup) && amount >= minTopup && amount <= maxTopup;
+  const parsedAmount = Number.isSafeInteger(minTopup) && Number.isSafeInteger(maxTopup)
+    ? businessNumber(topupAmount, { minimum: minTopup, maximum: maxTopup }) : null;
+  const amount = parsedAmount?.number;
+  const validAmount = parsedAmount !== null;
 
   useEffect(() => {
     if (showTopup && topupDialog.current && !topupDialog.current.open) topupDialog.current.showModal();
@@ -395,7 +398,7 @@ export default function Wallet() {
               {/* Custom amount */}
               <div style={{ marginBottom: 16 }}>
                 <label htmlFor="wallet-topup-amount" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: 6, color: 'var(--c-muted)' }}>Số tiền nạp tùy chỉnh (VNĐ)</label>
-                <input id="wallet-topup-amount" type="number" inputMode="numeric" min={minTopup ?? undefined} max={maxTopup ?? undefined} step="1" aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
+                <input id="wallet-topup-amount" type="text" inputMode="numeric" aria-invalid={Boolean(topupAmount && !validAmount)} aria-describedby="wallet-topup-range" value={topupAmount} onChange={e => setTopupAmount(e.target.value)} required
                   style={{ width: '100%', padding: '12px 16px', borderRadius: 10, border: '2px solid var(--c-border)', fontSize: '1.1rem', fontWeight: 700, color: 'var(--c-text)', background: 'var(--c-canvas)', outline: 'none', boxSizing: 'border-box' }} />
                 <small id="wallet-topup-range">Nhập số nguyên từ {money(minTopup)} đến {money(maxTopup)}.</small>
               </div>
@@ -430,7 +433,7 @@ export default function Wallet() {
                 </button>
                 <button type="submit" disabled={busy || !validAmount || (!demoTopup && !liveTopup)}
                   style={{ flex: 2, padding: '13px', borderRadius: 10, border: 'none', background: 'linear-gradient(135deg, var(--c-botanical) 0%, var(--c-sage) 100%)', color: '#fff', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', fontSize: '0.9rem', opacity: busy ? 0.7 : 1, boxShadow: '0 4px 16px rgba(30,57,42,0.25)' }}>
-                  {busy ? 'Đang xử lý...' : liveTopup ? 'Tạo mã VietQR' : demoTopup ? `Nạp ${money(amount)}` : 'Tiếp tục thanh toán'}
+                  {busy ? 'Đang xử lý...' : liveTopup ? 'Tạo mã VietQR' : demoTopup && validAmount ? `Nạp ${money(amount)}` : 'Tiếp tục thanh toán'}
                 </button>
               </div>
             </form>

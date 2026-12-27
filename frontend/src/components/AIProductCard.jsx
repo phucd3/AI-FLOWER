@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, GitCompare, Package, Sparkles, Star, Truck } from 'lucide-react'
 import { formatMoney } from '../services/aiService'
@@ -8,14 +8,15 @@ import { useStore } from '../context/StoreContext'
 import { productSoldEvidence, materialLabel } from '../utils/storefrontProduct'
 
 export default function AIProductCard({ p, compact = false, onAdd, onCompare }) {
-  const { products } = useStore() || {}
+  const { products, user, storefrontMode } = useStore() || {}
   const storeProduct = products?.find(item => item.id === p.id)
   const sold = productSoldEvidence(p, storeProduct)
   const imageUrl = p.image_url || (p.image_urls && p.image_urls[0]) || storeProduct?.image_url || (storeProduct?.image_urls && storeProduct.image_urls[0]) || null
   const [imgFailed, setImgFailed] = useState(false)
+  const addInFlight = useRef(false)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState('')
-  const [added, setAdded] = useState(false)
+  const [addNotice, setAddNotice] = useState('')
   const selection = {
     variantId: p.selected_variant_id ?? '',
     quantity: p.requested_quantity ?? '',
@@ -26,19 +27,22 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
   const eligibilityLabel = eligibility.label === 'Chưa đủ điều kiện theo API' ? 'Cần kiểm tra mẫu và ngày giao' : customerCopy(eligibility.label)
   const selectedVariant = p.variants?.find(v => String(v.id) === String(p.selected_variant_id))
   const orderQuantity = p.selected_variant_order_quantity
-  const canAdd = eligibility.canAddToCart && Boolean(selectedVariant) && Number.isInteger(Number(orderQuantity)) && Number(orderQuantity) > 0
+  const canAdd = user?.role === 'CUSTOMER' && storefrontMode?.demo_read_only !== true
+    && eligibility.canAddToCart && Boolean(selectedVariant) && Number.isInteger(Number(orderQuantity)) && Number(orderQuantity) > 0
 
-  const addSelectedVariant = async () => {
-    if (!canAdd || !onAdd || adding) return
+  const addSelectedVariant = async event => {
+    if (!canAdd || !onAdd || addInFlight.current || event.detail > 1) return
+    addInFlight.current = true
     setAdding(true)
     setAddError('')
-    setAdded(false)
+    setAddNotice('')
     try {
-      await onAdd(p, selectedVariant, [], Number(orderQuantity))
-      setAdded(true)
+      const result = await onAdd(p, selectedVariant, [], Number(orderQuantity))
+      setAddNotice(result?.refreshed ? 'Đã thêm vào giỏ.' : 'Đã ghi vào giỏ. Hãy mở giỏ để kiểm tra.')
     } catch (error) {
-      setAddError(error?.message || 'Không thể thêm sản phẩm vào giỏ.')
+      setAddError(error.status === 409 ? error.message : 'Chưa xác nhận được việc thêm. Hãy kiểm tra giỏ trước khi thử lại.')
     } finally {
+      addInFlight.current = false
       setAdding(false)
     }
   }
@@ -102,6 +106,6 @@ export default function AIProductCard({ p, compact = false, onAdd, onCompare }) 
       </button>}
     </div>
     {addError && <div className="formError" role="alert">{addError}</div>}
-    {added && <small role="status">Đã thêm vào giỏ.</small>}
+    {addNotice && <small role="status">{addNotice}</small>}
   </div>
 }

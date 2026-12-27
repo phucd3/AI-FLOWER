@@ -82,7 +82,7 @@ def test_reverse_lookup_auto_proofs_only_nearby_provider_matches(client, monkeyp
     edge = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
     assert edge["needs_admin_review"] is False and edge["location_verification_token"]
 
-    for distance in (0.050001, 0.25, 0.6, -0.001, None):
+    for distance in (0.050001, 0.25, 0.6, -0.001, None, False):
         rows[0]["distance"] = distance
         far = http.post("/locations/address-reverse", json={"latitude": 21.0, "longitude": 105.8}).json()
         assert far["needs_admin_review"] is True

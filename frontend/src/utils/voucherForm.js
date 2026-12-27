@@ -1,5 +1,5 @@
-import { hasHiddenCatalogText } from './businessInput.js'
-import { parseApiTimestamp } from './vietnamTime.js'
+import { businessNumber, hasHiddenCatalogText } from './businessInput.js'
+import { parseApiTimestamp, voucherWallTime } from './vietnamTime.js'
 
 export const voucherLabels = {
   code: 'Mã voucher', name: 'Tên voucher', discount_type: 'Cách giảm giá', discount_value: 'Mức giảm',
@@ -20,14 +20,7 @@ export function newVoucher(role, shop) {
   }
 }
 
-// The input is a wall time in Vietnam, regardless of the browser's timezone.
-export function vietnamWallTime(value) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) || value.startsWith('0000')) return null
-  const date = new Date(value + ':00+07:00')
-  if (!Number.isFinite(date.getTime())) return null
-  const roundtrip = new Date(date.getTime() + 7 * 3600_000).toISOString().slice(0, 16)
-  return roundtrip === value ? value + ':00+07:00' : null
-}
+export { voucherWallTime as vietnamWallTime }
 
 export function voucherPayload(draft, { role, shops, products, variants, academic = false }) {
   const errors = {}
@@ -43,28 +36,32 @@ export function voucherPayload(draft, { role, shops, products, variants, academi
   body.discount_type = draft.discount_type
   if (!['FIXED', 'PERCENTAGE'].includes(draft.discount_type)) errors.discount_type = 'Chọn cách giảm giá.'
   for (const [key, required, min, max] of [
-    ['discount_value', true, 0.01, draft.discount_type === 'PERCENTAGE' ? 100 : 9999999999.99],
-    ['max_discount', false, 0.01, 9999999999.99],
-    ['min_subtotal', false, 0, 9999999999.99],
+    ['discount_value', true, 1, 9999999999],
+    ['max_discount', false, 1, 9999999999],
+    ['min_subtotal', false, 0, 9999999999],
   ]) {
-    const raw = draft[key].trim()
+    const raw = draft[key]
     if (!raw && !required) continue
-    const wholeVnd = academic && (key !== 'discount_value' || draft.discount_type === 'FIXED')
-    if (wholeVnd && !/^[0-9]{1,10}$/.test(raw)) {
-      errors[key] = 'Nhập số tiền nguyên VND.'
-    } else if (!/^[0-9]{1,10}(?:\.[0-9]{1,2})?$/.test(raw) || Number(raw) < min || Number(raw) > max) {
-      errors[key] = 'Nhập số từ ' + min.toLocaleString('vi-VN') + ' đến ' + max.toLocaleString('vi-VN') + '. Dùng dấu chấm cho phần lẻ, tối đa 2 chữ số.'
+    const percentage = key === 'discount_value' && draft.discount_type === 'PERCENTAGE'
+    const rules = percentage
+      ? { minimum: 0.01, maximum: 100, fractionDigits: 2, wholeDigits: 10 }
+      : { minimum: min, maximum: max, wholeDigits: 10 }
+    if (!businessNumber(raw, rules)) {
+      const range = rules.minimum.toLocaleString('vi-VN') + ' đến ' + rules.maximum.toLocaleString('vi-VN')
+      errors[key] = percentage ? 'Nhập số từ ' + range + '. Dùng dấu chấm cho phần lẻ, tối đa 2 chữ số.'
+        : 'Nhập số tiền nguyên VND từ ' + range + '.'
     }
     body[key] = raw
   }
   function positiveInteger(key, maximum, required) {
-    const raw = draft[key].trim()
+    const raw = draft[key]
     if (!raw && !required) return
-    const value = Number(raw)
-    if (!/^[0-9]+$/.test(raw) || value < 1 || value > maximum) {
+    const parsed = businessNumber(raw, { minimum: 1, maximum })
+    if (!parsed) {
       errors[key] = 'Nhập số nguyên từ 1 đến ' + maximum.toLocaleString('vi-VN') + '.'
+      return
     }
-    body[key] = value
+    body[key] = parsed.number
   }
   positiveInteger('usage_limit', 2147483647, false)
   positiveInteger('per_customer_limit', 2147483647, true)
@@ -73,12 +70,14 @@ export function voucherPayload(draft, { role, shops, products, variants, academi
   }
   for (const key of ['starts_at', 'ends_at']) {
     if (!draft[key]) continue
-    const value = vietnamWallTime(draft[key])
-    if (!value) errors[key] = 'Nhập ngày và giờ hợp lệ.'
+    const value = voucherWallTime(draft[key])
+    if (!value) errors[key] = 'Nhập ngày, giờ theo dd/MM/yyyy HH:mm, từ năm 2000 đến 2100.'
     else body[key] = value
   }
   if (body.starts_at && body.ends_at && body.starts_at >= body.ends_at) {
     errors.ends_at = 'Thời điểm kết thúc phải sau thời điểm bắt đầu.'
+  } else if (academic && draft.is_active && body.ends_at && Date.parse(body.ends_at) <= Date.now()) {
+    errors.ends_at = 'Không thể bật voucher đã hết hạn.'
   }
 
   if (draft.scope === 'SHOP') {

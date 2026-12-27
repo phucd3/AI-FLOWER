@@ -16,7 +16,7 @@ from app.services.admin_accounts_service import fingerprint,require_writable
 from app.services.parcel_pricing import shipping_profiles,stacked_geometry,volumetric_grams
 from app.services.delivery_tariff_service import DeliveryTariffError
 from app.services.shipping_regions import REGION_VERSION,PROVINCES,province_code
-from app.services.external_shipping_values import tariff_view,calculate
+from app.services.external_shipping_values import calculate, tariff_clock as clock, tariff_view, utc
 
 router=APIRouter()
 PositiveId=Annotated[int,Path(gt=0,le=2147483647)]
@@ -26,10 +26,6 @@ Key=Annotated[str,Field(pattern='^[A-Za-z0-9_.:-]{12,80}$')]
 Grams=Annotated[int,Field(strict=True,ge=1,le=100000)]
 Millimetres=Annotated[int,Field(strict=True,ge=1,le=5000)]
 Vnd=Annotated[int,Field(strict=True,ge=0,le=100000000)]
-
-def instant():return datetime.now(timezone.utc)
-def clock(db):return utc(db.scalar(select(func.clock_timestamp()))) if db.bind.dialect.name=='postgresql' else instant()
-def utc(value):return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 def test_only(*,write=False):
     if not settings.commercial_live or settings.commercial_data_mode!='TEST':

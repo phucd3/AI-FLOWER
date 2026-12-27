@@ -331,3 +331,38 @@
 .assistant-ui .assistantEyebrow,.assistant-ui .assistantPromptCopy small,.assistant-ui .assistantWelcomeNote,.assistant-ui .retrievalMode,.assistant-ui .hint.assistantFooter,.assistant-ui .chatHeadTitle .assistantAvailability { color:#786674; }
 .assistant-ui .hint.assistantFooter,.assistant-ui .retrievalMode { font-size:10px; }
 .assistant-ui .recentHeader small,.assistant-ui .recentOpen small,.assistant-ui .recentEmpty,.assistant-ui .chatMetaGrid small { color:#786674; }
+
+/* Keep the welcome inside the same independently scrollable area as messages. */
+.commercial-ui main.aiPage {
+  align-items: stretch;
+  gap: 0;
+  padding: 12px clamp(10px, 2vw, 24px);
+}
+.commercial-ui main.aiPage > .assistantPageIntro { margin: 0 0 8px; }
+.commercial-ui main.aiPage > .assistantPageIntro h1 { margin: 0; }
+.assistant-ui .chatMain .chatBody { padding: clamp(12px, 2vw, 26px); }
+.assistant-ui .chatBody > .assistantWelcome {
+  width: min(100%, 580px);
+  margin: 0 auto;
+  padding: clamp(8px, 3vh, 24px) 0 0;
+  align-items: stretch;
+  text-align: left;
+}
+.assistant-ui .chatBody > .assistantWelcome h2 {
+  margin: 0 0 7px;
+  font-size: clamp(21px, 3.2vw, 32px);
+  line-height: 1.25;
+}
+.assistant-ui .chatBody > .assistantWelcome > p { font-size: 13px; line-height: 1.45; }
+.assistant-ui .chatBody .assistantPromptGrid { margin-top: 14px; gap: 8px; }
+.assistant-ui .chatBody .assistantPromptGrid button { min-height: 54px; padding: 7px 10px; }
+.assistant-ui.fullChat .chatHead { height: auto; min-height: 58px; }
+@media (max-width: 600px) {
+  .assistant-ui.fullChat .chatHead { min-height: 52px; }
+  .assistant-ui .recentChats:not([hidden]) { inset-block-start: 54px; }
+  .assistant-ui .chatBody .assistantPromptGrid button { min-height: 50px; padding: 6px; }
+}
+@media (max-height: 550px) {
+  .assistant-ui .chatBody > .assistantWelcome { padding-block-start: 0; }
+  .assistant-ui.fullChat .chatHead { min-height: 44px; }
+}

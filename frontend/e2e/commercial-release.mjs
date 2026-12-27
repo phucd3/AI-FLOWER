@@ -872,11 +872,15 @@ try {
   console.log('PASS browser HTTP: catalog, cart, VIETMAP fixture quote, COD replay, Seller, Driver, photos, OTP, receipt, review and MIS')
 
   const voucherCode = 'TEST-EXPRESS-WHOLE'
-  const expressVoucher = checked(await request(accounts.SELLER, '/vouchers', 'POST', {
+  const expressVoucherPayload = {
     code: voucherCode, name: 'TEST Express', scope: 'SHOP', shop_id: product.shop_id,
-    variant_ids: [product.variants[0].id], discount_type: 'FIXED', discount_value: '1000.75',
+    variant_ids: [product.variants[0].id], discount_type: 'FIXED', discount_value: '1000',
     funded_by: 'SELLER', budget_vnd: 1000, usage_limit: 1,
-  }), 201)
+  }
+  checked(await request(accounts.SELLER, '/vouchers', 'POST', {
+    ...expressVoucherPayload, discount_value: '1000.75',
+  }), 422)
+  const expressVoucher = checked(await request(accounts.SELLER, '/vouchers', 'POST', expressVoucherPayload), 201)
   checked(await request(page, '/cart/items', 'POST', { product_id: product.id, variant_id: product.variants[0].id, quantity: 1 }))
   const expressParams = new URLSearchParams({
     address_id: providerAddress.id, delivery_date: date, delivery_type: 'EXPRESS', voucher_code: voucherCode,

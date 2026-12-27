@@ -80,6 +80,16 @@ def test_external_quote_checkout_snapshot_money_and_no_driver(checkout):
         with pytest.raises(Exception,match='immutable'):db.execute(text('UPDATE external_shipments SET freight_vnd=1'))
         db.rollback()
 
+def test_tariff_effectiveness_uses_same_database_clock_when_application_clock_lags(checkout, monkeypatch):
+    class BehindDatabaseClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) - timedelta(minutes=5)
+
+    monkeypatch.setattr(external, 'datetime', BehindDatabaseClock)
+    order, _, _, quote = quote_and_checkout(checkout)
+    assert Decimal(order['delivery_fee']) == Decimal(quote['delivery_fee']) == 60000
+
 def test_external_checkout_refuses_cod_unowned_tariff_and_changed_packing(checkout):
     client,sessions,_,actor,base=checkout;actor[0]=2
     for method in ('COD','WALLET','DEMO'):
@@ -376,7 +386,14 @@ def test_cancelled_external_order_view_takes_precedence_over_pending_provider_at
     client,sessions,_,actor,_=checkout;data,_,_,_=quote_and_checkout(checkout)
     with sessions() as db:
         order=payos_orders.lock_order(db,data['id']);payos_orders.reserve_attempt(db,order);db.commit()
-    cancelled=client.post(f'/orders/{data["id"]}/cancel');assert cancelled.status_code==200,cancelled.text
+    cancelled=client.post(f'/orders/{data["id"]}/cancel');assert cancelled.status_code==409,cancelled.text
+    with sessions.begin() as db:
+        order=payos_orders.lock_order(db,data['id'])
+        assert order.status=='PENDING_PAYMENT' and order.payment.status=='PENDING'
+        # Historical data can already contain a cancellation with an unresolved attempt.
+        order.status='CANCELLED'
+        order.payment_status='CANCELLED'
+        order.payment.status='CANCELLED'
     with sessions() as db:
         order=db.get(Order,data['id']);attempt=payos_attempt(db,order.id)
         view=payos_orders.payment_view(db,order,attempt,can_create=True)

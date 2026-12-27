@@ -55,6 +55,20 @@ def test_other_roles_cannot_mint_owner_proofs(role):
     assert denied.value.status_code == 403
 
 
+def test_owner_proof_allows_absent_district_without_relaxing_pin_binding(monkeypatch):
+    monkeypatch.setattr(settings, 'recovery_mode', False)
+    user = SimpleNamespace(id=42, role='CUSTOMER')
+    location = {**vars(point()), 'district': ''}
+    with patch('app.api.address_search.limit_address_lookup'):
+        result = confirm_owner_location(OwnerConfirmationIn(**location, confirmed=True), user)
+    claims = _decode(result['location_verification_token'], user, 'customer-address', SimpleNamespace(**location))
+    assert claims['source'] == 'OWNER_CONFIRMED'
+    with pytest.raises(ValidationError):
+        OwnerConfirmationIn(**{**location, 'district': 'A'}, confirmed=True)
+    with pytest.raises(HTTPException, match='LOCATION_VERIFICATION_MISMATCH'):
+        _decode(result['location_verification_token'], user, 'customer-address', point())
+
+
 def test_false_confirmation_recovery_and_malformed_values_are_denied(monkeypatch):
     user = SimpleNamespace(id=42, role='CUSTOMER')
     monkeypatch.setattr(settings, 'recovery_mode', False)

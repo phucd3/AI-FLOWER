@@ -22,7 +22,7 @@
 .commercialMapMessage { position: absolute; z-index: 800; inset: .75rem .75rem auto; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .65rem; padding: .65rem .8rem; border: 1px solid #d5e3da; border-radius: .7rem; background: #ffffffef; color: #29473a; font-size: .82rem; text-align: center; box-shadow: 0 4px 16px #203a2c1a; }
 .commercialMapMessage.isError { border-color: #e5c4b8; color: #8a392e; }
 .commercialMapMessage button { min-height: 36px; }
-.commercialLocationMarker { background: #27614b; border: 2px solid white; border-radius: 50% 50% 50% 0; rotate: -45deg; transform-origin: 50% 100%; box-shadow: 0 2px 6px #13272055; }
+.commercialLocationMarker::before { content: ''; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; box-sizing: border-box; background: #27614b; border: 2px solid white; border-radius: 50% 50% 50% 0; rotate: -45deg; box-shadow: 0 2px 6px #13272055; }
 @media (max-width: 480px) {
   .commercialLocationSearch { grid-template-columns: minmax(0, 1fr); }
   .commercialLocationSearch button { justify-self: start; }
